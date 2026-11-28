@@ -1,6 +1,7 @@
 {
   "name": "MiniLab 3",
   "match": "Minilab3",
+  "drumChannel": 10,
   "controls": [
     { "name": "Knob 1",  "cc": 74, "channel": 0, "param": "@module:1", "fallback": "filterCutoff", "takeover": "encoder" },
     { "name": "Knob 2",  "cc": 71, "channel": 0, "param": "@module:2", "fallback": "filterReso",   "takeover": "encoder" },

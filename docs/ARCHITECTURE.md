@@ -176,6 +176,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
+| `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
 
 ### 3.4 Timers
@@ -274,6 +275,26 @@ message-thread, checked by `JASS_Render --selftest`.
   layer of the frame on screen; it exists only while the active profile has
   `@module` / `@select` entries. Without a frame list (no editor) nothing can
   be selected and the knobs run on their fallback.
+- **Pads play PERC (Story 22.3).** A profile's top-level `drumChannel` (1..11,
+  0 / missing = none; both factory profiles: 10) names the pads' note channel.
+  `controllerProfilePicked` publishes it as the atomic `drumChannel`; it starts at
+  GM's 10, and in a DAW no profile is ever picked, so a track's channel-10 notes
+  are pads there too. `processBlock` takes every note-on, note-off and poly
+  pressure on that channel out of the buffer *before* `keyboardState` sees it
+  (so no voice, router, 15.4 record cursor, split LEARN or drone switch-off),
+  maps the note to a lane by position (`ControllerProfiles::padLane`: 36-43
+  and 44-51 are lanes 1-8, other notes are swallowed) and queues it into
+  `PercSequencer::addPadEvent` at its sample offset — a fixed queue of
+  `kMaxPadEvents`, so several hits in one block all sound, sample-accurately,
+  in the same block. `PercSequencer::padsLive` is `percOn` alone: the STOP
+  latch and a host's STOP hold the pattern, not the pads. A hit fires its lane
+  at `level × velocity / 127` (the sample itself still at velocity 127, the
+  same drum, quieter), with chokes as for a step. Pad pressure rolls: from
+  `kRollOn` (40) until release or below `kRollOff` (24), each repeat at
+  `pressure / 127`, on the step grid while the pattern runs (a lane whose own
+  step fires is not hit twice), else every step length from the roll's start.
+  The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`
+  (view state; standalone only, the poll does not run in a DAW).
 - **Selection UI (Story 22.5).** One owner, three roles. The *processor* owns
   the selection and its bank. The *rack* only reports: a mouse press on a frame
   or a wheel turn over one of its controls (`ModuleFrame::onTouched` →
@@ -832,7 +853,7 @@ The formal architecture spine lives at
 | AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is a family of single-purpose sound modules under their own names; **JASS** is the name of the standalone only |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
-| AD-15 | **Partly superseded 2026-11-23:** the BASS box is removed — layer B, played by its own STEP SEQ, is the bass (AD-16); PERC stays the one box and the rule below still describes it. **A fixed box may play beside the patch — PERC's rule, generalised (decided 2026-11-08, Story 20.2).** The keyboard plays the patch (two layers since AD-16). Besides it, a *box* may sound if it has its own small engine at processor level, no part selector, sums dry into the master bus at PERC's point, and runs from its own sequencer, never from the keyboard. ~~Two boxes are the limit: PERC and BASS~~ — since 2026-11-23 PERC (drums) is the one box. A further box or matrix targets into a box stay out, and so does a third layer (AD-16) — that music is DAW tracks |
+| AD-15 | **Partly superseded 2026-11-23:** the BASS box is removed — layer B, played by its own STEP SEQ, is the bass (AD-16); PERC stays the one box and the rule below still describes it. **A fixed box may play beside the patch — PERC's rule, generalised (decided 2026-11-08, Story 20.2).** The keyboard plays the patch (two layers since AD-16). Besides it, a *box* may sound if it has its own small engine at processor level, no part selector, sums dry into the master bus at PERC's point, and runs from its own sequencer (or, since Story 22.3, the controller's pads), never from the keyboard. ~~Two boxes are the limit: PERC and BASS~~ — since 2026-11-23 PERC (drums) is the one box. A further box or matrix targets into a box stay out, and so does a third layer (AD-16) — that music is DAW tracks |
 | AD-16 | **JASS is bitimbral (decided 2026-11-11, Story 21.3): two identical layers, one rack.** Every patch module exists twice, layer A (today's ids, untouched) and layer B (the same specs, ids prefixed `b`), each with its own voice pool; the A / B / A+B selection (LAYERS) decides which layer the rack shows, edits and hears; A+B shows every module either layer uses. STEP SEQ and ARP are patch modules too — each layer its own, playing that layer (Story 21.8). Instrument modules (MASTER bus, PERC, CHAOS, displays, keyboard, preset bank) stay single and serve both. SPLIT (on/off at the keyboard) from one keyboard. A preset is instrument + layer A + an optional `LayerB` object; old presets are layer A with B off. Supersedes AD-13 (a) for two layers; songs with more voices stay DAW tracks |
 
 ### AD-13 in more detail (decided 2026-10-05)
@@ -955,7 +976,8 @@ The formal architecture spine lives at
   2. **No part selector, no second voice pool.** A box is a handful of its own module
      parameters (`<Box>Specs.h`, one place), not a second JASS: no OSC trio, no FX chain of its
      own, no routing into the patch. Dry is the construction, as in PERC.
-  3. **Driven by a sequencer, never by the keyboard.** The keyboard is the patch's. A box gets
+  3. **Driven by a sequencer or the pads, never by the keyboard** (the pads since Story 22.3,
+     2026-11-28: notes on the controller profile's `drumChannel` fire PERC lanes, see §3.6). The keyboard is the patch's. A box gets
      its notes from an existing sequencer through a switch on that sequencer (STEP SEQ: the Bool
      `seqToBass`, captioned BASS, default off, append-only — one cell, and since this AD closes
      the list of boxes a PATCH|BASS combo would never grow a third entry). Off: nothing changes

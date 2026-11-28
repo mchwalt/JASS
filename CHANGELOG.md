@@ -63,6 +63,32 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **The pads play the drums.** The MiniLab 3's pads send notes on MIDI channel 10, and JASS
+  played them as synth notes like keys - PERC's drums could only come from its own sequencer,
+  never by hand (maintainer 2026-11-28, Story 22.3). Notes on the controller profile's new
+  `"drumChannel"` (both factory profiles: 10, the GM drum channel) now never reach the synth:
+  notes 36-43 and 44-51 (pads 1-8, either bank) fire PERC tracks 1-8 by position, so whatever a
+  track is set to play, its pad plays it; other notes on that channel are swallowed. They play
+  while PERC is switched on - also under its STOP latch, so you can play over a held pattern -
+  and with PERC off they play nothing. Several hits in one audio block all sound, closed hats
+  still choke open ones, and hits are not recorded into the grid.
+  - **Velocity:** how hard you hit sets how loud the hit is; the sequencer keeps firing at full
+    level. The drum's sample stays the same, only quieter. In the standalone app a hit selects
+    its track, as on an MPC or Elektron, so NOTE, AMP and PAN are then the pad's.
+  - **Roll:** pressing a held pad harder rolls it - from a pressure of 40 of 127 until release or
+    below 24 (the gap keeps it from fluttering at the edge). The hit repeats at PERC's step
+    length, on its steps while the pattern runs (none closer than half a step to the last hit, so
+    no flam), counted from the roll's start while it stands; the harder the press, the louder
+    each repeat. The thresholds were set without the instrument at hand and are to be tuned at the
+    MiniLab.
+  - **In a DAW, channel 10 changes meaning:** there is no profile there, so channel 10 is assumed.
+    An existing project whose track sends channel-10 notes to JASS now hears PERC's drums (or
+    nothing, with PERC off) instead of the synth.
+  - **Old profiles:** a `MiniLab 3.json` or `Generic (GM).json` already in AppData is not
+    overwritten and has no drum channel - its pads keep playing the synth until you delete the
+    file.
+  - **AD-15:** PERC's rule now reads 'driven by a sequencer or the pads, never by the keyboard' -
+    the pads are a drum controller, not a second keyboard.
 - **LEN in eights, and BANK / SET / KIT from a hardware knob.** Three gaps found at the MiniLab 3
   (maintainer 2026-11-28, Story 22.9):
   - **LEN** (STEP SEQ and PERC, up to 768 steps) moved by single steps under a knob, while the
@@ -105,7 +131,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   LANE is where you look, not part of the sound: a
   preset neither stores nor changes it, selecting a track does not mark the preset modified, and a
   DAW offers no automation lane for it.
-  Playing and selecting tracks from the pads follows with Story 22.3.
+  Playing and selecting tracks from the pads: see 'The pads play the drums' (Story 22.3).
 - **Transport and tap tempo from the MiniLab 3's pads.** STEP SEQ and PERC could only be started
   and stopped with the mouse or SPACE, and the MiniLab's transport pads did nothing (maintainer
   2026-11-28). Shift + Pad 5 stops everything - every latched figure, as SPACE does, plus PERC's

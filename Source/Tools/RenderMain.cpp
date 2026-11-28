@@ -2891,6 +2891,280 @@ namespace
                     "the module reset puts every lane back, not only the selected one");
         }
     }
+
+    // Story 22.3: the pads play PERC. The profile field and the pad -> lane map (pure); the drum
+    // channel leaves the synth and fires lanes through the processor (hit, held, off, bank B, two
+    // hits in a block, an old profile, LANE follows); velocity and rolls on PercSequencer itself,
+    // where levels and onsets can be measured exactly.
+    void padChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using PE = PercSequencer::PadEvent;
+        std::cout << "Pads play PERC (22.3)" << std::endl;
+
+        // --- profile + mapping ---------------------------------------------------------------
+        std::vector<CP::Profile> shipped;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile p;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", nullptr, p))
+                shipped.push_back (p);
+        }
+        bool allTen = shipped.size() >= 2;
+        const CP::Profile* minilab = nullptr;
+        for (const auto& p : shipped)
+        {
+            allTen = allTen && p.drumChannel == 10;
+            if (p.name == "MiniLab 3") minilab = &p;
+        }
+        expect (allTen && minilab != nullptr, "both factory profiles carry drumChannel 10");
+        if (minilab == nullptr)
+            return;
+        auto parseDrum = [] (const char* json) { CP::Profile p; p.drumChannel = -1; return CP::parseText (json, "T", nullptr, p) ? p.drumChannel : -99; };
+        expect (parseDrum (R"({ "name": "T", "controls": [] })") == 0, "a profile without drumChannel has none (an old AppData copy)");
+        expect (parseDrum (R"({ "name": "T", "drumChannel": 10, "controls": [] })") == 10
+                && parseDrum (R"({ "name": "T", "drumChannel": 0, "controls": [] })") == 0
+                && parseDrum (R"({ "name": "T", "drumChannel": 13, "controls": [] })") == 0
+                && parseDrum (R"({ "name": "T", "drumChannel": "ten", "controls": [] })") == 0,
+                "drumChannel: 10 read; 0, a reserved channel (13) or a word = none, the profile still loads");
+        expect (CP::padLane (36) == 0 && CP::padLane (43) == 7 && CP::padLane (44) == 0 && CP::padLane (46) == 2
+                && CP::padLane (51) == 7 && CP::padLane (35) == -1 && CP::padLane (52) == -1,
+                "pads by position: 36-43 and 44-51 are lanes 1-8, other notes none");
+
+        // A synthetic kit: one short burst per key 35..50 (200 samples of 0.5), so each hit is an
+        // isolated burst whose height is its level.
+        std::vector<SampleZone> zs;
+        for (int k = 35; k <= 50; ++k)
+        {
+            SampleZone z;
+            z.data[0].assign (200, 0.5f);
+            z.rootKey = k; z.loKey = k; z.hiKey = k;
+            zs.push_back (std::move (z));
+        }
+        const SampleSet kit ("PadKit", std::move (zs), true);
+
+        // --- the processor path ----------------------------------------------------------------
+        {
+            Rig r;   // hosted (no profile picked): the GM drum channel 10
+            r.p->setPercKitForTest (&kit);
+            r.p->getPatterns().perc.clear();   // nothing from the sequencer, only the pads
+            r.set (ID::percOn, 1.0f);
+            auto peak = [&] { return r.buf.getMagnitude (0, kBlock); };
+            auto rms  = [&] { return r.buf.getRMSLevel (0, 0, kBlock); };
+            expect (r.p->getDrumChannel() == 10, "in a DAW (no profile) the pads' channel is GM's 10");
+            r.run (0.05);
+            r.block();
+            expect (peak() < 1.0e-6f, "no input: silence");
+
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const float hit = peak();
+            const bool noVoice = r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 0;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            expect (hit > 1.0e-3f, "Hit: a channel-10 pad note sounds its PERC lane");
+            expect (noVoice, "Synth: the same note starts no voice in either layer");
+            r.run (0.05);
+
+            r.p->holdPerc (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 38, (juce::uint8) 127) } });
+            const float held = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 38) } });
+            r.p->holdPerc (false);
+            expect (held > 1.0e-3f, "Held: under PERC's STOP latch the pad still sounds");
+            r.run (0.05);
+
+            // Two pads in one block: lane 1 alone, then lanes 1 + 2 together.
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const float one = rms();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            r.run (0.05);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) }, { 0, juce::MidiMessage::noteOn (10, 37, (juce::uint8) 127) } });
+            const float two = rms();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) }, { 0, juce::MidiMessage::noteOff (10, 37) } });
+            expect (two > one * 1.5f, "Flam: two pads in one block both sound");
+            r.run (0.05);
+
+            r.set (ID::percOn, 0.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const float off = peak();
+            const bool offNoVoice = r.p->layerKeysDown (false) == 0;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            expect (off < 1.0e-6f && offNoVoice, "Off: PERC switched off - the pad plays nothing, not the synth either");
+            r.set (ID::percOn, 1.0f);
+            r.run (0.05);
+
+            // Bank B and pad 8: LANE follows the last hit (the controller poll writes it).
+            setParam (*r.p, ID::percLane, 1.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 46, (juce::uint8) 127) } });
+            const float bankB = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 46) } });
+            r.p->runControllersForTest ({ *minilab }, {});
+            expect (bankB > 1.0e-3f && juce::roundToInt (r.p->getAPVTS().getRawParameterValue (ID::percLane)->load()) == 3,
+                    "Bank B: pad 3 (note 46) sounds and selects LANE 3");
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 43, (juce::uint8) 127) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 43) } });
+            r.p->runControllersForTest ({ *minilab }, {});
+            expect (juce::roundToInt (r.p->getAPVTS().getRawParameterValue (ID::percLane)->load()) == 8, "Pad 8 (note 43) selects LANE 8");
+            r.run (0.05);
+
+            // Through the real MIDI path: velocity, a roll from poly pressure, a note-on with
+            // velocity 0 as the release, a drum-channel note outside the pads, a key beside a pad.
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const float full = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            r.run (0.05);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 32) } });
+            const float quiet = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            expect (full > 1.0e-3f && std::abs (quiet / full - 32.0f / 127.0f) < 0.01f, "MIDI path: velocity 32 plays at about 32/127 of a 127 hit");
+            r.run (0.05);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 100) }, { 10, juce::MidiMessage::aftertouchChange (10, 36, 80) } });
+            r.run (0.2);
+            const bool rolled = r.p->isPercLaneRollingForTest (0);
+            r.block ({ { 0, juce::MidiMessage (0x99, 36, 0) } });   // note-on with velocity 0 = release
+            expect (rolled && ! r.p->isPercLaneRollingForTest (0), "MIDI path: poly pressure 80 rolls, a note-on with velocity 0 ends it");
+            r.run (0.05);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 60, (juce::uint8) 127) } });
+            const float outside = peak();
+            const bool outsideNoVoice = r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 0;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 60) } });
+            expect (outside < 1.0e-6f && outsideNoVoice, "a channel-10 note outside the pads (60): no PERC, no voice in either layer");
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) }, { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) } });
+            const bool keyPlays = r.p->layerKeysDown (false) == 1;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) }, { 0, juce::MidiMessage::noteOff (1, 60) } });
+            expect (keyPlays, "a key on channel 1 in the same block as a pad still starts a layer-A voice");
+            r.run (0.3);
+
+            // An AppData profile from before 22.3: no drum channel, the pads play the synth as before.
+            CP::Profile old;
+            CP::parseText (R"({ "name": "Old", "controls": [] })", "Old", nullptr, old);
+            r.p->runControllersForTest ({ old }, {});
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const bool synthPlays = r.p->layerKeysDown (false) == 1;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            expect (r.p->getDrumChannel() == 0 && synthPlays, "Old profile (no drumChannel): a channel-10 note plays the synth");
+            r.p->runControllersForTest ({ *minilab }, {});
+            expect (r.p->getDrumChannel() == 10, "the MiniLab 3 profile picked: channel 10 again");
+            r.run (0.3);
+            r.p->setPercKitForTest (nullptr);
+            r.set (ID::percOn, 0.0f);
+        }
+
+        // --- velocity and rolls on PercSequencer ------------------------------------------------
+        struct Ev { int at; PE kind; int lane, value; };
+        auto render = [&] (PercSequencer& s, int samples, std::vector<Ev> evs)
+        {
+            std::vector<float> out;
+            juce::AudioBuffer<float> buf (2, kBlock);
+            for (int start = 0; start < samples; start += kBlock)
+            {
+                for (const auto& e : evs)
+                    if (e.at >= start && e.at < start + kBlock)
+                        s.addPadEvent (e.at - start, e.kind, e.lane, e.value);
+                buf.clear();
+                s.processBlock (buf, kBlock);
+                for (int i = 0; i < kBlock; ++i) out.push_back (buf.getSample (0, i));
+            }
+            return out;
+        };
+        struct Burst { int at; float height; };
+        auto bursts = [] (const std::vector<float>& x)
+        {
+            std::vector<Burst> b;
+            for (size_t i = 0; i < x.size(); ++i)
+                if (std::abs (x[i]) > 1.0e-6f && (i == 0 || std::abs (x[i - 1]) <= 1.0e-6f))
+                    b.push_back ({ (int) i, std::abs (x[i + 10 < x.size() ? i + 10 : i]) });
+            return b;
+        };
+        auto makeSeq = [&] (bool running)
+        {
+            auto s = std::make_unique<PercSequencer>();
+            s->prepare (kSampleRate);
+            s->setSource (&kit);
+            s->padsLive = true;
+            s->enabled = running;
+            s->length = 16;
+            s->stepSeconds = 0.05;   // 2400 samples
+            return s;
+        };
+        const int interval = (int) (kSampleRate * 0.05);
+        {
+            auto s = makeSeq (false);
+            const auto loud = bursts (render (*s, 4 * kBlock, { { 0, PE::Hit, 0, 127 } }));
+            const auto soft = bursts (render (*s, 4 * kBlock, { { 0, PE::Hit, 0, 32 } }));
+            expect (loud.size() == 1 && soft.size() == 1 && std::abs (soft[0].height / loud[0].height - 32.0f / 127.0f) < 1.0e-3f,
+                    "Soft: velocity 32 plays at 32/127 of the lane's level (about a quarter)");
+        }
+        {
+            auto s = makeSeq (false);   // standing: the repeats count from the roll's start
+            const auto b = bursts (render (*s, 12 * interval,
+                                           { { 0, PE::Hit, 0, 100 }, { 10, PE::Pressure, 0, 80 },
+                                             { 5 * interval + 100, PE::Release, 0, 0 } }));
+            bool spaced = b.size() == 6;
+            for (size_t i = 1; spaced && i < b.size(); ++i)
+                spaced = b[i].at == 10 + (int) i * interval;
+            expect (spaced, "Roll (standing): pressure 80 repeats the hit every step from the roll's start until release");
+            expect (b.size() >= 2 && std::abs (b[1].height / b[0].height - 80.0f / 100.0f) < 1.0e-3f,
+                    "Roll: the first hit keeps its velocity, a repeat plays at the pressure (80/127)");
+        }
+        {
+            auto s = makeSeq (false);
+            const auto b = bursts (render (*s, 4 * interval, { { 0, PE::Hit, 1, 100 }, { 10, PE::Pressure, 1, 30 } }));
+            expect (b.size() == 1 && ! s->isRolling (1), "No roll: pressure 30 stays a single hit");
+        }
+        {
+            auto s = makeSeq (false);   // hysteresis: rolls from 40, keeps rolling at 30, stops below 24
+            render (*s, kBlock, { { 0, PE::Hit, 2, 100 }, { 10, PE::Pressure, 2, 45 }, { 20, PE::Pressure, 2, 30 } });
+            const bool still = s->isRolling (2);
+            render (*s, kBlock, { { 0, PE::Pressure, 2, 20 } });
+            expect (still && ! s->isRolling (2), "Roll hysteresis: on at 40, still at 30, off below 24");
+        }
+        {
+            auto s = makeSeq (true);    // running: the repeats land on the step grid
+            const int start = 1000;
+            const auto b = bursts (render (*s, 6 * interval - kBlock,   // steps 1..5 (step 6 = 14400 not reached)
+                                           { { start, PE::Hit, 0, 100 }, { start + 10, PE::Pressure, 0, 80 } }));
+            bool onGrid = b.size() >= 4 && b[0].at == start;
+            for (size_t i = 1; onGrid && i < b.size(); ++i)
+                onGrid = b[i].at % interval == 0;
+            expect (onGrid && b.size() == 6, "Roll (running): the repeats land on PERC's steps");
+            render (*s, kBlock, { { 0, PE::Release, 0, 0 } });
+            expect (! s->isRolling (0), "Roll: the pad's release ends it");
+        }
+        {
+            auto s = makeSeq (false);
+            s->padsLive = false;
+            const auto b = bursts (render (*s, 4 * kBlock, { { 0, PE::Hit, 0, 127 }, { 10, PE::Pressure, 0, 100 } }));
+            expect (b.empty() && ! s->isRolling (0), "PERC off: a pad event plays nothing and starts no roll");
+        }
+        {
+            auto s = makeSeq (true);    // a rolled lane with its own steps: each step once, at the sequencer's level
+            for (int st = 0; st < 16; ++st) s->on[0][(size_t) st] = true;
+            const auto b = bursts (render (*s, 6 * interval - kBlock, { { 1000, PE::Hit, 0, 127 }, { 1010, PE::Pressure, 0, 80 } }));
+            bool once = b.size() == 7 && b[1].at == 1000;   // steps 0..5 + the hit
+            for (size_t i = 0; once && i < b.size(); ++i)
+                if (i != 1)
+                    once = b[i].at == (int) (i == 0 ? 0 : i - 1) * interval && std::abs (b[i].height - b[1].height) < 1.0e-5f;
+            expect (once, "a rolled lane with its own steps fires each step once, at the sequencer's level");
+        }
+        {
+            auto s = makeSeq (true);    // the pattern stops mid-roll: the pulse keeps its spacing
+            const auto first = bursts (render (*s, 5000, { { 1000, PE::Hit, 0, 100 }, { 1010, PE::Pressure, 0, 80 } }));
+            s->enabled = false;
+            const auto then = bursts (render (*s, 5000, {}));   // continues at sample 5120
+            expect (first.size() == 3 && first[2].at == 2 * interval && then.size() == 2
+                    && then[0].at == 3 * interval - 5120 && then[1].at == 4 * interval - 5120,
+                    "the pattern stopped mid-roll: the repeats keep one step apart");
+        }
+        {
+            auto s = makeSeq (true);    // a roll starting just before a step: no flam on that step
+            const auto b = bursts (render (*s, 3 * interval - kBlock, { { interval - 100, PE::Hit, 0, 100 }, { interval - 90, PE::Pressure, 0, 80 } }));
+            expect (b.size() == 2 && b[0].at == interval - 100 && b[1].at == 2 * interval,
+                    "a grid repeat less than half a step after the hit is skipped (no flam)");
+        }
+    }
 }
 
 int main (int argc, char* argv[])
@@ -2904,6 +3178,7 @@ int main (int argc, char* argv[])
         presetChecks();
         controllerChecks();
         percChecks();
+        padChecks();
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }

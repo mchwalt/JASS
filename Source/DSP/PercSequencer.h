@@ -24,6 +24,14 @@
 // Timing is sample-accurate off a step interval the processor resolves per block (tempo-synced via
 // SyncDivision, or the free-running RATE). Allocation-free on the audio thread: fixed arrays, and
 // the players hold their own buffers.
+//
+// Story 22.3: the controller's pads play the lanes by hand. AD-15 rule 3 reads "driven by a
+// sequencer or the pads, never by the keyboard": the processor takes the notes of the profile's
+// drum channel out of the MIDI buffer (they never reach a voice) and queues them here as pad
+// events at their sample offset (addPadEvent). A hit fires its lane at the pad's velocity; pad
+// pressure (poly aftertouch) above kRollOn rolls it - repeats at the step length, on the step grid
+// while the pattern runs, counted from the roll's start while it stands. `padsLive` is the module's
+// switch alone: the STOP latch holds the pattern, not the pads.
 class PercSequencer
 {
 public:
@@ -51,6 +59,34 @@ public:
     static constexpr double kAmpScale = 4.0;
     double amp = 0.5;
 
+    // Story 22.3 — the pads. `padsLive`: PERC is switched on (its STOP latch does not count) - off,
+    // pad events are dropped and every roll ends. The roll thresholds are pad pressure 0..127:
+    // a held pad rolls from kRollOn and stops below kRollOff (hysteresis, no flutter at the edge).
+    // Decided while the maintainer was away (2026-11-28) - tune here after the MiniLab test.
+    static constexpr int kRollOn  = 40;
+    static constexpr int kRollOff = 24;
+    static constexpr int kMaxPadEvents = 128;   // per block; more are dropped (no allocation)
+    enum class PadEvent : std::uint8_t { Hit, Pressure, Release };
+    bool padsLive = false;
+
+    // Queue one pad event for the next processBlock, `offset` samples into the block (events must
+    // arrive in buffer order). Hit: `value` = velocity 1..127; Pressure: 0..127; Release: unused.
+    void addPadEvent (int offset, PadEvent kind, int lane, int value) noexcept
+    {
+        if (lane < 0 || lane >= kLanes)
+            return;
+        if (padCount >= kMaxPadEvents)
+        {
+            if (kind == PadEvent::Release)
+                roll[(size_t) lane] = {};   // a lost release must not leave the roll running
+            return;
+        }
+        pads[(size_t) padCount++] = { juce::jmax (0, offset), kind, (std::uint8_t) lane, (std::uint8_t) juce::jlimit (0, 127, value) };
+    }
+    // Every roll ends (the processor: the drum channel changed under a held pad). Audio thread.
+    void clearRolls() noexcept { for (auto& r : roll) r = {}; }
+    bool isRolling (int lane) const noexcept { return lane >= 0 && lane < kLanes && roll[(size_t) lane].rolling; }
+
     void prepare (double sr)
     {
         sampleRate = sr > 0.0 ? sr : 44100.0;
@@ -64,6 +100,8 @@ public:
             p.setStretchMode (false);                  // tape mode: a kit is played at its own pitch
             p.setReleaseFallback (0.0);                // let the sample ring out; nothing gates it
         }
+        for (auto& r : roll) r = {};
+        padCount = 0;
         reset();
     }
 
@@ -153,12 +191,15 @@ public:
     // Sound one lane once, now — the grid plays a step as you place it (maintainer 2026-08-11:
     // "links klick setzt und spielt die Note"). Called from the audio thread via an atomic the
     // processor consumes, so no lock and no allocation.
-    void triggerLane (int lane)
+    // `gain` (22.3): a pad's velocity / pressure as a share of the lane's level; 1 = full level.
+    void triggerLane (int lane, double gain = 1.0)
     {
         if (! haveSet || lane < 0 || lane >= kLanes)
             return;
         const int n = juce::jlimit (0, 127, note[(size_t) lane]);
-        lanes[(size_t) lane].setLevel (level[(size_t) lane] * amp * kAmpScale);
+        lanes[(size_t) lane].setLevel (level[(size_t) lane] * amp * kAmpScale * gain);
+        // Velocity 127 to the sample (as the sequencer): the pad's dynamics are the level above,
+        // so a soft hit is the same drum, quieter - not a different velocity layer of the kit.
         lanes[(size_t) lane].trigger (ratioFor (n), n, 127);
         chokeFrom (lane);
     }
@@ -183,6 +224,12 @@ public:
 
     void processBlock (juce::AudioBuffer<float>& buffer, int numSamples)
     {
+        // 22.3: the module off (or no kit) ends every roll; this block's pad events are dropped.
+        if (! padsLive || ! haveSet)
+            for (auto& r : roll) r = {};
+        const int padEvents = (padsLive && haveSet) ? padCount : 0;
+        padCount = 0;   // consumed by this block, whatever happens below
+
         if (! haveSet)
             return;   // no kit: nothing to render, and nothing to preview either
 
@@ -190,9 +237,19 @@ public:
         const int interval = stepInterval();
         float* outL = buffer.getWritePointer (0);
         float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
+        int nextPad = 0;
 
         for (int i = 0; i < numSamples; ++i)
         {
+            // 22.3: the pad events due at this sample, in buffer order.
+            while (nextPad < padEvents && pads[(size_t) nextPad].offset <= i)
+                handlePad (pads[(size_t) nextPad++], interval);
+            // A roll lands on the step grid while the pattern runs (this sample is on its clock),
+            // else on its own count.
+            const bool onGrid = enabled && startDelay == 0;
+            bool stepFired = false;
+            std::uint32_t firedLanes = 0;
+
             // The clock only runs while the module is on (its switch IS the transport). The render
             // below runs either way, so a hit previewed from the grid — or the tail of one still
             // ringing when the module was switched off — is still heard.
@@ -206,6 +263,7 @@ public:
                 {
                     const int s = stepIndex % steps;
                     litStep = s;
+                    stepFired = true;
                     for (int l = 0; l < kLanes; ++l)
                         if (on[(size_t) l][(size_t) s])
                         {
@@ -217,11 +275,47 @@ public:
                             // see it.
                             lanes[(size_t) l].trigger (ratioFor (n), n, 127);
                             chokeFrom (l);   // 12.7: a closed hat silences the open one on its own lane
+                            firedLanes |= 1u << l;
                         }
                     stepIndex = (stepIndex + 1) % steps;
                 }
                 if (++sampleCounter >= interval)
                     sampleCounter = 0;
+            }
+
+            // 22.3: rolls. On the grid a repeat comes with each step (a lane whose own step just
+            // fired is not hit twice, nor one the pad or the roll hit less than half a step ago - no
+            // flam right after the strike, no double when the pattern starts mid-roll); standing,
+            // every `interval` samples from the roll's start. The count is re-armed on every grid
+            // step, so a STOP mid-roll keeps the pulse going.
+            for (int l = 0; l < kLanes; ++l)
+            {
+                auto& r = roll[(size_t) l];
+                if (! r.held)
+                    continue;
+                if (r.sinceHit < interval)
+                    ++r.sinceHit;
+                if (! r.rolling)
+                    continue;
+                if (onGrid)
+                {
+                    --r.countdown;   // runs on the grid too, so a STOP keeps the spacing from the last step
+                    if (stepFired)
+                    {
+                        if ((firedLanes & (1u << l)) == 0 && r.sinceHit >= interval / 2)
+                        {
+                            triggerLane (l, r.pressure / 127.0);
+                            r.sinceHit = 0;
+                        }
+                        r.countdown = interval;
+                    }
+                }
+                else if (--r.countdown <= 0)
+                {
+                    triggerLane (l, r.pressure / 127.0);
+                    r.sinceHit = 0;
+                    r.countdown = interval;
+                }
             }
 
             for (int l = 0; l < kLanes; ++l)
@@ -235,6 +329,10 @@ public:
                 if (outR != nullptr) outR[i] += o.r * (float) std::sin (a);
             }
         }
+        // An event the loop did not reach (offset past the block) still counts: a hit then sounds
+        // from the next block, a release is not lost.
+        while (nextPad < padEvents)
+            handlePad (pads[(size_t) nextPad++], interval);
     }
 
 private:
@@ -242,6 +340,49 @@ private:
     {
         return juce::jmax (1, (int) (sampleRate * juce::jmax (0.01, stepSeconds)));
     }
+
+    // 22.3: one queued pad event, and each lane's roll (audio thread only).
+    struct PadQueued { int offset = 0; PadEvent kind = PadEvent::Hit; std::uint8_t lane = 0, value = 0; };
+    struct Roll
+    {
+        bool held = false;      // the pad is down (hit seen, no release yet)
+        bool rolling = false;
+        int  pressure = 0;      // latest pad pressure, 0..127
+        int  countdown = 0;     // samples to the next repeat while the pattern stands
+        int  sinceHit = 0;      // samples since the pad's hit or the roll's last repeat (capped at a step)
+    };
+    void handlePad (const PadQueued& e, int interval) noexcept
+    {
+        auto& r = roll[(size_t) e.lane];
+        switch (e.kind)
+        {
+            case PadEvent::Hit:
+                triggerLane ((int) e.lane, e.value / 127.0);   // the first hit keeps its velocity
+                r = {};
+                r.held = true;
+                break;
+            case PadEvent::Pressure:
+                if (! r.held)
+                    break;
+                r.pressure = e.value;
+                if (! r.rolling && e.value >= kRollOn)
+                {
+                    r.rolling = true;
+                    // Standing: the first repeat one step after the roll starts (+1: the count
+                    // already ticks on this very sample, after the event).
+                    r.countdown = interval + 1;
+                }
+                else if (r.rolling && e.value < kRollOff)
+                    r.rolling = false;
+                break;
+            case PadEvent::Release:
+                r = {};
+                break;
+        }
+    }
+    std::array<PadQueued, kMaxPadEvents> pads {};
+    int padCount = 0;
+    std::array<Roll, kLanes> roll {};
 
     // Same transposition rule as a voice: the zone's own root then plays it at its natural speed,
     // so a chromatically mapped kit sounds as recorded.

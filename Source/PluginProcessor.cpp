@@ -1268,6 +1268,59 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
     pitchBendShown.store (pitchBend);   // the on-screen pitch wheel follows the hardware strip
 
+    // Story 22.3: the pads play PERC. Notes (on, off, poly pressure) on the drum channel leave the
+    // buffer HERE, before the keyboard state sees them: no voice, no layer router, no STEP SEQ record
+    // cursor, no split LEARN, no drone switch-off. They are queued into PERC at their sample offset
+    // (rendered further down, same block). Standalone and DAW alike: a DAW track's channel-10 notes
+    // are the pads too (hosted there is no profile; the channel is GM's 10, see drumChannel).
+    if (padRollsReset.exchange (false))
+        perc.clearRolls();   // the drum channel changed (controllerProfilePicked)
+    if (const int dch = drumChannel.load(); dch >= 1 && dch <= 16)
+    {
+        // Channel pressure (0xD0, two bytes) on the drum channel is swallowed too: it rolls nothing.
+        auto isPad = [dch] (const juce::MidiMessageMetadata& meta)
+        {
+            if (meta.numBytes < 2 || (meta.data[0] & 0x0F) != dch - 1) return false;
+            const int status = meta.data[0] & 0xF0;
+            return status == 0xD0 || (meta.numBytes >= 3 && (status == 0x80 || status == 0x90 || status == 0xA0));
+        };
+        bool anyPad = false;
+        for (const auto meta : midiMessages)
+            if (isPad (meta)) { anyPad = true; break; }
+        if (anyPad)
+        {
+            auto& kept = arpKeptScratch;   // cleared again before the chord filter uses it
+            kept.clear();
+            for (const auto meta : midiMessages)
+            {
+                if (! isPad (meta))
+                {
+                    kept.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+                    continue;
+                }
+                if ((meta.data[0] & 0xF0) == 0xD0)
+                    continue;   // channel pressure: swallowed
+                const int lane = ControllerProfiles::padLane (meta.data[1] & 0x7F);
+                if (lane < 0)
+                    continue;   // swallowed: a drum-channel note outside the pads plays nothing
+                const int status = meta.data[0] & 0xF0;
+                const int value = meta.data[2] & 0x7F;
+                using PE = PercSequencer::PadEvent;
+                if (status == 0x90 && value > 0)
+                {
+                    perc.addPadEvent (meta.samplePosition, PE::Hit, lane, value);
+                    if (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f)
+                        padLaneShown.store (lane);   // the poll selects it (LANE); PERC off: LANE stays
+                }
+                else if (status == 0xA0)
+                    perc.addPadEvent (meta.samplePosition, PE::Pressure, lane, value);
+                else
+                    perc.addPadEvent (meta.samplePosition, PE::Release, lane, 0);
+            }
+            midiMessages.swapWith (kept);
+        }
+    }
+
     keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
 
     // Tempo-Sync (Feature): resolve the effective LFO rate + delay time ONCE per block.
@@ -1672,8 +1725,11 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // fetched, hand in NOTHING rather than the set the stale index points at.
         // KIT is the store index PLUS ONE; 0 means no kit at all, and getSet(-1) yields nullptr.
         const int kitIdx = (int) *apvts.getRawParameterValue(ID::percKit) - 1;
-        perc.setSource(percKitPending.load() ? nullptr
-                                             : SampleBankStore::instance().getSet(kitIdx));
+        perc.setSource(percKitForTest != nullptr ? percKitForTest
+                       : percKitPending.load()   ? nullptr
+                                                 : SampleBankStore::instance().getSet(kitIdx));
+        // 22.3: the pads play while the module is on - also under its STOP latch or a host's STOP.
+        perc.padsLive = *apvts.getRawParameterValue(ID::percOn) > 0.5f;
         perc.amp    = *apvts.getRawParameterValue(ID::percAmp);
         for (int l = 0; l < PercSequencer::kLanes; ++l)
         {
@@ -2453,6 +2509,10 @@ void SynthyProcessor::controllerProfilePicked()
         ccTapCc[i].store (taps[i]);
     tapCount.clear();               // a count never spans two profiles
     tapRead = tapWritten.load();
+    // 22.3: the pads' channel; 0 = this profile has none (an AppData copy from before 22.3).
+    // A change under a held pad never sees its release on the old channel: end every roll.
+    if (const int dch = profile != nullptr ? profile->drumChannel : 0; drumChannel.exchange (dch) != dch)
+        padRollsReset.store (true);
     if (profile == nullptr || ! profile->hasModuleTargets())
         clearControllerSelection();
 }
@@ -2765,6 +2825,16 @@ void SynthyProcessor::pollControllers()
         rescanControllers (false);
     }
     settlePicks();   // 22.9: every tick, also one without a message
+    // 22.3: a pad hit selects its PERC lane (the grid and NOTE / AMP / PAN follow LANE). View
+    // state, not automatable, not in presets; the sound never waited for this.
+    if (const int lane = padLaneShown.exchange (-1); lane >= 0)
+        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
+            if (juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) != lane + 1)
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane + 1)));
+                p->endChangeGesture();
+            }
     using CP = ControllerProfiles;
     std::array<std::uint64_t, kCcWords * 2> dirty;
     bool any = false;

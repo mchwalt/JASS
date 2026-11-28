@@ -63,6 +63,10 @@
 //
 // The first message of a control (its position is not known yet) moves nothing.
 //
+// Story 22.3: an optional top-level `"drumChannel": 1..11` (0 or missing = none) names the channel
+// the controller's pads send notes on (GM: 10). Its notes never reach the synth; they play PERC -
+// pads 1-8 fire lanes 1-8, in either pad bank (notes 36-43 and 44-51); see padLane().
+//
 // A bank is up to seven controls ("page" is taken by the step pages of STEP SEQ / PERC); which
 // bank a control lies in comes with the pushed control (ModuleControl::bank).
 class ControllerProfiles
@@ -107,6 +111,7 @@ public:
     struct Profile
     {
         juce::String name, match;
+        int drumChannel = 0;      // 22.3: the pads' note channel, 1..11; 0 = none
         std::vector<Control> controls;
         // Selection (and its marker) exists only while the active profile has such an entry.
         bool hasModuleTargets() const noexcept
@@ -310,6 +315,17 @@ public:
             if (d[i] != head[i]) return false;
         return true;
     }
+    // Story 22.3: which PERC lane (0-based) a pad note fires - by position, the same in both pad
+    // banks of the MiniLab 3 (A: 36-43, B: 44-51). -1 = no lane (the note is still swallowed).
+    static constexpr int kPadFirstNote = 36;
+    static constexpr int kPadsPerBank  = 8;
+    static int padLane (int note) noexcept
+    {
+        if (note < kPadFirstNote || note >= kPadFirstNote + 2 * kPadsPerBank)
+            return -1;
+        return (note - kPadFirstNote) % kPadsPerBank;
+    }
+
     static bool matches (const Control& c, int channel, int cc) noexcept
     {
         return c.cc == cc && (c.channel == 0 || c.channel == channel);
@@ -342,6 +358,16 @@ public:
             p.name = fallbackName;
         if (p.name.isEmpty())
             return false;
+
+        // 22.3: the pads' channel. A bad value is not fatal: no drum channel (the pads play the synth).
+        if (const auto& dc = obj->getProperty ("drumChannel"); ! dc.isVoid())
+        {
+            const double d = (dc.isInt() || dc.isInt64() || dc.isDouble()) ? (double) dc : -1.0;
+            if (d >= 1.0 && d < (double) kFirstReservedChannel && d == std::floor (d))
+                p.drumChannel = (int) d;
+            else if (d != 0.0)
+            { DBG ("Controller profile '" << p.name << "': drumChannel must be 1.." << (kFirstReservedChannel - 1) << " (0 = none), ignored"); }
+        }
 
         for (const auto& e : *controls.getArray())
         {

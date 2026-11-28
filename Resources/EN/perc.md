@@ -10,6 +10,15 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars.
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
 
+**Pads (MIDI controller, channel 10).** Notes 36-43 and 44-51 (pads 1-8, either bank) play tracks 1-8; other notes on channel 10 are swallowed. The synth stays silent.
+
+- **Velocity** — how hard you hit is how loud the hit is.
+- **Select** — in the standalone app a hit selects its track (LANE), the grid follows.
+- **Roll** — press a held pad harder: the hit repeats at the step length, louder the harder you press; let go or ease off to stop.
+- **When** — while PERC is on, also under STOP; with PERC off the pads are silent.
+- **In a DAW** — notes on channel 10 play the pads.
+- **Not recorded** — pad hits do not set steps in the grid.
+
 The drums are the clock: with PERC running, a STEP SEQ figure started from silence enters on the next start of the drum pattern instead of wherever you pressed the key.
 
 PERC never passes through the filter or the effects — those live in the voices, and the beat is not one. A preset whose kit is still loading stays silent rather than play the wrong one.

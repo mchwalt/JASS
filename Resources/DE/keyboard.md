@@ -49,7 +49,8 @@ Drehregler und Fader eines MIDI-Controllers bewegen JASS in der Standalone-App (
 - **Record** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers, den du bearbeitest (A+B: A), beginnt auf Step 1; noch einmal drücken oder Stop beendet sie; ist dieser STEP SEQ aus, passiert nichts
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Pad-Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
-- **Neue Pad-Einträge** — einer `MiniLab 3.json` von vor dieser Version fehlen sie: Datei löschen, dann sind sie da
+- **Pads** — spielen PERCs Spuren 1-8, beide Bänke (Kanal 10); siehe Hilfe zu PERC
+- **Pads spielen den Synth, oder Shift + Pad tut nichts?** — deine `MiniLab 3.json` oder `Generic (GM).json` ist von vor dieser Version: Datei löschen, dann sind die neuen Einträge da
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **Keine Sprünge** — ein Drehregler bewegt den Wert von dort, wo er steht, um so viel, wie du drehst; ein Fader bewegt ihn in seine Richtung, und beide kommen oben und unten gemeinsam an
 - **Drehregler am Anschlag** — weiterdrehen: der Wert läuft weiter

@@ -328,6 +328,11 @@ public:
     // JASS_Render --selftest only.
     bool controllerShiftHeldForTest() const noexcept { return ccShiftHeld.load(); }
     void controllerInputsChangedForTest() { controllerInputsChanged(); }
+    // Story 22.3, selftest only: hand PERC a kit directly (nullptr = the store again), read a
+    // lane's roll, and the channel the pads are read on.
+    void setPercKitForTest (const SampleSet* kit) { percKitForTest = kit; }
+    bool isPercLaneRollingForTest (int lane) const { return perc.isRolling (lane); }
+    int  getDrumChannel() const noexcept { return drumChannel.load(); }
 
 private:
     // Story 12.6: the startup preload of the Samples folder runs here instead of blocking the
@@ -488,6 +493,13 @@ private:
     double hostLastPpq = -1.0;                    // last position seen while the host played (audio thread)
     bool hostWasPlaying = false;                  // the PLAY edge (audio thread)
     std::atomic<int> percAuditionLane { -1 }; // grid click => sound this lane once (consumed per block)
+    // Story 22.3 — the pads. `drumChannel`: notes on it (1..16, 0 = none) play PERC instead of the
+    // synth. GM's 10 until a profile is picked - which never happens in a DAW, so there a track's
+    // channel-10 notes are the pads; the standalone publishes the active profile's (controllerProfilePicked).
+    std::atomic<int> drumChannel { 10 };
+    std::atomic<bool> padRollsReset { false }; // drum channel changed: the audio thread ends every roll
+    std::atomic<int> padLaneShown { -1 };     // last pad hit's lane (0-based), audio thread -> poll (LANE)
+    const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc
     // True while a preset's kit is still being fetched. PERC stays SILENT until it lands: the KIT
     // index still points at whatever set sits there, and playing a random one — a drum loop, a
