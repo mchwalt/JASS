@@ -63,6 +63,29 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **LEN in eights, and BANK / SET / KIT from a hardware knob.** Three gaps found at the MiniLab 3
+  (maintainer 2026-11-28, Story 22.9):
+  - **LEN** (STEP SEQ and PERC, up to 768 steps) moved by single steps under a knob, while the
+    mouse moves it in eights. On an endless knob (`"takeover": "encoder"`, the MiniLab's knobs) a
+    turn now does what the mouse wheel does: every few units of turn (four CC units) go to the next
+    or previous multiple of eight (1, 8, 16, 24 ... and back down to 1), so a fast turn skips
+    further; with Shift held the same turn moves it by one. One multiple per CC unit was tried
+    first and was too sensitive at the MiniLab (maintainer 2026-11-28). Faders and `scale` / `jump` controls move LEN as before, and other
+    knobs ignore Shift as before.
+  - **WAVETABLE BANK, SAMPLER SET and PERC KIT** are reachable from the knobs again and switch
+    immediately. Story 22.5 had left them out because 'each step loads one' - that was wrong: the
+    three lists hold only what is already in memory, so stepping through them loads nothing from
+    disk, and the sound needs no delay. They step through their lists like the MOD MATRIX's
+    combos, "(no kit)" included. A SET picked by knob does what a mouse pick does - for a mapped
+    piano set MODE goes to One-Shot, STRETCH off, REL goes to 2.16 s if it was 0, and the ENVELOPE
+    / OUTPUT switches follow as before - but only once the knob rests on a set (about 0.3 s): a
+    sweep past a piano must not leave a loop set in One-Shot. A KIT picked by hand (mouse or knob)
+    ends a preset's kit that is still being fetched, so it cannot land on top later and PERC does
+    not stay muted.
+  - **BANK and SET are now knob 1** in WAVETABLE and SAMPLER, so the other knobs of those modules
+    move one place right; WAVETABLE's last knob moves to bank 2.
+  - **PERC's knob banks** follow the row as it is drawn: bank 1 is KIT LANE NOTE AMP PAN SYNC
+    RATE, bank 2 LEN VOL.
 - **PERC has eight tracks.** Four tracks left half of a pad bank unused - the MiniLab 3 has eight
   pads per bank, and PERC should be able to take all of them (maintainer 2026-11-28, Story 16.4).
   The new tracks 5-8 start on clap, side stick, low tom and crash (GM 39, 37, 45, 49; a kit without
@@ -78,7 +101,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   tracks, x2 doubles all eight. The per-track settings stay parameters of their own (presets, DAW
   state and automation keep working, no format change): a preset with four tracks loads with
   tracks 5-8 at their defaults and empty, and sounds as before. On a MiniLab the first bank of PERC
-  knobs is LANE NOTE AMP PAN SYNC RATE LEN (KIT is never under a hardware knob), VOL is on bank 2.
+  knobs is KIT LANE NOTE AMP PAN SYNC RATE, LEN and VOL are on bank 2 (Story 22.9).
   LANE is where you look, not part of the sound: a
   preset neither stores nor changes it, selecting a track does not mark the preset modified, and a
   DAW offers no automation lane for it.

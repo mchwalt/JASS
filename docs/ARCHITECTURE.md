@@ -301,8 +301,9 @@ message-thread, checked by `JASS_Render --selftest`.
   module's knobs, combos and toggles in display order, from the descriptor the
   frame was built with (so the editor's adjustments after
   `makeModuleDescriptor` are in it). Skipped: captions, displays, actions,
-  pattern cells and paged step knobs, combos flagged `noController` (SET, BANK,
-  KIT — stepping them loads samples) and plain combos without items; a cell's
+  pattern cells and paged step knobs, combos flagged `noController` (none
+  since 22.9: SET, BANK and KIT were, but their lists hold only what is
+  already in memory, so a step loads nothing) and plain combos without items; a cell's
   corner switch and alt row are not controls of their own. An `indexIsValue` /
   `itemValues` combo is a *list* control: it carries its item count and value
   list as providers, asked when a value arrives (a dependent list such as MOD
@@ -361,6 +362,24 @@ message-thread, checked by `JASS_Render --selftest`.
   `applyControllerValue` stays the single write (gesture, `linkSuspended`).
   No pickup dead zone, no smoothing, no feedback to the device. Not part of
   presets.
+- **Coarse knobs and list picks (Story 22.9).** A knob with
+  `Knob::coarseStep` (LEN: 8) carries it into `ModuleControl::coarseStep`;
+  under `"encoder"` the turn (`encoderDelta`, end repeat = `kEncoderEndTravel`
+  per tick) is gathered in the control's travel and every `kCoarseUnits` (4)
+  CC units (`takeSteps`) goes to the next / previous multiple, like
+  `SynthySlider::mouseWheelMove` (`coarseStepped`, pure, selftest-covered);
+  with the device's Shift held (the message's Shift slot, passed through
+  pass 2) one interval per unit. Other knobs ignore Shift; `scale` / `jump`
+  on a coarse knob are unchanged. A list combo carries the descriptor's
+  `onUserSelect` as `ModuleControl::onPick`, so SAMPLER SET's mapped-set
+  switches follow a knob as they follow the mouse. The write is immediate,
+  the hook is not: `notePick` keeps per parameter the value the sweep started
+  from and the latest pick, `settlePicks` (every poll tick) runs the hook once
+  after `kPickSettleTicks` (~0.3 s) without a new pick, and only if the final
+  value differs from the start — a sweep past a piano set must not leave a
+  loop set in One-Shot, and `jump` repeats fire nothing. The hook may capture
+  the editor: the editor's destructor pushes an empty frame list, which also
+  drops pending picks.
 
 ---
 

@@ -193,9 +193,11 @@ namespace rack
         // bypassing ComboBoxParameterAttachment — whose value = index/(numItems-1) mismaps when the
         // item count varies against a fixed param range (MOD MATRIX PARAM: 1..N items, range 0..N-1).
         bool indexIsValue = false;
-        // Story 22.5: not reachable from a hardware controller. For a combo that LOADS something
-        // when stepped (SAMPLER SET, WAVETABLE BANK, PERC KIT): a knob sweeping through it would
-        // load every set on the way. Editor-set, beside indexIsValue.
+        // Story 22.5: not reachable from a hardware controller. Editor-set, beside indexIsValue.
+        // No combo uses it since 22.9: SAMPLER SET, WAVETABLE BANK and PERC KIT were flagged on
+        // the belief that a step loads one, but their lists hold only what is already in memory
+        // (SampleBankStore, WavetableBankStore) — a pick loads nothing. Kept for a future combo
+        // that really does load on a pick.
         bool noController = false;
         // Optional VALUES for the items, in the same order. Without it the item's POSITION is the
         // value, which is only safe while the list is the complete, unfiltered thing the parameter
@@ -569,9 +571,9 @@ namespace rack
     // What knob n of a controller reaches in a module: its knobs, combos and toggles in DISPLAY
     // order — derived from the descriptor as the rack shows it, never written per module.
     // Skipped: spacers, captions, displays and actions (no parameter); pattern cells and paged
-    // step knobs (a figure is not entered by hardware knobs); a combo flagged noController (it
-    // loads samples when stepped: SET, BANK, KIT) and a plain combo without items (a knob slot
-    // that could never react). A cell's corner switch (toggleParamId / accentParamId) and its
+    // step knobs (a figure is not entered by hardware knobs); a combo flagged noController (none
+    // since 22.9 — SET, BANK and KIT are lists like any other) and a plain combo without items (a
+    // knob slot that could never react). A cell's corner switch (toggleParamId / accentParamId) and its
     // alt row (altParamId) are not controls of their own — the cell's main id is.
     // A LIST combo (indexIsValue / itemValues: an item's position is not the parameter's value)
     // is reached through its own lists: the control carries the item count and the value list as
@@ -580,6 +582,9 @@ namespace rack
     // (slotActivity.groupSize > 0 — the MOD MATRIX's slots) has one bank per group, so a bank
     // never cuts through a slot; every other module has banks of seven. In every bank the knobs
     // start at knob 1.
+    // Story 22.9: a knob carries its coarseStep (LEN: 8), so the controller snaps it like the mouse
+    // wheel; a list carries the combo's onUserSelect (`onPick`), so a controller pick has the side
+    // effects a mouse pick has (SAMPLER SET's mapped-set switches).
     // A control dimmed by activeWhen keeps its slot — the knob numbers of the others must not
     // shift when a module's state changes — but carries the predicate along (`active`), and a
     // hardware knob moves nothing on it while it is inactive (maintainer 2026-11-27).
@@ -595,6 +600,8 @@ namespace rack
         int  bank = 0;            // 0-based bank of knobs this control lies in
         std::function<int()> listCount;                  // List: number of items right now
         std::function<juce::Array<int>()> listValues;    // List: value per item; empty = the index is the value
+        int  coarseStep = 0;                             // Knob: the descriptor's Knob::coarseStep (0 = none)
+        std::function<void(int)> onPick;                 // List: the combo's onUserSelect, called with the value
     };
 
     // Story 16.4: the family prefix of a selected-lane knob id ("percNote1" -> "percNote"), or an
@@ -640,7 +647,10 @@ namespace rack
             if (auto* k = std::get_if<Knob> (&el))
             {
                 if (k->paramId.isNotEmpty() && k->patternStep < 0 && ! isPagedStep (k->paramId))
+                {
                     out.push_back ({ laneKnobId (d, k->paramId), CountableControl::Kind::Knob, 0, (int) bi, k->activeWhen });   // 16.4: the selected lane's id
+                    out.back().coarseStep = k->coarseStep;
+                }
             }
             else if (auto* c = std::get_if<Combo> (&el))
             {
@@ -654,6 +664,7 @@ namespace rack
                     else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
                         list.listCount = [p = *provider] { return p ? p().size() : 0; };
                     list.listValues = c->itemValues;
+                    list.onPick = c->onUserSelect;
                     out.push_back (std::move (list));
                     continue;
                 }

@@ -2588,6 +2588,130 @@ namespace
                         && CP::moduleControlFrom (gc[0]).active && ! CP::moduleControlFrom (gc[1]).active,
                         "a descriptor's activeWhen travels with the countable control into the pushed control");
             }
+
+            // Story 22.9: LEN in eights under an encoder (Shift: in ones); SET / BANK / KIT are lists
+            // like any other, and a controller pick runs the combo's mouse-pick hook.
+            {
+                const double q = 8.0;
+                auto cs = [q] (double v, int steps, bool fine = false) { return CP::coarseStepped (v, steps, q, 1.0, 1.0, 768.0, fine); };
+                expect (cs (1, 1) == 8.0 && cs (8, 3) == 32.0 && cs (13, -1) == 8.0 && cs (13, 1, true) == 14.0
+                        && cs (768, 1) == 768.0 && cs (8, -1) == 1.0 && cs (16, -2) == 1.0 && cs (13, 1) == 16.0 && cs (12.9999, 1) == 16.0,
+                        "coarse snap (pure): 1 -> 8, 8 +3 -> 32, 13 -1 -> 8, Shift 13 +1 -> 14, 768 stays, 8 -1 -> 1, a value off the grid is put on it first");
+
+                // The countable control carries the knob's coarse step and the combo's pick hook.
+                int hookValue = -1, hookCalls = 0;
+                rack::Knob len { "seqLength", "LEN" };
+                len.coarseStep = 8;
+                rack::Combo setList { "noiseType", "SET", juce::StringArray { "a", "b", "c", "d" } };
+                setList.indexIsValue = true;
+                setList.onUserSelect = [&hookValue, &hookCalls] (int v) { hookValue = v; ++hookCalls; };
+                rack::ModuleDescriptor coarseDesc;
+                coarseDesc.body = { setList, len, rack::Knob { "filterCutoff", "CUT" } };
+                const auto coarseCc = rack::countableControls (coarseDesc);
+                expect (coarseCc.size() == 3 && coarseCc[0].kind == CC::Kind::List && coarseCc[0].onPick && coarseCc[1].coarseStep == 8 && coarseCc[2].coarseStep == 0
+                        && CP::moduleControlFrom (coarseCc[1]).coarseStep == 8 && CP::moduleControlFrom (coarseCc[0]).onPick,
+                        "a knob's coarseStep and a list combo's onUserSelect travel into the pushed control");
+
+                CP::Profile coarse;
+                const bool coarseParsed = CP::parseText (R"({ "name": "Coarse", "controls": [
+                      { "name": "k1", "cc": 30, "param": "@module:1", "takeover": "encoder" },
+                      { "name": "k2", "cc": 31, "param": "@module:2", "takeover": "encoder" },
+                      { "name": "k3", "cc": 34, "param": "@module:3", "takeover": "encoder" },
+                      { "name": "sel", "cc": 40, "param": "@select" },
+                      { "name": "shift", "cc": 27, "param": "@shift" } ] })", "fallback", exists, coarse);
+                run (coarse, {});
+                r.set (Parameters::ID::layerFocus, 0.0f);
+                r.p->setControllerFrames ({ frameOf ("coarse", false, coarseDesc) });
+                r.p->selectControllerModule ("coarse", false);
+                auto len01 = [&] { return raw ("seqLength"); };
+                const float lenBefore = len01();
+
+                // LEN: knob 2.
+                forget();
+                r.set ("seqLength", 1.0f);
+                run (coarse, { Ev { 1, 31, 60 } });
+                const bool lenFirst = len01() == 1.0f;
+                run (coarse, { Ev { 1, 31, 60 + CP::kCoarseUnits - 1 } });
+                const bool lenNotYet = len01() == 1.0f;
+                run (coarse, { Ev { 1, 31, 60 + CP::kCoarseUnits } });
+                const float lenUp = len01();
+                run (coarse, { Ev { 1, 31, 60 + CP::kCoarseUnits + 3 } });
+                const bool lenPartial = len01() == 8.0f;
+                run (coarse, { Ev { 1, 31, 60 + 4 * CP::kCoarseUnits } });
+                const float lenOn = len01();
+                r.set ("seqLength", 13.0f);
+                run (coarse, { Ev { 1, 31, 60 + 3 * CP::kCoarseUnits } });
+                const float lenDown = len01();
+                r.set ("seqLength", 768.0f);
+                run (coarse, { Ev { 1, 31, 60 + 4 * CP::kCoarseUnits } });
+                const float lenEnd = len01();
+                expect (coarseParsed && lenFirst && lenNotYet && lenUp == 8.0f && lenPartial && lenOn == 32.0f && lenDown == 8.0f && lenEnd == 768.0f,
+                        "LEN under an encoder, one step per kCoarseUnits: first touch nothing, 1 + 3 units stays, + 4 -> 8, + 3 more stays, 12 units from 8 -> 32, 13 - 4 -> 8, 768 + 4 stays");
+                r.set ("seqLength", 13.0f);
+                run (coarse, { Ev { 1, 27, 127 } });
+                run (coarse, { Ev { 1, 31, 60 + 5 * CP::kCoarseUnits } });
+                const float lenFine = len01();
+                run (coarse, { Ev { 1, 31, 60 + 3 * CP::kCoarseUnits } });
+                const float lenFineBack = len01();
+                run (coarse, { Ev { 1, 27, 0 } });
+                run (coarse, { Ev { 1, 31, 60 + 4 * CP::kCoarseUnits } });
+                expect (lenFine == 14.0f && lenFineBack == 12.0f && len01() == 16.0f,
+                        "Shift + LEN knob: one interval per kCoarseUnits (13 -> 14 -> 12); released: the next eight again (16)");
+
+                // Another knob under Shift: as before 22.9 (an encoder's plain turn).
+                cutoff->setValueNotifyingHost (0.3f);
+                const float c0 = cutoff->getValue();
+                run (coarse, { Ev { 1, 27, 127 } });
+                run (coarse, { Ev { 1, 34, 50 } });
+                run (coarse, { Ev { 1, 34, 60 } });
+                run (coarse, { Ev { 1, 27, 0 } });
+                expect (tight (cutoff->getValue(), c0 + 10.0f * u), "Shift + another knob (Cutoff): moves as without Shift, + 10/127");
+
+                // The list (SET's shape) under knob 1: the write is immediate, the hook runs once the
+                // knob rests (a sweep through SET must not fire the mapped-set switches on the way).
+                auto rest = [&] (int ticks) { for (int i = 0; i < ticks; ++i) run (coarse, {}); };
+                r.set ("noiseType", 0.0f);
+                hookValue = -1;
+                hookCalls = 0;
+                run (coarse, { Ev { 1, 30, 40 } });
+                const bool listFirst = raw ("noiseType") == 0.0f && hookCalls == 0;
+                run (coarse, { Ev { 1, 30, 40 + 32 } });
+                const bool sweptOver = raw ("noiseType") == 1.0f && hookCalls == 0;
+                run (coarse, { Ev { 1, 30, 40 + 64 } });
+                const bool sweptOn = raw ("noiseType") == 2.0f && hookCalls == 0;
+                rest (3);
+                const bool notYet = hookCalls == 0;
+                rest (12);
+                expect (listFirst && sweptOver && sweptOn && notYet && hookCalls == 1 && hookValue == 2,
+                        "a list combo with onUserSelect: each item is written at once, the hook runs once, after the knob rests, with the final value");
+                run (coarse, { Ev { 1, 30, 40 + 65 } });
+                rest (15);
+                expect (hookCalls == 1, "no new item: no hook call");
+                // Back to where the sweep started: nothing to do for the hook.
+                run (coarse, { Ev { 1, 30, 72 } });
+                const bool sweptBack = raw ("noiseType") == 1.0f;
+                run (coarse, { Ev { 1, 30, 105 } });
+                rest (15);
+                expect (sweptBack && hookCalls == 1 && raw ("noiseType") == 2.0f, "a sweep that ends on the item it started from: no hook call");
+                // "jump": every message writes the item, even an unchanged one - the hook still not.
+                {
+                    CP::Profile jumpy;
+                    CP::parseText (R"({ "name": "Jumpy", "controls": [ { "name": "k1", "cc": 30, "param": "@module:1", "takeover": "jump" } ] })",
+                                   "fallback", exists, jumpy);
+                    run (jumpy, {});
+                    r.p->selectControllerModule ("coarse", false);
+                    for (int i = 0; i < 4; ++i)
+                        run (jumpy, { Ev { 1, 30, 80 } });   // item 2 of 4, where it stands
+                    for (int i = 0; i < 15; ++i)
+                        run (jumpy, {});
+                    expect (raw ("noiseType") == 2.0f && hookCalls == 1, "jump on the item it stands on, repeated: no hook call");
+                    run (coarse, {});
+                    r.p->selectControllerModule ("coarse", false);
+                }
+                r.set ("noiseType", 0.0f);
+                r.set ("seqLength", lenBefore);
+                cutoff->setValueNotifyingHost (0.3f);
+            }
             r.p->setControllerFrames ({});
         }
 

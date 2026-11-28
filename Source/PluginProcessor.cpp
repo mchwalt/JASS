@@ -2540,6 +2540,8 @@ void SynthyProcessor::setControllerFrames (std::vector<ControllerFrame> frames)
     const auto* before = selectedControllerFrame();
     const int banksBefore = before != nullptr ? controllerBankCount (*before) : 0;
     controllerFrames = std::move (frames);
+    if (controllerFrames.empty())
+        pendingPicks.clear();   // 22.9: the hooks may capture the editor, which pushes {} as it goes
     if (! controllerSel.valid)
         return;
     // One rule for every change of what the rack shows: the selection stays while the same module
@@ -2629,8 +2631,41 @@ int SynthyProcessor::stepControllerParam (size_t at, const juce::RangedAudioPara
 // frame in A+B keeps linked editing. A combo or list steps through its items over the knob's
 // travel, a switch goes on by a clear turn right and off by one left (22.8; with "jump": the
 // position picks the item, a switch is on from half way).
+// 22.9: a list pick under a knob; its hook runs in settlePicks once the knob rests (see the header).
+void SynthyProcessor::notePick (const juce::String& paramId, const std::function<void (int)>& hook, int origin, int value)
+{
+    for (auto& pp : pendingPicks)
+        if (pp.paramId == paramId)
+        {
+            pp.hook = hook;
+            pp.value = value;
+            pp.quietTicks = 0;
+            return;
+        }
+    pendingPicks.push_back ({ paramId, hook, origin, value, 0 });
+}
+
+void SynthyProcessor::settlePicks()
+{
+    for (size_t i = 0; i < pendingPicks.size();)
+    {
+        if (++pendingPicks[i].quietTicks < kPickSettleTicks)
+        {
+            ++i;
+            continue;
+        }
+        auto pp = std::move (pendingPicks[i]);   // out first: the hook may write and relayout
+        pendingPicks.erase (pendingPicks.begin() + (std::ptrdiff_t) i);
+        if (pp.hook && pp.value != pp.origin)
+            pp.hook (pp.value);
+    }
+}
+
+// 22.9: a coarse knob (LEN) under an encoder snaps like the mouse wheel — every kCoarseUnits CC
+// units of turn is the next / previous multiple of its step, with Shift one interval; a list pick runs the combo's
+// mouse-pick hook (SAMPLER SET: MODE, STRETCH, REL … for a mapped set).
 void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode,
-                                          size_t at, int last, int now)
+                                          size_t at, int last, int now, bool shifted)
 {
     using CP = ControllerProfiles;
     auto* p = apvts.getParameter (mc.paramId);
@@ -2644,6 +2679,33 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
     switch (mc.kind)
     {
         case CP::ControlKind::Knob:
+            if (mc.coarseStep > 0 && mode == CP::Takeover::Encoder)
+            {
+                // The knob's turn in CC units (0 on its first message; a repeated end value counts
+                // kEncoderEndTravel per tick), gathered in the control's travel: every kCoarseUnits
+                // is one step - one multiple, or one interval with Shift. Like a stepped target, the
+                // travel belongs to this parameter at this value: another target or a value changed
+                // elsewhere starts it afresh.
+                auto& touch = controllerTouch[at];
+                touch.param = nullptr;   // no continuation of an earlier scaled move
+                const auto& range = p->getNormalisableRange();
+                const double iv = range.interval > 0.0f ? (double) range.interval : 1.0;
+                const double v  = p->convertFrom0to1 (p->getValue());
+                const int here = juce::roundToInt (v / iv);
+                if (touch.stepParam != p || touch.stepIndex != here)
+                    touch.travel = 0.0f;
+                touch.stepParam = p;
+                touch.stepIndex = here;
+                const int steps = CP::takeSteps (touch.travel, (float) CP::encoderDelta (last, now, CP::kEncoderEndTravel),
+                                                 (float) CP::kCoarseUnits);
+                if (steps == 0)
+                    break;
+                const double nv = CP::coarseStepped (v, steps, (double) mc.coarseStep * iv, iv, range.start, range.end, shifted);
+                touch.stepIndex = juce::roundToInt (nv / iv);
+                if (std::abs (nv - v) > iv * 1e-3)
+                    applyControllerValue (*p, p->convertTo0to1 ((float) nv), false);
+                break;
+            }
             moveControllerParam (*p, mode, at, last, now, false);
             break;
         case CP::ControlKind::Combo:
@@ -2678,7 +2740,10 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
                 {
                     if (mc.listValues && item >= values.size())
                         break;
-                    applyControllerValue (*p, p->convertTo0to1 ((float) (mc.listValues ? values[item] : item)), false);
+                    const int picked = mc.listValues ? values[item] : item;
+                    applyControllerValue (*p, p->convertTo0to1 ((float) picked), false);
+                    if (mc.onPick)   // 22.9: what a mouse pick does besides the write - once the knob rests
+                        notePick (mc.paramId, mc.onPick, value, picked);
                 }
             }
             break;
@@ -2699,6 +2764,7 @@ void SynthyProcessor::pollControllers()
         controllerTicks = 0;
         rescanControllers (false);
     }
+    settlePicks();   // 22.9: every tick, also one without a message
     using CP = ControllerProfiles;
     std::array<std::uint64_t, kCcWords * 2> dirty;
     bool any = false;
@@ -2806,8 +2872,10 @@ void SynthyProcessor::pollControllers()
 
     // Pass 2 — everything else. The relative sum and the press count are drained for every dirty
     // CC, mapped or not, so a later profile never inherits old detents or presses.
-    forEachDirty ([&] (int channel, int cc, size_t at, bool, bool)
+    forEachDirty ([&] (int channel, int cc, size_t at, bool plain, bool held)
     {
+        // 22.9: sent with Shift held (a tick with messages of both kinds: as Shift stands now).
+        const bool shifted = held && (! plain || ccShiftHeld.load());
         const int detents = ccRelative[at].exchange (0);
         const int presses = ccPresses[at].exchange (0);
         // 22.8: where the control stood before this message (-1 = its first one: it moves nothing)
@@ -2877,7 +2945,7 @@ void SynthyProcessor::pollControllers()
                         if (control.bank == controllerSel.bank && ++inBank == c.moduleSlot)
                         {
                             const auto mc = control;   // a copy: a parameter write may relayout the rack
-                            applyModuleControl (mc, c.takeover, at, from (c.takeover), value);
+                            applyModuleControl (mc, c.takeover, at, from (c.takeover), value, shifted);
                             break;
                         }
                     continue;

@@ -134,8 +134,10 @@ display-transform pair). `extraBody` is appended last.
 controller's knobs 1–7 take the selected module's knobs, combos and toggles in
 the order the body shows them (`rack::countableControls`), so `params` /
 `bodyOrder` decide what lies under which knob. Pattern cells and combos
-flagged `noController` (SET, BANK, KIT) are not reachable from a controller;
-an `indexIsValue` / `itemValues` combo is stepped through its own value list;
+flagged `noController` (none since 22.9) are not reachable from a controller;
+an `indexIsValue` / `itemValues` combo (SET, BANK, KIT, the MOD MATRIX's lists)
+is stepped through its own value list and runs its `onUserSelect` like a mouse
+pick; a knob's `coarseStep` (LEN) snaps a controller turn as it snaps the wheel;
 a control whose `activeWhen` is false keeps its knob number but is not moved
 while inactive; more than seven controls means banks of seven, and a module
 with `slotActivity.groupSize` gets one bank per group. Details:

@@ -693,7 +693,24 @@ private:
                              int index, int count, int last, int now);
     // One hardware control moves one parameter by its takeover mode (`last` / `now`: CC values).
     void moveControllerParam (juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode, size_t at, int last, int now, bool pinned);
-    void applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode, size_t at, int last, int now);
+    // 22.9: a list pick's hook (ModuleControl::onPick) runs once the knob rests on an item — a
+    // sweep through SAMPLER SET must not fire the mapped-set switches at every set it passes. The
+    // write itself is immediate. Per parameter: the value the sweep started from, the latest pick,
+    // and the poll ticks since; after kPickSettleTicks (~0.3 s) the hook runs once with the latest
+    // value, and only if it differs from the start. Message thread only.
+    struct PendingPick
+    {
+        juce::String paramId;
+        std::function<void (int)> hook;
+        int origin = 0, value = 0, quietTicks = 0;
+    };
+    static constexpr int kPickSettleTicks = 9;
+    std::vector<PendingPick> pendingPicks;
+    void notePick (const juce::String& paramId, const std::function<void (int)>& hook, int origin, int value);
+    void settlePicks();
+    // `shifted`: the message came with the device's Shift held (22.9: a coarse knob moves in ones).
+    void applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode, size_t at, int last, int now,
+                             bool shifted = false);
     const ControllerFrame* selectedControllerFrame() const;
     void setControllerSelection (const juce::String& entryId, bool layerB, int bank);
     std::vector<ControllerFrame> controllerFrames;                // selectable frames on screen, reading order

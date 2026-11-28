@@ -2611,7 +2611,7 @@ void SynthyEditor::buildRack()
     Combo bankCombo{ lid(pre, P::wavetableBank), "BANK",
                      std::function<juce::StringArray()>([] { return WavetableBankStore::instance().getNames(); }) };
     bankCombo.indexIsValue = true;
-    bankCombo.noController = true;   // 22.5: a hardware knob must not sweep through the banks (each step loads one)
+    // 22.9: reachable from a controller knob — the banks are in memory, a step loads nothing.
     add(Rack::Zone::Generators, SizeClass::W10H1, ModuleType::Generator, "WAVETABLE", lid(pre, P::wavetableOn),   // W10: BANK+LOAD+7 knobs incl. FB+PAN (9 slots of 10)
         { bankCombo,
           FileAction{ "LOAD WAV",
@@ -2658,7 +2658,8 @@ void SynthyEditor::buildRack()
         Combo setCombo{ lid(pre, P::samplerSet), "SET",
                         std::function<juce::StringArray()>([] { return SampleBankStore::instance().getNames(); }) };
         setCombo.indexIsValue = true;
-        setCombo.noController = true;   // 22.5: stepping SET loads sample sets — not under a hardware knob
+        // 22.9: reachable from a controller knob — the sets are in memory, a step loads nothing;
+        // a controller pick runs onUserSelect below like a mouse pick.
         // Standard width (2 slots), NOT the 3 it used to claim for long set names like
         // "SalamanderPiano" (user 2026-08-09: "beim SAMPLER ist die Combo noch zu breit").
         // Since every combo is now capped at one width, a wider one just stands out. The
@@ -3094,15 +3095,24 @@ void SynthyEditor::buildRack()
             return values;
         };
         kitCombo.indexIsValue = true;   // ... with itemValues supplying the value per position
-        kitCombo.noController = true;   // 22.5: stepping KIT loads drum kits — not under a hardware knob
+        // 22.9: reachable from a controller knob — the kits are in memory, a step loads nothing.
+        // A hand pick (mouse or knob) ends a preset's pending kit restore, as SET's does: the kit
+        // still being fetched must not land on top of it later, and PERC must not stay muted.
+        kitCombo.onUserSelect = [this] (int)
+        {
+            auto& h = PresetIO::hooks(processor.getAPVTS());
+            h.pendingFor(P::percKit).clear();
+            if (h.cancelSamplerSet)
+                h.cancelSamplerSet(P::percKit);   // drops the fetch, clears percKitPending
+        };
         d.body.insert(d.body.begin() + 1, kitCombo);
         // Story 16.4: eight lanes, ONE NOTE / AMP / PAN group for the lane LANE selects (24 knobs
         // would not fit, maintainer 2026-11-28). The knobs carry lane 1's ids; the frame re-points
         // them at the selected lane (rack::LaneKnobs), the controller gets the selected lane's id.
         // Row 2, left-aligned, in the maintainer's order (2026-11-28): KIT · LANE NOTE AMP PAN ·
         // SYNC RATE LEN · VOL. VOL is the kit's master (percAmp, captioned AMP until then — two AMP
-        // knobs in one row read as one too many). KIT is skipped by a controller, so MiniLab bank 1
-        // is LANE NOTE AMP PAN SYNC RATE LEN and VOL lies on bank 2. Free space stays on the right.
+        // knobs in one row read as one too many). The controller follows the same order (22.9): MiniLab
+        // bank 1 is KIT LANE NOTE AMP PAN SYNC RATE, bank 2 LEN VOL. Free space stays on the right.
         {
             auto* laneRaw = apvts.getRawParameterValue(P::percLane);
             d.laneKnobs.prefixes = { "percNote", "percLevel", "percPan" };

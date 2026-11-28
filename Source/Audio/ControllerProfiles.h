@@ -78,6 +78,10 @@ public:
     static constexpr int kBankSize = 7;                            // controls per bank (knobs 1..7)
     // Shift + selector moves the bank RELATIVELY: this much knob travel (in CC units) is one bank.
     static constexpr int kBankStep = 12;
+    // Story 22.9: a coarse knob (LEN) under an encoder takes one step - the next multiple, or with
+    // Shift one interval - per this much travel in CC units (one unit per step was too sensitive,
+    // maintainer at the MiniLab 2026-11-28).
+    static constexpr int kCoarseUnits = 4;
     // The selector is an endless encoder emulating an absolute value: at an end it keeps sending
     // 127 (or 0) while turned further — a repeated end value counts as this much travel.
     static constexpr int kBankEndTravel = 4;
@@ -128,6 +132,11 @@ public:
         // the message thread when a value arrives — a dependent list is always current.
         std::function<int()> listCount;
         std::function<juce::Array<int>()> listValues;
+        // Story 22.9. Knob: > 0 = it moves in multiples of this many intervals (LEN: 8) under an
+        // encoder, like the mouse wheel (coarseStepped); Shift = one interval. List: called with
+        // the value after a controller pick — the combo's mouse-pick hook (SAMPLER SET).
+        int coarseStep = 0;
+        std::function<void (int)> onPick;
     };
     // The one conversion from the rack's countable control (rack::CountableControl — a template,
     // so this header needs no rack include). The editor and the selftest both push through it.
@@ -138,7 +147,7 @@ public:
         return { c.paramId,
                  c.kind == K::Combo ? ControlKind::Combo : c.kind == K::Toggle ? ControlKind::Toggle
                : c.kind == K::List  ? ControlKind::List  : ControlKind::Knob,
-                 c.items, c.active, c.bank, c.listCount, c.listValues };
+                 c.items, c.active, c.bank, c.listCount, c.listValues, c.coarseStep, c.onPick };
     }
 
     //==============================================================================================
@@ -209,6 +218,26 @@ public:
         const int steps = (int) (travel / step);   // towards zero
         travel -= (float) steps * step;
         return steps;
+    }
+    // Story 22.9: a coarse knob (LEN, Knob::coarseStep) under an encoder. Each of `steps` (sign =
+    // direction) moves value `v` to the next / previous multiple of `quantum` — from 1: 8, 16 …;
+    // from 13 down: 8; from 8 down: the minimum — like SynthySlider::mouseWheelMove. `fine`
+    // (Shift held): one `interval` per step. Clamped to lo..hi; `v` is first put on the interval grid.
+    static double coarseStepped (double v, int steps, double quantum, double interval, double lo, double hi, bool fine) noexcept
+    {
+        const double iv = interval > 0.0 ? interval : 1.0;
+        v = juce::jlimit (lo, hi, lo + std::round ((v - lo) / iv) * iv);
+        if (fine || quantum <= 0.0)
+            return juce::jlimit (lo, hi, v + (double) steps * iv);
+        const double eps = iv * 1e-6;
+        for (int i = 0; i < std::abs (steps); ++i)
+        {
+            const double m = std::floor (v / quantum + 1e-9);
+            const double nv = steps > 0 ? (m + 1.0) * quantum
+                                        : (v - m * quantum < eps ? (m - 1.0) * quantum : m * quantum);
+            v = juce::jlimit (lo, hi, nv);
+        }
+        return v;
     }
     // Where a continuous value p (0..1) goes.
     static float takenOver (Takeover mode, float p, int last, int now) noexcept

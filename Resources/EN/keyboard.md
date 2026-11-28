@@ -32,7 +32,10 @@ The two wheels left of the keys show where the pitch and mod strips (or wheels) 
 Knobs and faders of a MIDI controller move JASS in the standalone app (in a DAW, map them there).
 
 - **Header combo** — **Auto** picks the profile from the MIDI input name (MiniLab 3, otherwise Generic (GM)); or pick one by hand
-- **MiniLab 3 knobs 1–7** — the controls of the marked module, left to right: knobs, combos (turning steps through their items) and switches (a clear turn right is on, left is off); skipped: step cells and the combos SET, BANK and KIT
+- **MiniLab 3 knobs 1–7** — the controls of the marked module, left to right: knobs, combos (turning steps through their items) and switches (a clear turn right is on, left is off); SET, BANK and KIT switch immediately; step cells are skipped
+- **SET by knob** — a mapped piano set also switches MODE, STRETCH, REL, ENVELOPE and OUTPUT like a mouse pick, once the knob rests
+- **BANK, SET** — knob 1 in WAVETABLE and SAMPLER; the other knobs follow one place right (WAVETABLE's last knob is on bank 2)
+- **LEN** — on the MiniLab's endless knobs: a short turn is the next multiple of 8 (1, 8, 16 …), a fast turn skips further; hold Shift for single steps
 - **Nothing marked** — knobs 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb
 - **Mark a module** — with the MiniLab 3 profile: click its title bar or one of its controls, or turn knob 8 right / left for the next / previous module; the marked module has a white frame and its controls carry the number of their knob; a greyed-out control has none and is not moved
 - **On / off** — press the main encoder: switches the marked module on or off
