@@ -10,7 +10,7 @@ The LFOs have no built-in target of their own — they are *purely* matrix sourc
 - **Envelope** — the ADSR contour. Needs the **ENVELOPE** module on and a sounding note. Great as a filter envelope: Envelope → FILTER · CUTOFF.
 - **Velocity** — how hard you play (constant per note). Belongs to no module — just play with varying strength.
 - **Chaos X / Chaos Y** — the CHAOS module's Lorenz orbit: never repeating, never random. X and Y ride the same orbit, so two routings drift together but not alike. Needs **CHAOS** on; free-running, so its rings move even at idle.
-- **Mod Wheel** — the mod wheel or mod strip of a MIDI keyboard (CC 1): 0 at the bottom, full at the top, the same for every note. Belongs to no module; a preset load leaves it where it stands. Standalone only — in a DAW it does not reach JASS.
+- **Mod Wheel** — the mod wheel or mod strip of a MIDI keyboard (CC 1): 0 at the bottom, full at the top, the same for every note. It pushes one way only: AMT right opens / raises, AMT left closes / lowers. Belongs to no module; a preset load leaves it where it stands. The hardware strip reaches JASS only standalone; the MOD wheel in KEYBOARD works in a DAW too.
 
 ## Destination — MOD then PARAM
 

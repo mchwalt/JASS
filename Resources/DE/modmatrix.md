@@ -10,7 +10,7 @@ Die LFOs haben kein eigenes eingebautes Ziel — sie sind *reine* Matrix-Quellen
 - **Envelope** — die ADSR-Kontur. Braucht das **ENVELOPE**-Modul an und eine klingende Note. Ideal als Filter-Hüllkurve: Envelope → FILTER · CUTOFF.
 - **Velocity** — wie fest du spielst (fest pro Note). Gehört keinem Modul — einfach unterschiedlich stark spielen.
 - **Chaos X / Chaos Y** — die Lorenz-Bahn des CHAOS-Moduls: nie wiederholend, nie zufällig. X und Y reiten dieselbe Bahn — zwei Routings driften gemeinsam, aber nicht gleich. Braucht **CHAOS** an; läuft frei, seine Ringe bewegen sich also auch ohne Note.
-- **Mod Wheel** — das Mod-Rad oder der Mod-Strip einer MIDI-Tastatur (CC 1): unten 0, oben voll, für jede Note gleich. Gehört keinem Modul; ein Preset-Wechsel lässt es stehen, wo es steht. Nur Standalone — in einer DAW kommt es bei JASS nicht an.
+- **Mod Wheel** — das Mod-Rad oder der Mod-Strip einer MIDI-Tastatur (CC 1): unten 0, oben voll, für jede Note gleich. Es schiebt nur in eine Richtung: AMT rechts öffnet / erhöht, AMT links schließt / senkt. Gehört keinem Modul; ein Preset-Wechsel lässt es stehen, wo es steht. Der Hardware-Strip kommt nur in der Standalone-App an; das MOD-Rad im KEYBOARD wirkt auch in einer DAW.
 
 ## Ziel — erst MOD, dann PARAM
 
