@@ -142,6 +142,8 @@ namespace Parameters
         // 16.4: the lane the NOTE / AMP / PAN knobs edit (1..8). View state, but a parameter so a
         // controller bank reaches it like any knob.
         constexpr const char* percLane = "percLane";
+        // 22.10: VEL - the grid's steps fire at their recorded velocity (off = every step full).
+        constexpr const char* percVel = "percVel";
         // (The BASS box ids bass* and seqToBass, Story 20.2, are retired since 2026-11-23 — never
         // reuse them: old DAW projects still carry them.)
         // (seqTarget, 21.7, is retired since 21.8 — never reuse the id.)

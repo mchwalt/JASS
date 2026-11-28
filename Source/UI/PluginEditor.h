@@ -524,6 +524,7 @@ private:
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
     int  transportRecordSeen = -1, transportStopSeen = -1;
     void applyTransportRequests();
+    void setPercRecording (bool on);         // 22.10: PERC live recording (ends a STEP SEQ cursor)
 
     // --- Step pages (16.3) ---------------------------------------------------------------------
     // View state for the two paged sequencer grids: which 48-step page is shown, and whether the

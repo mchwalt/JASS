@@ -101,6 +101,8 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 |---|---|---|
 | `Perc.Lanes` lanes 5–8 | 2026-11-28 (Story 16.4) | PERC has **eight** lanes: the `Lanes` array carries eight lane objects (lanes 1–8, in order). A file with four loads lanes 5–8 at their defaults (Note 39, 37, 45, 49; Amp 0.8; Pan 0) and empty. The lane the NOTE / AMP / PAN knobs edit (`percLane`) is view state and is **not** written; a load leaves it where it is. |
 | `Glide.BendRange` | 2026-11-28 (Story 22.2) | The layer's pitch-bend range in semitones, integer **0–24**, up and down alike; **absent ⇒ 2**. Per layer (`LayerA.Glide`, `LayerB.Glide`) and independent of `Glide.Enabled`. The bend itself and the mod wheel's position are where the hardware stands and are never stored. |
+| `Perc.Lanes[].Vel` | 2026-11-28 (Story 22.10) | The lane's step velocities from live recording: two hex digits per step (`"7F00..40"`, `00` = rest), as long as `Steps` (two characters per step). Written **only** when the lane holds a hit softer than 127; **absent ⇒ every hit of `Steps` at full strength (127)**. `Steps` still decides which steps are hits; a `Vel` pair of `00` or garbage on a hit reads as 127. |
+| `Perc.Velocity` | 2026-11-28 (Story 22.10) | PERC's **VEL** switch: `true` = each step fires at its stored velocity / 127 of the lane's Amp, `false` = every step at full level. **Absent ⇒ false**, so every older file plays as before. |
 
 ### Fields that are not parameters
 

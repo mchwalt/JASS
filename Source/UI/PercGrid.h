@@ -71,9 +71,11 @@ public:
     static constexpr int kShownLanes = 4;
 
     // playhead: which step is sounding right now (-1 = not running), polled from the processor.
+    // recordingSource (22.10): true while PERC records the pads live - the grid shows REC.
     PercGrid (juce::AudioProcessorValueTreeState& s, PercPattern& cells, std::function<int()> playheadSource,
-              std::function<void (int lane)> auditionLane)
-        : apvts (s), pattern (cells), playhead (std::move (playheadSource)), audition (std::move (auditionLane))
+              std::function<void (int lane)> auditionLane, std::function<bool()> recordingSource = {})
+        : apvts (s), pattern (cells), playhead (std::move (playheadSource)), audition (std::move (auditionLane)),
+          recording (std::move (recordingSource))
     {
         startTimerHz (30);
     }
@@ -205,6 +207,8 @@ public:
         }
 
         const int head = playhead ? playhead() : -1;
+        // 22.10: a step's strength is only drawn while VEL plays it - with VEL off it plays full.
+        const bool velShown = *apvts.getRawParameterValue (Parameters::ID::percVel) > 0.5f;
         for (int row = 0; row < kShownLanes; ++row)
             for (int vi = 0; vi < PercSequencer::kPageSteps; ++vi)
             {
@@ -213,13 +217,17 @@ public:
                 auto cell = juce::Rectangle<float> (r.getX() + vi * cw,
                                                     r.getY() + (row + 1) * ch,
                                                     cw, ch).reduced (1.5f);
-                const bool on  = pattern.get (l, s);
+                const int vel = pattern.velocity (l, s);
+                const bool on  = vel != 0;
                 // Steps beyond LEN are drawn but dimmed: the pattern is still there, it just does
                 // not play — the same honesty the greyed-out knobs elsewhere in the rack carry.
                 const bool live = s < len;
                 const bool beat = (s % 4) == 0;
+                // 22.10: with VEL on a hit's brightness follows its velocity (a full-strength hit
+                // as ever; a soft recorded one fainter, never so faint it reads as a rest).
+                const float strength = velShown ? 0.35f + 0.65f * (float) vel / 127.0f : 1.0f;
 
-                g.setColour (on ? juce::Colour (0xff6f86ad).withAlpha (live ? 1.0f : 0.35f)
+                g.setColour (on ? juce::Colour (0xff6f86ad).withAlpha (live ? strength : 0.35f * strength)
                                 : juce::Colours::white.withAlpha (live ? (beat ? 0.14f : 0.07f) : 0.04f));
                 g.fillRoundedRectangle (cell, 2.0f);
                 if (s == head && live)
@@ -239,6 +247,23 @@ public:
                                                             r.getY() + ch,
                                                             cw, ch * kShownLanes).reduced (0.5f),
                                     3.0f, 1.5f);
+        }
+
+        // 22.10: live recording - a frame round the steps and "REC" in the number strip's right
+        // end, so the state reads at a glance (not by colour alone).
+        if (recording && recording())
+        {
+            const auto recCol = juce::Colour (0xffff7a45);
+            g.setColour (recCol);
+            g.drawRoundedRectangle (juce::Rectangle<float> (r.getX(), r.getY() + ch, r.getWidth(), ch * kShownLanes).reduced (0.5f),
+                                    3.0f, 2.0f);
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            const auto tag = juce::Rectangle<float> (r.getRight() - 3.0f * cw, r.getY(), 3.0f * cw, ch);
+            g.setColour (juce::Colour (0xe0181b20));   // over the step numbers
+            g.fillRoundedRectangle (tag, 2.0f);
+            g.setColour (recCol);
+            g.fillEllipse (tag.getX() + 2.0f, tag.getCentreY() - 3.5f, 7.0f, 7.0f);
+            g.drawText ("REC", tag.withTrimmedLeft (12.0f), juce::Justification::centredLeft, false);
         }
     }
 
@@ -356,7 +381,7 @@ private:
         if (s == copySource)
             return;
         for (int l = 0; l < PercSequencer::kLanes; ++l)   // all eight, the hidden half too
-            pattern.set (l, s, pattern.get (l, copySource));
+            pattern.setVelocity (l, s, pattern.velocity (l, copySource));   // 22.10: with its strength
         repaint();
     }
 
@@ -405,6 +430,7 @@ private:
     PercPattern& pattern;                        // the cells (AD-14)
     std::function<int()> playhead;
     std::function<void (int lane)> audition;
+    std::function<bool()> recording;   // 22.10: live recording on (REC shown); may be empty
     int lastCell = -1;   // lane*kMaxSteps+step the pointer last previewed (one sound per cell)
     bool copyMode = false;   // COPY latch state (header button)
     int copySource = -1;     // picked source column (ABSOLUTE step), -1 = next click picks it

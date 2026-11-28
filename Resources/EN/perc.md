@@ -9,6 +9,7 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **AMP** — the selected track's balance against the others. **PAN** places it.
 - **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars.
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
+- **VEL** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
 
 **Pads (MIDI controller, channel 10).** Notes 36-43 and 44-51 (pads 1-8, either bank) play tracks 1-8; other notes on channel 10 are swallowed. The synth stays silent.
 
@@ -18,13 +19,23 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **Roll** — press a held pad harder: the hit repeats at the step length, louder the harder you press; let go or ease off to stop.
 - **When** — while PERC is on, also under STOP; with PERC off the pads are silent.
 - **In a DAW** — notes on channel 10 play the pads.
-- **Not recorded** — pad hits do not set steps in the grid.
+- **Recording** — see REC below.
 
 The drums are the clock: with PERC running, a STEP SEQ figure started from silence enters on the next start of the drum pattern instead of wherever you pressed the key.
 
 PERC never passes through the filter or the effects — those live in the voices, and the beat is not one. A preset whose kit is still loading stays silent rather than play the wrong one.
 
 **In a DAW** the pattern follows the host: it runs with the transport, its step is the song position, and STOP in the host stops it. Two JASS tracks stay in step with each other.
+
+**REC (title bar, standalone).** Records the pads live into the running pattern — also Shift + Pad 7 on the MiniLab with PERC marked.
+
+- **Start** — the pattern runs (from step 1 if it stood); the grid is framed and shows REC.
+- **Timing** — each hit lands on the nearest step; it sounds when you hit it, not twice.
+- **Overdub** — every pass adds to the last; a hit only sets its own track's step. A new hit on a recorded step replaces its strength.
+- **Rolls** — each repeat is written on its step, at the pressure's strength.
+- **End** — REC again: recording stops, the pattern keeps running. STOP ends both.
+- **Undo** — PERC's ↺ brings the grid back as loaded or last saved (every take since then goes).
+- **Strength** — each hit's strength is stored, but heard only with VEL on; then softer hits also show fainter.
 
 **STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1, and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all eight tracks — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
 

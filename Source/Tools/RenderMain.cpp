@@ -2753,7 +2753,7 @@ namespace
             seq->setSource (&kit);
             seq->enabled = true;
             seq->length = 16;
-            seq->on[(size_t) l][0] = true;
+            seq->on[(size_t) l][0] = 127;
             juce::AudioBuffer<float> buf (2, kBlock);
             buf.clear();
             seq->processBlock (buf, kBlock);
@@ -3185,7 +3185,7 @@ namespace
         }
         {
             auto s = makeSeq (true);    // a rolled lane with its own steps: each step once, at the sequencer's level
-            for (int st = 0; st < 16; ++st) s->on[0][(size_t) st] = true;
+            for (int st = 0; st < 16; ++st) s->on[0][(size_t) st] = 127;
             const auto b = bursts (render (*s, 6 * interval - kBlock, { { 1000, PE::Hit, 0, 127 }, { 1010, PE::Pressure, 0, 80 } }));
             bool once = b.size() == 7 && b[1].at == 1000;   // steps 0..5 + the hit
             for (size_t i = 0; once && i < b.size(); ++i)
@@ -3207,6 +3207,196 @@ namespace
             const auto b = bursts (render (*s, 3 * interval - kBlock, { { interval - 100, PE::Hit, 0, 100 }, { interval - 90, PE::Pressure, 0, 80 } }));
             expect (b.size() == 2 && b[0].at == interval - 100 && b[1].at == 2 * interval,
                     "a grid repeat less than half a step after the hit is skipped (no flam)");
+        }
+
+        //------------------------------------------------------------------------------------------
+        // Story 22.10: live recording. On PercSequencer: quantisation, overdub, rolls, suppression,
+        // VEL; then the processor path and the persistence of the velocities.
+        std::cout << "PERC live recording (22.10)" << std::endl;
+        using Hit = PercSequencer::RecordedHit;
+        // Like `render`, plus what the processor does after each block: the recorded hits go into
+        // the grid (here the sequencer's own copy) and are collected.
+        auto renderRec = [&] (PercSequencer& s, int samples, std::vector<Ev> evs, std::vector<Hit>& got)
+        {
+            std::vector<float> out;
+            juce::AudioBuffer<float> buf (2, kBlock);
+            for (int start = 0; start < samples; start += kBlock)
+            {
+                for (const auto& e : evs)
+                    if (e.at >= start && e.at < start + kBlock)
+                        s.addPadEvent (e.at - start, e.kind, e.lane, e.value);
+                buf.clear();
+                s.processBlock (buf, kBlock);
+                for (int i = 0; i < s.recordedCount(); ++i)
+                {
+                    const auto h = s.recordedAt (i);
+                    s.on[h.lane][(size_t) h.step] = h.velocity;
+                    got.push_back (h);
+                }
+                for (int i = 0; i < kBlock; ++i) out.push_back (buf.getSample (0, i));
+            }
+            return out;
+        };
+        auto recSeq = [&] { auto s = makeSeq (true); s->recording = true; return s; };
+        auto one = [] (const std::vector<Hit>& got, int lane, int step, int vel)
+        {
+            return got.size() == 1 && got[0].lane == lane && got[0].step == step && got[0].velocity == vel;
+        };
+        {
+            auto s = recSeq();
+            std::vector<Hit> got;
+            renderRec (*s, 5 * interval, { { 4 * interval + interval / 10, PE::Hit, 0, 90 } }, got);
+            expect (one (got, 0, 4, 90) && s->on[0][4] == 90, "Hit on time: 10 % into step 5 sets lane 1 step 5 (velocity 90)");
+        }
+        {
+            auto s = recSeq();
+            std::vector<Hit> got;
+            const auto b = bursts (renderRec (*s, 6 * interval, { { 4 * interval + interval * 7 / 10, PE::Hit, 0, 127 } }, got));
+            expect (one (got, 0, 5, 127), "Hit late: 70 % into step 5 sets step 6");
+            expect (b.size() == 1 && b[0].at == 4 * interval + interval * 7 / 10,
+                    "the late hit sounds at once and not again on step 6 in that pass");
+            const auto again = bursts (render (*s, 16 * interval, {}));   // continues at 6 * interval: step 6 next comes at 16 + 5
+            const int used = (6 * interval + kBlock - 1) / kBlock * kBlock;   // renderRec ran whole blocks
+            expect (again.size() == 1 && again[0].at == (16 + 5) * interval - used,
+                    "the next pass plays the recorded step 6");
+        }
+        {
+            auto s = recSeq();
+            std::vector<Hit> got;
+            renderRec (*s, 16 * interval + kBlock, { { 15 * interval + interval * 7 / 10, PE::Hit, 2, 100 } }, got);
+            expect (one (got, 2, 0, 100), "Wrap: 70 % into the last step (LEN 16) sets step 1");
+        }
+        {
+            auto s = recSeq();
+            s->on[0][4] = 127;
+            std::vector<Hit> got;
+            renderRec (*s, 5 * interval, { { 4 * interval + 300, PE::Hit, 2, 64 } }, got);
+            expect (one (got, 2, 4, 64) && s->on[0][4] == 127 && s->on[2][4] == 64, "Overdub: a hit on step 5 sets its own lane, lane 1 stays");
+        }
+        {
+            auto s = recSeq();   // held over steps 5-8, the pressure rising
+            std::vector<Hit> got;
+            renderRec (*s, 8 * interval, { { 4 * interval + 100, PE::Hit, 0, 100 }, { 4 * interval + 110, PE::Pressure, 0, 60 },
+                                           { 5 * interval + interval / 2, PE::Pressure, 0, 90 },
+                                           { 6 * interval + interval / 2, PE::Pressure, 0, 110 },
+                                           { 7 * interval + 100, PE::Release, 0, 0 } }, got);
+            const bool ok = got.size() == 4
+                         && got[0].step == 4 && got[0].velocity == 100 && got[1].step == 5 && got[1].velocity == 60
+                         && got[2].step == 6 && got[2].velocity == 90  && got[3].step == 7 && got[3].velocity == 110;
+            expect (ok, "Roll: a pad rolling over steps 5-8 sets 5, 6, 7, 8, each at the strength of its repeat");
+        }
+        {
+            auto s = makeSeq (true);   // not recording
+            std::vector<Hit> got;
+            renderRec (*s, 2 * interval, { { 100, PE::Hit, 0, 127 } }, got);
+            auto st = makeSeq (false);  // recording, but the pattern stands
+            st->recording = true;
+            renderRec (*st, 2 * interval, { { 100, PE::Hit, 0, 127 } }, got);
+            expect (got.empty(), "no recording, or the pattern standing: a hit writes nothing");
+        }
+        {
+            // A start delay (PERC joining a running figure): the pattern has not begun, so every hit
+            // belongs to step 1 - fired there unless the hit came within half a step of it.
+            auto s = recSeq();
+            s->setStartDelay (2 * interval);
+            std::vector<Hit> got;
+            const auto b = bursts (renderRec (*s, 3 * interval, { { 100, PE::Hit, 0, 90 } }, got));
+            expect (one (got, 0, 0, 90) && b.size() == 2 && b[0].at == 100 && b[1].at == 2 * interval,
+                    "start delay, a hit long before step 1: lands on step 1, which still fires");
+            auto t = recSeq();
+            t->setStartDelay (2 * interval);
+            std::vector<Hit> got2;
+            const auto b2 = bursts (renderRec (*t, 3 * interval, { { 2 * interval - 500, PE::Hit, 0, 90 } }, got2));
+            expect (one (got2, 0, 0, 90) && b2.size() == 1 && b2[0].at == 2 * interval - 500,
+                    "start delay, a hit within half a step of step 1: lands on it, not fired twice");
+        }
+        {
+            auto level = [&] (bool vel, std::uint8_t stored)
+            {
+                auto s = makeSeq (true);
+                s->useVelocity = vel;
+                s->on[0][0] = stored;
+                const auto b = bursts (render (*s, kBlock, {}));
+                return b.empty() ? 0.0f : b[0].height;
+            };
+            const float full = level (false, 127);
+            expect (full > 0.0f && std::abs (level (true, 40) / full - 40.0f / 127.0f) < 1.0e-3f,
+                    "VEL on: a step stored at 40 plays at 40/127");
+            expect (level (false, 40) == full && level (true, 127) == full, "VEL off: every step full; a full-strength step is full either way");
+        }
+
+        // --- the store and its persistence ------------------------------------------------------
+        {
+            PercPattern pat;
+            pat.set (0, 2, true);
+            expect (pat.velocity (0, 2) == 127 && pat.laneVelString (0, 4).isEmpty(), "a click sets full strength; a lane of full hits writes no Vel");
+            pat.setVelocity (0, 3, 64);
+            expect (pat.laneVelString (0, 4) == "00007F40", "Vel: two hex digits per step, rest 00");
+            pat.markClean();
+            pat.set (0, 3, false);
+            pat.set (0, 3, true);
+            const bool clickedFull = pat.velocity (0, 3) == 127;
+            pat.restoreBaseline();
+            expect (clickedFull && pat.velocity (0, 3) == 64, "a recorded step clicked off and on is full; the module reset (as loaded) brings back 64");
+        }
+        {
+            Rig src;
+            src.p->getPatterns().perc.clear();
+            src.p->getPatterns().perc.setVelocity (0, 3, 40);
+            src.p->getPatterns().perc.set (1, 0, true);
+            src.set (ID::percVel, 1.0f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (src.p->getAPVTS(), "vel"), false, 12);
+            auto v = juce::JSON::parse (json);
+            auto* lanes = v["Instrument"]["Perc"]["Lanes"].getArray();
+            const bool written = lanes != nullptr && lanes->size() == 8 && (*lanes)[0]["Vel"].toString().startsWith ("00000028")
+                              && (*lanes)[1]["Vel"].isVoid();
+            expect (written, "preset: Vel only on the lane with a softer hit");
+            Rig dst;
+            PresetIO::applyVar (dst.p->getAPVTS(), juce::JSON::parse (json));
+            auto& d = dst.p->getPatterns().perc;
+            expect (d.velocity (0, 3) == 40 && d.velocity (1, 0) == 127 && dst.p->getAPVTS().getRawParameterValue (ID::percVel)->load() > 0.5f,
+                    "preset save -> load: the recorded strengths and VEL come back");
+            if (lanes != nullptr)
+                if (auto* o = (*lanes)[0].getDynamicObject()) o->removeProperty ("Vel");
+            Rig old;
+            PresetIO::applyVar (old.p->getAPVTS(), v);
+            expect (old.p->getPatterns().perc.velocity (0, 3) == 127, "a preset without Vel: every hit full");
+            Rig fresh;
+            expect (fresh.p->getAPVTS().getRawParameterValue (ID::percVel)->load() < 0.5f, "VEL defaults off");
+            juce::MemoryBlock mb;
+            src.p->getStateInformation (mb);
+            Rig viaState;
+            viaState.p->setStateInformation (mb.getData(), (int) mb.getSize());
+            expect (viaState.p->getPatterns().perc.velocity (0, 3) == 40 && viaState.p->getPatterns().perc.velocity (1, 0) == 127,
+                    "DAW state get -> set: the strengths come back");
+        }
+
+        // --- the processor path -----------------------------------------------------------------
+        {
+            Rig r;
+            r.p->setPercKitForTest (&kit);
+            auto& pat = r.p->getPatterns().perc;
+            pat.clear();
+            r.set (ID::percOn, 1.0f);
+            expect (! r.p->setPercRecording (true) && ! r.p->isPercRecording(), "in a DAW live recording is refused");
+            r.p->setPercRecordingForTest (true);
+            r.run (0.05);
+            const auto rev = pat.revision.load();
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 38, (juce::uint8) 80) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 38) } });
+            int found = 0, vel = 0;
+            for (int st = 0; st < 16; ++st)
+                if (pat.get (2, st)) { ++found; vel = pat.velocity (2, st); }   // note 38 = pad 3 = lane 3 (by position)
+            expect (found == 1 && vel == 80 && pat.revision.load() != rev, "processor: a pad hit while recording lands in the grid at its velocity");
+            r.p->holdPerc (true);
+            expect (! r.p->isPercRecording(), "STOP ends the recording");
+            r.p->setPercRecordingForTest (true);
+            expect (! r.p->isPercHeld(), "recording releases the STOP latch");
+            r.set (ID::percOn, 0.0f);
+            r.block();
+            expect (! r.p->isPercRecording(), "PERC switched off ends the recording");
+            r.p->setPercKitForTest (nullptr);
+            r.p->holdPerc (false);
         }
     }
 }

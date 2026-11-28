@@ -44,9 +44,11 @@ Drehregler und Fader eines MIDI-Controllers bewegen JASS in der Standalone-App (
 - **Programme** — gleich im ARTURIA- und im DAW-Programm (Shift + Pad 3)
 - **MiniLab 3 Fader** — MASTER VOL, TEMPO, A LVL, B LVL, egal welchen Layer du bearbeitest
 - **Tempo fein** — Shift + Hauptencoder bewegt TEMPO um 1 BPM pro Raste
-- **Stop** — Shift + Pad 5: stoppt STEP SEQ (beide Layer) und PERC, wie SPACE plus PERCs STOP; beendet auch eine Step-Aufnahme
+- **Stop** — Shift + Pad 5: stoppt STEP SEQ (beide Layer) und PERC, wie SPACE plus PERCs STOP; beendet auch eine Step-Aufnahme und PERCs Live-Aufnahme
 - **Play** — Shift + Pad 6: PERC startet auf Step 1, jeder eingeschaltete STEP SEQ startet wieder auf seinem letzten Grundton; ein STEP SEQ, der noch keinen hatte, wartet auf eine Taste
-- **Record** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers, den du bearbeitest (A+B: A), beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ist dieser STEP SEQ aus, passiert nichts
+- **Record, PERC markiert** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
+- **Record, sonst** — Shift + Pad 7: Step-Aufnahme im Layer des markierten STEP SEQ, bei einem anderen oder keinem markierten Modul im Layer, den du bearbeitest (A+B: A)
+- **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ist dieser STEP SEQ aus, passiert nichts
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Pad-Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 - **Pads** — spielen PERCs Spuren 1-8, beide Bänke (Kanal 10); siehe Hilfe zu PERC

@@ -15,7 +15,7 @@
 //
 // Body layout, filled in this order after the editor puts the grid in front:
 //     row 1 = the step grid (a Display spanning the full row; four of the eight lanes at a time)
-//     row 2 = KIT | LANE NOTE AMP PAN | SYNC RATE LEN | VOL, left-aligned (the editor orders it;
+//     row 2 = KIT | LANE NOTE AMP PAN | SYNC RATE LEN | VOL VEL, left-aligned (the editor orders it;
 //             VOL is percAmp, the kit's master — captioned AMP until 2026-11-28)
 // Story 16.4: eight lanes with a NOTE / AMP / PAN each would be 24 knobs. The per-lane parameters
 // stay (presets, DAW state and automation keep working) but get no knob of their own; one NOTE /
@@ -111,6 +111,12 @@ namespace Modules
         m.params.push_back ({ "percLane", "Lane", "LANE", ParamSpec::Kind::Int,
                               juce::NormalisableRange<float> (1.0f, (float) PercSequencer::kLanes, 1.0f), 1.0f });
         m.params.back().automatable = false;
+
+        // Story 22.10: VEL. Live recording stores each pad hit's velocity in its step; on, a step
+        // fires at that strength (velocity / 127 of the lane's AMP, as the pad hit sounded), off,
+        // every step at full level as before. Default off and appended last: every preset and
+        // pattern sounds as it did. Saved with presets ("Velocity"). The editor places the toggle.
+        m.params.push_back ({ "percVel", "Velocity", "VEL", ParamSpec::Kind::Bool, {}, 0.0f });
 
         // The grid itself is NOT here (AD-14, Story 18.5). Its 4 x 768 cells (four lanes then) were Bool params
         // from 16.1 to 18.4 — registered in three append-only blocks (1..32, 33..48, 49..768) so

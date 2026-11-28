@@ -954,6 +954,14 @@ The formal architecture spine lives at
   Module ↺ and the header RESET clear the pattern explicitly (an `onReset` on both modules)
   instead of through the parameter loop. The preset-modified flag compares the store too.
   MIDI import/export (`SeqMidiIO`) and the latch read the store.
+- **One audio-thread writer (Story 22.10, 2026-11-28).** PERC live recording quantises pad hits
+  inside `PercSequencer` (audio thread) and queues them (lane, step, velocity, fixed 256 per
+  block); the processor drains the queue right after PERC's block straight into
+  `PatternStore::perc` - the same relaxed `exchange` plus `revision` bump a grid click uses, so
+  the grid's 30 Hz repaint and the preset-modified check see the hits without a notification
+  path. A message-thread write to the same cell at the same moment simply wins or loses, as two
+  clicks would; no lock, no allocation. Since then a PERC cell holds the hit's velocity (0 =
+  rest, 127 = a click), not a bool.
 - **Why now.** AD-13's family cuts start from PERC (a drum machine) and from STEP SEQ (a
   sequenced bass); a cut inherits whatever the pattern is. Cutting with the pattern as content
   gives every cut the same small, honest parameter list from day one.

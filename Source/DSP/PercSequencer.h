@@ -32,6 +32,10 @@
 // pressure (poly aftertouch) above kRollOn rolls it - repeats at the step length, on the step grid
 // while the pattern runs, counted from the roll's start while it stands. `padsLive` is the module's
 // switch alone: the STOP latch holds the pattern, not the pads.
+//
+// Story 22.10: live recording - while the pattern runs and `recording` is set, the hits (and on-grid
+// roll repeats) are quantised to the nearest step and handed to the processor, which writes them
+// into the PatternStore. Each cell carries its velocity; the VEL switch (`useVelocity`) plays it.
 class PercSequencer
 {
 public:
@@ -44,9 +48,14 @@ public:
 
     bool   enabled = false;
     double stepSeconds = 0.125;                 // one step; resolved per block by the processor
-    int    length = 16;                         // 1..32 steps before the pattern repeats
+    int    length = 16;                         // 1..kMaxSteps (768) steps before the pattern repeats
 
-    std::array<std::array<bool, kMaxSteps>, kLanes> on {};    // the grid
+    // The grid: per cell the hit's velocity, 0 = rest (22.10; a bool until then). The processor
+    // copies it from the PatternStore per block.
+    std::array<std::array<std::uint8_t, kMaxSteps>, kLanes> on {};
+    // 22.10, PERC's VEL switch: on = a step fires at its stored velocity / 127 of the lane's level
+    // (as a pad hit does), off = every step at full level, as before.
+    bool useVelocity = false;
     // GM: kick, snare, closed + open hat; 16.4 adds clap, side stick, low tom, crash. The one
     // definition: PercSpecs takes the parameters' defaults from here.
     static constexpr std::array<int, kLanes> kDefaultNotes { 36, 38, 42, 46, 39, 37, 45, 49 };
@@ -83,6 +92,17 @@ public:
         }
         pads[(size_t) padCount++] = { juce::jmax (0, offset), kind, (std::uint8_t) lane, (std::uint8_t) juce::jlimit (0, 127, value) };
     }
+    // Story 22.10 — live recording. While `recording` is set and the pattern runs (`enabled`), each
+    // pad hit and each on-grid roll repeat is quantised to the nearest step of its lane and queued
+    // here (lane, step, velocity); the processor drains the queue into the PatternStore right after
+    // the block. Overdub: only that lane's step is written. A hit that rounds UP to the step about
+    // to come has already sounded, so that lane's fire on it is skipped once (no double).
+    bool recording = false;
+    struct RecordedHit { std::uint8_t lane = 0, velocity = 0; std::int16_t step = 0; };
+    static constexpr int kMaxRecorded = 256;   // per block; more are dropped (no allocation)
+    int recordedCount() const noexcept { return recCount; }
+    const RecordedHit& recordedAt (int i) const noexcept { return recorded[(size_t) i]; }
+
     // Every roll ends (the processor: the drum channel changed under a held pad). Audio thread.
     void clearRolls() noexcept { for (auto& r : roll) r = {}; }
     bool isRolling (int lane) const noexcept { return lane >= 0 && lane < kLanes && roll[(size_t) lane].rolling; }
@@ -111,6 +131,7 @@ public:
         stepIndex = 0;
         litStep   = -1;
         startDelay = 0;
+        suppress.fill (-1);   // 22.10: a restart fires every step again
     }
 
     // Hold the clock for `samples` before step 0 fires (the lanes still render, so a tail or a
@@ -229,6 +250,7 @@ public:
             for (auto& r : roll) r = {};
         const int padEvents = (padsLive && haveSet) ? padCount : 0;
         padCount = 0;   // consumed by this block, whatever happens below
+        recCount = 0;   // 22.10: the queue holds this block's recorded hits (the processor drained the last)
 
         if (! haveSet)
             return;   // no kit: nothing to render, and nothing to preview either
@@ -238,6 +260,10 @@ public:
         float* outL = buffer.getWritePointer (0);
         float* outR = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr;
         int nextPad = 0;
+        // 22.10: a skip pending for a step LEN no longer reaches would wait forever and later
+        // swallow a real hit - drop it.
+        for (auto& sup : suppress)
+            if (sup >= steps) sup = -1;
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -265,10 +291,22 @@ public:
                     litStep = s;
                     stepFired = true;
                     for (int l = 0; l < kLanes; ++l)
-                        if (on[(size_t) l][(size_t) s])
+                    {
+                        // 22.10: a hit recorded onto this step just before it came has sounded
+                        // already - skip this lane once.
+                        if (suppress[(size_t) l] == s)
+                        {
+                            suppress[(size_t) l] = -1;
+                            firedLanes |= 1u << l;   // it sounded: a roll must not repeat it on this step
+                            continue;
+                        }
+                        if (const auto vel = on[(size_t) l][(size_t) s]; vel != 0)
                         {
                             const int n = juce::jlimit (0, 127, note[(size_t) l]);
-                            lanes[(size_t) l].setLevel (level[(size_t) l] * amp * kAmpScale);
+                            double g = level[(size_t) l] * amp * kAmpScale;
+                            if (useVelocity)
+                                g *= vel / 127.0;   // VEL on: the step's stored strength
+                            lanes[(size_t) l].setLevel (g);
                             // Velocity 127, not the sequencer's 100: an SFZ tracks velocity per the spec
                             // default, so 100 costs 4.2 dB for nothing (the `Drum Pattern` preset had to
                             // compensate exactly that). Balance belongs on the LEVEL knob, where one can
@@ -277,6 +315,7 @@ public:
                             chokeFrom (l);   // 12.7: a closed hat silences the open one on its own lane
                             firedLanes |= 1u << l;
                         }
+                    }
                     stepIndex = (stepIndex + 1) % steps;
                 }
                 if (++sampleCounter >= interval)
@@ -305,6 +344,7 @@ public:
                         if ((firedLanes & (1u << l)) == 0 && r.sinceHit >= interval / 2)
                         {
                             triggerLane (l, r.pressure / 127.0);
+                            recordHit (l, r.pressure, interval);   // 22.10: lands on the step that just fired
                             r.sinceHit = 0;
                         }
                         r.countdown = interval;
@@ -313,6 +353,7 @@ public:
                 else if (--r.countdown <= 0)
                 {
                     triggerLane (l, r.pressure / 127.0);
+                    recordHit (l, r.pressure, interval);   // 22.10: e.g. during a start delay
                     r.sinceHit = 0;
                     r.countdown = interval;
                 }
@@ -358,6 +399,7 @@ private:
         {
             case PadEvent::Hit:
                 triggerLane ((int) e.lane, e.value / 127.0);   // the first hit keeps its velocity
+                recordHit ((int) e.lane, e.value, interval);   // 22.10: quantised into the grid
                 r = {};
                 r.held = true;
                 break;
@@ -383,6 +425,39 @@ private:
     std::array<PadQueued, kMaxPadEvents> pads {};
     int padCount = 0;
     std::array<Roll, kLanes> roll {};
+
+    // 22.10: quantise a hit sounding NOW to the nearest step and queue it. Called before this
+    // sample's step fire (a pad) or right after it (a grid repeat). `sampleCounter` is the way
+    // through the current step (stepIndex - 1); 0 means stepIndex fires on this very sample.
+    // First half of a step: that step; second half: the next one (wrapping at LEN), whose fire for
+    // this lane is then skipped once - the hit has sounded. While a start delay holds the clock the
+    // pattern has not begun: the hit is on the first step to come, skipped there only if the hit
+    // was within half a step of it.
+    void recordHit (int lane, int vel, int interval) noexcept
+    {
+        if (! (enabled && recording) || vel <= 0 || lane < 0 || lane >= kLanes || recCount >= kMaxRecorded)
+            return;
+        const int steps = juce::jlimit (1, kMaxSteps, length);
+        const int next  = stepIndex % steps;
+        const int prev  = (stepIndex - 1 + steps) % steps;
+        int step;
+        bool skipFire;
+        if (startDelay > 0)
+        {
+            // The pattern has not started yet: every hit belongs to the first step; within half a
+            // step of it, it has sounded close enough to skip that step's fire.
+            step = next;
+            skipFire = startDelay <= interval / 2;
+        }
+        else if (sampleCounter == 0 || sampleCounter >= interval / 2) { step = next; skipFire = true; }
+        else                                                          { step = prev; skipFire = false; }
+        if (skipFire)
+            suppress[(size_t) lane] = step;
+        recorded[(size_t) recCount++] = { (std::uint8_t) lane, (std::uint8_t) juce::jlimit (1, 127, vel), (std::int16_t) step };
+    }
+    std::array<RecordedHit, kMaxRecorded> recorded {};
+    int recCount = 0;
+    std::array<int, kLanes> suppress { -1, -1, -1, -1, -1, -1, -1, -1 };   // step whose fire a lane skips once
 
     // Same transposition rule as a voice: the zone's own root then plays it at its natural speed,
     // so a chromatically mapped kit sounds as recorded.

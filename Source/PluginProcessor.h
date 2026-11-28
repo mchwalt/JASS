@@ -220,8 +220,27 @@ public:
     // stays on, the kit stays loaded, and a grid click still sounds its lane. Releasing it
     // starts the pattern on step 1 (the falling-edge reset in processBlock does that). Runtime
     // state like COPY, not a parameter: it is a hand on the transport, not part of the patch.
-    void holdPerc (bool hold) { percHeld.store (hold); }
+    // Holding the pattern also ends a live recording (22.10: recording needs the pattern running).
+    void holdPerc (bool hold) { if (hold) percRecording.store (false); percHeld.store (hold); }
     bool isPercHeld() const   { return percHeld.load(); }
+
+    // Story 22.10 — PERC live recording (message thread). On: the STOP latch is released (a standing
+    // pattern starts on step 1, a running one keeps running) and every pad hit is quantised into
+    // the grid. Refused (false) in a DAW - the controller paths are standalone only - and while PERC
+    // is switched off. Off: recording ends, the pattern keeps running. Stop (STOP latch, transport
+    // Stop) and switching PERC off end it too.
+    bool setPercRecording (bool on)
+    {
+        if (! on) { percRecording.store (false); return true; }
+        if (isHostedByDaw() || *apvts.getRawParameterValue (Parameters::ID::percOn) < 0.5f)
+            return false;
+        holdPerc (false);
+        percRecording.store (true);
+        return true;
+    }
+    bool isPercRecording() const { return percRecording.load(); }
+    // JASS_Render --selftest only: the Rig is the DAW path, where setPercRecording refuses.
+    void setPercRecordingForTest (bool on) { holdPerc (false); percRecording.store (on); }
 
     // Story 22.6 — the controller's transport (message thread; standalone, like every controller
     // path). Stop = SPACE (stopSeqLatch) plus PERC's STOP latch; Play = the latch released (PERC
@@ -506,6 +525,7 @@ private:
     std::atomic<int> padLaneShown { -1 };     // last pad hit's lane (0-based), audio thread -> poll (LANE)
     const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc
+    std::atomic<bool> percRecording { false }; // 22.10: live recording armed, see setPercRecording
     // True while a preset's kit is still being fetched. PERC stays SILENT until it lands: the KIT
     // index still points at whatever set sits there, and playing a random one — a drum loop, a
     // piano — is worse than playing nothing (maintainer heard exactly that, 2026-08-11).
@@ -567,6 +587,7 @@ public:
         presetLoading.store (loading);
         if (loading)
         {
+            percRecording.store (false);   // 22.10: a take must not overdub into the loaded pattern
             matrixAutoEnabled.clear();
             crossModAutoEnabled.clear();
             matrixEnablesDirty.store (false);   // nothing deferred may fire into the new patch

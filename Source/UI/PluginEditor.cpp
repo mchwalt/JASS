@@ -1463,7 +1463,7 @@ void SynthyEditor::doublePercPattern()
         return;
     for (int l = 0; l < PercSequencer::kLanes; ++l)
         for (int s = 0; s + len < newLen; ++s)
-            grid.set(l, s + len, grid.get(l, s));
+            grid.setVelocity(l, s + len, grid.velocity(l, s));   // 22.10: a recorded hit keeps its strength
     if (auto* lp = a.getParameter(P::percLength))
         lp->setValueNotifyingHost(lp->convertTo0to1((float) newLen));
 }
@@ -1789,6 +1789,8 @@ void SynthyEditor::seqSetCursor(int lane, int step)
     processor.setSeqRecordArmed(lane, seqCursor >= 0);
     if (seqCursor < 0)
         seqPendingNote.store(-1);   // drop anything parked between the last note and the stop
+    else
+        processor.setPercRecording(false);   // 22.10: one recording at a time
     // Step pages (16.3): editing wins over the playhead — the shown page follows the cursor
     // across a 48-step boundary (a write running past page A continues visibly on page B).
     // Not a manual page pick: FOLLOW stays latched and resumes once the cursor stops.
@@ -1818,9 +1820,19 @@ void SynthyEditor::applyTransportRequests()
     {
         const bool toggle = ((records - transportRecordSeen) & 1) != 0;
         transportRecordSeen = records;
+        // 22.10 (maintainer 2026-11-28): Record acts on the MARKED module - PERC marked: live
+        // recording; STEP SEQ marked: step recording in that frame's layer; any other module or
+        // none marked: the focused layer's STEP SEQ as before. Never both at once.
+        const auto sel = processor.getControllerSelection();
+        if (toggle && sel.valid && sel.entryId == "perc")
+        {
+            setPercRecording(! processor.isPercRecording());
+            return;
+        }
         if (toggle)
         {
-            const int lane = processor.getLayerFocus() == 1 ? 1 : 0;
+            const int lane = (sel.valid && sel.entryId == "stepseq") ? (sel.layerB ? 1 : 0)
+                                                                      : (processor.getLayerFocus() == 1 ? 1 : 0);
             const juce::String pre = lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
             const bool seqOn = *processor.getAPVTS().getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
             if (seqCursor >= 0 && seqCursorLane == lane)
@@ -1836,6 +1848,15 @@ void SynthyEditor::applyTransportRequests()
             }
         }
     }
+}
+
+// Story 22.10: PERC live recording on / off (REC latch, or Record with PERC marked). Starting it
+// takes STEP SEQ's write cursor away - one recording at a time. The processor refuses while PERC is
+// off (the latch then stays dark and the cursor stays).
+void SynthyEditor::setPercRecording(bool on)
+{
+    if (processor.setPercRecording(on) && on && seqCursor >= 0)
+        seqStopCursor();
 }
 
 // --- Step pages (16.3) ---------------------------------------------------------------------------
@@ -3028,7 +3049,8 @@ void SynthyEditor::buildRack()
         auto d = makeModuleDescriptor(Modules::perc());
         auto* grid = new PercGrid(apvts, processor.getPatterns().perc,
                                   [this] { return processor.getPercStep(); },
-                                  [this](int lane) { processor.auditionPercLane(lane); });
+                                  [this](int lane) { processor.auditionPercLane(lane); },
+                                  [this] { return processor.isPercRecording(); });   // 22.10: REC shown on the grid
         // Module ↺ clears the grid too (AD-14): the cells are no parameters, so the frame's
         // parameter reset cannot reach them — and a reset that keeps the beat is no reset.
         d.onReset = [this] { processor.getPatterns().perc.clear(); };
@@ -3065,6 +3087,14 @@ void SynthyEditor::buildRack()
                                     "Hold the pattern while you edit (clicks still sound); release = start on step 1",
                                     {}, [this](bool on) { processor.holdPerc(on); },
                                     [this] { return processor.isPercHeld(); } });   // 22.6: a controller's Stop / Play sets it too
+        // REC (Story 22.10): live recording from the pads - the pattern runs (from step 1 if it
+        // stood), every hit lands on its nearest step. The same latch as Shift + Record with PERC
+        // marked; STOP or REC again ends it. Standalone only, like every controller path.
+        if (! processor.isHostedByDaw())
+            d.headerActions.push_back({ "REC",
+                                        "Record the pads live: the pattern runs, every hit lands on its nearest step (overdub); STOP or REC again ends it",
+                                        {}, [this](bool on) { setPercRecording(on); },
+                                        [this] { return processor.isPercRecording(); } });
         d.headerActions.push_back({ "COPY",
                                     "Copy a step column: click the source, then every target (right-click re-picks)",
                                     {}, [grid](bool on) { grid->setCopyMode(on); } });
@@ -3136,11 +3166,12 @@ void SynthyEditor::buildRack()
             };
             auto vol = take(P::percAmp);
             if (auto* k = std::get_if<Knob>(&vol)) k->label = "VOL";
+            // 22.10: VEL after VOL - both act on the whole kit; bank 1 of the controller stays as it was.
             d.body = { d.body[0], d.body[1],   // grid, KIT
                        take(P::percLane),
                        Knob { P::percNote(1),  "NOTE" }, Knob { P::percLevel(1), "AMP" }, Knob { P::percPan(1), "PAN" },
                        take(P::percSync), take(P::percRate), take(P::percLength),
-                       vol };
+                       vol, Toggle { P::percVel, "VEL" } };
             // Spacers at the END keep row 2 at the grid's nineteen slots, so the knobs sit left at
             // their old spacing and the free space is on the right (a combo takes two slots).
             int used = 0;

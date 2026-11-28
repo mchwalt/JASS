@@ -882,6 +882,11 @@ namespace PresetIO
                 ln->setProperty("Pan", mod->getProperty("Pan" + L));
                 ln->setProperty("Steps", grid != nullptr ? grid->laneString(l - 1, used)
                                                          : juce::String::repeatedString(".", used));
+                // 22.10: "Vel" (two hex digits per step, 00 = rest) only when the lane holds a
+                // hit below full strength - a pattern without one writes exactly what it did.
+                if (grid != nullptr)
+                    if (const auto vel = grid->laneVelString(l - 1, used); vel.isNotEmpty())
+                        ln->setProperty("Vel", vel);
                 lanes.add(juce::var(ln));
                 mod->removeProperty("Note" + L);
                 mod->removeProperty("Amp" + L);
@@ -1356,7 +1361,11 @@ namespace PresetIO
                         // The row goes to the PatternStore (AD-14), not through the spec pass:
                         // the cells are no parameters any more.
                         if (hooks(a).patterns)
+                        {
                             hooks(a).patterns->perc.setLaneString(l, ln["Steps"].toString());
+                            // 22.10: missing "Vel" = every hit at full strength.
+                            hooks(a).patterns->perc.setLaneVelString(l, ln["Vel"].toString());
+                        }
                     }
                     respell("Perc", flat);
                 }

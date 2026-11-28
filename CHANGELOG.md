@@ -63,6 +63,31 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **PERC records the pads live.** Since the pads play PERC, nothing they played stayed: a beat
+  could only be entered by clicking the grid (maintainer 2026-11-28: "es wird kein PERC
+  recorded"). Step recording as the STEP SEQ has it does not suit drums - most drum steps are
+  empty, and the cursor would need a rest for each of them - so PERC records the way drum
+  machines do (TR-8S, MPC, Elektron, BeatStep Pro): the pattern loops, you drum along, every hit
+  lands on the nearest step, and each pass adds to the last (Story 22.10).
+  - **Starting it:** the new **REC** latch in PERC's title bar, or Shift + Pad 7 (Record) on the
+    MiniLab while PERC is the marked module. A standing pattern starts on step 1; REC again ends
+    the recording and PERC keeps running; STOP (or Shift + Pad 5) ends both. Record now acts on
+    the marked module only: PERC marked records PERC, STEP SEQ marked step-records that layer,
+    any other module or none marked step-records the layer you edit, as before - never both at
+    once. Stop ends a live recording too, and so does a preset load.
+  - **Quantisation:** a hit in the first half of a step lands on it, in the second half on the
+    next (wrapping at LEN). It sounds when you hit it and is not played again on its step in that
+    pass. A held roll is recorded too, each repeat on its step at the pressure's strength.
+  - **Overdub:** a hit sets only its own track's step; other tracks and earlier passes stay; a new
+    hit on a recorded step replaces its strength. PERC's ↺ undoes the recording by bringing the
+    grid back as loaded or last saved - every take since then goes, not just the last one.
+  - **Velocity and VEL:** each step now stores the strength it was hit with (grid clicks and every
+    existing pattern are full strength). The strength is heard only with the new **VEL** switch on
+    (then a softer step is also drawn fainter); it defaults to off, so every preset and pattern
+    sounds exactly as before. Presets write a lane's strengths (`"Vel"`, two hex digits per step) only
+    when the lane holds a softer hit, so older files and patterns without one are unchanged.
+  - **Standalone only,** like every controller path; in a DAW there is no REC button. Grid
+    clicks with PERC stopped work exactly as before.
 - **The pads play the drums.** The MiniLab 3's pads send notes on MIDI channel 10, and JASS
   played them as synth notes like keys - PERC's drums could only come from its own sequencer,
   never by hand (maintainer 2026-11-28, Story 22.3). Notes on the controller profile's new
@@ -71,7 +96,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   track is set to play, its pad plays it; other notes on that channel are swallowed. They play
   while PERC is switched on - also under its STOP latch, so you can play over a held pattern -
   and with PERC off they play nothing. Several hits in one audio block all sound, closed hats
-  still choke open ones, and hits are not recorded into the grid.
+  still choke open ones. (Recording them into the grid came with Story 22.10, above.)
   - **Velocity:** how hard you hit sets how loud the hit is; the sequencer keeps firing at full
     level. The drum's sample stays the same, only quieter. In the standalone app a hit selects
     its track, as on an MPC or Elektron, so NOTE, AMP and PAN are then the pad's.

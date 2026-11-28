@@ -9,6 +9,7 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **AMP** — Balance der gewählten Spur gegen die anderen. **PAN** platziert sie.
 - **SYNC / RATE / LEN** — Schrittlänge als Notenwert (oder frei), und nach wie vielen Schritten das Muster wiederholt. LEN 16 auf 1/8 sind zwei Takte.
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
+- **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 
 **Pads (MIDI-Controller, Kanal 10).** Die Noten 36-43 und 44-51 (Pads 1-8, beide Bänke) spielen die Spuren 1-8; andere Noten auf Kanal 10 werden verschluckt. Der Synth bleibt stumm.
 
@@ -18,13 +19,23 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **Wirbel** — ein gehaltenes Pad fester drücken: der Schlag wiederholt sich im Schrittabstand, je fester, desto lauter; loslassen oder nachlassen beendet ihn.
 - **Wann** — solange PERC an ist, auch bei STOP; ist PERC aus, bleiben die Pads stumm.
 - **In einer DAW** — Noten auf Kanal 10 spielen die Pads.
-- **Keine Aufnahme** — Pad-Schläge setzen keine Schritte ins Raster.
+- **Aufnahme** — siehe REC unten.
 
 Die Drums geben den Takt vor: Läuft PERC, steigt eine aus der Stille gestartete STEP-SEQ-Figur beim nächsten Anfang des Drum-Musters ein statt dort, wo du die Taste gedrückt hast.
 
 PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der Beat ist keine. Lädt das Kit eines Presets noch, bleibt es stumm, statt das falsche zu spielen.
 
 **In einer DAW** folgt das Muster dem Host: Es läuft mit dem Transport, sein Schritt ist die Songposition, und STOP im Host hält es an. Zwei JASS-Spuren bleiben so zueinander im Takt.
+
+**REC (Titelzeile, Standalone).** Nimmt die Pads live ins laufende Muster auf — am MiniLab auch Shift + Pad 7, wenn PERC markiert ist.
+
+- **Start** — das Muster läuft (ab Schritt 1, wenn es stand); das Raster ist umrahmt und zeigt REC.
+- **Timing** — jeder Schlag landet auf dem nächstgelegenen Schritt; er klingt beim Schlagen, nicht doppelt.
+- **Overdub** — jeder Durchlauf kommt zum letzten dazu; ein Schlag setzt nur den Schritt seiner Spur. Ein neuer Schlag auf einen aufgenommenen Schritt ersetzt dessen Stärke.
+- **Wirbel** — jede Wiederholung wird auf ihren Schritt geschrieben, so stark wie der Druck.
+- **Ende** — nochmal REC: Aufnahme aus, das Muster läuft weiter. STOP beendet beides.
+- **Rückgängig** — PERCs ↺ holt das Raster wie geladen oder zuletzt gespeichert zurück (alle Takes seither sind weg).
+- **Stärke** — die Stärke jedes Schlags wird gespeichert, zu hören ist sie nur mit VEL an; dann zeigen sich leisere Schläge auch blasser.
 
 **STOP / COPY / x2 (Titelzeile).** **STOP** hält das Pattern an, zum Editieren: Klicks ins Raster spielen den Schlag weiter einzeln, der Playhead geht aus; nochmal STOP startet auf Schritt 1, und eine laufende STEP-SEQ-Figur setzt mit diesem Downbeat neu ein. **COPY** rastet einen Kopiermodus ein: Quell-Step anklicken — die ganze Spalte über alle acht Spuren — und jeder weitere Klick stempelt sie dorthin. Rechtsklick wählt eine neue Quelle; nochmal COPY beendet. **x2** hängt das Pattern hinter sich selbst und verdoppelt LEN (bis 768): derselbe Takt nochmal, dann die Kopie variieren.
 

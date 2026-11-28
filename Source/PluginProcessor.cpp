@@ -1747,6 +1747,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                                                  : SampleBankStore::instance().getSet(kitIdx));
         // 22.3: the pads play while the module is on - also under its STOP latch or a host's STOP.
         perc.padsLive = *apvts.getRawParameterValue(ID::percOn) > 0.5f;
+        // 22.10: live recording ends with the module (nothing to record into a switched-off PERC);
+        // the REC latch then goes out. The VEL switch plays the stored strengths.
+        if (! perc.padsLive && percRecording.load())
+            percRecording.store(false);
+        perc.recording   = percRecording.load();
+        perc.useVelocity = *apvts.getRawParameterValue(ID::percVel) > 0.5f;
         perc.amp    = *apvts.getRawParameterValue(ID::percAmp);
         for (int l = 0; l < PercSequencer::kLanes; ++l)
         {
@@ -1757,7 +1763,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             // never read, so they are not copied either (16 pages would be ~3000 loads per block).
             if (percOn)
                 for (int s = 0, n = juce::jlimit(1, (int) PercSequencer::kMaxSteps, perc.length); s < n; ++s)
-                    perc.on[(size_t) l][(size_t) s] = patterns.perc.get(l, s);   // AD-14: one relaxed load per cell
+                    perc.on[(size_t) l][(size_t) s] = (std::uint8_t) patterns.perc.velocity(l, s);   // AD-14: one relaxed load per cell
         }
         // A step just placed in the grid sounds once, whether or not the pattern is running.
         if (const int lane = percAuditionLane.exchange(-1); lane >= 0)
@@ -1765,6 +1771,14 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // Rendered even when the module is off: the preview above, and the tail of a hit still
         // ringing when it was switched off, both have to come out.
         perc.processBlock(buffer, buffer.getNumSamples());
+        // 22.10: the hits recorded in this block go into the grid - the one audio-thread writer of
+        // the PatternStore (AD-14 exception): the same relaxed cell exchange + revision bump a grid
+        // click uses, so the grid's repaint and the preset-modified check see them.
+        for (int i = 0; i < perc.recordedCount(); ++i)
+        {
+            const auto& h = perc.recordedAt(i);
+            patterns.perc.setVelocity(h.lane, h.step, h.velocity);
+        }
         percStepDisplay.store(percOn ? perc.playingStep() : -1);
     }
 
@@ -2231,6 +2245,7 @@ namespace
 
 void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
+    percRecording.store(false);   // 22.10: a take must not overdub into the restored pattern
     std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data, sizeInBytes));
     if (xml && xml->hasTagName(apvts.state.getType()))
     {

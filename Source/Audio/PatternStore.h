@@ -18,6 +18,9 @@
 //
 // Threading contract — the same one the parameters gave us, made explicit:
 //   * the MESSAGE thread writes cells (grid clicks, preset load, DAW state, MIDI import, reset);
+//     one exception (Story 22.10): PERC live recording writes the hits it quantised on the AUDIO
+//     thread, right after PERC's block, through the same relaxed exchange + revision bump. Both
+//     writers may meet on one cell; the last write wins, as two clicks would;
 //   * the AUDIO thread reads the used range once per block (PluginProcessor::processBlock), one
 //     relaxed atomic load per cell — exactly what getRawParameterValue cost before. No lock, no
 //     allocation, no copy of the whole array.
@@ -27,26 +30,42 @@
 // Persistence is NOT in here: PresetIO writes the preset's `Perc.Lanes[].Steps` row strings from
 // the store and reads them back; PluginProcessor serialises the DAW state via writeXml/readXml.
 // Both use the same row-string form ('X' = hit, '.' = rest) so a LiveState file and a preset read
-// the same.
+// the same; since 22.10 a lane with a hit softer than full strength adds a velocity row next to it
+// (laneVelString), absent otherwise.
 struct PercPattern
 {
     static constexpr int kLanes    = PercSequencer::kLanes;
     static constexpr int kMaxSteps = PercSequencer::kMaxSteps;
 
     // 0-based lane and step everywhere in this struct. Out-of-range reads are rests, writes no-ops.
+    // Story 22.10: a cell holds the hit's VELOCITY - 0 = rest, 1..127 = a hit at that strength.
+    // A grid click, a preset row and every pattern older than 22.10 set full strength (127); only
+    // live recording from the pads writes less. PERC's VEL switch decides whether it is heard.
     bool get (int lane, int step) const noexcept
     {
-        return inRange (lane, step) && on[(size_t) lane][(size_t) step].load (std::memory_order_relaxed) != 0;
+        return velocity (lane, step) != 0;
+    }
+    int velocity (int lane, int step) const noexcept
+    {
+        return inRange (lane, step) ? (int) on[(size_t) lane][(size_t) step].load (std::memory_order_relaxed) : 0;
     }
 
     void set (int lane, int step, bool hit) noexcept
     {
+        setVelocity (lane, step, hit ? kFull : 0);
+    }
+
+    // 0 = rest; anything else is clamped to 1..127. Lock-free like every cell write, so the audio
+    // thread may call it too (22.10: recorded pad hits, drained right after PERC's block).
+    void setVelocity (int lane, int step, int vel) noexcept
+    {
         if (! inRange (lane, step)) return;
         auto& cell = on[(size_t) lane][(size_t) step];
-        const uint8_t v = hit ? 1 : 0;
+        const uint8_t v = (uint8_t) (vel <= 0 ? 0 : juce::jmin (vel, (int) kFull));
         if (cell.exchange (v, std::memory_order_relaxed) != v)
             revision.fetch_add (1, std::memory_order_relaxed);
     }
+    static constexpr uint8_t kFull = 127;
 
     void clear() noexcept
     {
@@ -86,6 +105,37 @@ struct PercPattern
             set (lane, s, s < row.length() && (row[s] == 'X' || row[s] == 'x'));
     }
 
+    // 22.10: the lane's velocities, two hex digits per step ("7F00..40", rest = 00), `steps` long -
+    // or "" when every hit in that range is full strength: the files then stay as they were.
+    juce::String laneVelString (int lane, int steps) const
+    {
+        const int n = juce::jlimit (0, kMaxSteps, steps);
+        bool soft = false;
+        for (int s = 0; s < n && ! soft; ++s)
+            soft = get (lane, s) && velocity (lane, s) < kFull;
+        if (! soft)
+            return {};
+        juce::String row;
+        row.preallocateBytes ((size_t) (2 * n));
+        for (int s = 0; s < n; ++s)
+            row << juce::String::toHexString (velocity (lane, s)).paddedLeft ('0', 2).toUpperCase();
+        return row;
+    }
+    // Applied AFTER setLaneString: a hit's strength from the string; a step the string does not
+    // reach, or reads 00 / garbage, keeps full strength. Rests stay rests (the 'X' row decides).
+    void setLaneVelString (int lane, const juce::String& row)
+    {
+        for (int s = 0; s < kMaxSteps && 2 * s + 1 < row.length(); ++s)
+            if (get (lane, s))
+            {
+                const auto pair = row.substring (2 * s, 2 * s + 2);
+                if (! pair.containsOnly ("0123456789abcdefABCDEF"))
+                    continue;
+                if (const int v = pair.getHexValue32(); v > 0)
+                    setVelocity (lane, s, v);
+            }
+    }
+
     // DAW state (PluginProcessor::get/setStateInformation): ONE child element on the APVTS XML,
     //   <PercPattern lane1="X...X..." lane2="..." ... lane8="..."/>
     // rows trimmed to the last hit (an empty grid writes eight empty attributes, which still says
@@ -100,7 +150,12 @@ struct PercPattern
         auto* el = parent.createNewChildElement (kXmlTag);
         const int used = lastHit() + 1;
         for (int l = 0; l < kLanes; ++l)
+        {
             el->setAttribute ("lane" + juce::String (l + 1), laneString (l, used));
+            // 22.10: vel<n> only for a lane with a softer hit - a state without one reads full.
+            if (const auto vel = laneVelString (l, used); vel.isNotEmpty())
+                el->setAttribute ("vel" + juce::String (l + 1), vel);
+        }
     }
 
     // True when a pattern block was present (and has been applied). Removes the element so the
@@ -110,7 +165,10 @@ struct PercPattern
         auto* el = parent.getChildByName (kXmlTag);
         if (el == nullptr) return false;
         for (int l = 0; l < kLanes; ++l)
+        {
             setLaneString (l, el->getStringAttribute ("lane" + juce::String (l + 1)));
+            setLaneVelString (l, el->getStringAttribute ("vel" + juce::String (l + 1)));
+        }
         parent.removeChildElement (el, true);
         return true;
     }
@@ -122,7 +180,7 @@ struct PercPattern
     {
         for (int l = 0; l < kLanes; ++l)
             for (int s = 0; s < kMaxSteps; ++s)
-                base[(size_t) l][(size_t) s] = get (l, s) ? 1 : 0;
+                base[(size_t) l][(size_t) s] = (uint8_t) velocity (l, s);   // 22.10: with its strength
         baselineValid = true;
     }
     void invalidateBaseline() noexcept { baselineValid = false; }
@@ -132,7 +190,7 @@ struct PercPattern
         if (! baselineValid) return false;
         for (int l = 0; l < kLanes; ++l)
             for (int s = 0; s < kMaxSteps; ++s)
-                set (l, s, base[(size_t) l][(size_t) s] != 0);
+                setVelocity (l, s, base[(size_t) l][(size_t) s]);
         return true;
     }
 
