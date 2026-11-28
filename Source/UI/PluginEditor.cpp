@@ -1377,6 +1377,10 @@ void SynthyEditor::loadPresetFile(const juce::File& f)
     // patch (armed by touching a step knob, 15.4 AC7), and the freshly loaded figure is exactly what
     // the next played key would overwrite.
     seqStopCursor();
+    // ...and PERC's STOP latch is a hand on the PREVIOUS patch's transport, like the cursor: a
+    // loaded preset plays its pattern (maintainer 2026-11-29: "beim Laden eines Presets wird ein
+    // gesetztes Stopp nicht zurückgesetzt"). Releasing it starts PERC on step 1.
+    processor.holdPerc(false);
     // A+B: a loaded sound starts from the automatic frame pick, not from an A | B choice made for
     // the previous one (review decision 2026-11-24).
     if (rackBody != nullptr)

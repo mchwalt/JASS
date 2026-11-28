@@ -11,6 +11,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [Unreleased]
 
 ### Fixed
+
+- **Loading a preset releases PERC's STOP.** A STOP set for the previous patch stayed on, so the
+  loaded pattern stood silent until STOP was pressed again (maintainer at the MiniLab). STOP is a
+  hand on the transport of the patch you were editing, like the STEP SEQ write cursor, which a
+  load already ended; the loaded pattern now starts on step 1.
 - **A figure running in layer B runs on when a single-layer preset loads.** Loading a preset
   without a layer B keeps your B - but its running figure was stopped and re-started from step 1
   and its sounding note cut. Layer B is now left untouched by such a load: its figure keeps its
