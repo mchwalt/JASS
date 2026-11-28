@@ -87,9 +87,10 @@ struct PercPattern
     }
 
     // DAW state (PluginProcessor::get/setStateInformation): ONE child element on the APVTS XML,
-    //   <PercPattern lane1="X...X..." lane2="..." lane3="..." lane4="..."/>
-    // rows trimmed to the last hit (an empty grid writes four empty attributes, which still says
-    // "a pattern block was here" — the reader clears the grid for a state that has none).
+    //   <PercPattern lane1="X...X..." lane2="..." ... lane8="..."/>
+    // rows trimmed to the last hit (an empty grid writes eight empty attributes, which still says
+    // "a pattern block was here" — the reader clears the grid for a state that has none). A state
+    // saved with four lanes (before 16.4) has no lane5..8: they read as empty rows.
     static constexpr const char* kXmlTag = "PercPattern";
 
     void writeXml (juce::XmlElement& parent) const

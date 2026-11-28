@@ -63,6 +63,26 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **PERC has eight tracks.** Four tracks left half of a pad bank unused - the MiniLab 3 has eight
+  pads per bank, and PERC should be able to take all of them (maintainer 2026-11-28, Story 16.4).
+  The new tracks 5-8 start on clap, side stick, low tom and crash (GM 39, 37, 45, 49; a kit without
+  them plays its nearest key). Eight tracks with a NOTE / AMP / PAN each would have been 24 knobs,
+  so the module shows one NOTE / AMP / PAN group for the selected track and a **LANE** knob that
+  selects it; a click on a track's name selects it too and plays it once. The module keeps its
+  size and row height: the grid shows four tracks at a time, and two arrows above the names switch
+  between 1-4 and 5-8 - turning LANE to a track of the hidden half switches with it, and the hidden
+  tracks keep playing. Each shown track carries its AMP as a small bar and its PAN as a dot beside
+  its name, so the balance stays visible without 24 knobs. The knob row reads KIT, LANE NOTE AMP
+  PAN, SYNC RATE LEN, VOL: the kit's overall level, captioned AMP until now, is called VOL, so the
+  row no longer has two AMP knobs (maintainer 2026-11-28). COPY copies the column of all eight
+  tracks, x2 doubles all eight. The per-track settings stay parameters of their own (presets, DAW
+  state and automation keep working, no format change): a preset with four tracks loads with
+  tracks 5-8 at their defaults and empty, and sounds as before. On a MiniLab the first bank of PERC
+  knobs is LANE NOTE AMP PAN SYNC RATE LEN (KIT is never under a hardware knob), VOL is on bank 2.
+  LANE is where you look, not part of the sound: a
+  preset neither stores nor changes it, selecting a track does not mark the preset modified, and a
+  DAW offers no automation lane for it.
+  Playing and selecting tracks from the pads follows with Story 22.3.
 - **Transport and tap tempo from the MiniLab 3's pads.** STEP SEQ and PERC could only be started
   and stopped with the mouse or SPACE, and the MiniLab's transport pads did nothing (maintainer
   2026-11-28). Shift + Pad 5 stops everything - every latched figure, as SPACE does, plus PERC's

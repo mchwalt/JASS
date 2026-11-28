@@ -535,6 +535,7 @@ private:
     std::array<bool, SynthyProcessor::kNumLanes> seqFollow    { true, true };
     int  percShownPage = 0;
     bool percFollow    = true;
+    int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed
     PercGrid* percGrid = nullptr;            // typed pointer (rackOwned owns it): page offset pushes
     int  seqPlayingPage (int lane) const;   // page under that lane's playhead, -1 when not running
     int  percPlayingPage() const;

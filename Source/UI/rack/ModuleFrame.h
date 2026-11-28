@@ -133,6 +133,11 @@ namespace rack
         // 12.6: the editor re-lists the SET combo while the background preload adds sets.
         void refreshCombo (const juce::String& paramId);
 
+        // Selected-lane knobs (Story 16.4, desc.laneKnobs): when the selected lane moved, rebind
+        // each of them to the new lane's parameter — the attachment, the double-click baseline and
+        // the read-out follow; no value is written. Polled by the timer; public for the selftest.
+        void syncLaneKnobs();
+
         // Re-run every named read-out (Knob::textFromValue): a display can depend on EDITOR
         // state the parameter never sees — STEP SEQ's note names follow the computer keyboard's
         // octave, so the octave keys must re-text the boxes without any value changing.
@@ -243,6 +248,16 @@ namespace rack
         // widgets without notification — the poll-and-resync the attachments used to do.
         struct PatternCell { SynthySlider* pitch; SynthySlider* gate; juce::Button* sw; int step; };
         std::vector<PatternCell> patternCells;
+        // Selected-lane knobs (16.4): the slider, its attachment's index in sliderAtt and the
+        // parameter family it belongs to; builtLane = the lane they are bound to now (-1 = none).
+        // The knob's read-out pair is kept: a new SliderAttachment overwrites the slider's
+        // text functions, so bindLaneKnob puts them back (NOTE reads "Clap · 39", not "39").
+        struct LaneKnob { SynthySlider* slider; size_t attIndex; juce::String prefix;
+                          std::function<juce::String (double)> textFromValue;
+                          std::function<double (const juce::String&)> valueFromText; };
+        std::vector<LaneKnob> laneKnobs;
+        int builtLane = -1;
+        void bindLaneKnob (LaneKnob& lk, const juce::String& id);
         uint32_t lastPatternRevision = 0;
         void syncPatternCells();   // store → widgets, silently
         std::unique_ptr<juce::TextButton> layerABtn, layerBBtn;   // A+B view: which layer's values (setLayerSwitch)

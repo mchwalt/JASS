@@ -980,6 +980,14 @@ void SynthyEditor::timerCallback()
     if (! processor.isHostedByDaw())
     {
         refreshControllerBox();
+        // 16.4: PERC's NOTE / AMP / PAN reach the selected lane's parameters — a new lane is a new
+        // set of ids under the hardware knobs, so the frames are pushed again.
+        if (const int lane = juce::roundToInt(processor.getAPVTS().getRawParameterValue(Parameters::ID::percLane)->load());
+            lane != controllerPercLane)
+        {
+            controllerPercLane = lane;
+            pushControllerFrames();
+        }
         syncControllerMark();   // 22.5: knob 8 / Shift + knob 8 / a profile change moved the selection
         applyTransportRequests();   // 22.6: Record / Stop from the controller move the write cursor
     }
@@ -3057,12 +3065,13 @@ void SynthyEditor::buildRack()
                                     [this] { doublePercPattern(); }, {} });
         // The grid goes FIRST so it fills row 1 and the controls wrap into row 2 beneath it. Cells
         // fill in body order, so this one insert is the whole layout.
-        d.body.insert(d.body.begin(), Display{ grid, 19 });
+        constexpr int kGridSlots = 19;   // row 1 = the grid; row 2 keeps the same nineteen slots
+        d.body.insert(d.body.begin(), Display{ grid, kGridSlots });
         // Item 0 is "(no kit)", so the value is the store index PLUS ONE and a fresh PERC points at
         // nothing instead of at whatever sample sits at index 0 — which on this machine was
         // "Drums_110BPM", a one-shot loop offered as a drum kit (maintainer 2026-08-11).
-        // Only MAPPED sets are offered: a single WAV would put the same recording on all four lanes
-        // at four pitches, which is never what a drum track wants (maintainer 2026-08-11). The
+        // Only MAPPED sets are offered: a single WAV would put the same recording on every lane
+        // at different pitches, which is never what a drum track wants (maintainer 2026-08-11). The
         // filtering is why the combo carries an explicit value list — its positions are no longer
         // store indices, and a value that quietly follows the list is the oldest bug in this rack.
         Combo kitCombo{ P::percKit, "KIT",
@@ -3087,6 +3096,43 @@ void SynthyEditor::buildRack()
         kitCombo.indexIsValue = true;   // ... with itemValues supplying the value per position
         kitCombo.noController = true;   // 22.5: stepping KIT loads drum kits — not under a hardware knob
         d.body.insert(d.body.begin() + 1, kitCombo);
+        // Story 16.4: eight lanes, ONE NOTE / AMP / PAN group for the lane LANE selects (24 knobs
+        // would not fit, maintainer 2026-11-28). The knobs carry lane 1's ids; the frame re-points
+        // them at the selected lane (rack::LaneKnobs), the controller gets the selected lane's id.
+        // Row 2, left-aligned, in the maintainer's order (2026-11-28): KIT · LANE NOTE AMP PAN ·
+        // SYNC RATE LEN · VOL. VOL is the kit's master (percAmp, captioned AMP until then — two AMP
+        // knobs in one row read as one too many). KIT is skipped by a controller, so MiniLab bank 1
+        // is LANE NOTE AMP PAN SYNC RATE LEN and VOL lies on bank 2. Free space stays on the right.
+        {
+            auto* laneRaw = apvts.getRawParameterValue(P::percLane);
+            d.laneKnobs.prefixes = { "percNote", "percLevel", "percPan" };
+            d.laneKnobs.count    = PercSequencer::kLanes;
+            d.laneKnobs.lane     = [laneRaw] { return juce::roundToInt(laneRaw->load()); };
+            // The spec's elements, picked by id (the grid and KIT are already in front).
+            auto take = [&d](const juce::String& id) -> BodyElement
+            {
+                for (const auto& el : d.body)
+                    if (const auto* k = std::get_if<Knob>(&el); k != nullptr && k->paramId == id) return el;
+                    else if (const auto* c = std::get_if<Combo>(&el); c != nullptr && c->paramId == id) return el;
+                jassertfalse;
+                return Caption { {} };
+            };
+            auto vol = take(P::percAmp);
+            if (auto* k = std::get_if<Knob>(&vol)) k->label = "VOL";
+            d.body = { d.body[0], d.body[1],   // grid, KIT
+                       take(P::percLane),
+                       Knob { P::percNote(1),  "NOTE" }, Knob { P::percLevel(1), "AMP" }, Knob { P::percPan(1), "PAN" },
+                       take(P::percSync), take(P::percRate), take(P::percLength),
+                       vol };
+            // Spacers at the END keep row 2 at the grid's nineteen slots, so the knobs sit left at
+            // their old spacing and the free space is on the right (a combo takes two slots).
+            int used = 0;
+            for (const auto& el : d.body)
+                if (const auto* c = std::get_if<Combo>(&el))  used += juce::jmax(1, c->slots);
+                else if (const auto* k = std::get_if<Knob>(&el)) used += juce::jmax(1, k->slots);
+                else if (! std::holds_alternative<Display>(el)) used += 1;
+            d.body.insert(d.body.end(), (size_t) juce::jmax(0, kGridSlots - used), BodyElement { Caption { {} } });
+        }
         // NOTE reads out the instrument (decision B, 2026-08-10): the zone's own name if the kit
         // brought one, else the General MIDI drum map, else the note name. The MIDI number rides
         // along ("Kick · 36", 2026-08-18) so a GM drum-map template transfers without guessing.

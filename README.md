@@ -84,8 +84,9 @@ info** so nothing is hidden and every control explains itself.
   on / accent / rest, and a gate length from staccato through **TIE** to **SLIDE**.
   The first key starts it and it keeps running; a new key moves it, SPACE stops
   it. Tempo-synced or free. **LOAD MIDI / SAVE MIDI** in the title bar.
-- **PERC** — four percussion tracks on a grid of up to 768 steps with their own
-  kit and a level and pan per track. Runs without a key and is the clock: a
+- **PERC** — eight percussion tracks (four shown at a time) on a grid of up to
+  768 steps with their own kit and a level and pan per track, edited one track at
+  a time. Runs without a key and is the clock: a
   figure started from silence enters on the next start of the drum pattern.
   **COPY** stamps a step column, **x2** doubles the pattern. SFZ choke groups are
   honoured (a closed hi-hat silences the open one).

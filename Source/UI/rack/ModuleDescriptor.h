@@ -200,7 +200,7 @@ namespace rack
         // Optional VALUES for the items, in the same order. Without it the item's POSITION is the
         // value, which is only safe while the list is the complete, unfiltered thing the parameter
         // indexes. PERC's KIT lists drum kits only (a single WAV would put the same recording on
-        // all four lanes), so its positions are not store indices — and a filtered list with
+        // every lane), so its positions are not store indices — and a filtered list with
         // position-as-value is precisely how this project has twice loaded the wrong sample.
         // Provide this and the parameter keeps meaning what it means, whatever the list shows.
         std::function<juce::Array<int>()> itemValues;
@@ -404,6 +404,20 @@ namespace rack
         };
         StepPaging paging;
 
+        // Selected-lane knobs (Story 16.4, PERC): a module with a family of per-lane parameters
+        // ("percNote1".."percNote8") shows ONE knob per family and re-points it at the lane
+        // `lane()` names. The body carries the lane-1 id (prefix + "1"); ModuleFrame binds the
+        // selected lane's id instead and rebinds when the lane changes (no value moves), the
+        // countable controls hand a controller the selected lane's id, and the module's reset
+        // covers every lane 1..count. Editor-injected (lane() reads a parameter); off when unset.
+        struct LaneKnobs
+        {
+            std::vector<juce::String> prefixes;   // e.g. { "percNote", "percLevel", "percPan" }
+            int count = 0;                        // lanes 1..count
+            std::function<int()> lane;            // the selected lane, 1-based
+        };
+        LaneKnobs laneKnobs;
+
         // The figure the module's pattern cells (Knob::patternStep) bind to (AD-14). Editor-
         // injected (the processor owns the store); nullptr = the module has no pattern cells.
         StepPattern* stepPattern = nullptr;
@@ -583,6 +597,29 @@ namespace rack
         std::function<juce::Array<int>()> listValues;    // List: value per item; empty = the index is the value
     };
 
+    // Story 16.4: the family prefix of a selected-lane knob id ("percNote1" -> "percNote"), or an
+    // empty string when `id` is no such knob (or the descriptor has no lane knobs).
+    inline juce::String laneKnobPrefix (const ModuleDescriptor& d, const juce::String& id)
+    {
+        if (! d.laneKnobs.lane || d.laneKnobs.count < 1)
+            return {};
+        for (const auto& pre : d.laneKnobs.prefixes)
+            if (id.length() > pre.length() && id.startsWith (pre)
+                && id.substring (pre.length()).containsOnly ("0123456789"))
+                return pre;
+        return {};
+    }
+
+    // The id a selected-lane knob edits right now: its family at the selected lane. Every other
+    // id comes back unchanged. Pure apart from the lane() hook: frame and selftest share it.
+    inline juce::String laneKnobId (const ModuleDescriptor& d, const juce::String& id)
+    {
+        const auto pre = laneKnobPrefix (d, id);
+        if (pre.isEmpty())
+            return id;
+        return pre + juce::String (juce::jlimit (1, d.laneKnobs.count, d.laneKnobs.lane()));
+    }
+
     inline std::vector<CountableControl> countableControls (const ModuleDescriptor& d)
     {
         auto isPagedStep = [&d] (const juce::String& id)
@@ -603,7 +640,7 @@ namespace rack
             if (auto* k = std::get_if<Knob> (&el))
             {
                 if (k->paramId.isNotEmpty() && k->patternStep < 0 && ! isPagedStep (k->paramId))
-                    out.push_back ({ k->paramId, CountableControl::Kind::Knob, 0, (int) bi, k->activeWhen });
+                    out.push_back ({ laneKnobId (d, k->paramId), CountableControl::Kind::Knob, 0, (int) bi, k->activeWhen });   // 16.4: the selected lane's id
             }
             else if (auto* c = std::get_if<Combo> (&el))
             {

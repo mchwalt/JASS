@@ -4,7 +4,8 @@
 #include "../Audio/PatternStore.h"   // AD-14: the cells live here, not in the APVTS
 #include "../DSP/PercSequencer.h"
 
-// The PERC step field (Story 16.1): 4 lanes x 32 steps, PAINTED rather than built from components.
+// The PERC step field (Story 16.1): 8 lanes (4 until 16.4) x 768 steps, shown as four rows of one
+// 48-step page, PAINTED rather than built from components.
 //
 // Why not the module grid every other body uses: a cell there is at least 62 px so a knob reaches
 // its standard size, and 128 cells at that width would make the module six rack units tall. A step
@@ -12,7 +13,7 @@
 // route the on-screen keyboard takes) that draws the switches and hit-tests clicks, writing the
 // cells straight into the PatternStore (AD-14; they were APVTS parameters until 18.5). No child
 // components: 128 ToggleButtons would cost more in layout and repaint than the four rows of
-// rectangles they would draw.
+// rectangles they would draw (four rows then; eight lanes since 16.4, four of them on screen).
 // Reading the cells back every frame (rather than caching) is what makes a preset load and a DAW
 // state restore show up without a notification path of their own.
 // What to call the instrument a lane fires (Story 16.1, decision B: the NOTE knob reads out a name
@@ -63,6 +64,12 @@ namespace PercNames
 class PercGrid : public juce::Component, private juce::Timer
 {
 public:
+    // Story 16.4: eight lanes, four rows on screen. The module keeps its size and row height
+    // (maintainer 2026-11-28: "das Modul nur ungern höher machen"), so the grid shows one HALF —
+    // lanes 1-4 or 5-8 — and two arrow buttons in the corner above the names switch it. The
+    // hidden half keeps playing; it is a window, nothing more.
+    static constexpr int kShownLanes = 4;
+
     // playhead: which step is sounding right now (-1 = not running), polled from the processor.
     PercGrid (juce::AudioProcessorValueTreeState& s, PercPattern& cells, std::function<int()> playheadSource,
               std::function<void (int lane)> auditionLane)
@@ -72,15 +79,16 @@ public:
     }
     ~PercGrid() override { stopTimer(); }
 
-    // Width of the name column on the left. Four unlabelled rows of boxes were the first thing the
+    // Width of the name column on the left. Unlabelled rows of boxes were the first thing the
     // maintainer stumbled over ("mir ist unklar, wie ich das programmiere"): a step grid says what
-    // is switched on, but not what it plays. Each row now carries the instrument its NOTE knob
-    // resolves to, which also ties the knobs below to the rows above.
+    // is switched on, but not what it plays. Each row carries the instrument its NOTE resolves to,
+    // which also ties the knobs below to the rows above.
     // Tighter since 16.2 (maintainer: the rows can start further left — the old column kept
-    // air between the names and the module edge that 48 steps can use better).
-    int labelWidth() const { return juce::jlimit (52, 100, getWidth() / 12); }
+    // air between the names and the module edge that 48 steps can use better). 16.4 adds the
+    // small meter strip (AMP bar, PAN dot) at the column's left edge.
+    int labelWidth() const { return juce::jlimit (52, 100, getWidth() / 12) + kMeterW; }
 
-    // Step pages (16.3): the grid draws ONE page of the pattern; the module's A/B/C/D buttons
+    // Step pages (16.3): the grid draws ONE page of the pattern; the module's page buttons
     // (and FOLLOW) move this window. Steps, playhead, LEN and the COPY source stay ABSOLUTE —
     // a column copied on page A stamps onto page C without any bookkeeping.
     void setPageOffset (int firstStep)
@@ -91,14 +99,26 @@ public:
         repaint();
     }
 
+    // The shown half: 0 = lanes 1-4, 4 = lanes 5-8. View state, never persisted.
+    int laneOffset() const noexcept { return shownOffset; }
+    void showHalfOf (int lane0)
+    {
+        const int off = juce::jlimit (0, PercSequencer::kLanes - kShownLanes, (lane0 / kShownLanes) * kShownLanes);
+        if (off == shownOffset) return;
+        shownOffset = off;
+        repaint();
+    }
+
     void paint (juce::Graphics& g) override
     {
-        const auto full = getLocalBounds().reduced (2);
-        const auto r = full.withTrimmedLeft (labelWidth());
-        const float cw = (float) r.getWidth()  / (float) PercSequencer::kPageSteps;
-        const float ch = (float) r.getHeight() / (float) (PercSequencer::kLanes + 1);   // +1 = the number strip
+        const auto gm = geometry();
+        const auto& full = gm.full;
+        const auto& r = gm.r;
+        const float cw = gm.cw, ch = gm.ch;
+        const int selected = selectedLane();   // 0-based
 
-        // Lane names, from the same three sources the NOTE read-out uses.
+        // Lane names, from the same three sources the NOTE read-out uses, with the selected lane
+        // marked and each row's AMP (bar) and PAN (dot) in the meter strip on the left.
         {
             const auto* kit = SampleBankStore::instance().getSet (      // 0 = no kit, n = index n-1
                 (int) *apvts.getRawParameterValue (Parameters::ID::percKit) - 1);
@@ -107,16 +127,66 @@ public:
             // kann"). Capitals read better at small sizes than mixed case, and they match the
             // knob captions.
             g.setFont (juce::FontOptions (juce::jlimit (12.0f, 17.0f, ch * 0.42f), juce::Font::bold));
-            for (int l = 0; l < PercSequencer::kLanes; ++l)
+            for (int row = 0; row < kShownLanes; ++row)
             {
+                const int l = shownOffset + row;
+                const auto nameR = nameRect (gm, row);
+                if (l == selected)
+                {
+                    // The lane the NOTE / AMP / PAN knobs edit: the module's colour behind its name.
+                    g.setColour (juce::Colour (0xff6f86ad).withAlpha (0.45f));
+                    g.fillRoundedRectangle (nameR.reduced (0.0f, 1.0f), 3.0f);
+                }
                 const int note = (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1));
-                const bool silent = *apvts.getRawParameterValue (Parameters::ID::percLevel (l + 1)) <= 0.001f;
-                g.setColour (juce::Colours::white.withAlpha (silent ? 0.3f : 0.8f));
+                const float amp = *apvts.getRawParameterValue (Parameters::ID::percLevel (l + 1));
+                const float pan = *apvts.getRawParameterValue (Parameters::ID::percPan (l + 1));
+                const bool silent = amp <= 0.001f;
+                g.setColour (juce::Colours::white.withAlpha (l == selected ? 1.0f : (silent ? 0.3f : 0.8f)));
                 g.drawText (PercNames::forNote (kit, note).toUpperCase(),
-                            juce::Rectangle<float> ((float) full.getX(), r.getY() + (l + 1) * ch,
-                                                    (float) labelWidth() - 6.0f, ch),
+                            nameR.withTrimmedLeft ((float) kMeterW).withTrimmedRight (6.0f),
                             juce::Justification::centredRight, true);
+
+                // Meter strip: AMP as a vertical bar (bottom-up), PAN as a dot on a short track.
+                const auto m = juce::Rectangle<float> (nameR.getX() + 2.0f, nameR.getY() + 2.0f,
+                                                       (float) kMeterW - 4.0f, nameR.getHeight() - 4.0f);
+                const float barH = m.getHeight() * juce::jlimit (0.0f, 1.0f, amp);
+                g.setColour (juce::Colours::white.withAlpha (0.12f));
+                g.fillRect (m.getX(), m.getY(), 3.0f, m.getHeight());
+                g.setColour (juce::Colours::white.withAlpha (0.75f));
+                g.fillRect (m.getX(), m.getBottom() - barH, 3.0f, barH);
+                const float tx0 = m.getX() + 6.0f, tx1 = m.getRight();
+                const float ty  = m.getCentreY();
+                g.setColour (juce::Colours::white.withAlpha (0.2f));
+                g.drawLine (tx0, ty, tx1, ty, 1.0f);
+                g.drawLine ((tx0 + tx1) * 0.5f, ty - 2.0f, (tx0 + tx1) * 0.5f, ty + 2.0f, 1.0f);   // centre tick
+                const float dx = tx0 + (tx1 - tx0) * (juce::jlimit (-1.0f, 1.0f, pan) + 1.0f) * 0.5f;
+                g.setColour (juce::Colours::white.withAlpha (0.85f));
+                g.fillEllipse (dx - 2.5f, ty - 2.5f, 5.0f, 5.0f);
             }
+        }
+
+        // The half switch, in the corner above the names: "1-4" / "5-8" and the two arrows. The
+        // arrow that has nowhere to go is drawn dim.
+        {
+            const auto up = arrowRect (gm, true), down = arrowRect (gm, false);
+            g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+            g.setColour (juce::Colours::white.withAlpha (0.6f));
+            g.drawText (juce::String (shownOffset + 1) + "-" + juce::String (shownOffset + kShownLanes),
+                        juce::Rectangle<float> (full.getX() + 2.0f, r.getY(), up.getX() - full.getX() - 4.0f, ch),
+                        juce::Justification::centredRight, false);
+            auto arrow = [&g] (juce::Rectangle<float> b, bool pointsUp, bool live)
+            {
+                g.setColour (juce::Colours::white.withAlpha (live ? 0.16f : 0.05f));
+                g.fillRoundedRectangle (b, 2.0f);
+                const auto t = b.reduced (b.getWidth() * 0.28f, b.getHeight() * 0.3f);
+                juce::Path p;
+                if (pointsUp) p.addTriangle (t.getX(), t.getBottom(), t.getRight(), t.getBottom(), t.getCentreX(), t.getY());
+                else          p.addTriangle (t.getX(), t.getY(), t.getRight(), t.getY(), t.getCentreX(), t.getBottom());
+                g.setColour (juce::Colours::white.withAlpha (live ? 0.9f : 0.25f));
+                g.fillPath (p);
+            };
+            arrow (up,   true,  shownOffset > 0);
+            arrow (down, false, shownOffset + kShownLanes < PercSequencer::kLanes);
         }
 
         // Step numbers (ABSOLUTE — page C starts at 97), and the four-step grouping that makes
@@ -135,12 +205,13 @@ public:
         }
 
         const int head = playhead ? playhead() : -1;
-        for (int l = 0; l < PercSequencer::kLanes; ++l)
+        for (int row = 0; row < kShownLanes; ++row)
             for (int vi = 0; vi < PercSequencer::kPageSteps; ++vi)
             {
+                const int l = shownOffset + row;
                 const int s = pageOffset + vi;
                 auto cell = juce::Rectangle<float> (r.getX() + vi * cw,
-                                                    r.getY() + (l + 1) * ch,
+                                                    r.getY() + (row + 1) * ch,
                                                     cw, ch).reduced (1.5f);
                 const bool on  = pattern.get (l, s);
                 // Steps beyond LEN are drawn but dimmed: the pattern is still there, it just does
@@ -158,23 +229,24 @@ public:
                 }
             }
 
-        // COPY mode: frame the picked source column across all four lanes, so what the next
-        // click will stamp is never a matter of memory. (Absolute — shown only when its page is.)
+        // COPY mode: frame the picked source column across the shown lanes (the copy itself takes
+        // all eight), so what the next click will stamp is never a matter of memory. (Absolute —
+        // shown only when its page is.)
         if (copyMode && copySource >= pageOffset && copySource < pageOffset + PercSequencer::kPageSteps)
         {
             g.setColour (juce::Colours::white.withAlpha (0.85f));
             g.drawRoundedRectangle (juce::Rectangle<float> (r.getX() + (copySource - pageOffset) * cw,
                                                             r.getY() + ch,
-                                                            cw, ch * PercSequencer::kLanes).reduced (0.5f),
+                                                            cw, ch * kShownLanes).reduced (0.5f),
                                     3.0f, 1.5f);
         }
     }
 
     // Column-copy mode, driven by the COPY latch in the module header (maintainer 2026-08-30):
-    // the first click picks the SOURCE step — the whole column, all four lanes — and every
-    // further click stamps it onto the clicked step. Any number of targets, until the latch
-    // goes off. Entering and leaving both clear the source, so a fresh COPY never carries a
-    // stale column, and the ordinary paint gesture is untouched when the latch is off.
+    // the first click picks the SOURCE step — the whole column, all eight lanes, the hidden half
+    // too — and every further click stamps it onto the clicked step. Any number of targets, until
+    // the latch goes off. Entering and leaving both clear the source, so a fresh COPY never
+    // carries a stale column, and the ordinary paint gesture is untouched when the latch is off.
     void setCopyMode (bool shouldCopy)
     {
         copyMode = shouldCopy;
@@ -186,30 +258,88 @@ public:
     // meanings — a toggle made every correction a guess about what the click would do, and placing
     // a step without hearing the instrument is the blind writing this module set out to end.
     // Dragging keeps going in the same sense, so a run of sixteen hats is one gesture.
+    // 16.4: a click on a lane's NAME selects the lane (the knobs below edit it) and sounds it
+    // once; a click on an arrow switches the shown half. Neither starts a paint gesture.
     void mouseDown (const juce::MouseEvent& e) override
     {
+        pressOnSteps = false;
+        const auto gm = geometry();
+        if (arrowRect (gm, true).contains (e.position))  { showHalfOf (shownOffset - kShownLanes); return; }
+        if (arrowRect (gm, false).contains (e.position)) { showHalfOf (shownOffset + kShownLanes); return; }
+        for (int row = 0; row < kShownLanes; ++row)
+            if (nameRect (gm, row).contains (e.position))
+            {
+                const int l = shownOffset + row;
+                selectLane (l);
+                if (audition) audition (l);
+                return;
+            }
+        pressOnSteps = true;
         if (copyMode) { copyAt (e); return; }
         lastCell = -1; setAt (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (copyMode) return;   // stamping is per CLICK — a drag must not smear columns
+        if (copyMode || ! pressOnSteps) return;   // stamping is per CLICK — a drag must not smear columns
         setAt (e);
     }
 
 private:
+    static constexpr int kMeterW = 20;   // AMP bar + PAN dot strip at the left of the name column
+    static constexpr int kHalfLabelW = 24;   // the "1-4" / "5-8" label beside the arrows keeps this
+
+    struct Geometry { juce::Rectangle<float> full, r; float cw = 1.0f, ch = 1.0f; };
+    Geometry geometry() const
+    {
+        Geometry gm;
+        gm.full = getLocalBounds().reduced (2).toFloat();
+        gm.r    = gm.full.withTrimmedLeft ((float) labelWidth());
+        gm.cw   = gm.r.getWidth()  / (float) PercSequencer::kPageSteps;
+        gm.ch   = gm.r.getHeight() / (float) (kShownLanes + 1);   // +1 = the number strip
+        return gm;
+    }
+    // The name cell of shown row `row` (meter strip included).
+    juce::Rectangle<float> nameRect (const Geometry& gm, int row) const
+    {
+        return { gm.full.getX(), gm.r.getY() + (row + 1) * gm.ch, (float) labelWidth() - 2.0f, gm.ch };
+    }
+    // The two half-switch arrows, right-aligned in the name column's number-strip row.
+    juce::Rectangle<float> arrowRect (const Geometry& gm, bool up) const
+    {
+        // Sized from the row, but capped so the "1-4" label left of them keeps kHalfLabelW.
+        const float room = ((float) labelWidth() - 6.0f - 4.0f - (float) kHalfLabelW - 2.0f) * 0.5f;
+        const float w = juce::jmax (8.0f, juce::jmin (gm.ch + 4.0f, room));
+        const float h = juce::jmin (juce::jmax (8.0f, gm.ch - 2.0f), w);
+        const float right = gm.full.getX() + (float) labelWidth() - 6.0f;
+        const float x = up ? right - 2.0f * w - 2.0f : right - w;
+        return { x, gm.r.getY() + (gm.ch - h) * 0.5f, w, h };   // centred in the number strip
+    }
+
+    int selectedLane() const   // 0-based
+    {
+        return juce::jlimit (0, PercSequencer::kLanes - 1,
+                             juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) - 1);
+    }
+    void selectLane (int lane0)
+    {
+        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane0 + 1)));
+            p->endChangeGesture();
+        }
+    }
+
     // Which step column the pointer is in — ABSOLUTE (page offset applied) — or -1 (also -1 in
     // the number strip / name column).
     int stepAt (juce::Point<float> p) const
     {
-        const auto r = getLocalBounds().reduced (2).withTrimmedLeft (labelWidth()).toFloat();
-        const float cw = r.getWidth()  / (float) PercSequencer::kPageSteps;
-        const float ch = r.getHeight() / (float) (PercSequencer::kLanes + 1);
-        const int vi = (int) ((p.x - r.getX()) / cw);
-        const int l  = (int) ((p.y - r.getY()) / ch) - 1;   // row 0 is the number strip
+        const auto gm = geometry();
+        const int vi = (int) ((p.x - gm.r.getX()) / gm.cw);
+        const int row = (int) ((p.y - gm.r.getY()) / gm.ch) - 1;   // row 0 is the number strip
         const int s  = pageOffset + vi;
-        return (vi >= 0 && vi < PercSequencer::kPageSteps && s < PercSequencer::kMaxSteps
-                && l >= 0 && l < PercSequencer::kLanes) ? s : -1;
+        return (p.x >= gm.r.getX() && vi >= 0 && vi < PercSequencer::kPageSteps && s < PercSequencer::kMaxSteps
+                && row >= 0 && row < kShownLanes) ? s : -1;
     }
 
     void copyAt (const juce::MouseEvent& e)
@@ -225,7 +355,7 @@ private:
         }
         if (s == copySource)
             return;
-        for (int l = 0; l < PercSequencer::kLanes; ++l)
+        for (int l = 0; l < PercSequencer::kLanes; ++l)   // all eight, the hidden half too
             pattern.set (l, s, pattern.get (l, copySource));
         repaint();
     }
@@ -233,16 +363,15 @@ private:
     void setAt (const juce::MouseEvent& e)
     {
         const bool value = ! e.mods.isRightButtonDown();
-        auto p = e.position;
-        const auto r = getLocalBounds().reduced (2).withTrimmedLeft (labelWidth()).toFloat();
-        const float cw = r.getWidth()  / (float) PercSequencer::kPageSteps;
-        const float ch = r.getHeight() / (float) (PercSequencer::kLanes + 1);
-        const int vi = (int) ((p.x - r.getX()) / cw);
-        const int l  = (int) ((p.y - r.getY()) / ch) - 1;   // row 0 is the number strip
-        const int s  = pageOffset + vi;                     // absolute (16.3)
-        if (vi < 0 || vi >= PercSequencer::kPageSteps || s >= PercSequencer::kMaxSteps
-            || l < 0 || l >= PercSequencer::kLanes)
+        const auto p = e.position;
+        const auto gm = geometry();
+        const int vi  = (int) ((p.x - gm.r.getX()) / gm.cw);
+        const int row = (int) ((p.y - gm.r.getY()) / gm.ch) - 1;   // row 0 is the number strip
+        const int s   = pageOffset + vi;                          // absolute (16.3)
+        if (p.x < gm.r.getX() || vi < 0 || vi >= PercSequencer::kPageSteps || s >= PercSequencer::kMaxSteps
+            || row < 0 || row >= kShownLanes)
             return;
+        const int l = shownOffset + row;                          // 16.4: the shown half
         // One preview per CELL, not per mouse event — otherwise holding the button still would
         // machine-gun the sample, and a drag would fire it per pixel.
         const int cell = l * PercSequencer::kMaxSteps + s;
@@ -259,9 +388,20 @@ private:
         repaint();
     }
 
-    void timerCallback() override { repaint(); }
+    void timerCallback() override
+    {
+        // 16.4: the shown half follows the selected lane — LANE turned to 7 (knob, controller,
+        // later a pad) brings rows 5-8 up. Only on a CHANGE of the lane, so the arrows can show
+        // the other half without being pulled back on the next tick.
+        if (const int lane = selectedLane(); lane != lastSeenLane)
+        {
+            lastSeenLane = lane;
+            showHalfOf (lane);
+        }
+        repaint();
+    }
 
-    juce::AudioProcessorValueTreeState& apvts;   // KIT, NOTE, AMP, LEN — the knobs, still parameters
+    juce::AudioProcessorValueTreeState& apvts;   // KIT, NOTE, AMP, PAN, LEN, LANE — still parameters
     PercPattern& pattern;                        // the cells (AD-14)
     std::function<int()> playhead;
     std::function<void (int lane)> audition;
@@ -269,4 +409,7 @@ private:
     bool copyMode = false;   // COPY latch state (header button)
     int copySource = -1;     // picked source column (ABSOLUTE step), -1 = next click picks it
     int pageOffset = 0;      // 16.3: first step of the shown page (0/48/96/144)
+    int shownOffset = 0;     // 16.4: first lane shown (0 or 4)
+    int lastSeenLane = -1;   // 16.4: the selected lane at the last tick (-1 = not polled yet)
+    bool pressOnSteps = false;   // the current press started on a step (a drag may paint)
 };

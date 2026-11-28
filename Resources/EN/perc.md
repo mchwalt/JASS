@@ -1,11 +1,14 @@
-Four percussion tracks on a step grid of up to 768 steps, played dry into the master bus. It runs as soon as the module is switched on — no key needed.
+Eight percussion tracks on a step grid of up to 768 steps, played dry into the master bus. It runs as soon as the module is switched on — no key needed.
 
 - **The grid** — **left click sets a step and sounds it**, right click clears one; dragging keeps going, so a row of hats is one gesture. Each row is named after the instrument it plays. Every fourth step is shaded; steps past LEN are dimmed and stay silent.
+- **Arrows (above the names)** — the grid shows four tracks at a time: switch between 1-4 and 5-8. The hidden four keep playing.
+- **Track name** — click it to select the track (and hear it); the selected track's name is highlighted. The bar left of the name is its AMP, the dot its PAN.
 - **KIT** — the sample set the tracks fire from, its own and independent of the SAMPLER's.
-- **AMP** (next to KIT) — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
-- **NOTE 1…4** — which instrument of the track. The read-out names it (Kick, Snare, HH Closed).
-- **AMP 1…4** — balance between the tracks. **PAN 1…4** places each one.
+- **LANE** — which track the three knobs beside it edit. Turning it to a hidden track switches the grid to that half.
+- **NOTE** — which instrument the selected track plays. The read-out names it (Kick, Snare, HH Closed).
+- **AMP** — the selected track's balance against the others. **PAN** places it.
 - **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars.
+- **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
 
 The drums are the clock: with PERC running, a STEP SEQ figure started from silence enters on the next start of the drum pattern instead of wherever you pressed the key.
 
@@ -13,6 +16,6 @@ PERC never passes through the filter or the effects — those live in the voices
 
 **In a DAW** the pattern follows the host: it runs with the transport, its step is the song position, and STOP in the host stops it. Two JASS tracks stay in step with each other.
 
-**STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1, and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all four rows — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
+**STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1, and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all eight tracks — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
 
 **Pages (< 1/16 >, title bar).** The grid shows one page of 48 steps; **< / >** step through sixteen pages (the step numbers say where you are). The read-out says shown page / pages, and a dot marks the page that is playing. With **FOLLOW** latched the view flips with the beat; stepping a page by hand pauses FOLLOW — latch it again to jump back and resume. COPY works across pages: pick the source, flip the page, stamp.

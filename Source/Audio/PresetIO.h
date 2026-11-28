@@ -888,6 +888,7 @@ namespace PresetIO
                 mod->removeProperty("Pan" + L);
             }
             mod->setProperty("Lanes", juce::var(lanes));
+            mod->removeProperty("Lane");   // 16.4: LANE is view state - a preset neither carries nor moves it
         }
 
         writePatchExtras(a, {}, *layerA);   // layer A: sampler name + matrix slots
@@ -971,7 +972,8 @@ namespace PresetIO
         // falls back to factory instead of inheriting the previously loaded patch. (Per-field
         // readers below use the now-default current value as their "missing key" fallback.)
         for (auto* p : a.processor.getParameters())
-            p->setValueNotifyingHost(p->getDefaultValue());
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp == nullptr || rp->paramID != ID::percLane)   // 16.4: view state
+                p->setValueNotifyingHost(p->getDefaultValue());
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);   // factory layout baseline
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
@@ -1254,9 +1256,9 @@ namespace PresetIO
         // file's values on top (missing field => factory default). Clear the rack-layout baseline.
         for (auto* p : a.processor.getParameters())
         {
-            if (keepLayerB)
-                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp != nullptr && isLayerBParam(rp->paramID))
-                    continue;
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp != nullptr
+                && ((keepLayerB && isLayerBParam(rp->paramID)) || rp->paramID == ID::percLane))
+                continue;   // 16.4: PERC's selected lane is view state, a load does not move it
             p->setValueNotifyingHost(p->getDefaultValue());
         }
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);

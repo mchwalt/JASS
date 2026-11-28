@@ -1104,8 +1104,9 @@ bool SynthyProcessor::isPresetModified() const
     for (size_t i = 0; i < patterns.steps.size(); ++i)
         if (patterns.steps[i].revision.load() != cleanStepRevision[i])
             return true;
+    const auto* lane = apvts.getParameter(Parameters::ID::percLane);   // 16.4: selecting a PERC lane is looking, not editing
     for (int i = 0; i < params.size(); ++i)
-        if (std::abs(params[i]->getValue() - cleanSnapshot[(size_t) i]) > 1.0e-6f)
+        if (params[i] != lane && std::abs(params[i]->getValue() - cleanSnapshot[(size_t) i]) > 1.0e-6f)
             return true;
     return false;
 }

@@ -13,7 +13,7 @@
 #include "DSP/Arpeggiator.h"
 #include "DSP/StepSequencer.h"   // Story 15.1
 #include "Audio/PatternLane.h"    // Story 21.8: one STEP SEQ + ARP lane per layer
-#include "DSP/PercSequencer.h"   // Story 16.1 — layer B: four percussion tracks on the master bus
+#include "DSP/PercSequencer.h"   // Story 16.1 — layer B: eight percussion tracks (16.4) on the master bus
 #include "Audio/PatternStore.h"  // AD-14 (18.5): the sequencer patterns — content, not parameters
 #include "Audio/ControllerProfiles.h"   // Story 22.1: hardware knobs / faders -> parameters
 

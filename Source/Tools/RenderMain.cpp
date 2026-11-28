@@ -31,6 +31,7 @@
 #include "../Audio/SeqMidiIO.h"   // review group 2: MIDI import / export per lane
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
+#include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 
 namespace
 {
@@ -2594,6 +2595,178 @@ namespace
         r.block ({ { 0, juce::MidiMessage::controllerEvent (1, 27, 127) }, { 1, juce::MidiMessage::controllerEvent (1, 29, 65) } });
         expect (! r.p->anyControllerCapturedForTest() && ! r.p->controllerShiftHeldForTest(), "hosted: Shift and encoder are not captured");
     }
+
+    // Story 16.4: PERC with eight lanes. The sequencer fires every lane, the per-lane parameters
+    // exist with the GM defaults, a four-lane preset leaves lanes 5-8 at their defaults and empty,
+    // an eight-lane pattern survives a save / load and a DAW state, and the selected-lane knob
+    // writes only the selected lane's parameter (and changing the lane moves no value).
+    void percChecks()
+    {
+        using namespace Parameters;
+        std::cout << "PERC with eight lanes (16.4)" << std::endl;
+        auto rawOf = [] (SynthyProcessor& p, const juce::String& id) { return p.getAPVTS().getRawParameterValue (id)->load(); };
+
+        // A synthetic kit: one zone per key 35..50, a short constant signal.
+        std::vector<SampleZone> zs;
+        for (int k = 35; k <= 50; ++k)
+        {
+            SampleZone z;
+            z.data[0].assign (4800, 0.5f);
+            z.rootKey = k; z.loKey = k; z.hiKey = k;
+            zs.push_back (std::move (z));
+        }
+        const SampleSet kit ("SelftestKit", std::move (zs), true);
+        {
+            PercSequencer probe;
+            expect (PercSequencer::kLanes == 8 && probe.note[4] == 39 && probe.note[5] == 37 && probe.note[6] == 45 && probe.note[7] == 49,
+                    "eight lanes; lanes 5-8 default to clap, side stick, low tom, crash");
+        }
+        bool allFire = true;
+        for (int l = 0; l < PercSequencer::kLanes; ++l)
+        {
+            auto seq = std::make_unique<PercSequencer>();
+            seq->prepare (kSampleRate);
+            seq->setSource (&kit);
+            seq->enabled = true;
+            seq->length = 16;
+            seq->on[(size_t) l][0] = true;
+            juce::AudioBuffer<float> buf (2, kBlock);
+            buf.clear();
+            seq->processBlock (buf, kBlock);
+            if (buf.getMagnitude (0, kBlock) <= 1.0e-4f) { allFire = false; std::cerr << "        lane " << (l + 1) << " silent" << std::endl; }
+        }
+        expect (allFire, "every lane 1..8 fires its step");
+
+        Rig r;
+        bool ids = true;
+        const float defaults[] = { 36, 38, 42, 46, 39, 37, 45, 49 };
+        for (int l = 1; l <= 8; ++l)
+            ids = ids && ID::percNote (l) == "percNote" + juce::String (l) && ID::percLevel (l) == "percLevel" + juce::String (l)
+                      && ID::percPan (l) == "percPan" + juce::String (l)
+                      && r.p->getAPVTS().getParameter (ID::percNote (l)) != nullptr
+                      && rawOf (*r.p, ID::percNote (l)) == defaults[l - 1]
+                      && std::abs (rawOf (*r.p, ID::percLevel (l)) - 0.8f) < 1.0e-6f && rawOf (*r.p, ID::percPan (l)) == 0.0f;
+        expect (ids, "percNote/Level/Pan 1..8 are distinct parameters with their defaults (36 38 42 46 39 37 45 49, AMP 0.8, PAN 0)");
+        expect (r.p->getAPVTS().getParameter (ID::percLane) != nullptr && rawOf (*r.p, ID::percLane) == 1.0f, "LANE exists, default 1");
+
+        // A four-lane file (as every file before 16.4): lanes 5-8 come back at their defaults, empty.
+        {
+            Rig src;
+            setParam (*src.p, ID::percNote (2), 40.0f);
+            src.p->getPatterns().perc.set (0, 0, true);
+            auto v = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (src.p->getAPVTS(), "four"), false, 12));
+            auto* lanes = v["Instrument"]["Perc"]["Lanes"].getArray();
+            expect (lanes != nullptr && lanes->size() == 8, "a preset writes eight lanes");
+            if (lanes != nullptr) lanes->removeRange (4, lanes->size() - 4);
+            Rig dst;
+            setParam (*dst.p, ID::percNote (6), 60.0f);
+            setParam (*dst.p, ID::percLevel (6), 0.1f);
+            dst.p->getPatterns().perc.set (5, 3, true);
+            PresetIO::applyVar (dst.p->getAPVTS(), v);
+            bool emptyHigh = true;
+            for (int l = 4; l < 8; ++l)
+                for (int s = 0; s < PercPattern::kMaxSteps; ++s)
+                    emptyHigh = emptyHigh && ! dst.p->getPatterns().perc.get (l, s);
+            expect (rawOf (*dst.p, ID::percNote (2)) == 40.0f && dst.p->getPatterns().perc.get (0, 0),
+                    "four-lane file: lanes 1-4 as saved");
+            expect (rawOf (*dst.p, ID::percNote (6)) == 37.0f && std::abs (rawOf (*dst.p, ID::percLevel (6)) - 0.8f) < 1.0e-6f && emptyHigh,
+                    "four-lane file: lanes 5-8 at their defaults and empty");
+        }
+
+        // Eight lanes saved and loaded: preset and DAW state.
+        {
+            Rig src;
+            setParam (*src.p, ID::percNote (7), 50.0f);
+            setParam (*src.p, ID::percLevel (7), 0.3f);
+            setParam (*src.p, ID::percPan (7), -0.5f);
+            setParam (*src.p, ID::percLane, 7.0f);
+            src.p->getPatterns().perc.set (6, 0, true);
+            src.p->getPatterns().perc.set (7, 5, true);
+            auto same = [&] (SynthyProcessor& p)
+            {
+                return rawOf (p, ID::percNote (7)) == 50.0f && std::abs (rawOf (p, ID::percLevel (7)) - 0.3f) < 1.0e-6f
+                    && std::abs (rawOf (p, ID::percPan (7)) + 0.5f) < 1.0e-6f
+                    && p.getPatterns().perc.get (6, 0) && p.getPatterns().perc.get (7, 5) && ! p.getPatterns().perc.get (7, 4);
+            };
+            const auto eight = PresetIO::toVar (src.p->getAPVTS(), "eight");
+            expect (! eight["Instrument"]["Perc"].getDynamicObject()->hasProperty ("Lane"), "LANE is not written into a preset");
+            Rig viaPreset;
+            setParam (*viaPreset.p, ID::percLane, 3.0f);
+            PresetIO::applyVar (viaPreset.p->getAPVTS(), juce::JSON::parse (juce::JSON::toString (eight, false, 12)));
+            expect (same (*viaPreset.p), "eight lanes: preset save -> load brings every row and setting back");
+            expect (rawOf (*viaPreset.p, ID::percLane) == 3.0f, "a preset load does not move the selected lane");
+            viaPreset.p->markPresetClean();
+            setParam (*viaPreset.p, ID::percLane, 5.0f);
+            expect (! viaPreset.p->isPresetModified(), "selecting a lane does not mark the preset modified");
+            expect (! viaPreset.p->getAPVTS().getParameter (ID::percLane)->isAutomatable(), "LANE is not automatable");
+            juce::MemoryBlock mb;
+            src.p->getStateInformation (mb);
+            Rig viaState;
+            viaState.p->setStateInformation (mb.getData(), (int) mb.getSize());
+            expect (same (*viaState.p), "eight lanes: DAW state get -> set brings every row and setting back");
+
+            // A DAW state from before 16.4: its PercPattern carries lane1..lane4 only.
+            if (auto xml = juce::AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize()))
+            {
+                if (auto* pat = xml->getChildByName (PercPattern::kXmlTag))
+                    for (int l = 5; l <= 8; ++l) pat->removeAttribute ("lane" + juce::String (l));
+                juce::MemoryBlock four;
+                juce::AudioProcessor::copyXmlToBinary (*xml, four);
+                Rig old;
+                old.p->getPatterns().perc.set (5, 2, true);
+                old.p->getPatterns().perc.set (5, 9, true);
+                old.p->setStateInformation (four.getData(), (int) four.getSize());
+                bool lane6Empty = true;
+                for (int s = 0; s < PercPattern::kMaxSteps; ++s) lane6Empty = lane6Empty && ! old.p->getPatterns().perc.get (5, s);
+                expect (lane6Empty && old.p->getPatterns().perc.get (6, 0) == false && ! old.p->getPatterns().perc.get (7, 5),
+                        "a four-lane DAW state leaves lanes 5-8 empty (lane 6's hits are gone)");
+            }
+            else
+                expect (false, "DAW state parses as XML");
+        }
+
+        // The selected-lane knob (rack::LaneKnobs): a frame with LANE + one AMP knob, as PERC has.
+        {
+            auto& a = r.p->getAPVTS();
+            auto* laneRaw = a.getRawParameterValue (ID::percLane);
+            rack::ModuleDescriptor d;
+            d.id = "perctest"; d.title = "PERC"; d.sizeClass = rack::SizeClass::W8H1;
+            d.laneKnobs.prefixes = { "percNote", "percLevel", "percPan" };
+            d.laneKnobs.count = PercSequencer::kLanes;
+            d.laneKnobs.lane = [laneRaw] { return juce::roundToInt (laneRaw->load()); };
+            rack::Knob ampKnob { ID::percLevel (1), "AMP" };
+            ampKnob.textFromValue = [] (double v) { return "amp " + juce::String (v, 2); };
+            d.body = { rack::Knob { ID::percLane, "LANE" }, ampKnob };
+            setParam (*r.p, ID::percLane, 6.0f);
+            expect (rack::countableParamIds (d).joinIntoString (",") == "percLane,percLevel6",
+                    "LANE 6: the controller reaches LANE and lane 6's AMP (no per-lane knobs)");
+            rack::ModuleFrame frame (a, d);
+            std::vector<SynthySlider*> sliders;
+            for (auto* c : frame.getChildren())
+                if (auto* s = dynamic_cast<SynthySlider*> (c)) sliders.push_back (s);
+            if (sliders.size() != 2) { expect (false, "lane-knob frame builds two knobs"); return; }
+            auto* amp = sliders[1];
+            amp->setValue (0.3, juce::sendNotificationSync);
+            bool othersUntouched = true;
+            for (int l = 1; l <= 8; ++l)
+                if (l != 6) othersUntouched = othersUntouched && std::abs (rawOf (*r.p, ID::percLevel (l)) - 0.8f) < 1.0e-6f;
+            expect (std::abs (rawOf (*r.p, ID::percLevel (6)) - 0.3f) < 1.0e-6f && othersUntouched,
+                    "LANE 6, turn AMP: only percLevel6 changes");
+            setParam (*r.p, ID::percLane, 2.0f);
+            frame.syncLaneKnobs();
+            expect (std::abs (amp->getValue() - 0.8) < 1.0e-6 && std::abs (rawOf (*r.p, ID::percLevel (6)) - 0.3f) < 1.0e-6f
+                    && std::abs (rawOf (*r.p, ID::percLevel (2)) - 0.8f) < 1.0e-6f,
+                    "LANE 6 -> 2: the knob shows lane 2's value, no value changes");
+            expect (amp->getTextFromValue (amp->getValue()) == "amp 0.80",
+                    "the knob's own read-out survives the lane change (NOTE keeps its drum name)");
+            amp->setValue (0.5, juce::sendNotificationSync);
+            expect (std::abs (rawOf (*r.p, ID::percLevel (2)) - 0.5f) < 1.0e-6f && std::abs (rawOf (*r.p, ID::percLevel (6)) - 0.3f) < 1.0e-6f,
+                    "after the swap the knob writes lane 2 only");
+            frame.doReset (rack::ModuleFrame::ResetTo::Factory);
+            expect (std::abs (rawOf (*r.p, ID::percLevel (2)) - 0.8f) < 1.0e-6f && std::abs (rawOf (*r.p, ID::percLevel (6)) - 0.8f) < 1.0e-6f,
+                    "the module reset puts every lane back, not only the selected one");
+        }
+    }
 }
 
 int main (int argc, char* argv[])
@@ -2606,6 +2779,7 @@ int main (int argc, char* argv[])
         bendChecks();
         presetChecks();
         controllerChecks();
+        percChecks();
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }

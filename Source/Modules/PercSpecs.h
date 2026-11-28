@@ -3,19 +3,23 @@
 #include "../DSP/SyncDivision.h"    // SYNC combo, fed verbatim
 #include "../DSP/PercSequencer.h"   // kLanes / kMaxSteps — one definition for DSP and UI
 
-// PERC (Story 16.1) — four percussion tracks on a 48-step grid (32 until 16.2), rendered straight into the master
-// bus. Params only: the body is assembled in the editor, because the step grid is a custom
-// component (128 switches at a 62 px grid cell would be six rack units) and the KIT combo is a
-// dynamic list, like the SAMPLER's SET.
+// PERC (Story 16.1) — eight percussion tracks (four until 16.4) on a 768-step grid shown one
+// 48-step page at a time, rendered straight into the master bus. Params only: the body is
+// assembled in the editor, because the step grid is a custom component (a switch per step at a
+// 62 px grid cell would be many rack units) and the KIT combo is a dynamic list, like the
+// SAMPLER's SET.
 //
 // What this module is, in one line: a SECOND SAMPLER INSTANCE at processor level, pointed at a drum
 // kit. Not a second note sequencer — JASS is monotimbral, so MIDI notes would drag the drums through
 // the bass's filter and effects (see PercSequencer.h for the full reasoning).
 //
 // Body layout, filled in this order after the editor puts the grid in front:
-//     row 1 = the step grid (a Display spanning the full row)
-//     row 2 = KIT | SYNC | RATE | LEN | NOTE 1 | LVL 1 | … | NOTE 4 | LVL 4
-// Fifteen cells in a nineteen-cell row, so there is room to grow.
+//     row 1 = the step grid (a Display spanning the full row; four of the eight lanes at a time)
+//     row 2 = KIT | LANE NOTE AMP PAN | SYNC RATE LEN | VOL, left-aligned (the editor orders it;
+//             VOL is percAmp, the kit's master — captioned AMP until 2026-11-28)
+// Story 16.4: eight lanes with a NOTE / AMP / PAN each would be 24 knobs. The per-lane parameters
+// stay (presets, DAW state and automation keep working) but get no knob of their own; one NOTE /
+// AMP / PAN group edits the lane LANE selects (the editor re-points them, rack::LaneKnobs).
 namespace Modules
 {
     inline ModuleSpec perc()
@@ -71,15 +75,16 @@ namespace Modules
         // or a different kit entirely, must not silently move a lane to another drum. The knob
         // READS OUT the instrument's name — the editor resolves it from the loaded set, falling
         // back to the General MIDI drum map and then to the plain note name.
-        static constexpr int   kDefaultNote[PercSequencer::kLanes]  = { 36, 38, 42, 46 };  // GM: kick, snare, closed + open hat
         for (int l = 1; l <= PercSequencer::kLanes; ++l)
         {
-            // The caption carries the LANE NUMBER: four knobs captioned "NOTE" and four captioned
-            // "LVL" gave no clue which row of the grid they belonged to (maintainer, first use).
+            // The caption carries the LANE NUMBER: it is the parameter's DAW name ("PERC NOTE 5").
+            // No knob of its own since 16.4 (showInBody = false): the body's NOTE / AMP / PAN edit
+            // the lane LANE selects. Lanes 5..8 register after lane 4's PAN — append-only.
             m.params.push_back ({ "percNote" + juce::String (l), "Note" + juce::String (l),
                                   "NOTE " + juce::String (l),
                                   ParamSpec::Kind::Int, juce::NormalisableRange<float> (24.0f, 96.0f, 1.0f),
-                                  (float) kDefaultNote[l - 1] });
+                                  (float) PercSequencer::kDefaultNotes[(size_t) (l - 1)] });   // GM kit, see there
+            m.params.back().showInBody = false;
             // AMP, not LVL: every other module in the rack calls a level knob AMP, and PERC is not
             // the place to invent a second word for it (maintainer 2026-08-11).
             // Balance only, 0..1 — the boost lives on the module's own AMP above. A per-lane knob
@@ -89,15 +94,25 @@ namespace Modules
                                   "AMP " + juce::String (l),
                                   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.8f });
             m.params.back().legacyPersistKey = "Level" + juce::String (l);   // pre-2026-08 presets; still read
+            m.params.back().showInBody = false;
             // Placement per lane. PERC writes straight to the bus, so this is its own constant-power
             // pan — it never passes the STEREO stage the voices go through. Default centred: a
             // default that spreads the kit would rewrite every preset that omits the parameter.
             m.params.push_back ({ "percPan" + juce::String (l), "Pan" + juce::String (l),
                                   "PAN " + juce::String (l),
                                   ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f });
+            m.params.back().showInBody = false;
         }
 
-        // The grid itself is NOT here (AD-14, Story 18.5). Its 4 x 768 cells were Bool params
+        // Story 16.4: which lane the NOTE / AMP / PAN knobs edit. View state — it changes no sound —
+        // but a parameter, so a controller bank (22.5) reaches it like any knob. Appended last.
+        // Not automatable, not in presets (PresetIO leaves it out and keeps it through a load), not
+        // part of the "modified" compare: selecting a lane is looking, not editing.
+        m.params.push_back ({ "percLane", "Lane", "LANE", ParamSpec::Kind::Int,
+                              juce::NormalisableRange<float> (1.0f, (float) PercSequencer::kLanes, 1.0f), 1.0f });
+        m.params.back().automatable = false;
+
+        // The grid itself is NOT here (AD-14, Story 18.5). Its 4 x 768 cells (four lanes then) were Bool params
         // from 16.1 to 18.4 — registered in three append-only blocks (1..32, 33..48, 49..768) so
         // old DAW state kept its indices — and that is exactly what put 3072 "PERC Lane 2 Step
         // 17" entries into every DAW's parameter list. A pattern is content: the cells live in

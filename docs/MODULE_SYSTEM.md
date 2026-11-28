@@ -207,6 +207,15 @@ dimming + green activity dots).
   enable, combo dependencies, conditional knobs, slot activity).
 - `updateLiveFeed` drives the mod rings; for `osc1/2/3` the per-OSC feed is
   addressed by the module ID.
+- **Selected-lane knobs** (`ModuleDescriptor::laneKnobs`, Story 16.4 — PERC):
+  one knob stands for a family of per-lane params (`percNote1..8`). The body
+  carries the lane-1 id; the frame **binds** the knob to the lane `lane()`
+  names, and its timer **rebinds** it when the lane changes — only the
+  attachment and the double-click baseline are swapped, the knob's read-out is
+  kept, no value is written, and never during a drag of that knob. The module
+  reset (↺) **resets every lane** of the family. `countableControls` hands a
+  controller the **selected lane's id** (`rack::laneKnobId`); the editor
+  re-pushes the controller frames when the lane changes.
 
 ### Size classes
 

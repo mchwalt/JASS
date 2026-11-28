@@ -127,7 +127,7 @@ namespace Parameters
         constexpr const char* seqAccLegacyPrefix   = "seqAcc";
         constexpr const char* seqSGateLegacyPrefix = "seqSGate";
 
-        // PERC (Story 16.1) — four percussion tracks rendered straight to the master bus. The step
+        // PERC (Story 16.1) — eight percussion tracks (four until 16.4) rendered straight to the master bus. The step
         // grid is one indexed id PER LANE (a 2-D index would have to build a String on the audio
         // thread; these are the same cached-array ids as everywhere else, RT-safe by Story 11.1).
         constexpr const char* percOn     = "percOn";
@@ -136,9 +136,12 @@ namespace Parameters
         constexpr const char* percSync   = "percSync";
         constexpr const char* percRate   = "percRate";
         constexpr const char* percLength = "percLength";
-        JASS_INDEXED_ID (percNote,  4, "percNote",  "")   // which instrument of the kit a lane fires
-        JASS_INDEXED_ID (percLevel, 4, "percLevel", "")
-        JASS_INDEXED_ID (percPan,   4, "percPan",   "")   // per-lane placement (16.1: hats off-centre)
+        JASS_INDEXED_ID (percNote,  PercSequencer::kLanes, "percNote",  "")   // which instrument of the kit a lane fires
+        JASS_INDEXED_ID (percLevel, PercSequencer::kLanes, "percLevel", "")
+        JASS_INDEXED_ID (percPan,   PercSequencer::kLanes, "percPan",   "")   // per-lane placement (16.1: hats off-centre)
+        // 16.4: the lane the NOTE / AMP / PAN knobs edit (1..8). View state, but a parameter so a
+        // controller bank reaches it like any knob.
+        constexpr const char* percLane = "percLane";
         // (The BASS box ids bass* and seqToBass, Story 20.2, are retired since 2026-11-23 — never
         // reuse them: old DAW projects still carry them.)
         // (seqTarget, 21.7, is retired since 21.8 — never reuse the id.)
@@ -324,7 +327,7 @@ namespace Parameters
             for (int i = 1; i <= kNumLFOs; ++i) { lfoOn(i); lfoWave(i); lfoRate(i); lfoDepth(i); lfoTarget(i); lfoSyncDiv(i); lfoGlobal(i); }
             for (int i = 1; i <= 3; ++i)        { oscOn(i); oscWave(i); oscFreq(i); oscAmp(i); oscUniVoices(i); oscUniDetune(i); oscFeedback(i); oscPan(i); }
             // (The STEP SEQ cells are no parameters since 18.5 — nothing to warm for them.)
-            for (int i = 1; i <= 4; ++i)        { percNote(i); percLevel(i); percPan(i); }
+            for (int i = 1; i <= PercSequencer::kLanes; ++i) { percNote(i); percLevel(i); percPan(i); }
             // (The PERC grid cells are no parameters since 18.5 — nothing to warm for them.)
             for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
                 { modSlotSource(n); modSlotModule(n); modSlotParam(n); modSlotAmount(n); modSlotTargetLegacy(n); modSlotQuant(n); }

@@ -5,13 +5,14 @@
 #include "SamplePlayer.h"
 #include "SampleBank.h"
 
-// PERC (Story 16.1) — four percussion tracks on a step grid, rendered straight into the master bus.
+// PERC (Story 16.1) — eight percussion tracks on a step grid, rendered straight into the master bus
+// (four until Story 16.4: the MiniLab 3 has eight pads per bank).
 //
 // This is NOT a second note sequencer, and the difference is the whole design. JASS is monotimbral:
 // SynthVoice::startNote starts every enabled generator for every note, and the effect chain (filter,
 // distortion, delay, reverb, …) lives PER VOICE. A drum note emitted as MIDI would therefore come
 // out as sawtooth-plus-sample through the bass's resonant lowpass. So PERC never enters a voice: it
-// owns four SamplePlayers of its own and mixes them into the buffer after the synth has rendered.
+// owns eight SamplePlayers of its own and mixes them into the buffer after the synth has rendered.
 // "Dry" is the construction, not a setting — there is no chain here to be dry about.
 //
 // The maintainer's framing (2026-08-10) is the one to keep in mind while reading this: it is a
@@ -26,7 +27,7 @@
 class PercSequencer
 {
 public:
-    static constexpr int kLanes    = 4;
+    static constexpr int kLanes    = 8;   // 4 until Story 16.4
     // 16.3: pattern capacity, same reasoning as StepSequencer — a generous fixed cap (the APVTS
     // parameter list cannot grow at runtime), shown one 48-step page at a time in the UI.
     // 16 pages since 2026-09-02, in step with the note sequencer: drums follow the song.
@@ -38,9 +39,12 @@ public:
     int    length = 16;                         // 1..32 steps before the pattern repeats
 
     std::array<std::array<bool, kMaxSteps>, kLanes> on {};    // the grid
-    std::array<int, kLanes>    note  { 36, 38, 42, 46 };      // which instrument of the kit a lane fires
-    std::array<double, kLanes> level { 0.8, 0.8, 0.8, 0.8 };
-    std::array<double, kLanes> pan   { 0.0, 0.0, 0.0, 0.0 };  // -1 = left, +1 = right
+    // GM: kick, snare, closed + open hat; 16.4 adds clap, side stick, low tom, crash. The one
+    // definition: PercSpecs takes the parameters' defaults from here.
+    static constexpr std::array<int, kLanes> kDefaultNotes { 36, 38, 42, 46, 39, 37, 45, 49 };
+    std::array<int, kLanes>    note  = kDefaultNotes;   // which instrument of the kit a lane fires
+    std::array<double, kLanes> level { 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8 };
+    std::array<double, kLanes> pan   { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };  // -1 = left, +1 = right
     // The kit's master, 0..1 like every level knob in the rack. The headroom lives in kAmpScale
     // rather than in the knob's range: a sampled kit peaks well below a synth's raw output, so
     // full scale here is +12 dB over the recording and unity sits at a quarter turn.
@@ -143,7 +147,7 @@ public:
     // 2026-08-11, when STEP SEQ got a playhead of its own and the two had to agree).
     int playingStep() const noexcept { return litStep; }
 
-    // Advance the clock and ADD the four tracks into the buffer. Called after the synth has
+    // Advance the clock and ADD the eight tracks into the buffer. Called after the synth has
     // rendered and before the compressor, so PERC gets the master glue and the MASTER level and
     // nothing else.
     // Sound one lane once, now — the grid plays a step as you place it (maintainer 2026-08-11:
@@ -159,7 +163,7 @@ public:
         chokeFrom (lane);
     }
 
-    // Choke groups across the four tracks (Story 12.7). A lane retriggering itself already cuts its
+    // Choke groups across the tracks (Story 12.7). A lane retriggering itself already cuts its
     // own tail inside SamplePlayer, so what this adds is the case a kit actually needs: the CLOSED
     // hat on one lane silencing the OPEN hat ringing on another. The kit declares it — `off_by=N`
     // on the closed hat, `group=N` on the open one — so nothing here knows anything about hi-hats.

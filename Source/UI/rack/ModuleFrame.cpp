@@ -207,6 +207,7 @@ namespace rack
         if (enableValue != nullptr || desc.enabledWhen || ! desc.comboDeps.empty()
             || ! condKnobs.empty() || ! markedKnobs.empty() || markerLen != nullptr
             || desc.paging.pageCount > 1
+            || ! laneKnobs.empty()   // 16.4: the selected lane is polled
             || std::any_of (desc.headerActions.begin(), desc.headerActions.end(),
                             [] (const auto& a) { return a.onToggle && a.isOn; }))   // 22.6: a latch set elsewhere
         {
@@ -469,6 +470,7 @@ namespace rack
         // (the editor's injected lambdas translate themselves through the shared page state).
         builtPage = shownPage();
         hasPagedCells = false;
+        builtLane = desc.laneKnobs.lane ? juce::jlimit (1, juce::jmax (1, desc.laneKnobs.count), desc.laneKnobs.lane()) : -1;
 
         for (auto& el : desc.body)
         {
@@ -495,6 +497,16 @@ namespace rack
                         pagedCopy.label = juce::String (pagedCopy.label.getIntValue()
                                                         + builtPage * desc.paging.stepsPerPage);
                     k = &pagedCopy;
+                }
+                // Selected-lane knob (16.4): bind the selected lane's parameter, not the lane-1 id
+                // the body carries. syncLaneKnobs rebinds it when the lane moves.
+                Knob laneCopy;
+                const juce::String lanePrefix = patternCell ? juce::String() : laneKnobPrefix (desc, k->paramId);
+                if (lanePrefix.isNotEmpty())
+                {
+                    laneCopy = *k;
+                    laneCopy.paramId = laneKnobId (desc, k->paramId);
+                    k = &laneCopy;
                 }
                 // The ABSOLUTE step this cell edits (pattern cells only; -1 otherwise).
                 const int absStep = patternCell ? k0->patternStep + builtPage * juce::jmax (0, desc.paging.stepsPerPage) : -1;
@@ -575,6 +587,8 @@ namespace rack
                 {
                     sliderAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
                         apvts, k->paramId, *s));
+                    if (lanePrefix.isNotEmpty())
+                        laneKnobs.push_back ({ s, sliderAtt.size() - 1, lanePrefix, k->textFromValue, k->valueFromText });
                     // JUCE's SliderAttachment silently arms "double-click = parameter default".
                     // With click-to-audition that is a trap — two quick clicks on a STEP SEQ knob
                     // wiped its pitch back to 0 (maintainer 2026-08-26: nobody needs this). Off,
@@ -1032,6 +1046,7 @@ namespace rack
         condKnobs.clear();
         altKnobs.clear();
         patternCells.clear();
+        laneKnobs.clear();
         dynCombos.clear();
         indexValueCombos.clear();
         comboValues.clear();
@@ -1138,6 +1153,10 @@ namespace rack
         // root instead (maintainer 2026-09-02). Reset the whole family.
         auto resetKnob = [&] (const Knob& k)
         {
+            // 16.4: a selected-lane knob stands for its whole family — every lane goes back.
+            if (const auto pre = laneKnobPrefix (desc, k.paramId); pre.isNotEmpty())
+                for (int l = 1; l <= desc.laneKnobs.count; ++l)
+                    resetId (pre + juce::String (l));
             resetId (k.paramId);
             resetId (k.toggleParamId);
             resetId (k.accentParamId);
@@ -1712,6 +1731,8 @@ namespace rack
             updatePageButtons();
         }
 
+        syncLaneKnobs();   // 16.4: the selected lane moved (LANE knob, a grid click, a controller)
+
         // Pattern cells (AD-14): one integer compare per tick; on a change push the store into
         // the widgets. Our own edits bump the revision too, but land on equal values (no-ops).
         if (desc.stepPattern != nullptr && ! patternCells.empty())
@@ -1804,6 +1825,52 @@ namespace rack
             enableBtn->setToggleState (en, juce::dontSendNotification);
         const bool off = ! en;
         if (off != dimmed) { dimmed = off; repaint(); }
+    }
+
+    void ModuleFrame::bindLaneKnob (LaneKnob& lk, const juce::String& id)
+    {
+        auto* s = lk.slider;
+        // The old attachment goes FIRST (its destructor detaches from the slider), then the new one
+        // reads the new parameter's value into the slider without writing anything back.
+        sliderAtt[lk.attIndex].reset();
+        sliderAtt[lk.attIndex] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, *s);
+        s->setDoubleClickReturnValue (false, 0.0);   // the attachment re-arms it; same rule as buildBody
+        s->presetBaseline = [&a = apvts, id]() -> double
+        {
+            if (PresetIO::hooks (a).presetBaseline01)
+                if (const float v01 = PresetIO::hooks (a).presetBaseline01 (id); v01 >= 0.0f)
+                    if (auto* p = a.getParameter (id))
+                        return (double) p->convertFrom0to1 (v01);
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        // The attachment replaced the slider's text functions with the parameter's own: put the
+        // knob's read-out back, exactly as buildBody sets it.
+        if (lk.textFromValue)
+        {
+            s->textFromValueFunction = lk.textFromValue;
+            s->valueFromTextFunction = lk.valueFromText ? lk.valueFromText
+                                     : [] (const juce::String& t) { return t.getDoubleValue(); };
+        }
+        s->updateText();
+        if (lk.textFromValue)
+            s->refreshTooltip();
+    }
+
+    void ModuleFrame::syncLaneKnobs()
+    {
+        if (laneKnobs.empty() || ! desc.laneKnobs.lane)
+            return;
+        const int lane = juce::jlimit (1, juce::jmax (1, desc.laneKnobs.count), desc.laneKnobs.lane());
+        if (lane == builtLane)
+            return;
+        // Not in the middle of a drag: the gesture began on the old lane's parameter and must end
+        // there. The first tick after the release rebinds.
+        for (const auto& lk : laneKnobs)
+            if (lk.slider->isMouseButtonDown())
+                return;
+        builtLane = lane;
+        for (auto& lk : laneKnobs)
+            bindLaneKnob (lk, lk.prefix + juce::String (lane));
     }
 
     void ModuleFrame::syncPatternCells()
