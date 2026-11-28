@@ -41,6 +41,12 @@ Knobs and faders of a MIDI controller move JASS in the standalone app (in a DAW,
 - **Programs** — same in the ARTURIA and the DAW program (Shift + Pad 3)
 - **MiniLab 3 faders** — MASTER VOL, TEMPO, A LVL, B LVL, whatever layer you edit
 - **Fine tempo** — Shift + main encoder moves TEMPO by 1 BPM per click
+- **Stop** — Shift + Pad 5: stops STEP SEQ (both layers) and PERC, like SPACE plus PERC's STOP; also ends a step recording
+- **Play** — Shift + Pad 6: PERC starts on step 1, each STEP SEQ that is on starts again on its last root; a STEP SEQ that never had one waits for a key
+- **Record** — Shift + Pad 7: step recording in the STEP SEQ of the layer you edit (A+B: A) starts on step 1; press again or Stop to end it; nothing happens while that STEP SEQ is off
+- **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
+- **Pad programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
+- **New pad entries** — a `MiniLab 3.json` from before this version lacks them: delete it to get them
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **No jumps** — a knob moves the value from where it is, by as much as you turn it; a fader moves it in its own direction, and both reach the top and the bottom together
 - **Knob at its end** — keep turning: the value keeps moving

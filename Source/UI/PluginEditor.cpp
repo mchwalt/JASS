@@ -981,6 +981,7 @@ void SynthyEditor::timerCallback()
     {
         refreshControllerBox();
         syncControllerMark();   // 22.5: knob 8 / Shift + knob 8 / a profile change moved the selection
+        applyTransportRequests();   // 22.6: Record / Stop from the controller move the write cursor
     }
     // RT-safety (11.1): run any auto-enable coupling deferred from the audio thread (host automation)
     // here on the message thread — where allocating + setValueNotifyingHost is safe.
@@ -1785,6 +1786,41 @@ void SynthyEditor::seqSetCursor(int lane, int step)
     // Not a manual page pick: FOLLOW stays latched and resumes once the cursor stops.
     if (seqCursor >= 0)
         setSeqPage(lane, seqCursor / StepSequencer::kPageSteps, false);
+}
+
+// Story 22.6: the controller's Record toggles step recording in the focused layer's STEP SEQ (A+B:
+// A) — the cursor on step 1, or away; its Stop takes the cursor away too. The processor only counts
+// the presses (the cursor is editor state); two Record presses inside one tick cancel out.
+void SynthyEditor::applyTransportRequests()
+{
+    const int stops = processor.getTransportStops(), records = processor.getTransportRecordRequests();
+    if (transportStopSeen < 0 || transportRecordSeen < 0)
+    {
+        transportStopSeen = stops;
+        transportRecordSeen = records;
+        return;
+    }
+    if (stops != transportStopSeen)
+    {
+        transportStopSeen = stops;
+        if (seqCursor >= 0)
+            seqStopCursor();
+    }
+    if (records != transportRecordSeen)
+    {
+        const bool toggle = ((records - transportRecordSeen) & 1) != 0;
+        transportRecordSeen = records;
+        if (toggle)
+        {
+            const int lane = processor.getLayerFocus() == 1 ? 1 : 0;
+            const juce::String pre = lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
+            const bool seqOn = *processor.getAPVTS().getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
+            if (seqCursor >= 0 && seqCursorLane == lane)
+                seqStopCursor();
+            else if (seqOn)
+                seqSetCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
+        }
+    }
 }
 
 // --- Step pages (16.3) ---------------------------------------------------------------------------
@@ -3011,7 +3047,8 @@ void SynthyEditor::buildRack()
         // the pattern stands still (clicks still sound their lane); released, it starts on step 1.
         d.headerActions.push_back({ "STOP",
                                     "Hold the pattern while you edit (clicks still sound); release = start on step 1",
-                                    {}, [this](bool on) { processor.holdPerc(on); } });
+                                    {}, [this](bool on) { processor.holdPerc(on); },
+                                    [this] { return processor.isPercHeld(); } });   // 22.6: a controller's Stop / Play sets it too
         d.headerActions.push_back({ "COPY",
                                     "Copy a step column: click the source, then every target (right-click re-picks)",
                                     {}, [grid](bool on) { grid->setCopyMode(on); } });

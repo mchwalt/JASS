@@ -63,6 +63,23 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Transport and tap tempo from the MiniLab 3's pads.** STEP SEQ and PERC could only be started
+  and stopped with the mouse or SPACE, and the MiniLab's transport pads did nothing (maintainer
+  2026-11-28). Shift + Pad 5 stops everything - every latched figure, as SPACE does, plus PERC's
+  STOP latch - and Shift + Pad 6 starts it again: PERC on step 1, and every STEP SEQ that is
+  switched on on the root it had when it was stopped or switched off (or the one its preset
+  brought), entering on the drums' downbeat like any figure started from silence. Play acts on both layers whatever the A | B focus,
+  because the transport is one hand on the whole instrument; it never switches a module on, and a
+  STEP SEQ that never had a root waits for a key as before. Shift + Pad 7 starts step recording
+  (Story 15.4) on step 1 of the edited layer's STEP SEQ (A+B: A) if that STEP SEQ is on; a second
+  press or Stop ends it.
+  Shift + Pad 8 is tap tempo - the MiniLab sends it only in its DAW program: the average of the
+  last taps sets MASTER TEMPO in whole BPM, a pause of 2 s starts a new count. The taps are
+  timed on the audio thread, because the 30 Hz poll alone would put up to 33 ms of error on each.
+  Loop (Shift + Pad 4) stays unassigned, ARP is not driven (it plays held keys). The new profile
+  targets are `@stop`, `@play`, `@record` and `@tap`; standalone only - in a DAW the host owns
+  transport and tempo. PERC's STOP button now shows the latch whoever set it. An existing
+  `MiniLab 3.json` in AppData is not overwritten: delete it to get the pad entries (Story 22.6).
 - **Pitch bend and mod wheel.** The pitch strip bends the notes, the mod strip is a new MOD
   MATRIX source. The hardware strips reach JASS in the standalone app only: a DAW does not pass
   pitch bend or CC 1 on to JASS (the VST3 build keeps `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0`,

@@ -1324,7 +1324,7 @@ namespace
         expect (shipped.size() == 2, "both factory profiles parse");
         for (const auto& p : shipped)
         {
-            if (p.name == "MiniLab 3") expect (p.controls.size() == 30, "MiniLab 3: all 30 controls known (ARTURIA + DAW program, each with Shift, Shift + encoder and the encoder click)");
+            if (p.name == "MiniLab 3") expect (p.controls.size() == 34, "MiniLab 3: all 34 controls known (ARTURIA + DAW program, each with Shift, Shift + encoder and the encoder click; Stop, Play, Record, Tap)");
             if (p.name == CP::kGenericName) expect (p.controls.size() == 6, "Generic (GM): all 6 controls known");
         }
 
@@ -2222,6 +2222,128 @@ namespace
             run (*minilab, { Ev { 1, 27, 0 } });
             expect (heldAcross && ! r.p->controllerShiftHeldForTest(), "Shift pressed as CC 9, released as CC 27: released");
             r.set (Parameters::ID::layerFocus, 0.0f);
+        }
+
+        //------------------------------------------------------------------------------------------
+        // Story 22.6: transport and tap tempo from the pads.
+        std::cout << "Controller profiles: transport and tap tempo (22.6)" << std::endl;
+        {
+            CP::Profile tp;
+            const bool tpParsed = CP::parseText (R"({ "name": "T", "controls": [
+                  { "name": "play", "cc": 107, "param": "@play" }, { "name": "stop", "cc": 106, "param": "@stop" },
+                  { "name": "rec",  "cc": 108, "param": "@record" }, { "name": "tap", "cc": 109, "param": "@tap" } ] })", "T", exists, tp);
+            CP::Target noTarget;
+            bool noFixed = true;
+            for (const auto& c : tp.controls) noFixed = noFixed && ! CP::fixedTarget (c, 0, noTarget);
+            expect (tpParsed && tp.controls.size() == 4 && tp.controls[0].kind == CP::Kind::Play && tp.controls[1].kind == CP::Kind::Stop
+                    && tp.controls[2].kind == CP::Kind::Record && tp.controls[3].kind == CP::Kind::Tap && noFixed,
+                    "@play, @stop, @record, @tap parse as press targets, none is a parameter");
+            bool stop = false, play = false, rec = false, tap = false, loop = false;
+            for (const auto& c : minilab->controls)
+            {
+                stop = stop || (c.kind == CP::Kind::Stop   && c.cc == 106 && c.channel == 1);
+                play = play || (c.kind == CP::Kind::Play   && c.cc == 107 && c.channel == 1);
+                rec  = rec  || (c.kind == CP::Kind::Record && c.cc == 108 && c.channel == 1);
+                tap  = tap  || (c.kind == CP::Kind::Tap    && c.cc == 109 && c.channel == 1);
+                loop = loop || c.cc == 105;
+            }
+            expect (stop && play && rec && tap && ! loop, "MiniLab 3: Shift + Pad 5 / 6 / 7 / 8 = CC 106 stop, 107 play, 108 record, 109 tap; Loop (105) unmapped");
+
+            // The tap math (pure).
+            std::vector<double> taps;
+            const double t1 = CP::tapTempo (taps, 1000.0);
+            CP::tapTempo (taps, 1500.0);
+            CP::tapTempo (taps, 2000.0);
+            const double t4 = CP::tapTempo (taps, 2500.0);
+            expect (t1 < 0.0 && t4 == 120.0, "tap: one tap sets nothing; four taps 500 ms apart = 120 BPM");
+            expect (CP::tapTempo (taps, 2500.0 + 2100.0) < 0.0 && taps.size() == 1, "tap: after a pause over 2 s the next tap starts a new count, tempo unchanged");
+            std::vector<double> fast { 0.0 };
+            std::vector<double> slow { 0.0 };
+            expect (CP::tapTempo (fast, 100.0) == 250.0 && CP::tapTempo (slow, 1900.0) == 40.0, "tap: clamped to 40..250 BPM");
+            std::vector<double> many;
+            double last = -1.0;
+            for (int i = 0; i < 8; ++i) last = CP::tapTempo (many, i < 4 ? i * 1000.0 : 3000.0 + (i - 3) * 500.0);
+            expect (many.size() == CP::kTapCount && last == 120.0, "tap: only the last taps count (60 BPM then 120 BPM -> 120)");
+
+            // Play / Stop / Record through the CC path (the test seam; in a DAW capture is gated, below).
+            auto& pa = r.p->getAPVTS();
+            const juce::String seqOnA = Parameters::ID::seqOn, seqOnB = bp + Parameters::ID::seqOn;
+            r.set (Parameters::ID::percOn, 1.0f);
+            setParam (*r.p, seqOnA, 1.0f);
+            setParam (*r.p, seqOnB, 1.0f);
+            r.p->holdPerc (false);
+            r.p->startSeqLatch (0, 48);
+            const int stops0 = r.p->getTransportStops();
+            run (*minilab, { Ev { 1, 106, 127 }, Ev { 1, 106, 0 } });
+            expect (! r.p->isSeqLatched (0) && r.p->isPercHeld() && r.p->getTransportStops() == stops0 + 1,
+                    "Stop (CC 106): STEP SEQ and PERC stop, the editor is told (ends a recording)");
+            run (*minilab, { Ev { 1, 107, 0 } });
+            expect (! r.p->isSeqLatched (0) && r.p->isPercHeld(), "a release (CC 107 = 0) does nothing");
+            run (*minilab, { Ev { 1, 107, 127 }, Ev { 1, 107, 0 } });
+            expect (r.p->getSeqLatchRoot (0) == 48 && ! r.p->isPercHeld(), "Play (CC 107): PERC runs, STEP SEQ A again on its root (48)");
+            expect (! r.p->isSeqLatched (1), "Play: STEP SEQ B with no root to go back to stays silent until a key");
+            r.p->startSeqLatch (0, 50);
+            run (*minilab, { Ev { 1, 107, 127 }, Ev { 1, 107, 0 } });
+            expect (r.p->getSeqLatchRoot (0) == 50 && ! r.p->isPercHeld(), "Play while running changes nothing");
+            run (*minilab, { Ev { 1, 106, 127 } });
+            setParam (*r.p, seqOnA, 0.0f);
+            run (*minilab, { Ev { 1, 107, 127 } });
+            expect (! r.p->isSeqLatched (0) && pa.getRawParameterValue (seqOnA)->load() < 0.5f && ! r.p->isPercHeld(),
+                    "Play never switches a STEP SEQ on");
+            const int rec0 = r.p->getTransportRecordRequests();
+            run (*minilab, { Ev { 1, 108, 127 }, Ev { 1, 108, 0 } });
+            expect (r.p->getTransportRecordRequests() == rec0 + 1, "Record (CC 108): one request for the editor's write cursor");
+
+            // Where Play goes back to: a preset's root, none after a preset without one, the root a
+            // switch-off left; and a press sent under Shift (the MiniLab sends them that way).
+            auto& hooks = PresetIO::hooks (pa);
+            setParam (*r.p, seqOnA, 1.0f);
+            hooks.applySeqLatchRoot (0, 57);
+            run (*minilab, { Ev { 1, 106, 127 } });
+            run (*minilab, { Ev { 1, 107, 127 } });
+            expect (r.p->getSeqLatchRoot (0) == 57, "a preset's root (57), Stop, Play: back on 57");
+            hooks.applySeqLatchRoot (0, -1);
+            run (*minilab, { Ev { 1, 107, 127 } });
+            expect (! r.p->isSeqLatched (0), "a preset without a root, Play: the lane stays silent");
+            r.p->startSeqLatch (0, 55);
+            r.block();
+            setParam (*r.p, seqOnA, 0.0f);
+            r.block();
+            setParam (*r.p, seqOnA, 1.0f);
+            const bool offForgot = ! r.p->isSeqLatched (0);
+            run (*minilab, { Ev { 1, 107, 127 } });
+            expect (offForgot && r.p->getSeqLatchRoot (0) == 55, "switched off while latched on 55, on again, Play: back on 55");
+            run (*minilab, { Ev { 1, 27, 127 }, Ev { 1, 106, 127 }, Ev { 1, 106, 0 }, Ev { 1, 27, 0 } });
+            expect (! r.p->isSeqLatched (0) && r.p->isPercHeld(), "Stop sent while Shift is held: stops");
+            run (*minilab, { Ev { 1, 27, 127 }, Ev { 1, 107, 127 }, Ev { 1, 107, 0 }, Ev { 1, 27, 0 } });
+            expect (r.p->getSeqLatchRoot (0) == 55 && ! r.p->isPercHeld(), "Play sent while Shift is held: plays");
+
+            // Tap through the capture: four presses 500 ms apart in one buffer (the stamp is the
+            // block's time plus the message's offset).
+            const float tempoBefore = raw (Parameters::ID::syncTempo);
+            r.set (Parameters::ID::syncTempo, 100.0f);
+            {
+                juce::MidiBuffer m;
+                for (int i = 0; i < 4; ++i)
+                {
+                    m.addEvent (juce::MidiMessage::controllerEvent (1, 109, 127), i * 24000);
+                    m.addEvent (juce::MidiMessage::controllerEvent (1, 109, 0), i * 24000 + 100);
+                }
+                r.p->runControllersForTest ({ *minilab }, m);
+            }
+            expect (raw (Parameters::ID::syncTempo) == 120.0f, "Tap (CC 109): four taps 500 ms apart set MASTER TEMPO to 120");
+
+            // Hosted (the Rig is the DAW path): the transport CCs are not even captured.
+            r.p->holdPerc (false);
+            r.block ({ { 0, juce::MidiMessage::controllerEvent (1, 106, 127) } });
+            expect (! r.p->isPercHeld() && ! r.p->anyControllerCapturedForTest(), "hosted: CC 106 stops nothing");
+            setParam (*r.p, seqOnB, 0.0f);
+            setParam (*r.p, seqOnA, 0.0f);
+            r.set (Parameters::ID::percOn, 0.0f);
+            r.set (Parameters::ID::syncTempo, tempoBefore);   // later checks start where they did before 22.6
+            hooks.applySeqLatchRoot (0, -1);                   // no latch and nothing to go back to
+            hooks.applySeqLatchRoot (1, -1);
+            r.p->holdPerc (false);
         }
 
         //------------------------------------------------------------------------------------------

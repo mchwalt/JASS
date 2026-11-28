@@ -206,7 +206,9 @@ namespace rack
         // per-knob relevance predicate, or the pattern-length marker.
         if (enableValue != nullptr || desc.enabledWhen || ! desc.comboDeps.empty()
             || ! condKnobs.empty() || ! markedKnobs.empty() || markerLen != nullptr
-            || desc.paging.pageCount > 1)
+            || desc.paging.pageCount > 1
+            || std::any_of (desc.headerActions.begin(), desc.headerActions.end(),
+                            [] (const auto& a) { return a.onToggle && a.isOn; }))   // 22.6: a latch set elsewhere
         {
             dimmed = ! moduleEnabled();
             startTimerHz (20);
@@ -357,6 +359,8 @@ namespace rack
             {
                 b->setClickingTogglesState (true);
                 b->onClick = [b, cb = act.onToggle] { cb (b->getToggleState()); };
+                if (act.isOn)
+                    b->setToggleState (act.isOn(), juce::dontSendNotification);
             }
             else
                 b->onClick = act.onClick;
@@ -1715,6 +1719,12 @@ namespace rack
             const auto rev = desc.stepPattern->revision.load (std::memory_order_relaxed);
             if (rev != lastPatternRevision) { lastPatternRevision = rev; syncPatternCells(); }
         }
+
+        // Header latches whose state can change elsewhere (22.6: PERC's STOP from the controller).
+        for (int i = 0; i < actionBtns.size() && i < (int) desc.headerActions.size(); ++i)
+            if (const auto& act = desc.headerActions[(size_t) i]; act.onToggle && act.isOn)
+                if (const bool on = act.isOn(); on != actionBtns[i]->getToggleState())
+                    actionBtns[i]->setToggleState (on, juce::dontSendNotification);
 
         // Live position read-out: poll the hook, re-text only on change (same discipline as
         // the page label — a Label::setText per tick would repaint the header at timer rate).

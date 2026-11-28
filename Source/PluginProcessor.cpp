@@ -74,6 +74,9 @@ SynthyProcessor::SynthyProcessor()
     PresetIO::hooks(apvts).applySeqLatchRoot = [this] (int lane, int note)
     {
         auto& l = lanes[(size_t) juce::jlimit (0, kNumLanes - 1, lane)];
+        // 22.6: the preset's root is also what a transport Play goes back to; a preset without a
+        // latch leaves nothing to go back to (that lane waits for a key).
+        l.resumeRoot.store (note >= 0 ? juce::jlimit (0, 127, note) : -1);
         if (note >= 0)
         {
             startSeqLatch (l.index, note);
@@ -1988,6 +1991,8 @@ void SynthyProcessor::laneOutput (PatternLane& lane, juce::MidiBuffer& midi, con
         seq.enabled = false;       // just switched off => release its note
         seq.releaseAll(midi, lane.channel);
         seq.reset();
+        if (const int r = lane.latchedRoot.load(); r >= 0)
+            lane.resumeRoot.store(r);    // 22.6: a transport Play after switching on goes back to it
         lane.latchedRoot.store(-1);      // the switch is the transport: off forgets the root
         lane.seqKeyWasHeld = false;
         lane.requantize.store(false);    // a stray flag must not fire on a later re-enable
@@ -2187,7 +2192,10 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
         xml->removeAttribute("PercKitFile");
         xml->removeAttribute("BSamplerSetFile");
         for (int i = 0; i < kNumLanes; ++i)
+        {
             lanes[(size_t) i].latchedRoot.store(laneLatch[i] >= 0 ? juce::jlimit(0, 127, laneLatch[i]) : -1);
+            lanes[(size_t) i].resumeRoot.store(lanes[(size_t) i].latchedRoot.load());   // 22.6: not the previous session's
+        }
 #if JASS_HOSTSYNC_DIAG
         diagNote ("setStateInformation");
 #endif
@@ -2322,6 +2330,9 @@ void SynthyProcessor::mirrorToLayerB (const juce::String& idA, float deltaRaw)
 // it was sent under; the program-change SysEx releases Shift; a relative delta is summed per CC.
 void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
 {
+    // 22.6: one clock reading per block; a tap's time is that plus its offset in the block.
+    double blockStartMs = -1.0;
+    const double msPerSample = 1000.0 / juce::jmax (1.0, getSampleRate());
     for (const auto meta : midi)
     {
         // Before the CC filter: the device changed its program, a held Shift's release is lost.
@@ -2350,7 +2361,21 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
         ccSlotValue[slot * kCcSlots + at].store ((std::uint8_t) value);
         ccRelative[at].fetch_add (ControllerProfiles::relativeStep (value));
         if (ControllerProfiles::toggleOn (value))
+        {
             ccPresses[at].fetch_add (1);
+            // 22.6: an "@tap" press is stamped here — the poll's own clock would be up to a tick late.
+            for (const auto& published : ccTapCc)
+                if (const int tap = published.load(); tap >= 0 && (tap & 0x7F) == cc
+                                                      && ((tap >> 8) == 0 || (tap >> 8) == ch + 1))
+                {
+                    if (blockStartMs < 0.0)
+                        blockStartMs = juce::Time::getMillisecondCounterHiRes();
+                    const auto w = tapWritten.load();
+                    tapTimes[w % kTapRing].store (blockStartMs + meta.samplePosition * msPerSample);
+                    tapWritten.store (w + 1);
+                    break;
+                }
+        }
         ccDirty[slot * kCcWords + (size_t) (ch * 2 + (cc >> 6))].fetch_or (std::uint64_t (1) << (cc & 63));
     }
 }
@@ -2415,6 +2440,18 @@ void SynthyProcessor::controllerProfilePicked()
         changed = (ccShiftCc[i].exchange (shifts[i]) != shifts[i]) || changed;
     if (changed)
         ccShiftHeld.store (false);
+    // 22.6: the "@tap" CCs, published the same way (capture stamps their presses).
+    std::array<int, kShiftCcs> taps;
+    taps.fill (-1);
+    n = 0;
+    if (profile != nullptr)
+        for (const auto& c : profile->controls)
+            if (c.kind == ControllerProfiles::Kind::Tap && n < taps.size())
+                taps[n++] = (c.channel << 8) | c.cc;
+    for (size_t i = 0; i < taps.size(); ++i)
+        ccTapCc[i].store (taps[i]);
+    tapCount.clear();               // a count never spans two profiles
+    tapRead = tapWritten.load();
     if (profile == nullptr || ! profile->hasModuleTargets())
         clearControllerSelection();
 }
@@ -2801,6 +2838,25 @@ void SynthyProcessor::pollControllers()
                 }
                 continue;
             }
+            // 22.6: the transport. Several presses inside one tick are one Play / one Stop.
+            if (c.kind == CP::Kind::Stop)
+            {
+                if (presses > 0) transportStop();
+                continue;
+            }
+            if (c.kind == CP::Kind::Play)
+            {
+                if (presses > 0) transportPlay();
+                continue;
+            }
+            if (c.kind == CP::Kind::Record)
+            {
+                // The write cursor is the editor's (15.4): it takes the count and toggles.
+                if (presses > 0) transportRecordRequests.fetch_add (presses);
+                continue;
+            }
+            if (c.kind == CP::Kind::Tap)
+                continue;   // stamped at capture, averaged below
             if (c.kind == CP::Kind::Power)
             {
                 // Each press switches the selected module on or off; two presses inside one tick
@@ -2832,6 +2888,46 @@ void SynthyProcessor::pollControllers()
                     moveControllerParam (*p, c.takeover, at, from (c.takeover), value, t.pinned);
         }
     });
+
+    // 22.6: tap tempo — every tap stamped since the last tick, in order; the last complete count
+    // sets MASTER TEMPO. A ring the poll fell behind on keeps its newest kTapRing taps.
+    if (const auto written = tapWritten.load(); written != tapRead)
+    {
+        if (written - tapRead > kTapRing)
+            tapRead = written - kTapRing;
+        double bpm = -1.0;
+        auto* p = apvts.getParameter (Parameters::ID::syncTempo);
+        const auto& range = p->getNormalisableRange();
+        for (; tapRead != written; ++tapRead)
+            if (const double b = CP::tapTempo (tapCount, tapTimes[tapRead % kTapRing].load(),
+                                               juce::jmax (40.0, (double) range.start), juce::jmin (250.0, (double) range.end)); b > 0.0)
+                bpm = b;
+        if (bpm > 0.0 && std::abs (p->convertFrom0to1 (p->getValue()) - bpm) > 0.01)
+            applyControllerValue (*p, p->convertTo0to1 ((float) bpm), false);
+    }
+}
+
+// Story 22.6 — see the header. Message thread.
+void SynthyProcessor::transportStop()
+{
+    stopSeqLatch();       // what SPACE does — the roots are remembered for Play
+    holdPerc (true);      // PERC's STOP latch (the header button shows it)
+    transportStops.fetch_add (1);   // the editor ends a step recording
+}
+
+void SynthyProcessor::transportPlay()
+{
+    holdPerc (false);     // released: PERC starts on step 1 (processBlock's rising edge), the figures with it
+    for (auto& l : lanes)
+    {
+        if (! l.seqActive() || l.latchedRoot.load() >= 0)   // off, or already running
+            continue;
+        // A lane that stood still enters from silence: laneInput's quantised entry (16.1) puts it
+        // on the drums' downbeat. No requantize flag - set after the root, a block in between
+        // would take the entry and the flag would then restart the figure a pattern late.
+        if (const int r = l.resumeRoot.load(); r >= 0)
+            startSeqLatch (l.index, r);
+    }
 }
 
 void SynthyProcessor::runControllersForTest (std::vector<ControllerProfiles::Profile> profiles, const juce::MidiBuffer& midi)

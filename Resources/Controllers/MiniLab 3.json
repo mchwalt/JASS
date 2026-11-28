@@ -31,6 +31,10 @@
     { "name": "Shift (DAW program)",           "cc": 27,  "channel": 0, "param": "@shift" },
     { "name": "Shift + encoder (DAW program)", "cc": 29,  "channel": 0, "param": "@tempoFine" },
     { "name": "Encoder click",                 "cc": 115, "channel": 0, "param": "@power" },
-    { "name": "Encoder click (DAW program)",   "cc": 118, "channel": 0, "param": "@power" }
+    { "name": "Encoder click (DAW program)",   "cc": 118, "channel": 0, "param": "@power" },
+    { "name": "Shift + Pad 5 (Stop)",          "cc": 106, "channel": 1, "param": "@stop" },
+    { "name": "Shift + Pad 6 (Play)",          "cc": 107, "channel": 1, "param": "@play" },
+    { "name": "Shift + Pad 7 (Record)",        "cc": 108, "channel": 1, "param": "@record" },
+    { "name": "Shift + Pad 8 (Tap, DAW program)", "cc": 109, "channel": 1, "param": "@tap" }
   ]
 }

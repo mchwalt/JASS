@@ -176,7 +176,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
-| `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, and the controller's Shift (Stories 22.1 / 22.5, [§3.6](#36-controller-input-story-221)) |
+| `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
 
 ### 3.4 Timers
 
@@ -237,7 +237,29 @@ message-thread, checked by `JASS_Render --selftest`.
   TEMPO ±1 BPM per message), or `@power` (a button: each press toggles the
   selected frame's enable parameter, pushed as `ControllerFrame::enableParam`;
   presses are counted per CC in `ccPresses`, so press and release inside one
-  tick are not lost and two presses cancel). Capture tracks Shift on the audio thread — its CCs
+  tick are not lost and two presses cancel). Story 22.6 adds the transport
+  presses: `@stop` (`transportStop`: what SPACE does, `stopSeqLatch`, plus
+  PERC's STOP latch `holdPerc (true)`), `@play` (`transportPlay`: the latch
+  released, and every STEP SEQ lane whose `seqOn` is on and that stands still
+  re-latched on `PatternLane::resumeRoot`; it enters from silence, so
+  laneInput's quantised entry (16.1) puts it on the drums' downbeat — no
+  `requantize`, which set after the root could restart it a pattern late; it
+  never switches a module on, and a lane with no root stays silent until a
+  key). `PatternLane::resumeRoot` is written on the message thread
+  (`stopSeqLatch`, a preset's latch via `applySeqLatchRoot`, `setStateInformation`,
+  `transposeSeqLatch` while stopped) and on the audio thread when `seqOn`
+  goes off with a root latched; `transportPlay` reads it. `@record` (the
+  processor only counts it in `transportRecordRequests`; the editor owns the
+  15.4 write cursor and puts it on step 1 of the focused layer's STEP SEQ,
+  A+B → A, handing it over from the other layer, not when that STEP SEQ is
+  off; a second press in the same lane or `transportStops` takes it away),
+  and `@tap` (its CCs are published like Shift's in `ccTapCc`; capture
+  stamps each press with the block's clock plus the message's offset into
+  the `tapTimes` ring, and the poll averages the last taps through
+  `ControllerProfiles::tapTempo` into MASTER TEMPO — a pause over
+  `kTapGapMs` starts a new count; a profile re-pick drops the count). PERC's STOP header button polls
+  `isPercHeld` (`HeaderAction::isOn`), so it shows what a pad set.
+  Capture tracks Shift on the audio thread — its CCs
   (every `@shift` entry is the same Shift: the MiniLab 3 uses CC 27 in its DAW
   program and CC 9 in the ARTURIA one) are published by the message thread on
   every profile re-pick — and files each

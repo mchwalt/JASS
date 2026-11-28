@@ -362,6 +362,10 @@ namespace rack
             juce::String title, tooltip;
             std::function<void()>     onClick;    // one-shot …
             std::function<void(bool)> onToggle;   // … OR a latch; exactly one of the two is set
+            // Optional, a latch only: the state the latch really has, polled by the frame — for a
+            // latch something else can set too (PERC's STOP, also set by a controller's transport,
+            // Story 22.6). Without it the button only shows what was clicked.
+            std::function<bool()>     isOn;
         };
         std::vector<HeaderAction> headerActions;
 

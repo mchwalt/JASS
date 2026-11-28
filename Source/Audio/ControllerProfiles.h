@@ -37,6 +37,19 @@
 //   "@power"                    a button: each press (CC >= 64) switches the selected module on or
 //                               off (its enable switch); several entries, one per device program
 //
+// Story 22.6: transport buttons, presses like "@power" (standalone only, as every controller path):
+//
+//   "@play"                     PERC's STOP latch released (it starts on step 1) and every STEP SEQ
+//                               that is switched on restarted with the root it had at the last stop
+//                               (or the one its preset brought). Never switches a module on;
+//                               nothing changes while running
+//   "@stop"                     what SPACE does (every latched figure stops) plus PERC's STOP latch;
+//                               ends a step recording started with "@record"
+//   "@record"                   toggles STEP SEQ step recording (15.4): the write cursor on step 1
+//                               of the focused layer's STEP SEQ (A+B: A), or away again
+//   "@tap"                      tap tempo: the average of the last taps sets MASTER TEMPO (whole
+//                               BPM, 40..250); a pause of kTapGapMs starts a new count
+//
 // Story 22.8: a control never writes its position, it moves the value it finds. How is the entry's
 // optional "takeover":
 //
@@ -73,7 +86,8 @@ public:
     static constexpr int kEncoderEndTravel = 2;
 
     enum class Pin { Follow, A, B };
-    enum class Kind { Param, Module, Select, Shift, TempoFine, Power };   // Param = a fixed parameter id
+    // Param = a fixed parameter id. Append only (22.6 added Play .. Tap).
+    enum class Kind { Param, Module, Select, Shift, TempoFine, Power, Play, Stop, Record, Tap };
     enum class Takeover { Scale, Encoder, Jump };                         // Story 22.8, see above
     struct Control
     {
@@ -236,6 +250,26 @@ public:
     {
         return juce::jlimit (lo, hi, std::round (bpm) + (double) detents);
     }
+    // Story 22.6: tap tempo. `taps` holds the times (ms) of the current count, oldest first; a tap
+    // at `nowMs` is added. A pause longer than kTapGapMs starts a new count; only the last
+    // kTapCount taps are averaged. Returns the tempo (whole BPM, lo..hi), or -1 while the count
+    // has a single tap. Pure: the processor owns `taps` (message thread).
+    static constexpr double kTapGapMs = 2000.0;
+    static constexpr size_t kTapCount = 5;      // four intervals
+    static double tapTempo (std::vector<double>& taps, double nowMs, double lo = 40.0, double hi = 250.0)
+    {
+        if (! taps.empty() && (nowMs - taps.back() > kTapGapMs || nowMs < taps.back()))
+            taps.clear();
+        taps.push_back (nowMs);
+        while (taps.size() > kTapCount)
+            taps.erase (taps.begin());
+        if (taps.size() < 2)
+            return -1.0;
+        const double interval = (taps.back() - taps.front()) / (double) (taps.size() - 1);
+        if (interval <= 0.0)
+            return -1.0;
+        return juce::jlimit (lo, hi, std::round (60000.0 / interval));
+    }
     // The MiniLab 3 reports a program change (ARTURIA / DAW / User) as
     // F0 00 20 6B 7F 42 02 00 40 62 xx F7. Raw bytes, safe on the audio thread.
     static bool isProgramChangeSysEx (const juce::uint8* d, int n) noexcept
@@ -329,6 +363,10 @@ public:
                 else if (target == "@shift")     c.kind = Kind::Shift;
                 else if (target == "@tempoFine") c.kind = Kind::TempoFine;
                 else if (target == "@power")     c.kind = Kind::Power;
+                else if (target == "@play")      c.kind = Kind::Play;     // 22.6
+                else if (target == "@stop")      c.kind = Kind::Stop;
+                else if (target == "@record")    c.kind = Kind::Record;
+                else if (target == "@tap")       c.kind = Kind::Tap;
                 else if (target.startsWith ("@module:") && target.length() == 9
                          && target[8] >= '1' && target[8] < '1' + kBankSize)
                 {
@@ -391,7 +429,8 @@ public:
     // `param`, or for an "@module:n" entry its fallback. A layered parameter follows the focus (B:
     // the "b" id; A+B: A's id — linked editing moves B by the same knob distance), unless the entry
     // is pinned; anything else is set by its own id. False = the entry has no fixed parameter
-    // ("@select", "@shift", "@tempoFine", "@power", an "@module:n" without fallback).
+    // ("@select", "@shift", "@tempoFine", "@power", the 22.6 transport targets, an "@module:n"
+    // without fallback).
     static bool fixedTarget (const Control& c, int focus, Target& out,
                              const IdPredicate& isLayered = Modules::isLayeredParamId)
     {

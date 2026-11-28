@@ -520,6 +520,10 @@ private:
     int  seqCursorLane = 0;
     void seqSetCursor (int lane, int step);  // -1 stops; also drives that lane's record flag
     void seqStopCursor() { seqSetCursor (seqCursorLane, -1); }
+    // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
+    // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
+    int  transportRecordSeen = -1, transportStopSeen = -1;
+    void applyTransportRequests();
 
     // --- Step pages (16.3) ---------------------------------------------------------------------
     // View state for the two paged sequencer grids: which 48-step page is shown, and whether the

@@ -70,6 +70,7 @@ struct PatternLane
     bool blockRequantize = false;          // this block restarts on the downbeat (laneInput -> laneOutput)
     std::bitset<128> hostKeysDown;         // 18.6: the "from silence" edge at sample resolution
     std::atomic<int>    latchedRoot { -1 };     // the latch: the root outlives the key (15.5)
+    std::atomic<int>    resumeRoot  { -1 };     // 22.6: the root at the last stop / preset load, for a transport Play
     std::atomic<double> anchorPpq   { -1.0 };   // 18.6: host beats of step 0, -1 = none yet
     std::atomic<bool>   requantize  { false };  // preset-load latch: force a fresh quantised entry
     std::atomic<bool>   recordArmed { false };  // 15.4: the editor writes this lane's figure

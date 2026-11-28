@@ -166,8 +166,12 @@ public:
         const int focus = getLayerFocus();
         for (auto& l : lanes)
             if (focus == 2 || focus == l.index)
+            {
                 if (const int r = l.latchedRoot.load(); r >= 0)
                     l.latchedRoot.store (juce::jlimit (0, 127, r + semitones));
+                else if (const int s = l.resumeRoot.load(); s >= 0)   // 22.6: stopped - Play comes back shifted
+                    l.resumeRoot.store (juce::jlimit (0, 127, s + semitones));
+            }
     }
     // Is any latched figure running? (SPACE stops them — the editor needs to know whether there is
     // anything to stop before it falls through to the Karplus pluck.)
@@ -186,8 +190,18 @@ public:
     int  getSeqLatchRoot (int lane) const { return lanes[(size_t) lane].latchedRoot.load(); }   // -1 when not latched
     // Stop every latched figure. Clearing the root is enough: the next block sees nothing playing,
     // releases the sounding note and re-arms the pattern at step 0, exactly as letting go of the
-    // key did before the latch existed.
-    void stopSeqLatch() { for (auto& l : lanes) { l.latchedRoot.store (-1); l.anchorPpq.store (-1.0); } }
+    // key did before the latch existed. 22.6: the root is remembered, so a transport Play can
+    // start the figure again where it was (PatternLane::resumeRoot).
+    void stopSeqLatch()
+    {
+        for (auto& l : lanes)
+        {
+            if (const int r = l.latchedRoot.load(); r >= 0)
+                l.resumeRoot.store (r);
+            l.latchedRoot.store (-1);
+            l.anchorPpq.store (-1.0);
+        }
+    }
     // Start a lane's latched figure without a key — used when a preset whose STEP SEQ is ON is
     // loaded, so the patch plays itself the moment it arrives instead of waiting to be touched. It
     // also ends the auto-play drone: the instrument IS playing now, and hearing a held C4 under a
@@ -208,6 +222,19 @@ public:
     // state like COPY, not a parameter: it is a hand on the transport, not part of the patch.
     void holdPerc (bool hold) { percHeld.store (hold); }
     bool isPercHeld() const   { return percHeld.load(); }
+
+    // Story 22.6 — the controller's transport (message thread; standalone, like every controller
+    // path). Stop = SPACE (stopSeqLatch) plus PERC's STOP latch; Play = the latch released (PERC
+    // starts on step 1) plus every STEP SEQ that is switched on and stands still restarted on the
+    // root it had, entering on the drums' downbeat (the quantised entry from silence). Play never switches a
+    // module on and changes nothing that runs; a lane with no root to go back to stays silent
+    // until a key is played. ARP is not driven: it plays held keys.
+    void transportStop();
+    void transportPlay();
+    // "@record" / "@stop" presses for the editor, which owns the write cursor (15.4): it compares
+    // these counters with the values it last saw (odd record difference = toggle, any stop = off).
+    int getTransportRecordRequests() const noexcept { return transportRecordRequests.load(); }
+    int getTransportStops() const noexcept          { return transportStops.load(); }
 
     // Current LFO oscillation value (-1..+1, already scaled by depth) for the
     // editor's live modulation rings. Driven by a dedicated display LFO that
@@ -610,6 +637,16 @@ private:
     static constexpr size_t kShiftCcs = 4;
     std::array<std::atomic<int>, kShiftCcs> ccShiftCc { -1, -1, -1, -1 };
     std::atomic<bool> ccShiftHeld { false };  // audio thread (the CC, the SysEx) and message thread (resets)
+    // Story 22.6: tap tempo wants the press time, not the poll's — up to 33 ms of jitter per tap
+    // would be a wrong tempo. The "@tap" CCs are published like Shift's; capture stamps each press
+    // (value >= 64) into a small ring, the poll averages them (ControllerProfiles::tapTempo).
+    std::array<std::atomic<int>, kShiftCcs> ccTapCc { -1, -1, -1, -1 };
+    static constexpr std::uint32_t kTapRing = 16;
+    std::array<std::atomic<double>, kTapRing> tapTimes {};                             // ms
+    std::atomic<std::uint32_t> tapWritten { 0 };                                       // audio thread writes
+    std::uint32_t tapRead = 0;                                                         // message thread
+    std::vector<double> tapCount;                                                      // message thread: the taps of the current count
+    std::atomic<int> transportRecordRequests { 0 }, transportStops { 0 };              // 22.6, see getTransportStops
     void captureControllers (const juce::MidiBuffer& midi) noexcept;                   // audio thread
     struct ControllerPoll : juce::Timer
     {
