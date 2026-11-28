@@ -51,8 +51,15 @@ Drehregler und Fader eines MIDI-Controllers bewegen JASS in der Standalone-App (
 - **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ist dieser STEP SEQ aus, passiert nichts
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Pad-Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
-- **Pads** — spielen PERCs Spuren 1-8, beide Bänke (Kanal 10); siehe Hilfe zu PERC
-- **Pads spielen den Synth, oder Shift + Pad tut nichts?** — deine `MiniLab 3.json` oder `Generic (GM).json` ist von vor dieser Version: Datei löschen, dann sind die neuen Einträge da
+- **Pads, Bank A** — spielen PERCs Spuren 1-8 (Kanal 10); siehe Hilfe zu PERC
+- **Pads, Bank B** — Funktions-Pads, ihre Farbe zeigt den Zustand: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 bleiben dunkel und tun nichts
+- **Jeder Druck** — gestoppt (schwach weiß) → Aufnahme (rot) → spielt (blau) → gestoppt; ein ausgeschaltetes Modul bleibt dunkel, ein Druck tut nichts
+- **STEP-SEQ-Pad** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; nächster Druck spielt die Figur auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); nächster Druck stoppt diesen Layer
+- **PERC-Pad** — Live-Aufnahme, das Muster läuft; nächster Druck beendet sie, PERC läuft weiter; nächster Druck stoppt PERC
+- **Eine Aufnahme zur Zeit** — eine anderswo gestartete Aufnahme beendet die laufende: ein STEP SEQ steht dann gestoppt, PERC läuft weiter; ein Klick auf einen STEP-SEQ-Step startet ebenfalls die Step-Aufnahme, sein Pad wird rot
+- **Farben** — nur Standalone; beim Schließen von JASS bekommen die Pads ihre eigenen Farben zurück
+- **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — deine `MiniLab 3.json` oder `Generic (GM).json` ist von vor dieser Version: Datei löschen, dann sind die neuen Einträge da
+- **Keine Farben?** — außer einer alten `MiniLab 3.json`: ein anderes Programm (MIDI Control Center, eine DAW) belegt den Ausgang des MiniLab; schließen, nach ein paar Sekunden leuchten die Pads
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **Keine Sprünge** — ein Drehregler bewegt den Wert von dort, wo er steht, um so viel, wie du drehst; ein Fader bewegt ihn in seine Richtung, und beide kommen oben und unten gemeinsam an
 - **Drehregler am Anschlag** — weiterdrehen: der Wert läuft weiter

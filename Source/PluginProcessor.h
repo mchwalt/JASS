@@ -194,14 +194,20 @@ public:
     // start the figure again where it was (PatternLane::resumeRoot).
     void stopSeqLatch()
     {
-        for (auto& l : lanes)
-        {
-            if (const int r = l.latchedRoot.load(); r >= 0)
-                l.resumeRoot.store (r);
-            l.latchedRoot.store (-1);
-            l.anchorPpq.store (-1.0);
-        }
+        for (const auto& l : lanes)
+            stopSeqLatch (l.index);
     }
+    // 22.7: one lane only (a function pad stops its layer; the other one keeps running).
+    void stopSeqLatch (int lane)
+    {
+        auto& l = lanes[(size_t) lane];
+        if (const int r = l.latchedRoot.load(); r >= 0)
+            l.resumeRoot.store (r);
+        l.latchedRoot.store (-1);
+        l.anchorPpq.store (-1.0);
+    }
+    int  getSeqResumeRoot (int lane) const { return lanes[(size_t) lane].resumeRoot.load(); }   // -1 = none
+    bool isSeqRecordArmed (int lane) const { return lanes[(size_t) lane].recordArmed.load(); }  // 15.4 cursor in this lane
     // Start a lane's latched figure without a key — used when a preset whose STEP SEQ is ON is
     // loaded, so the patch plays itself the moment it arrives instead of waiting to be touched. It
     // also ends the auto-play drone: the instrument IS playing now, and hearing a held C4 under a
@@ -254,6 +260,14 @@ public:
     // these counters with the values it last saw (odd record difference = toggle, any stop = off).
     int getTransportRecordRequests() const noexcept { return transportRecordRequests.load(); }
     int getTransportStops() const noexcept          { return transportStops.load(); }
+
+    // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
+    // and steps on from (message thread): Off = module switched off, Recording = STEP SEQ write
+    // cursor in that lane / PERC live recording, Playing = the figure latched / PERC not held.
+    ControllerProfiles::PadState getFunctionPadState (ControllerProfiles::PadTarget target) const;
+    // Presses per target (ControllerProfiles::PadTarget as int), counted on the audio thread and
+    // added up by the poll; the editor compares with what it last saw and steps the cycle.
+    int getFunctionPadRequests (int target) const noexcept { return fnPadRequests[(size_t) target]; }
 
     // Current LFO oscillation value (-1..+1, already scaled by depth) for the
     // editor's live modulation rings. Driven by a dedicated display LFO that
@@ -523,6 +537,27 @@ private:
     std::atomic<bool> padByNote { false };
     std::array<int8_t, 128> padNoteLane {};     // audio thread only; -1 = none (filled in the ctor)
     std::atomic<int> padLaneShown { -1 };     // last pad hit's lane (0-based), audio thread -> poll (LANE)
+    // Story 22.7 — function pads. Published by controllerProfilePicked: per drum-channel note the
+    // target it presses (PadTarget as int, -1 = none) and whether only bank A plays PERC. The
+    // audio thread swallows those notes and counts note-ons in fnPadHits; the poll adds them up
+    // into fnPadRequests (message thread) for the editor.
+    std::array<std::atomic<std::int8_t>, 128> fnPadOfNote {};   // filled with -1 in the ctor
+    std::atomic<bool> padOneBank { false };
+    std::array<std::atomic<int>, ControllerProfiles::kPadTargets> fnPadHits {};
+    std::array<int, ControllerProfiles::kPadTargets> fnPadRequests {};
+    // The MiniLab 3's pad lights ("padLeds": "minilab3"; standalone only): the one MIDI output JASS
+    // opens. Message thread only, except padLedRepaint (set at capture: the device reported a
+    // program change). padLedShown = the colour last sent per bank-B pad, -1 = unknown.
+    std::unique_ptr<juce::MidiOutput> padLedOut;
+    juce::String padLedOutId;
+    std::array<int, ControllerProfiles::kPadsPerBank> padLedShown {};
+    std::atomic<bool> padLedRepaint { false };
+    int padLedRepaintTicks = 0;               // a second repaint shortly after a program change
+    void updatePadLedPort();                  // open / close as the active profile and the outputs need
+    bool padLedsWanted() const;               // standalone, the active profile has padLeds, pads and a drum channel
+    void sendPadLedConnect();                 // the DAW connect SysEx (padLedOut must be open)
+    void paintPadLeds();                      // from the poll: send what changed
+    void closePadLeds();                      // disconnect: the device shows its own colours again
     const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc
     std::atomic<bool> percRecording { false }; // 22.10: live recording armed, see setPercRecording

@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <vector>
@@ -70,6 +71,17 @@
 // GM drum pad's snare, 38, plays the snare lane) - the Generic (GM) profile carries it, so another
 // keyboard's pads play PERC much like the MiniLab's (maintainer 2026-11-28). Default "position".
 //
+// Story 22.7: an optional top-level `"pads": [ { "name": ..., "note": 44, "target": "@seqA" } ]`
+// makes pads FUNCTION pads. Targets: "@seqA" / "@seqB" (that layer's STEP SEQ), "@perc". Each press
+// steps its module on from its actual state: stopped -> recording -> playing -> stopped (padAction).
+// A profile that declares any plays PERC from ONE pad bank (notes 36-43; with "padMap": "note" no
+// note from 44 up plays a lane): the other bank's notes never reach PERC - an undeclared one there
+// does nothing. The notes come on "drumChannel"; without one there are no function pads and no
+// lights. An optional `"padLeds": "minilab3"` paints the MiniLab 3's bank-B pads - notes 44-51
+// only; a pad elsewhere acts but is never lit - with the state (padColour, over the device's DAW
+// SysEx) - the only MIDI JASS sends. An unknown target, a
+// bad note or a second entry for one note is skipped with a DBG line.
+//
 // A bank is up to seven controls ("page" is taken by the step pages of STEP SEQ / PERC); which
 // bank a control lies in comes with the pushed control (ModuleControl::bank).
 class ControllerProfiles
@@ -111,12 +123,23 @@ public:
         int moduleSlot = 0;       // Kind::Module: 1..kBankSize
         Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value
     };
+    // Story 22.7: a function pad - which module a press steps (see padAction).
+    enum class PadTarget { SeqA, SeqB, Perc };
+    static constexpr int kPadTargets = 3;
+    struct Pad
+    {
+        juce::String name;
+        int note = -1;            // on the profile's drumChannel
+        PadTarget target = PadTarget::SeqA;
+    };
     struct Profile
     {
         juce::String name, match;
         int drumChannel = 0;      // 22.3: the pads' note channel, 1..11; 0 = none
         bool padByNote = false;   // 22.3: "padMap": "note" - a note fires the lane whose NOTE it is
         std::vector<Control> controls;
+        std::vector<Pad> pads;    // 22.7: function pads
+        bool minilab3Leds = false; // 22.7: "padLeds": "minilab3"
         // Selection (and its marker) exists only while the active profile has such an entry.
         bool hasModuleTargets() const noexcept
         {
@@ -323,11 +346,99 @@ public:
     // banks of the MiniLab 3 (A: 36-43, B: 44-51). -1 = no lane (the note is still swallowed).
     static constexpr int kPadFirstNote = 36;
     static constexpr int kPadsPerBank  = 8;
-    static int padLane (int note) noexcept
+    // 22.7: `oneBank` (the profile has function pads) - only bank A (36-43) plays PERC.
+    static int padLane (int note, bool oneBank = false) noexcept
     {
-        if (note < kPadFirstNote || note >= kPadFirstNote + 2 * kPadsPerBank)
+        if (note < kPadFirstNote || note >= kPadFirstNote + (oneBank ? 1 : 2) * kPadsPerBank)
             return -1;
         return (note - kPadFirstNote) % kPadsPerBank;
+    }
+
+    //----------------------------------------------------------------------------------------------
+    // Story 22.7 - function pads. Pure: the processor reads the module's state, these decide.
+    enum class PadState { Off, Stopped, Recording, Playing };   // Off = the module is switched off
+    static PadState padState (bool moduleOn, bool recording, bool playing) noexcept
+    {
+        if (! moduleOn) return PadState::Off;
+        if (recording)  return PadState::Recording;
+        return playing ? PadState::Playing : PadState::Stopped;
+    }
+    // What a press does: stopped -> start recording; recording -> end it, play; playing -> stop.
+    enum class PadAction { None, Record, Play, Stop };
+    static PadAction padAction (PadState s) noexcept
+    {
+        switch (s)
+        {
+            case PadState::Stopped:   return PadAction::Record;
+            case PadState::Recording: return PadAction::Play;
+            case PadState::Playing:   return PadAction::Stop;
+            case PadState::Off:       break;
+        }
+        return PadAction::None;
+    }
+    // The root a STEP SEQ plays on when its recording ends: the one it runs on, else the one it
+    // stopped on, else the one the recording wrote against (the editor's pitch reference).
+    static int seqPlayRoot (int latched, int resume, int reference) noexcept
+    {
+        return latched >= 0 ? latched : resume >= 0 ? resume : juce::jlimit (0, 127, reference);
+    }
+    // Pad colours, RGB 0..127 (maintainer 2026-11-29, all told apart at the device).
+    struct Rgb
+    {
+        juce::uint8 r = 0, g = 0, b = 0;
+        bool operator== (const Rgb& o) const noexcept { return r == o.r && g == o.g && b == o.b; }
+        bool operator!= (const Rgb& o) const noexcept { return ! (*this == o); }
+    };
+    static Rgb padColour (PadState s) noexcept
+    {
+        switch (s)
+        {
+            case PadState::Stopped:   return { 12, 12, 12 };   // dim white
+            case PadState::Recording: return { 127, 0, 0 };    // red
+            case PadState::Playing:   return { 0, 20, 127 };   // blue
+            case PadState::Off:       break;
+        }
+        return {};                                             // dark: off or unassigned
+    }
+    // The MiniLab 3's DAW SysEx (Bitwig extension + Ableton script, checked at the device
+    // 2026-11-29). Undocumented by Arturia - a firmware may change it.
+    static constexpr int kLedPadFirstNote = kPadFirstNote + kPadsPerBank;   // bank B: 44..51
+    static constexpr int kLedFirstId = 0x44;                                // bank B pads 1-8 = 0x44..0x4B
+    static std::vector<juce::uint8> minilab3Connect (bool connect)
+    {
+        return { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x40, 0x6A, (juce::uint8) (connect ? 0x21 : 0x20), 0xF7 };
+    }
+    static std::vector<juce::uint8> minilab3PadColour (int padId, Rgb c)
+    {
+        return { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x16, (juce::uint8) (padId & 0x7F),
+                 (juce::uint8) (c.r & 0x7F), (juce::uint8) (c.g & 0x7F), (juce::uint8) (c.b & 0x7F), 0xF7 };
+    }
+    static bool isLitPadNote (int note) noexcept { return note >= kLedPadFirstNote && note < kLedPadFirstNote + kPadsPerBank; }
+    // The colour of each bank-B pad (index 0..7 = pad id kLedFirstId + index): its declared pad's
+    // state, dark when no pad is declared on it. `stateOf (PadTarget)` reads the module.
+    using LedColours = std::array<Rgb, kPadsPerBank>;
+    template <typename StateOf>
+    static LedColours ledColours (const std::vector<Pad>& pads, StateOf&& stateOf)
+    {
+        LedColours out {};
+        for (const auto& pad : pads)
+            if (isLitPadNote (pad.note))
+                out[(size_t) (pad.note - kLedPadFirstNote)] = padColour (stateOf (pad.target));
+        return out;
+    }
+    // Which pads need a message: those whose colour differs from `shown` (packed RGB, -1 =
+    // unknown); `shown` is updated to the colours as sent.
+    static int packRgb (Rgb c) noexcept { return (c.r << 16) | (c.g << 8) | c.b; }
+    static std::vector<int> ledsToSend (const LedColours& colours, std::array<int, kPadsPerBank>& shown)
+    {
+        std::vector<int> out;
+        for (size_t i = 0; i < colours.size(); ++i)
+            if (const int packed = packRgb (colours[i]); packed != shown[i])
+            {
+                shown[i] = packed;
+                out.push_back ((int) i);
+            }
+        return out;
     }
     // "padMap": "note": the first lane (0-based) whose NOTE is this note; -1 = none (swallowed).
     template <typename NoteOfLane>
@@ -388,6 +499,43 @@ public:
             if (m != "note" && m != "position")
             { DBG ("Controller profile '" << p.name << "': padMap must be \"position\" or \"note\", position used"); }
         }
+
+        // 22.7: function pads and their lights. Bad entries are skipped, never fatal.
+        if (const auto& pl = obj->getProperty ("padLeds"); ! pl.isVoid())
+        {
+            const auto m = pl.toString().trim().toLowerCase();
+            p.minilab3Leds = m == "minilab3";
+            if (! p.minilab3Leds && m.isNotEmpty() && m != "none")
+            { DBG ("Controller profile '" << p.name << "': unknown padLeds '" << m << "', no lights"); }
+        }
+        if (const auto& pads = obj->getProperty ("pads"); pads.isArray())
+        {
+            for (const auto& e : *pads.getArray())
+            {
+                auto* eo = e.getDynamicObject();
+                if (eo == nullptr) { DBG ("Controller profile '" << p.name << "': pad is not an object, skipped"); continue; }
+                Pad pad;
+                pad.name = eo->getProperty ("name").toString();
+                const auto& nv = eo->getProperty ("note");
+                const double n = (nv.isInt() || nv.isInt64() || nv.isDouble()) ? (double) nv : -1.0;
+                if (! (n >= 0.0 && n < 128.0 && n == std::floor (n)))
+                { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' needs a note 0..127, skipped"); continue; }
+                pad.note = (int) n;
+                const auto target = eo->getProperty ("target").toString().trim();
+                if      (target == "@seqA") pad.target = PadTarget::SeqA;
+                else if (target == "@seqB") pad.target = PadTarget::SeqB;
+                else if (target == "@perc") pad.target = PadTarget::Perc;
+                else { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' unknown target '" << target << "', skipped"); continue; }
+                bool taken = false;
+                for (const auto& q : p.pads) taken = taken || q.note == pad.note;
+                if (taken) { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' note taken, skipped"); continue; }
+                if (p.minilab3Leds && ! isLitPadNote (pad.note))
+                { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' (note " << pad.note << ") acts but is never lit - lights are notes 44-51"); }
+                p.pads.push_back (std::move (pad));
+            }
+        }
+        else if (! pads.isVoid())
+        { DBG ("Controller profile '" << p.name << "': pads is not an array, ignored"); }
 
         for (const auto& e : *controls.getArray())
         {

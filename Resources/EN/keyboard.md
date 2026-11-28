@@ -51,8 +51,15 @@ Knobs and faders of a MIDI controller move JASS in the standalone app (in a DAW,
 - **Step recording** — starts on step 1 and stops the playback like Stop; press again or Stop to end it, Play to hear it; nothing happens while that STEP SEQ is off
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Pad programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
-- **Pads** — play PERC's tracks 1-8, both banks (channel 10); see PERC's help
-- **Pads play the synth, or the Shift + Pad entries do nothing?** — your `MiniLab 3.json` or `Generic (GM).json` is from before this version: delete it to get the new entries
+- **Pads, bank A** — play PERC's tracks 1-8 (channel 10); see PERC's help
+- **Pads, bank B** — function pads, lit by state: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 stay dark and do nothing
+- **Each press** — stopped (dim white) → recording (red) → playing (blue) → stopped; a module that is off stays dark, a press does nothing
+- **STEP SEQ pad** — step recording from step 1 in that layer, the rest keeps playing; next press plays the figure on its last root (or the one you wrote against); next press stops that layer
+- **PERC pad** — live recording, the pattern runs; next press ends it, PERC runs on; next press stops PERC
+- **One recording at a time** — starting a recording elsewhere ends the running one: a STEP SEQ then stands stopped, PERC runs on; a click on a STEP SEQ step also starts step recording, so its pad turns red
+- **Colours** — standalone only; closing JASS gives the pads their own colours back
+- **Pads play the synth, bank B drums, or Shift + Pad does nothing?** — your `MiniLab 3.json` or `Generic (GM).json` is from before this version: delete it to get the new entries
+- **No colours?** — besides an old `MiniLab 3.json`: another program (MIDI Control Center, a DAW) holds the MiniLab's output; close it, the pads light up within a few seconds
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **No jumps** — a knob moves the value from where it is, by as much as you turn it; a fader moves it in its own direction, and both reach the top and the bottom together
 - **Knob at its end** — keep turning: the value keeps moving

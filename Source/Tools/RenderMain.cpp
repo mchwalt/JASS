@@ -2892,6 +2892,223 @@ namespace
         }
     }
 
+    // Story 22.7: function pads. The profile fields, the cycle / colour / SysEx helpers (pure), and on
+    // the processor: bank B swallowed and counted, bank A still drums, an old profile still drums
+    // with bank B, and the state each pad shows. The press -> cycle step itself is editor code
+    // (the STEP SEQ cursor) and the lights need a device: both are checked at the MiniLab.
+    void functionPadChecks (const std::vector<ControllerProfiles::Profile>& shipped, const ControllerProfiles::Profile& minilab,
+                            const SampleSet& kit)
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using PS = CP::PadState;
+        std::cout << "Function pads (22.7)" << std::endl;
+
+        // --- profile ---------------------------------------------------------------------------
+        const auto& mp = minilab.pads;
+        expect (mp.size() == 3 && mp[0].note == 44 && mp[0].target == CP::PadTarget::SeqA
+                && mp[1].note == 45 && mp[1].target == CP::PadTarget::SeqB && mp[2].note == 46 && mp[2].target == CP::PadTarget::Perc
+                && minilab.minilab3Leds,
+                "MiniLab 3: B1 = STEP SEQ A (44), B2 = STEP SEQ B (45), B3 = PERC (46), padLeds minilab3");
+        bool genericBare = false;
+        for (const auto& p : shipped)
+            if (p.name == CP::kGenericName) genericBare = p.pads.empty() && ! p.minilab3Leds;
+        expect (genericBare, "Generic (GM): no function pads, no lights");
+        {
+            CP::Profile p;
+            const bool ok = CP::parseText (R"({ "name": "T", "padLeds": "minilab3", "controls": [], "pads": [
+                { "name": "a", "note": 44, "target": "@seqA" }, { "name": "b", "note": 45, "target": "@arp" },
+                { "name": "c", "note": 200, "target": "@perc" }, { "name": "d", "note": 44, "target": "@perc" },
+                { "name": "e", "note": "x", "target": "@perc" }, 7, { "name": "f", "note": 47, "target": "@perc" } ] })", "T", nullptr, p);
+            expect (ok && p.pads.size() == 2 && p.pads[0].note == 44 && p.pads[1].note == 47 && p.pads[1].target == CP::PadTarget::Perc
+                    && p.minilab3Leds,
+                    "pads: an unknown target, a bad note, a taken note, a non-object are skipped, the rest loads");
+            CP::Profile q;
+            CP::parseText (R"({ "name": "T", "padLeds": "apc", "pads": 3, "controls": [] })", "T", nullptr, q);
+            CP::Profile o;
+            CP::parseText (R"({ "name": "T", "controls": [] })", "T", nullptr, o);
+            expect (q.pads.empty() && ! q.minilab3Leds && o.pads.empty() && ! o.minilab3Leds,
+                    "pads / padLeds missing or malformed: none, the profile still loads");
+        }
+        expect (CP::padLane (36, true) == 0 && CP::padLane (43, true) == 7 && CP::padLane (44, true) == -1
+                && CP::padLane (51, true) == -1 && CP::padLane (44, false) == 0,
+                "bank split: with function pads only bank A (36-43) plays PERC");
+
+        // --- the cycle, the colours, the bytes (pure) -----------------------------------------------
+        expect (CP::padState (false, true, true) == PS::Off && CP::padState (true, true, true) == PS::Recording
+                && CP::padState (true, false, true) == PS::Playing && CP::padState (true, false, false) == PS::Stopped,
+                "state: off wins, then recording, then playing, else stopped");
+        expect (CP::padAction (PS::Stopped) == CP::PadAction::Record && CP::padAction (PS::Recording) == CP::PadAction::Play
+                && CP::padAction (PS::Playing) == CP::PadAction::Stop && CP::padAction (PS::Off) == CP::PadAction::None,
+                "cycle: stopped -> record, recording -> play, playing -> stop, off -> nothing");
+        expect (CP::seqPlayRoot (50, 48, 60) == 50 && CP::seqPlayRoot (-1, 48, 60) == 48 && CP::seqPlayRoot (-1, -1, 60) == 60,
+                "recording ends: plays on its running root, else the remembered one, else the one it was written against");
+        expect (CP::padColour (PS::Off) == CP::Rgb { 0, 0, 0 } && CP::padColour (PS::Stopped) == CP::Rgb { 12, 12, 12 }
+                && CP::padColour (PS::Recording) == CP::Rgb { 127, 0, 0 } && CP::padColour (PS::Playing) == CP::Rgb { 0, 20, 127 },
+                "colours: off dark, stopped dim white, recording red, playing blue");
+        {
+            const std::vector<juce::uint8> hello { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x40, 0x6A, 0x21, 0xF7 };
+            const std::vector<juce::uint8> bye   { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x40, 0x6A, 0x20, 0xF7 };
+            const std::vector<juce::uint8> b2red { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x16, 0x45, 0x7F, 0x00, 0x00, 0xF7 };
+            expect (CP::minilab3Connect (true) == hello && CP::minilab3Connect (false) == bye
+                    && CP::minilab3PadColour (CP::kLedFirstId + 1, CP::padColour (PS::Recording)) == b2red,
+                    "SysEx: connect, disconnect, pad B2 red");
+            expect (CP::kLedPadFirstNote == 44 && CP::kLedFirstId == 0x44, "lights: bank B notes 44-51 are pad ids 0x44-0x4B");
+        }
+        {
+            auto pads = minilab.pads;
+            pads.push_back ({ "unlit", 40, CP::PadTarget::Perc });   // bank A: acts, never lit
+            const auto col = CP::ledColours (pads, [] (CP::PadTarget t)
+                { return t == CP::PadTarget::SeqA ? PS::Recording : t == CP::PadTarget::SeqB ? PS::Off : PS::Playing; });
+            bool restDark = true;
+            for (size_t i = 3; i < col.size(); ++i) restDark = restDark && col[i] == CP::Rgb {};
+            expect (col[0] == CP::padColour (PS::Recording) && col[1] == CP::Rgb {} && col[2] == CP::padColour (PS::Playing) && restDark,
+                    "lights: B1 red, B2 (module off) dark, B3 blue, B4-B8 dark; a pad on bank A paints nothing");
+            std::array<int, CP::kPadsPerBank> shown;
+            shown.fill (-1);
+            const auto first = CP::ledsToSend (col, shown);
+            const auto again = CP::ledsToSend (col, shown);
+            auto col2 = col;
+            col2[0] = CP::padColour (PS::Playing);
+            const auto changed = CP::ledsToSend (col2, shown);
+            expect (first.size() == 8 && again.empty() && changed == std::vector<int> { 0 },
+                    "lights: all eight sent at first, nothing while unchanged, then only the pad that changed");
+        }
+
+        // --- the processor path -------------------------------------------------------------------
+        Rig r;
+        r.p->setPercKitForTest (&kit);
+        r.p->getPatterns().perc.clear();
+        r.set (ID::percOn, 1.0f);
+        r.p->holdPerc (false);
+        auto peak = [&] { return r.buf.getMagnitude (0, kBlock); };
+        auto noVoice = [&] { return r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 0; };
+        auto requests = [&] (CP::PadTarget t) { return r.p->getFunctionPadRequests ((int) t); };
+        r.p->runControllersForTest ({ minilab }, {});
+        r.run (0.05);
+
+        const int seqA0 = requests (CP::PadTarget::SeqA);
+        r.block ({ { 0, juce::MidiMessage::noteOn (10, 44, (juce::uint8) 127) } });
+        const float b1 = peak();
+        const bool b1NoVoice = noVoice();
+        r.block ({ { 0, juce::MidiMessage::aftertouchChange (10, 44, 90) } });
+        r.block ({ { 0, juce::MidiMessage::noteOff (10, 44) } });
+        r.p->runControllersForTest ({ minilab }, {});
+        expect (b1 < 1.0e-6f && b1NoVoice && requests (CP::PadTarget::SeqA) == seqA0 + 1
+                && ! r.p->isPercLaneRollingForTest (0),
+                "B1 (44): no drum, no voice, no roll - one press for STEP SEQ A");
+        const int seqB0 = requests (CP::PadTarget::SeqB), perc0 = requests (CP::PadTarget::Perc);
+        r.block ({ { 0, juce::MidiMessage::noteOn (10, 48, (juce::uint8) 127) } });
+        const float b5 = peak();
+        const bool b5NoVoice = noVoice();
+        r.block ({ { 0, juce::MidiMessage::noteOff (10, 48) } });
+        r.p->runControllersForTest ({ minilab }, {});
+        expect (b5 < 1.0e-6f && b5NoVoice && requests (CP::PadTarget::SeqA) == seqA0 + 1
+                && requests (CP::PadTarget::SeqB) == seqB0 && requests (CP::PadTarget::Perc) == perc0,
+                "Free pad B5 (48): nothing at all");
+        r.block ({ { 0, juce::MidiMessage::noteOn (10, 45, (juce::uint8) 127) }, { 64, juce::MidiMessage::noteOn (10, 46, (juce::uint8) 127) },
+                   { 128, juce::MidiMessage::noteOn (10, 46, (juce::uint8) 127) } });
+        r.block ({ { 0, juce::MidiMessage::noteOff (10, 45) }, { 0, juce::MidiMessage::noteOff (10, 46) } });
+        r.p->runControllersForTest ({ minilab }, {});
+        expect (requests (CP::PadTarget::SeqB) == seqB0 + 1 && requests (CP::PadTarget::Perc) == perc0 + 2,
+                "B2 once, B3 twice in one block: every press counted");
+        r.run (0.05);
+        r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+        const float a1 = peak();
+        r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+        expect (a1 > 1.0e-3f, "Bank A: pad A1 (36) drums as before");
+        r.run (0.05);
+        {
+            CP::Profile old = minilab;   // an AppData copy from before 22.7
+            old.pads.clear();
+            old.minilab3Leds = false;
+            r.p->runControllersForTest ({ old }, {});
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 44, (juce::uint8) 127) } });
+            const float oldB1 = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 44) } });
+            r.p->runControllersForTest ({ old }, {});
+            expect (oldB1 > 1.0e-3f && requests (CP::PadTarget::SeqA) == seqA0 + 1,
+                    "Old profile (no pads): bank B drums lanes 1-8 as before");
+            r.p->runControllersForTest ({ minilab }, {});
+            r.run (0.05);
+        }
+        {
+            // Pads declared but no drum channel: no function pads - the note plays the synth as before.
+            CP::Profile noDrum = minilab;
+            noDrum.drumChannel = 0;
+            r.p->runControllersForTest ({ noDrum }, {});
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 44, (juce::uint8) 127) } });
+            const bool synth = r.p->layerKeysDown (false) == 1;
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 44) } });
+            r.p->runControllersForTest ({ noDrum }, {});
+            expect (synth && requests (CP::PadTarget::SeqA) == seqA0 + 1, "pads with drumChannel 0: bank B as before (the synth), no press");
+            r.run (0.3);
+
+            // "padMap": "note" with pads: a lane whose NOTE is 46 is not hit from bank B; 36 still drums.
+            CP::Profile byNote = minilab;
+            byNote.padByNote = true;
+            r.p->runControllersForTest ({ byNote }, {});
+            const float note1 = r.p->getAPVTS().getRawParameterValue (ID::percNote (1))->load();
+            setParam (*r.p, ID::percNote (1), 47.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 47, (juce::uint8) 127) } });
+            const float b4 = peak();
+            const bool b4NoVoice = noVoice();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 47) } });
+            r.run (0.05);
+            setParam (*r.p, ID::percNote (1), 36.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+            const float a = peak();
+            r.block ({ { 0, juce::MidiMessage::noteOff (10, 36) } });
+            setParam (*r.p, ID::percNote (1), note1);
+            expect (b4 < 1.0e-6f && b4NoVoice && a > 1.0e-3f, "padMap note + pads: bank-B note 47 silent even with a lane on it; 36 drums");
+            r.p->runControllersForTest ({ minilab }, {});
+            r.run (0.05);
+        }
+
+        // The state each pad shows (and steps on from).
+        auto stateOf = [&] (CP::PadTarget t) { return r.p->getFunctionPadState (t); };
+        const juce::String bp (Modules::kLayerBPrefix);
+        setParam (*r.p, ID::seqOn, 1.0f);
+        setParam (*r.p, bp + ID::seqOn, 1.0f);
+        r.p->stopSeqLatch();
+        expect (stateOf (CP::PadTarget::SeqA) == PS::Stopped, "STEP SEQ A on, standing: stopped (dim white)");
+        r.p->setSeqRecordArmed (0, true);
+        expect (stateOf (CP::PadTarget::SeqA) == PS::Recording, "write cursor in A: recording (red)");
+        r.p->setSeqRecordArmed (0, false);
+        r.p->startSeqLatch (0, 48);
+        r.p->startSeqLatch (1, 52);
+        expect (stateOf (CP::PadTarget::SeqA) == PS::Playing && stateOf (CP::PadTarget::SeqB) == PS::Playing,
+                "latched: playing (blue)");
+        r.p->stopSeqLatch (0);
+        expect (stateOf (CP::PadTarget::SeqA) == PS::Stopped && r.p->getSeqResumeRoot (0) == 48
+                && r.p->getSeqLatchRoot (1) == 52 && ! r.p->isPercHeld(),
+                "per-lane stop: A stops, its root (48) remembered; B and PERC keep running");
+        r.p->startSeqLatch (0, 48);
+        r.p->stopSeqLatch (1);
+        expect (stateOf (CP::PadTarget::SeqB) == PS::Stopped && ! r.p->isSeqLatched (1) && r.p->getSeqResumeRoot (1) == 52
+                && r.p->getSeqLatchRoot (0) == 48,
+                "per-lane stop of B: B unlatched, its root (52) remembered; A keeps running");
+        r.p->startSeqLatch (1, 53);
+        r.p->stopSeqLatch();
+        expect (! r.p->isSeqLatched (0) && ! r.p->isSeqLatched (1) && r.p->getSeqResumeRoot (0) == 48 && r.p->getSeqResumeRoot (1) == 53,
+                "stop all: both lanes unlatched, each keeps its root (48, 53)");
+        setParam (*r.p, bp + ID::seqOn, 0.0f);
+        expect (stateOf (CP::PadTarget::SeqB) == PS::Off, "STEP SEQ B switched off: off (dark)");
+        expect (stateOf (CP::PadTarget::Perc) == PS::Playing, "PERC on, not held: playing");
+        r.p->holdPerc (true);
+        expect (stateOf (CP::PadTarget::Perc) == PS::Stopped, "PERC STOP latch: stopped");
+        r.p->setPercRecordingForTest (true);
+        expect (stateOf (CP::PadTarget::Perc) == PS::Recording, "PERC live recording: recording");
+        r.p->setPercRecordingForTest (false);
+        expect (stateOf (CP::PadTarget::Perc) == PS::Playing, "recording ended: PERC runs on");
+        r.set (ID::percOn, 0.0f);
+        expect (stateOf (CP::PadTarget::Perc) == PS::Off, "PERC switched off: off");
+
+        r.p->stopSeqLatch();
+        setParam (*r.p, ID::seqOn, 0.0f);
+        r.p->setPercKitForTest (nullptr);
+    }
+
     // Story 22.3: the pads play PERC. The profile field and the pad -> lane map (pure); the drum
     // channel leaves the synth and fires lanes through the processor (hit, held, off, bank B, two
     // hits in a block, an old profile, LANE follows); velocity and rolls on PercSequencer itself,
@@ -3094,6 +3311,8 @@ namespace
             r.p->setPercKitForTest (nullptr);
             r.set (ID::percOn, 0.0f);
         }
+
+        functionPadChecks (shipped, *minilab, kit);
 
         // --- velocity and rolls on PercSequencer ------------------------------------------------
         struct Ev { int at; PE kind; int lane, value; };

@@ -1807,6 +1807,19 @@ void SynthyEditor::seqSetCursor(int lane, int step)
 // the presses (the cursor is editor state); two Record presses inside one tick cancel out.
 void SynthyEditor::applyTransportRequests()
 {
+    // 22.7: function pads first, one press at a time - each reads the state the one before left.
+    for (int t = 0; t < ControllerProfiles::kPadTargets; ++t)
+    {
+        const int requests = processor.getFunctionPadRequests (t);
+        int& seen = padRequestSeen[(size_t) t];
+        if (seen >= 0)
+            // At most one full cycle (3 presses) per tick: a burst beyond that is a bounce or a
+            // backlog, and a module must never race through record / play / stop unseen.
+            for (int n = juce::jmin (requests - seen, 3); n > 0; --n)
+                stepFunctionPad ((ControllerProfiles::PadTarget) t);
+        seen = requests;
+    }
+
     const int stops = processor.getTransportStops(), records = processor.getTransportRecordRequests();
     if (transportStopSeen < 0 || transportRecordSeen < 0)
     {
@@ -1861,6 +1874,43 @@ void SynthyEditor::setPercRecording(bool on)
 {
     if (processor.setPercRecording(on) && on && seqCursor >= 0)
         seqStopCursor();
+}
+
+// Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
+// or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
+// nothing. STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
+// at a time stays (seqSetCursor / setPercRecording end the other).
+void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
+{
+    using CP = ControllerProfiles;
+    const auto action = CP::padAction(processor.getFunctionPadState(target));
+    if (action == CP::PadAction::None)
+        return;
+    if (target == CP::PadTarget::Perc)
+    {
+        if      (action == CP::PadAction::Record) setPercRecording(true);    // the pattern runs (22.10)
+        else if (action == CP::PadAction::Play)   setPercRecording(false);   // recording ends, PERC runs on
+        else                                      processor.holdPerc(true);  // the STOP latch
+        return;
+    }
+    const int lane = target == CP::PadTarget::SeqB ? 1 : 0;
+    if (action == CP::PadAction::Record)
+    {
+        processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
+        seqSetCursor(lane, 0);          // step recording from step 1
+    }
+    else if (action == CP::PadAction::Play)
+    {
+        // The root it runs on, else the one it stopped on, else the one the keys were written
+        // against - so it plays what was entered.
+        const int root = CP::seqPlayRoot(processor.getSeqLatchRoot(lane), processor.getSeqResumeRoot(lane),
+                                         seqPitchReference(lane));
+        seqSetCursor(lane, -1);
+        if (! processor.isSeqLatched(lane))
+            processor.startSeqLatch(lane, root);
+    }
+    else
+        processor.stopSeqLatch(lane);   // root remembered for Play
 }
 
 // --- Step pages (16.3) ---------------------------------------------------------------------------

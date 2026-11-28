@@ -176,6 +176,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
+| `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
 | `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
 
@@ -298,6 +299,41 @@ message-thread, checked by `JASS_Render --selftest`.
   step fires is not hit twice), else every step length from the roll's start.
   The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`
   (view state; standalone only, the poll does not run in a DAW).
+- **Function pads and pad lights (Story 22.7).** A profile's top-level
+  `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc`; a bad
+  entry is skipped) makes those drum-channel notes function pads, and a profile
+  with any (and a `drumChannel`; without one there are neither function pads nor
+  lights) plays PERC from bank A only (`padLane (note, oneBank)`: 44-51 are
+  swallowed; with `"padMap": "note"` no note from 44 up gets a lane). `controllerProfilePicked` publishes note → target in
+  `fnPadOfNote[128]` and the bank split in `padOneBank`; the drum-channel
+  filter swallows a function pad's notes before the lane lookup and counts its
+  note-ons in `fnPadHits` (audio thread). The poll adds them into
+  `fnPadRequests`, which the editor compares with what it last saw
+  (`applyTransportRequests` → `stepFunctionPad`), because the STEP SEQ write
+  cursor is editor state. Each press reads the module's actual state
+  (`getFunctionPadState`: off / recording = `recordArmed` or `percRecording` /
+  playing = `PatternLane::sounding()` or PERC not held / stopped) and steps
+  on through the pure `ControllerProfiles::padAction`: STEP SEQ stopped → write
+  cursor on step 1 of that lane; recording → cursor away and the lane latched
+  on `seqPlayRoot` (its running root, else `resumeRoot`, else the editor's
+  pitch reference); playing → `stopSeqLatch (lane)`, which stops that lane
+  only and keeps its `resumeRoot`. PERC: `setPercRecording (true / false)`,
+  then `holdPerc (true)`. `"padLeds": "minilab3"` opens the one MIDI output
+  JASS has (`padLedOut`, standalone only): on every re-pick
+  `updatePadLedPort` looks for the output whose name holds the profile's
+  `match` (preferring the one named like an enabled input; which port and why
+  is logged), sends the MiniLab's DAW connect SysEx, and the poll
+  (`paintPadLeds`, 30 Hz) sends a pad-colour SysEx for each bank-B pad whose
+  colour changed (pure: `ledColours` maps the pads' states onto pads 1-8,
+  `ledsToSend` picks the changed ones) — so the lights follow whatever
+  changed the state. A pad outside notes 44-51 acts but is never lit (DBG at
+  parse). A port that was missing or busy is tried again on every ~2 s rescan
+  while lights are wanted. The device's program-change report sets
+  `padLedRepaint` in capture: connect is sent again and everything repainted
+  at once and ~0.3 s later. The destructor sends the disconnect
+  SysEx, which gives the pads back to the device. No output port: nothing is
+  painted, the pads still act. The SysEx is undocumented by Arturia (taken
+  from the Bitwig extension and the Ableton script, checked at the device).
 - **Selection UI (Story 22.5).** One owner, three roles. The *processor* owns
   the selection and its bank. The *rack* only reports: a mouse press on a frame
   or a wheel turn over one of its controls (`ModuleFrame::onTouched` →

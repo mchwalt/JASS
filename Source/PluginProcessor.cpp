@@ -24,6 +24,8 @@ SynthyProcessor::SynthyProcessor()
         engineB.setUnbentChannels (unbent);
     }
     padNoteLane.fill (-1);   // 22.3: no pad note held
+    for (auto& t : fnPadOfNote) t.store (-1);   // 22.7: no function pads until a profile declares them
+    padLedShown.fill (-1);
 
     // One-time rebrand of the app-data folder (%AppData%\Synthy -> JASS, *.synthy -> *.jass).
     // MUST run before anything touches jassFolder() (which would create JASS and suppress it).
@@ -337,6 +339,7 @@ SynthyProcessor::~SynthyProcessor()
     if (wrapperType == wrapperType_Standalone)
     {
         controllerPoll.stopTimer();
+        closePadLeds();   // 22.7: the MiniLab shows its own pad colours again
         stopTimer();
         apvts.state.removeListener(this);
         saveLiveState();
@@ -1308,12 +1311,22 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 const int status = meta.data[0] & 0xF0;
                 const int value = meta.data[2] & 0x7F;
                 const int noteNo = meta.data[1] & 0x7F;
+                // 22.7: a function pad never reaches PERC - its note-on is a press for the poll,
+                // its pressure and release are swallowed.
+                if (const int target = fnPadOfNote[(size_t) noteNo].load(); target >= 0)
+                {
+                    if (status == 0x90 && value > 0)
+                        fnPadHits[(size_t) target].fetch_add (1);
+                    continue;
+                }
                 int lane = -1;
                 if (! byNote)
-                    lane = ControllerProfiles::padLane (noteNo);
+                    lane = ControllerProfiles::padLane (noteNo, padOneBank.load());
                 else if (status == 0x90 && value > 0)   // the lane is picked at the hit, kept until release
-                    padNoteLane[(size_t) noteNo] = (int8_t) (lane = ControllerProfiles::padLaneByNote (noteNo, PercSequencer::kLanes,
-                        [this] (int l) { return (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1)); }));
+                    padNoteLane[(size_t) noteNo] = (int8_t) (lane = (padOneBank.load() && noteNo >= ControllerProfiles::kLedPadFirstNote)
+                        ? -1   // 22.7: with function pads, bank B and above never drum
+                        : ControllerProfiles::padLaneByNote (noteNo, PercSequencer::kLanes,
+                            [this] (int l) { return (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1)); }));
                 else
                 {
                     lane = padNoteLane[(size_t) noteNo];
@@ -2429,6 +2442,7 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
         {
             ccShiftHeld.store (false);
             ccForgetPositions.store (true);   // 22.8: the other program's CCs may stand elsewhere now
+            padLedRepaint.store (true);       // 22.7: the device painted its own pad colours
             continue;
         }
         if (meta.numBytes < 3 || (meta.data[0] & 0xF0) != 0xB0)
@@ -2547,6 +2561,22 @@ void SynthyProcessor::controllerProfilePicked()
         padRollsReset.store (true);
     if (const bool byNote = profile != nullptr && profile->padByNote; padByNote.exchange (byNote) != byNote)
         padRollsReset.store (true);   // a release would be looked up the other way
+    // 22.7: the function pads' notes; with any declared, only bank A plays PERC (bank split).
+    {
+        std::array<int, 128> of;
+        of.fill (-1);
+        if (profile != nullptr && profile->drumChannel > 0)
+            for (const auto& pad : profile->pads)
+                of[(size_t) pad.note] = (int) pad.target;
+        bool padsChanged = false;
+        for (size_t i = 0; i < of.size(); ++i)
+            padsChanged = (fnPadOfNote[i].exchange ((std::int8_t) of[i]) != of[i]) || padsChanged;
+        const bool oneBank = profile != nullptr && profile->drumChannel > 0 && ! profile->pads.empty();
+        padsChanged = (padOneBank.exchange (oneBank) != oneBank) || padsChanged;
+        if (padsChanged)
+            padRollsReset.store (true);   // a held pad's release may now be looked up elsewhere
+    }
+    updatePadLedPort();
     if (profile == nullptr || ! profile->hasModuleTargets())
         clearControllerSelection();
 }
@@ -2857,6 +2887,8 @@ void SynthyProcessor::pollControllers()
     {
         controllerTicks = 0;
         rescanControllers (false);
+        if (padLedOut == nullptr && padLedsWanted())
+            updatePadLedPort();   // 22.7: the port was missing or busy at the pick - try again
     }
     settlePicks();   // 22.9: every tick, also one without a message
     // 22.3: a pad hit selects its PERC lane (the grid and NOTE / AMP / PAN follow LANE). View
@@ -2869,6 +2901,11 @@ void SynthyProcessor::pollControllers()
                 p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane + 1)));
                 p->endChangeGesture();
             }
+    // 22.7: function-pad presses for the editor (it owns the STEP SEQ write cursor), and the pad
+    // lights - every tick, whatever changed the state (mouse, keys, Shift + pads, a pad).
+    for (size_t t = 0; t < fnPadHits.size(); ++t)
+        fnPadRequests[t] += fnPadHits[t].exchange (0);
+    paintPadLeds();
     using CP = ControllerProfiles;
     std::array<std::uint64_t, kCcWords * 2> dirty;
     bool any = false;
@@ -3101,6 +3138,132 @@ void SynthyProcessor::transportPlay()
         if (const int r = l.resumeRoot.load(); r >= 0)
             startSeqLatch (l.index, r);
     }
+}
+
+// Story 22.7 — see the header. Message thread.
+ControllerProfiles::PadState SynthyProcessor::getFunctionPadState (ControllerProfiles::PadTarget target) const
+{
+    using CP = ControllerProfiles;
+    if (target == CP::PadTarget::Perc)
+        return CP::padState (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f, percRecording.load(), ! percHeld.load());
+    const auto& l = lanes[target == CP::PadTarget::SeqB ? 1 : 0];
+    return CP::padState (l.seqActive(), l.recordArmed.load(), l.sounding());
+}
+
+// The pad lights' port: the output whose name holds the active profile's "match" (the port named
+// like an enabled input first), only while that profile has "padLeds" and function pads. Runs on
+// every re-pick (an input came or went, the folder changed, a hand pick). No port: nothing is
+// painted, the pads still act.
+bool SynthyProcessor::padLedsWanted() const
+{
+    const auto* profile = activeControllerProfile();
+    return wrapperType == wrapperType_Standalone && profile != nullptr && profile->minilab3Leds && profile->drumChannel > 0
+        && ! profile->pads.empty() && profile->match.isNotEmpty();
+}
+
+void SynthyProcessor::updatePadLedPort()
+{
+    if (wrapperType != wrapperType_Standalone)
+        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    const auto* profile = activeControllerProfile();
+    const auto outputs = juce::MidiOutput::getAvailableDevices();
+    juce::String want, wantName;
+    bool namedLikeInput = false;
+    if (padLedsWanted())
+    {
+        auto squash = [] (const juce::String& s) { return s.removeCharacters (" ").toLowerCase(); };
+        const auto m = squash (profile->match);
+        for (const auto& d : outputs)
+            if (squash (d.name).contains (m))
+            {
+                if (want.isEmpty())
+                {
+                    want = d.identifier;
+                    wantName = d.name;
+                }
+                if (controllerInputs.contains (d.name))
+                {
+                    want = d.identifier;
+                    wantName = d.name;
+                    namedLikeInput = true;
+                    break;
+                }
+            }
+        if (want.isEmpty())
+        { DBG ("Pad lights: no MIDI output holds '" << profile->match << "', nothing painted"); }
+    }
+    if (padLedOut != nullptr && want == padLedOutId)
+        return;
+    if (padLedOut == nullptr && want.isEmpty())
+        return;
+    bool stillThere = false;
+    for (const auto& d : outputs)
+        stillThere = stillThere || d.identifier == padLedOutId;
+    if (! stillThere)
+        padLedOut.reset();   // unplugged: nobody to say goodbye to
+    closePadLeds();
+    if (want.isEmpty())
+        return;
+    padLedOut = juce::MidiOutput::openDevice (want);
+    if (padLedOut == nullptr)
+    {
+        DBG ("Pad lights: output '" << wantName << "' did not open (another program may hold it), nothing painted");
+        return;
+    }
+    DBG ("Pad lights: output '" << wantName << "' opened ("
+         << (namedLikeInput ? "named like an enabled input" : "the first output holding the profile's match") << ")");
+    padLedOutId = want;
+    sendPadLedConnect();
+    padLedShown.fill (-1);   // paint everything on the next poll
+}
+
+void SynthyProcessor::sendPadLedConnect()
+{
+    const auto hello = ControllerProfiles::minilab3Connect (true);
+    padLedOut->sendMessageNow (juce::MidiMessage (hello.data(), (int) hello.size()));
+}
+
+void SynthyProcessor::paintPadLeds()
+{
+    using CP = ControllerProfiles;
+    // A program change on the device repaints its own colours (and may leave DAW-connect mode):
+    // connect again and paint ours at once, and once more shortly after (~0.3 s), in case the
+    // device finished after its report.
+    bool reconnect = false;
+    if (padLedRepaint.exchange (false))
+    {
+        reconnect = true;
+        padLedRepaintTicks = 10;
+    }
+    else if (padLedRepaintTicks > 0 && --padLedRepaintTicks == 0)
+        reconnect = true;
+    if (padLedOut == nullptr)
+        return;
+    if (reconnect)
+    {
+        sendPadLedConnect();
+        padLedShown.fill (-1);
+    }
+    const auto* profile = activeControllerProfile();
+    const auto colours = CP::ledColours (profile != nullptr ? profile->pads : std::vector<CP::Pad>(),
+                                         [this] (CP::PadTarget t) { return getFunctionPadState (t); });
+    for (const int i : CP::ledsToSend (colours, padLedShown))
+    {
+        const auto bytes = CP::minilab3PadColour (CP::kLedFirstId + i, colours[(size_t) i]);
+        padLedOut->sendMessageNow (juce::MidiMessage (bytes.data(), (int) bytes.size()));
+    }
+}
+
+void SynthyProcessor::closePadLeds()
+{
+    if (padLedOut != nullptr)
+    {
+        const auto bye = ControllerProfiles::minilab3Connect (false);
+        padLedOut->sendMessageNow (juce::MidiMessage (bye.data(), (int) bye.size()));
+    }
+    padLedOut.reset();
+    padLedOutId.clear();
+    padLedShown.fill (-1);
 }
 
 void SynthyProcessor::runControllersForTest (std::vector<ControllerProfiles::Profile> profiles, const juce::MidiBuffer& midi)

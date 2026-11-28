@@ -525,6 +525,10 @@ private:
     int  transportRecordSeen = -1, transportStopSeen = -1;
     void applyTransportRequests();
     void setPercRecording (bool on);         // 22.10: PERC live recording (ends a STEP SEQ cursor)
+    // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
+    // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).
+    std::array<int, ControllerProfiles::kPadTargets> padRequestSeen { -1, -1, -1 };
+    void stepFunctionPad (ControllerProfiles::PadTarget target);
 
     // --- Step pages (16.3) ---------------------------------------------------------------------
     // View state for the two paged sequencer grids: which 48-step page is shown, and whether the

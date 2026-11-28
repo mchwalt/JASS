@@ -68,6 +68,32 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **The MiniLab's pad bank B runs the sequencers, and its pads light up with their state.**
+  Recording and playing a figure from the MiniLab needed Shift + transport pads acting on the
+  marked module, and the device showed nothing of what JASS was doing. The maintainer wanted pads
+  as function buttons whose colour tells the state ("Pad 1 einmal drücken: Aufnahmestart STEP SEQ
+  A; nochmal: Aufnahme Stopp und Abspielstart", Story 22.7). Pad bank A keeps drumming PERC;
+  bank B are function pads: **B1** STEP SEQ A, **B2** STEP SEQ B, **B3** PERC, B4-B8 free.
+  - **Each press moves on from the module's actual state** - also when the mouse, the keys or
+    Shift + pads changed it: stopped → recording → playing → stopped. A STEP SEQ pad step-records
+    its layer from step 1 while the other layer and PERC keep running; the next press plays the
+    figure on its last root (or, if it never had one, on the root the keys were written
+    against, so it plays what was entered); the next one stops that layer only. The PERC pad
+    starts live recording (Story 22.10), then ends it with the pattern running, then sets STOP. A
+    module that is switched off stays dark and its pad does nothing. One recording at a time, as
+    before.
+  - **Colours:** dark = off or unassigned, dim white = stopped, red = recording, blue = playing
+    (chosen at the device: all four are easy to tell apart). They follow the state within a
+    tenth of a second, are painted again when the MiniLab changes its program, and closing JASS
+    gives the pads their own colours back. This is the first MIDI JASS sends: the MiniLab's DAW
+    SysEx (from the Bitwig and Ableton scripts - Arturia does not document it), standalone
+    only. Without the MiniLab's output port - missing, or held by another program such as MIDI
+    Control Center or a DAW - everything works, nothing is lit; JASS tries the port again every
+    few seconds, so closing the other program is enough.
+  - **Profiles:** the new `"pads"` and `"padLeds"` fields in `MiniLab 3.json`. A profile that
+    declares function pads plays PERC from bank A only. An AppData copy of `MiniLab 3.json` from
+    before this version keeps bank B drumming until you delete it. The Generic (GM) profile and
+    the DAW are unchanged: there both banks still drum.
 - **PERC records the pads live.** Since the pads play PERC, nothing they played stayed: a beat
   could only be entered by clicking the grid (maintainer 2026-11-28: "es wird kein PERC
   recorded"). Step recording as the STEP SEQ has it does not suit drums - most drum steps are

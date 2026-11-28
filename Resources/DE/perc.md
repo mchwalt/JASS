@@ -11,7 +11,7 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
 - **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 
-**Pads (MIDI-Controller, Kanal 10).** Die Noten 36-43 und 44-51 (Pads 1-8, beide Bänke) spielen die Spuren 1-8; andere Noten auf Kanal 10 werden verschluckt. Der Synth bleibt stumm.
+**Pads (MIDI-Controller, Kanal 10).** Die Noten 36-43 und 44-51 (Pads 1-8, beide Bänke; am MiniLab 3 nur Bank A, Bank B sind Funktions-Pads, siehe Hilfe zu KEYBOARD) spielen die Spuren 1-8; andere Noten auf Kanal 10 werden verschluckt. Der Synth bleibt stumm.
 
 - **Andere Keyboards** (Generic-Profil) — eine Note spielt die Spur, deren NOTE sie ist: ein GM-Snare-Pad (38) spielt die Snare-Spur; Noten, die keine Spur hat, werden verschluckt.
 - **Anschlag** — wie fest du schlägst, so laut ist der Schlag.
