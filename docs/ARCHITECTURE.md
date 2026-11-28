@@ -290,7 +290,7 @@ message-thread, checked by `JASS_Render --selftest`.
   latch and a host's STOP hold the pattern, not the pads. A hit fires its lane
   at `level × velocity / 127` (the sample itself still at velocity 127, the
   same drum, quieter), with chokes as for a step. Pad pressure rolls: from
-  `kRollOn` (40) until release or below `kRollOff` (24), each repeat at
+  `kRollOn` (20) until release or below `kRollOff` (10), each repeat at
   `pressure / 127`, on the step grid while the pattern runs (a lane whose own
   step fires is not hit twice), else every step length from the roll's start.
   The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`

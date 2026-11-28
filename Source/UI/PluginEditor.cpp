@@ -1826,7 +1826,14 @@ void SynthyEditor::applyTransportRequests()
             if (seqCursor >= 0 && seqCursorLane == lane)
                 seqStopCursor();
             else if (seqOn)
+            {
+                // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
+                // gleichzeitig stoppen"): what a Stop press does, minus its cursor removal - the
+                // roots are remembered, so Play restarts the figure that was just written.
+                processor.stopSeqLatch();
+                processor.holdPerc (true);
                 seqSetCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
+            }
         }
     }
 }

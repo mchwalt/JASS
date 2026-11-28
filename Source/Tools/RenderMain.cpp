@@ -3111,15 +3111,16 @@ namespace
         }
         {
             auto s = makeSeq (false);
-            const auto b = bursts (render (*s, 4 * interval, { { 0, PE::Hit, 1, 100 }, { 10, PE::Pressure, 1, 30 } }));
-            expect (b.size() == 1 && ! s->isRolling (1), "No roll: pressure 30 stays a single hit");
+            const auto b = bursts (render (*s, 4 * interval, { { 0, PE::Hit, 1, 100 }, { 10, PE::Pressure, 1, PercSequencer::kRollOn - 1 } }));
+            expect (b.size() == 1 && ! s->isRolling (1), "No roll: pressure just below kRollOn stays a single hit");
         }
         {
-            auto s = makeSeq (false);   // hysteresis: rolls from 40, keeps rolling at 30, stops below 24
-            render (*s, kBlock, { { 0, PE::Hit, 2, 100 }, { 10, PE::Pressure, 2, 45 }, { 20, PE::Pressure, 2, 30 } });
+            auto s = makeSeq (false);   // hysteresis: rolls from kRollOn, keeps rolling down to kRollOff, stops below
+            render (*s, kBlock, { { 0, PE::Hit, 2, 100 }, { 10, PE::Pressure, 2, PercSequencer::kRollOn },
+                                  { 20, PE::Pressure, 2, PercSequencer::kRollOff } });
             const bool still = s->isRolling (2);
-            render (*s, kBlock, { { 0, PE::Pressure, 2, 20 } });
-            expect (still && ! s->isRolling (2), "Roll hysteresis: on at 40, still at 30, off below 24");
+            render (*s, kBlock, { { 0, PE::Pressure, 2, PercSequencer::kRollOff - 1 } });
+            expect (still && ! s->isRolling (2), "Roll hysteresis: on at kRollOn, still at kRollOff, off below it");
         }
         {
             auto s = makeSeq (true);    // running: the repeats land on the step grid

@@ -75,12 +75,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   - **Velocity:** how hard you hit sets how loud the hit is; the sequencer keeps firing at full
     level. The drum's sample stays the same, only quieter. In the standalone app a hit selects
     its track, as on an MPC or Elektron, so NOTE, AMP and PAN are then the pad's.
-  - **Roll:** pressing a held pad harder rolls it - from a pressure of 40 of 127 until release or
-    below 24 (the gap keeps it from fluttering at the edge). The hit repeats at PERC's step
+  - **Roll:** pressing a held pad harder rolls it - from a pressure of 20 of 127 until release or
+    below 10 (the gap keeps it from fluttering at the edge). The hit repeats at PERC's step
     length, on its steps while the pattern runs (none closer than half a step to the last hit, so
     no flam), counted from the roll's start while it stands; the harder the press, the louder
-    each repeat. The thresholds were set without the instrument at hand and are to be tuned at the
-    MiniLab.
+    each repeat. A first guess of 40 needed a very hard press on the MiniLab 3, so the
+    thresholds were halved at the instrument.
   - **In a DAW, channel 10 changes meaning:** there is no profile there, so channel 10 is assumed.
     An existing project whose track sends channel-10 notes to JASS now hears PERC's drums (or
     nothing, with PERC off) instead of the synth.
@@ -140,8 +140,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   brought), entering on the drums' downbeat like any figure started from silence. Play acts on both layers whatever the A | B focus,
   because the transport is one hand on the whole instrument; it never switches a module on, and a
   STEP SEQ that never had a root waits for a key as before. Shift + Pad 7 starts step recording
-  (Story 15.4) on step 1 of the edited layer's STEP SEQ (A+B: A) if that STEP SEQ is on; a second
-  press or Stop ends it.
+  (Story 15.4) on step 1 of the edited layer's STEP SEQ (A+B: A) if that STEP SEQ is on, and
+  stops everything as Stop does - a figure that keeps playing while its steps are written is hard
+  to follow (maintainer at the MiniLab); a second press or Stop ends it, Play starts it again.
   Shift + Pad 8 is tap tempo - the MiniLab sends it only in its DAW program: the average of the
   last taps sets MASTER TEMPO in whole BPM, a pause of 2 s starts a new count. The taps are
   timed on the audio thread, because the 30 Hz poll alone would put up to 33 ms of error on each.

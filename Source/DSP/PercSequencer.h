@@ -63,8 +63,8 @@ public:
     // pad events are dropped and every roll ends. The roll thresholds are pad pressure 0..127:
     // a held pad rolls from kRollOn and stops below kRollOff (hysteresis, no flutter at the edge).
     // Decided while the maintainer was away (2026-11-28) - tune here after the MiniLab test.
-    static constexpr int kRollOn  = 40;
-    static constexpr int kRollOff = 24;
+    static constexpr int kRollOn  = 20;
+    static constexpr int kRollOff = 10;
     static constexpr int kMaxPadEvents = 128;   // per block; more are dropped (no allocation)
     enum class PadEvent : std::uint8_t { Hit, Pressure, Release };
     bool padsLive = false;
