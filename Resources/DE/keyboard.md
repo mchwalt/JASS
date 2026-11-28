@@ -2,7 +2,7 @@ Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur.
 
 **88 Tasten, A0–C8** — der volle Klavierumfang, gleiches Schema wie ein Flügel oder ein 88er-Digitalpiano. MIDI-Eingang ist davon nicht begrenzt: Noten außerhalb des sichtbaren Bereichs klingen trotzdem.
 
-Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Panel), wenn du über eine externe MIDI-Tastatur spielst — es beeinflusst nie den Klang, nur die Anzeige.
+Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Panel), wenn du über eine externe MIDI-Tastatur spielst — Ausblenden behält alle Einstellungen, auch BEND A / BEND B, nur lassen sich die beiden dann nicht drehen.
 
 **Computer-Tastatur**
 
@@ -19,10 +19,11 @@ Normale Tastaturen verschlucken manche Dreier-Kombinationen — der dritte Ton k
 
 **Pitch-Bend und Mod-Wheel**
 
-Pitch- und Mod-Strip (oder -Rad) einer MIDI-Tastatur wirken in der Standalone-App; in einer DAW kommt keins von beiden bei JASS an.
+Die zwei Räder links der Tasten zeigen, wo Pitch- und Mod-Strip (oder -Rad) einer MIDI-Tastatur stehen, und lassen sich mit der Maus ziehen. Hardware-Strips kommen nur in der Standalone-App bei JASS an; die Räder auf dem Bildschirm wirken auch in einer DAW.
 
-- **Pitch-Strip** — biegt gehaltene und sequenzierte Noten (ARP, STEP SEQ) gleichermaßen und kehrt beim Loslassen zurück
-- **Bereich** — **BEND** im GLIDE-Modul, in Halbtönen, pro Layer: A und B dürfen verschieden weit biegen
+- **PITCH** — nach oben / unten ziehen biegt; springt beim Loslassen zur Mitte zurück; biegt gehaltene und sequenzierte Noten (ARP, STEP SEQ) gleichermaßen
+- **MOD** — ziehen setzt das Mod Wheel; es bleibt, wo du es lässt
+- **BEND A / BEND B** — Bend-Bereich je Layer in Halbtönen, nach oben wie nach unten: 0–24, Standard 2; 0 = kein Bend; jeder Regler bewegt nur seinen Layer, auch bei A+B
 - **Nicht gebogen** — PERC, KARPLUS (die Tonhöhe steht mit dem Anzupfen fest), der Auto-Play-Drone und die Step-Vorschau
 - **Mod-Strip** — die MOD-MATRIX-Quelle **Mod Wheel**: dorthin routen, wo der Patch sie braucht, z. B. Mod Wheel → FILTER · CUTOFF
 

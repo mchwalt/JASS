@@ -63,9 +63,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
-- **Pitch bend and mod wheel (standalone app).** The pitch strip bends the notes, the mod strip
-  is a new MOD MATRIX source. Both work in the standalone app only: a DAW does not pass pitch
-  bend or CC 1 on to JASS (the VST3 build keeps `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0`,
+- **Pitch bend and mod wheel.** The pitch strip bends the notes, the mod strip is a new MOD
+  MATRIX source. The hardware strips reach JASS in the standalone app only: a DAW does not pass
+  pitch bend or CC 1 on to JASS (the VST3 build keeps `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0`,
   which would otherwise add some 2080 host parameters). Until now JASS ignored both strips: only
   GLIDE and SLIDE moved a pitch, and nothing the left hand did reached the sound (maintainer
   2026-11-27, Story 22.2).
@@ -74,10 +74,20 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     instead of per MIDI channel, so notes the ARP and the STEP SEQ play bend like held ones. The
     movement is smoothed inside the voice, so the strip does not step, and a note started while
     the strip is held starts bent.
-  - **BEND**, a new knob in GLIDE, sets the range per layer: 0-24 semitones, default 2. It works
-    whether GLIDE is on or off - GLIDE is the module for pitch movement and exists per layer
-    already; show the module to reach the knob. In LAYER and SPLIT, A and B may therefore bend
-    by different amounts on purpose. GLIDE is one column wider for it.
+  - **Pitch wheel and mod wheel on screen**, left of the keys in the KEYBOARD module, as on a
+    hardware synth. With the strip working but nothing on screen showing it, a bend could only
+    be heard, never seen (maintainer 2026-11-28). The wheels follow the hardware strips and can
+    be dragged with the mouse - the pitch wheel springs back on release, the mod wheel stays;
+    whichever moved last wins. The mouse is no MIDI, so the on-screen wheels also work in a DAW,
+    and a wheel drag is never recorded into the STEP SEQ. A drag leaves the computer keys playing.
+  - **BEND A / BEND B** in KEYBOARD, beside the wheels, set the range per layer: 0-24 semitones,
+    default 2. In LAYER and SPLIT, A and B may bend by different amounts on purpose, so each
+    knob moves only its own layer - also with A+B focused, where other knobs move both. The
+    range first sat in GLIDE, which is hidden by default and has nothing else to do with bend;
+    the maintainer chose one knob per layer in KEYBOARD over a new module. The parameter itself
+    stayed in GLIDE's layered spec (only its knob moved), so presets, layer presets and RANDOM
+    are untouched: a preset's `Glide.BendRange` is what BEND A shows. KEYBOARD's reset now resets
+    BEND A / BEND B; GLIDE's no longer does.
   - **Mod Wheel** (MIDI CC 1) is a ninth MOD MATRIX source rather than a fixed vibrato: the
     player routes it to what the patch needs. It is global like Chaos, needs no module switched
     on, and also drives the master-bus targets (a source that worked on some targets only would

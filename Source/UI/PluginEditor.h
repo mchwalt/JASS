@@ -8,6 +8,7 @@
 #include "rack/Rack.h"
 #include "HelpPanel.h"                // movable per-module help panel (Story 6.1)
 #include "PercGrid.h"                 // PERC step field + instrument names (Story 16.1)
+#include "PitchModWheels.h"           // KEYBOARD's pitch + mod wheels (Story 22.2 addendum)
 
 // On-screen keyboard that always spreads its full note range across its own width, so
 // the keys fill the module with no blank gap on the right. Now that the KEYBOARD lives in
@@ -479,6 +480,7 @@ private:
     void releaseComputerKeys();                    // note-off everything we started
     std::vector<ComputerKey> computerKeys;
     std::unique_ptr<FillWidthKeyboard> keyboard;   // lives in the rack's Input zone (hideable)
+    std::unique_ptr<PitchModWheels> wheels;        // 22.2 addendum: left of the keys in the same module
     LayerSelector* layerSelector = nullptr;        // 21.6: owned by rackOwned; keys 1 / 2 press it
     void pressSplitButton();                       // the keyboard's SPLIT button (or key 3): split on/off; double = LEARN
     juce::uint32 lastSplitPress = 0;               // ms counter of the last single SPLIT press (0 = none pending)

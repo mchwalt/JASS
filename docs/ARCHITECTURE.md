@@ -367,7 +367,7 @@ message-thread, checked by `JASS_Render --selftest`.
 - **Pitch bend** (Story 22.2) is held per layer in the engine, not left to JUCE's per-channel
   `pitchWheelMoved` (which stays empty): `processBlock` reads the last 14-bit bend of the block
   (channels 1–11) into −1..1, each `PatchEngine` multiplies it by its layer's `bendRange`
-  (BEND in GLIDE, 0–24 semitones, default 2, read whether GLIDE is on or off) and pushes the
+  (0–24 semitones, default 2, read whether GLIDE is on or off) and pushes the
   semitones into its voices with the block push. So held and sequenced notes (pattern channels
   13 / 14) bend alike, and A and B may bend by different amounts. The voice ramps there over
   20 ms (`bendSemis`) and applies `bendMul` as one more factor beside `pitchEnvMul` on OSC 1–3,
@@ -378,6 +378,15 @@ message-thread, checked by `JASS_Render --selftest`.
   step-preview channels (decided per note in `startNote`). A note starts at the standing bend,
   without a ramp. Standalone in practice: with `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` a
   DAW delivers neither bend nor CC 1.
+  **On screen** (22.2 addendum): `bendRange` stays a parameter of the layered GLIDE spec
+  (persisted as `Glide.BendRange`, B's copy, layer presets, RANDOM's keep-rule) but is hidden
+  from GLIDE's body (`showInBody = false`); the non-layered KEYBOARD module shows it as two fixed
+  knobs, BEND A (`bendRange`) and BEND B (`bbendRange`), exempt from A+B linked editing. Left of
+  them `PitchModWheels` (editor-owned Display) shows `getPitchBendShown()` (the bend each block
+  ends with) and `getModWheelValue()` at 30 Hz. Its mouse path is no MIDI: the pitch wheel writes
+  `setScreenPitchBend` (an atomic inlet `processBlock` takes before reading the MIDI buffer, so
+  hardware in the same block wins), the mod wheel `setScreenModWheel` straight into `modWheel`.
+  So the on-screen wheels work in a DAW too, and nothing reaches the STEP SEQ recorder.
 - **[ADSR](Glossary.md#adsr)-off behaviour**: when the ADSR module is disabled, a 10 ms
   `SmoothedValue` gate (`bypassGate`) replaces the envelope both as gain and as
   the voice-free trigger — no clicks, no stuck voices.

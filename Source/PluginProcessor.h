@@ -229,6 +229,11 @@ public:
     int layerKeysDown (bool layerB) const { return (layerB ? engineB : engineA).keysDown(); }
     float getChaosDisplayValue(int i) const { return chaosDisplay[i & 1].load(); } // 0=X, 1=Y (for the rings)
     float getModWheelValue() const { return modWheel.load(); }                     // 22.2: CC 1, 0..1 (rings, selftest)
+    // 22.2 addendum: the on-screen wheels in KEYBOARD (message thread). Not MIDI, so they also
+    // work in a DAW; the last mover - mouse or hardware - wins.
+    float getPitchBendShown() const { return pitchBendShown.load(); }              // -1..1
+    void setScreenPitchBend (float v) { screenBend.store (juce::jlimit (-1.0f, 1.0f, v)); screenBendPending.store (true); }
+    void setScreenModWheel (float v)  { modWheel.store (juce::jlimit (0.0f, 1.0f, v)); }
 
     // Name of the currently loaded/active preset (shown in the header). It is
     // persisted into the LiveState file so it survives a restart. Touched only
@@ -406,6 +411,12 @@ private:
     std::atomic<float> modWheel { 0.0f };    // CC 1, 0..1 — the ModWheel matrix source (voices, master bus, rings)
     float modWheelBus = 0.0f;                // its one-pole copy for the block-rate master-bus targets; audio thread only
     std::atomic<bool> recentreBend { false };   // message thread (controllerInputsChanged) → processBlock: bend back to centre
+    // 22.2 addendum: the KEYBOARD module's on-screen wheels. The mouse writes the bend here and
+    // processBlock takes it before the MIDI buffer; what the block ends with is published back
+    // for the pitch wheel's display. The mod wheel is written straight into modWheel.
+    std::atomic<float> screenBend { 0.0f };
+    std::atomic<bool> screenBendPending { false };
+    std::atomic<float> pitchBendShown { 0.0f };   // -1..1, the bend the last block played
     // Host gain (AD-13): a fixed pad equal to VOL's default, so a patch has the level in a DAW that
     // it has in the standalone at VOL 0.5 (see processBlock, master stage).
     static constexpr float kHostPad = 0.5f;

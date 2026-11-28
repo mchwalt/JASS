@@ -815,6 +815,10 @@ namespace
             setParam (*r.p, ID::filterOn, bOn);                         // A matches B first ...
             setParam (*r.p, ID::filterOn, bOn > 0.5f ? 0.0f : 1.0f);   // ... then flips: a mirror would carry it to B
             expect (std::abs (raw (bp + ID::filterOn) - bOn) < 0.5f, "A's FILTER switched: B's stays as it was");
+            const float bBend = raw (bp + ID::bendRange);
+            setParam (*r.p, ID::bendRange, 7.0f);   // 22.2 addendum: BEND A and BEND B sit side by side
+            expect (juce::roundToInt (raw (ID::bendRange)) == 7 && raw (bp + ID::bendRange) == bBend,
+                    "BEND A turned with A+B focused: BEND B stays as it was");
         }
         std::cout << "Step entry per lane: B's armed lane takes no root, A still latches" << std::endl;
         {
@@ -1003,6 +1007,25 @@ namespace
             r.run (0.1);
             expect (within (cents (measureHz (r, 0.3), f0), 0.0, 0.5), "the MIDI inputs changed (device gone mid-bend): the bend recentres");
         }
+        std::cout << "Pitch bend: the on-screen pitch wheel (22.2 addendum)" << std::endl;
+        {
+            Rig r;
+            sinePatch (r, {});
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.1);
+            const double f0 = measureHz (r, 0.3);
+            r.p->setScreenPitchBend (1.0f);
+            r.run (0.1);
+            expect (within (cents (measureHz (r, 0.3), f0), 200.0, 2.0), "screen wheel fully up, range 2: +2 semitones");
+            expect (within (r.p->getPitchBendShown(), 1.0, 1.0e-6), "the shown bend is the screen wheel's");
+            r.p->setScreenPitchBend (1.0f);   // a screen bend pending and the strip in the same block: MIDI wins
+            bend (r, 0);
+            expect (within (cents (measureHz (r, 0.3), f0), -200.0, 2.0), "screen bend and MIDI bend in one block: the MIDI bend wins");
+            expect (within (r.p->getPitchBendShown(), -1.0, 1.0e-6), "...and the wheel shows it");
+            r.p->setScreenPitchBend (0.0f);
+            r.run (0.1);
+            expect (within (cents (measureHz (r, 0.3), f0), 0.0, 0.5), "screen wheel released: back on the note");
+        }
         std::cout << "Pitch bend: WAVETABLE and SUB bend like the oscillators" << std::endl;
         for (const bool sub : { false, true })
         {
@@ -1181,6 +1204,8 @@ namespace
             expect (within (r.p->getModWheelValue(), 1.0, 1.0e-6), "RESET leaves the wheel where it stands");
             r.block ({ { 0, juce::MidiMessage::controllerEvent (1, 121, 0) } });
             expect (within (r.p->getModWheelValue(), 0.0, 1.0e-6), "CC 121 (Reset All Controllers) zeroes the wheel");
+            r.p->setScreenModWheel (1.0f);
+            expect (within (r.p->getModWheelValue(), 1.0, 1.0e-6), "the on-screen mod wheel sets the source to 1");
         }
         {
             Rig r;   // Mod Wheel -> Alle OSC FREQ, AMT 1: the source's value reads as octaves

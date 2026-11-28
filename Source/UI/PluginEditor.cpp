@@ -679,6 +679,9 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                                            // docs/help everywhere ("FREQ knobs = sound at C4", SAMPLER
                                            // ROOT default 60 = C4); JUCE's default label was C3.
     keyboard->addSplitButton([this] { pressSplitButton(); });
+    // Pitch and mod wheel left of the keys (22.2 addendum): they show the hardware strips and can
+    // be dragged; never take keyboard focus (the computer keys keep playing).
+    wheels = std::make_unique<PitchModWheels>(processor);
     keyboard->clearKeyMappings();   // computer keys are handled by US (see buildComputerKeyMap)
     buildComputerKeyMap();
     // Highlight played (ch.1) notes and the STEP SEQ preview (15.3) — turning a step lights the key
@@ -1100,6 +1103,8 @@ void SynthyEditor::timerCallback()
         {
             keyboardPlayable = kbOn;
             keyboard->setInterceptsMouseClicks (kbOn, kbOn);
+            if (wheels)
+                wheels->setInterceptsMouseClicks (kbOn, kbOn);   // 22.2 addendum: same gate as the keys
             keyboard->setWantsKeyboardFocus (kbOn);
             if (kbOn)
                 keyboard->grabKeyboardFocus();
@@ -3244,12 +3249,18 @@ void SynthyEditor::buildRack()
 
     // The on-screen keyboard is itself a module (INPUT zone) so it can be hidden like any
     // other — e.g. when playing via an external MIDI keyboard. It wraps the existing keyboard
-    // as a Display (AD-5; the editor owns its lifetime). enableParam keyboardOn is a UI-only
-    // placeholder (drives only the dim state for now; the keyboard stays playable). The onReset
-    // is a no-op placeholder so the header carries the uniform reset ↺ like every other module.
+    // as a Display (AD-5; the editor owns its lifetime). enableParam keyboardOn is UI-only: it
+    // dims the module and blocks the input of the keys and the wheels (see the poll below). The
+    // ↺ resets BEND A / BEND B (body knobs; GLIDE's ↺ no longer does); the onReset is a no-op.
     // Full-width single row (W30H1). Its own info icon carries the play/shortcut help.
+    // 22.2 addendum: pitch wheel and mod wheel left of the keys, then each layer's bend range.
+    // BEND A / BEND B are GLIDE's layered bendRange / "b"bendRange (persisted there, hidden from
+    // GLIDE's body) — fixed ids like LAYERS' knobs, so each moves only its own layer.
     add(Rack::Zone::Input, SizeClass::W30H1, ModuleType::Generator, "KEYBOARD", P::keyboardOn,
-        { Display{ keyboard.get(), 24 } },
+        { Display{ wheels.get(), 2 },
+          K(P::bendRange, "BEND A"),
+          K(juce::String(Modules::kLayerBPrefix) + P::bendRange, "BEND B"),
+          Display{ keyboard.get(), 24 } },
         [] { });
 
     // AD-16 (21.6): layer B's frames — every patch builder once more, with B's ids.

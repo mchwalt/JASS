@@ -650,7 +650,10 @@ void SynthyProcessor::parameterChanged(const juce::String& paramId, float newVal
         // A module's on/off switch is not mirrored (maintainer 2026-11-23): in the A+B overall
         // view it acts on the layer whose frame is on screen, like the rest of that frame.
         if (onMsgThread && ! presetLoading.load() && ! linkSuspended && getLayerFocus() == 2
-            && ! Modules::isLayeredEnableParamId(paramId))
+            && ! Modules::isLayeredEnableParamId(paramId)
+            // BEND A and BEND B are two knobs side by side in KEYBOARD (22.2 addendum): each
+            // moves its own layer, also with focus A+B.
+            && paramId != Parameters::ID::bendRange)
             mirrorToLayerB(paramId, newValue - before);
     }
 
@@ -1234,6 +1237,11 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // mid-bend never sends its 8192) recentres the bend — controllerInputsChanged sets the flag.
     if (recentreBend.exchange (false))
         pitchBend = 0.0f;
+    // The KEYBOARD module's on-screen wheels (22.2 addendum): a mouse move is no MIDI, so it works
+    // in a DAW as well. It lands before the buffer is read: hardware in the same block wins, and
+    // otherwise the last mover wins either way (the wheel is a position, not an offset).
+    if (screenBendPending.exchange (false))
+        pitchBend = screenBend.load();
     for (const auto meta : midiMessages)
     {
         if (meta.numBytes < 3) continue;
@@ -1254,6 +1262,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         else if (status == 0xB0 && (meta.data[1] & 0x7F) == 1)
             modWheel.store ((float) (meta.data[2] & 0x7F) / 127.0f);
     }
+    pitchBendShown.store (pitchBend);   // the on-screen pitch wheel follows the hardware strip
 
     keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
 
