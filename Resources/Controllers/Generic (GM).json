@@ -2,6 +2,7 @@
   "name": "Generic (GM)",
   "match": "",
   "drumChannel": 10,
+  "padMap": "note",
   "controls": [
     { "name": "Brightness (CC 74)", "cc": 74, "channel": 0, "param": "filterCutoff" },
     { "name": "Timbre (CC 71)",     "cc": 71, "channel": 0, "param": "filterReso" },

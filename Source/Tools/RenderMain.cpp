@@ -2923,6 +2923,22 @@ namespace
         expect (allTen && minilab != nullptr, "both factory profiles carry drumChannel 10");
         if (minilab == nullptr)
             return;
+        const CP::Profile* generic = nullptr;
+        for (const auto& p : shipped)
+            if (p.name == CP::kGenericName) generic = &p;
+        expect (generic != nullptr && generic->padByNote && ! minilab->padByNote,
+                "padMap: the Generic (GM) profile maps pads by NOTE, the MiniLab 3 by position");
+        auto parseMap = [] (const char* json) { CP::Profile p; p.padByNote = true; return CP::parseText (json, "T", nullptr, p) && p.padByNote; };
+        expect (! parseMap (R"({ "name": "T", "controls": [] })") && parseMap (R"({ "name": "T", "padMap": "note", "controls": [] })")
+                && ! parseMap (R"({ "name": "T", "padMap": "position", "controls": [] })") && ! parseMap (R"({ "name": "T", "padMap": "sound", "controls": [] })"),
+                "padMap: missing / position / an unknown word = position, note = by NOTE");
+        {
+            const int notes[] { 36, 38, 42, 46, 39, 37, 45, 38 };
+            auto noteOf = [&notes] (int l) { return notes[l]; };
+            expect (CP::padLaneByNote (38, 8, noteOf) == 1 && CP::padLaneByNote (37, 8, noteOf) == 5
+                    && CP::padLaneByNote (40, 8, noteOf) == -1 && CP::padLaneByNote (35, 8, noteOf) == -1,
+                    "pads by NOTE: 38 the snare lane (the first of two), 37 lane 6, 40 and 35 none");
+        }
         auto parseDrum = [] (const char* json) { CP::Profile p; p.drumChannel = -1; return CP::parseText (json, "T", nullptr, p) ? p.drumChannel : -99; };
         expect (parseDrum (R"({ "name": "T", "controls": [] })") == 0, "a profile without drumChannel has none (an old AppData copy)");
         expect (parseDrum (R"({ "name": "T", "drumChannel": 10, "controls": [] })") == 10
@@ -3048,6 +3064,33 @@ namespace
             r.p->runControllersForTest ({ *minilab }, {});
             expect (r.p->getDrumChannel() == 10, "the MiniLab 3 profile picked: channel 10 again");
             r.run (0.3);
+
+            // The Generic (GM) profile: a note fires the lane whose NOTE it is.
+            if (generic != nullptr)
+            {
+                r.p->runControllersForTest ({ *generic }, {});
+                auto laneShown = [&r] { return juce::roundToInt (r.p->getAPVTS().getRawParameterValue (ID::percLane)->load()); };
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, 38, (juce::uint8) 127) } });
+                const float snare = peak();
+                r.block ({ { 0, juce::MidiMessage::noteOff (10, 38) } });
+                r.p->runControllersForTest ({ *generic }, {});
+                expect (snare > 1.0e-3f && laneShown() == 2, "Generic: note 38 plays the snare lane (2), not lane 3");
+                r.run (0.05);
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, 40, (juce::uint8) 127) } });
+                const float none = peak();
+                r.block ({ { 0, juce::MidiMessage::noteOff (10, 40) } });
+                expect (none < 1.0e-6f && r.p->layerKeysDown (false) == 0, "Generic: note 40 (no lane has it) is swallowed, no synth");
+                // NOTE turned while the pad rolls: its release still ends the roll of the lane it hit.
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, 38, (juce::uint8) 100) }, { 10, juce::MidiMessage::aftertouchChange (10, 38, 80) } });
+                r.run (0.1);
+                const bool rolling = r.p->isPercLaneRollingForTest (1);
+                setParam (*r.p, ID::percNote (2), 50.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOff (10, 38) } });
+                expect (rolling && ! r.p->isPercLaneRollingForTest (1), "Generic: NOTE changed under a rolling pad, the release still ends its roll");
+                setParam (*r.p, ID::percNote (2), 38.0f);
+                r.p->runControllersForTest ({ *minilab }, {});
+                r.run (0.3);
+            }
             r.p->setPercKitForTest (nullptr);
             r.set (ID::percOn, 0.0f);
         }

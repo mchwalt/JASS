@@ -23,6 +23,7 @@ SynthyProcessor::SynthyProcessor()
         engineA.setUnbentChannels (unbent);
         engineB.setUnbentChannels (unbent);
     }
+    padNoteLane.fill (-1);   // 22.3: no pad note held
 
     // One-time rebrand of the app-data folder (%AppData%\Synthy -> JASS, *.synthy -> *.jass).
     // MUST run before anything touches jassFolder() (which would create JASS and suppress it).
@@ -1274,9 +1275,13 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // (rendered further down, same block). Standalone and DAW alike: a DAW track's channel-10 notes
     // are the pads too (hosted there is no profile; the channel is GM's 10, see drumChannel).
     if (padRollsReset.exchange (false))
-        perc.clearRolls();   // the drum channel changed (controllerProfilePicked)
+    {
+        perc.clearRolls();   // the drum channel or the pad map changed (controllerProfilePicked)
+        padNoteLane.fill (-1);
+    }
     if (const int dch = drumChannel.load(); dch >= 1 && dch <= 16)
     {
+        const bool byNote = padByNote.load();
         // Channel pressure (0xD0, two bytes) on the drum channel is swallowed too: it rolls nothing.
         auto isPad = [dch] (const juce::MidiMessageMetadata& meta)
         {
@@ -1300,11 +1305,23 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 }
                 if ((meta.data[0] & 0xF0) == 0xD0)
                     continue;   // channel pressure: swallowed
-                const int lane = ControllerProfiles::padLane (meta.data[1] & 0x7F);
-                if (lane < 0)
-                    continue;   // swallowed: a drum-channel note outside the pads plays nothing
                 const int status = meta.data[0] & 0xF0;
                 const int value = meta.data[2] & 0x7F;
+                const int noteNo = meta.data[1] & 0x7F;
+                int lane = -1;
+                if (! byNote)
+                    lane = ControllerProfiles::padLane (noteNo);
+                else if (status == 0x90 && value > 0)   // the lane is picked at the hit, kept until release
+                    padNoteLane[(size_t) noteNo] = (int8_t) (lane = ControllerProfiles::padLaneByNote (noteNo, PercSequencer::kLanes,
+                        [this] (int l) { return (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1)); }));
+                else
+                {
+                    lane = padNoteLane[(size_t) noteNo];
+                    if (status != 0xA0)
+                        padNoteLane[(size_t) noteNo] = -1;   // released
+                }
+                if (lane < 0)
+                    continue;   // swallowed: a drum-channel note outside the pads plays nothing
                 using PE = PercSequencer::PadEvent;
                 if (status == 0x90 && value > 0)
                 {
@@ -2513,6 +2530,8 @@ void SynthyProcessor::controllerProfilePicked()
     // A change under a held pad never sees its release on the old channel: end every roll.
     if (const int dch = profile != nullptr ? profile->drumChannel : 0; drumChannel.exchange (dch) != dch)
         padRollsReset.store (true);
+    if (const bool byNote = profile != nullptr && profile->padByNote; padByNote.exchange (byNote) != byNote)
+        padRollsReset.store (true);   // a release would be looked up the other way
     if (profile == nullptr || ! profile->hasModuleTargets())
         clearControllerSelection();
 }

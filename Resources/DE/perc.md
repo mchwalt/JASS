@@ -12,6 +12,7 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 
 **Pads (MIDI-Controller, Kanal 10).** Die Noten 36-43 und 44-51 (Pads 1-8, beide Bänke) spielen die Spuren 1-8; andere Noten auf Kanal 10 werden verschluckt. Der Synth bleibt stumm.
 
+- **Andere Keyboards** (Generic-Profil) — eine Note spielt die Spur, deren NOTE sie ist: ein GM-Snare-Pad (38) spielt die Snare-Spur; Noten, die keine Spur hat, werden verschluckt.
 - **Anschlag** — wie fest du schlägst, so laut ist der Schlag.
 - **Wählen** — in der Standalone-App wählt ein Schlag seine Spur (LANE), das Raster folgt.
 - **Wirbel** — ein gehaltenes Pad fester drücken: der Schlag wiederholt sich im Schrittabstand, je fester, desto lauter; loslassen oder nachlassen beendet ihn.

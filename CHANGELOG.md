@@ -81,6 +81,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     no flam), counted from the roll's start while it stands; the harder the press, the louder
     each repeat. A first guess of 40 needed a very hard press on the MiniLab 3, so the
     thresholds were halved at the instrument.
+  - **Other keyboards map by sound:** the Generic (GM) profile carries the new `"padMap": "note"` -
+    a note fires the track whose NOTE it is, so a GM drum pad's snare (38) plays the snare track
+    and not track 3 as the MiniLab's position rule would make it. Another keyboard's pads should
+    play PERC much like the MiniLab's (maintainer 2026-11-28). The lane is taken at the hit, so a
+    NOTE turned while a pad is held still lets its release end the roll. In a DAW the pads map by
+    position, as on the MiniLab.
   - **In a DAW, channel 10 changes meaning:** there is no profile there, so channel 10 is assumed.
     An existing project whose track sends channel-10 notes to JASS now hears PERC's drums (or
     nothing, with PERC off) instead of the synth.

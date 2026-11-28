@@ -66,6 +66,9 @@
 // Story 22.3: an optional top-level `"drumChannel": 1..11` (0 or missing = none) names the channel
 // the controller's pads send notes on (GM: 10). Its notes never reach the synth; they play PERC -
 // pads 1-8 fire lanes 1-8, in either pad bank (notes 36-43 and 44-51); see padLane().
+// An optional `"padMap": "note"` maps by sound instead: a note fires the lane whose NOTE it is (a
+// GM drum pad's snare, 38, plays the snare lane) - the Generic (GM) profile carries it, so another
+// keyboard's pads play PERC much like the MiniLab's (maintainer 2026-11-28). Default "position".
 //
 // A bank is up to seven controls ("page" is taken by the step pages of STEP SEQ / PERC); which
 // bank a control lies in comes with the pushed control (ModuleControl::bank).
@@ -112,6 +115,7 @@ public:
     {
         juce::String name, match;
         int drumChannel = 0;      // 22.3: the pads' note channel, 1..11; 0 = none
+        bool padByNote = false;   // 22.3: "padMap": "note" - a note fires the lane whose NOTE it is
         std::vector<Control> controls;
         // Selection (and its marker) exists only while the active profile has such an entry.
         bool hasModuleTargets() const noexcept
@@ -325,6 +329,15 @@ public:
             return -1;
         return (note - kPadFirstNote) % kPadsPerBank;
     }
+    // "padMap": "note": the first lane (0-based) whose NOTE is this note; -1 = none (swallowed).
+    template <typename NoteOfLane>
+    static int padLaneByNote (int note, int lanes, NoteOfLane&& noteOfLane)
+    {
+        for (int l = 0; l < lanes; ++l)
+            if (noteOfLane (l) == note)
+                return l;
+        return -1;
+    }
 
     static bool matches (const Control& c, int channel, int cc) noexcept
     {
@@ -367,6 +380,13 @@ public:
                 p.drumChannel = (int) d;
             else if (d != 0.0)
             { DBG ("Controller profile '" << p.name << "': drumChannel must be 1.." << (kFirstReservedChannel - 1) << " (0 = none), ignored"); }
+        }
+        if (const auto& pm = obj->getProperty ("padMap"); ! pm.isVoid())
+        {
+            const auto m = pm.toString().trim().toLowerCase();
+            p.padByNote = m == "note";
+            if (m != "note" && m != "position")
+            { DBG ("Controller profile '" << p.name << "': padMap must be \"position\" or \"note\", position used"); }
         }
 
         for (const auto& e : *controls.getArray())

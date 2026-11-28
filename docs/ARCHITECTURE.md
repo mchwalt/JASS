@@ -283,7 +283,10 @@ message-thread, checked by `JASS_Render --selftest`.
   pressure on that channel out of the buffer *before* `keyboardState` sees it
   (so no voice, router, 15.4 record cursor, split LEARN or drone switch-off),
   maps the note to a lane by position (`ControllerProfiles::padLane`: 36-43
-  and 44-51 are lanes 1-8, other notes are swallowed) and queues it into
+  and 44-51 are lanes 1-8, other notes are swallowed; a profile with
+  `"padMap": "note"` - Generic (GM) - takes the first lane whose `percNote` is
+  the note instead, `padLaneByNote`, remembered per note in `padNoteLane` so
+  pressure and release reach the lane the hit picked) and queues it into
   `PercSequencer::addPadEvent` at its sample offset — a fixed queue of
   `kMaxPadEvents`, so several hits in one block all sound, sample-accurately,
   in the same block. `PercSequencer::padsLive` is `percOn` alone: the STOP

@@ -498,6 +498,11 @@ private:
     // channel-10 notes are the pads; the standalone publishes the active profile's (controllerProfilePicked).
     std::atomic<int> drumChannel { 10 };
     std::atomic<bool> padRollsReset { false }; // drum channel changed: the audio thread ends every roll
+    // "padMap": "note" (Generic profile): a note fires the lane whose NOTE it is. Off in a DAW (no
+    // profile): there the pads map by position as on the MiniLab. padNoteLane remembers the lane a
+    // note-on picked, so its pressure and release reach that lane even if NOTE is turned meanwhile.
+    std::atomic<bool> padByNote { false };
+    std::array<int8_t, 128> padNoteLane {};     // audio thread only; -1 = none (filled in the ctor)
     std::atomic<int> padLaneShown { -1 };     // last pad hit's lane (0-based), audio thread -> poll (LANE)
     const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc

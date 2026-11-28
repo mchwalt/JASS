@@ -12,6 +12,7 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 
 **Pads (MIDI controller, channel 10).** Notes 36-43 and 44-51 (pads 1-8, either bank) play tracks 1-8; other notes on channel 10 are swallowed. The synth stays silent.
 
+- **Other keyboards** (Generic profile) — a note plays the track whose NOTE it is: a GM snare pad (38) plays the snare track; notes no track has are swallowed.
 - **Velocity** — how hard you hit is how loud the hit is.
 - **Select** — in the standalone app a hit selects its track (LANE), the grid follows.
 - **Roll** — press a held pad harder: the hit repeats at the step length, louder the harder you press; let go or ease off to stop.
