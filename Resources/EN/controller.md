@@ -33,6 +33,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 - **Drums** — pads 1–8 play PERC's tracks 1–8 (channel 10); a hit selects its track; see PERC's help
 - **Velocity** — how hard you hit is how loud the hit is
+- **Velocity curve, pad sensitivity** — set them in Arturia's MIDI Control Center; close JASS first, or it cannot reach the MiniLab
 - **Roll** — press a held pad harder: the hit repeats at the step length, louder the harder you press; let go or ease off to stop
 - **Live recording** — Shift + Pad 7 with PERC marked, or PERC's REC: every hit lands on its nearest step, pass after pass
 

@@ -33,6 +33,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 - **Drums** — Pads 1–8 spielen PERCs Spuren 1–8 (Kanal 10); ein Schlag wählt seine Spur; siehe Hilfe zu PERC
 - **Anschlag** — wie fest du schlägst, so laut ist der Schlag
+- **Anschlagkurve, Pad-Empfindlichkeit** — im MIDI Control Center von Arturia einstellen; JASS vorher schließen, sonst erreicht es das MiniLab nicht
 - **Wirbel** — ein gehaltenes Pad fester drücken: der Schlag wiederholt sich im Schrittabstand, je fester, desto lauter; loslassen oder nachlassen beendet ihn
 - **Live-Aufnahme** — Shift + Pad 7 bei markiertem PERC, oder PERCs REC: jeder Schlag landet auf dem nächsten Step, Durchlauf für Durchlauf
 
