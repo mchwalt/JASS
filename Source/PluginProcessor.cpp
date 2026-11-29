@@ -2445,6 +2445,11 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
             padLedRepaint.store (true);       // 22.7: the device painted its own pad colours
             continue;
         }
+        if (const int mode = ControllerProfiles::minilab3ModeReply (meta.data, meta.numBytes); mode >= 0)
+        {
+            padLedMode.store (mode);          // 22.7: the answer to paintPadLeds' mode query
+            continue;
+        }
         if (meta.numBytes < 3 || (meta.data[0] & 0xF0) != 0xB0)
             continue;
         const int ch = meta.data[0] & 0x0F;   // 0-based: 0..10 = channels 1..11
@@ -3215,6 +3220,9 @@ void SynthyProcessor::updatePadLedPort()
     padLedOutId = want;
     sendPadLedConnect();
     padLedShown.fill (-1);   // paint everything on the next poll
+    padLedMode.store (-1);   // not known for this port yet: paint, and ask on the next poll
+    padLedModeSeen = -1;
+    padLedQueryTicks = 29;
 }
 
 void SynthyProcessor::sendPadLedConnect()
@@ -3239,6 +3247,25 @@ void SynthyProcessor::paintPadLeds()
         reconnect = true;
     if (padLedOut == nullptr)
         return;
+    // The DAW program's own report is unreliable: ask the device its mode about once a second.
+    // ARTURIA (0): colours are ignored - send none, repaint when it is back. DAW (1) newly, or
+    // with colours not shown yet: connect again and repaint all eight.
+    if (++padLedQueryTicks >= 30)
+    {
+        padLedQueryTicks = 0;
+        const auto ask = ControllerProfiles::minilab3ModeQuery();
+        padLedOut->sendMessageNow (juce::MidiMessage (ask.data(), (int) ask.size()));
+    }
+    const int mode = padLedMode.load();
+    const bool modeChanged = mode != padLedModeSeen;
+    padLedModeSeen = mode;
+    if (mode == 0)
+    {
+        padLedShown.fill (-1);
+        return;
+    }
+    if (mode == 1 && (modeChanged || std::find (padLedShown.begin(), padLedShown.end(), -1) != padLedShown.end()))
+        reconnect = true;
     if (reconnect)
     {
         sendPadLedConnect();

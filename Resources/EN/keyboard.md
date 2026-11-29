@@ -52,7 +52,7 @@ Knobs and faders of a MIDI controller move JASS in the standalone app (in a DAW,
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Pad programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 - **Pads, bank A** — play PERC's tracks 1-8 (channel 10); see PERC's help
-- **Pads, bank B** — function pads, lit by state: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 stay dark and do nothing
+- **Pads, bank B** — function pads, lit by state: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 stay dark and do nothing; the MiniLab returns to bank A after Shift + Pad 3 - switch to bank B again (Shift + Pad 2), the colours are back within a second
 - **Each press** — stopped (dim white) → recording (red) → playing (blue) → stopped; a module that is off stays dark, a press does nothing
 - **STEP SEQ pad** — step recording from step 1 in that layer, the rest keeps playing; next press plays the figure on its last root (or the one you wrote against); next press stops that layer
 - **PERC pad** — live recording, the pattern runs; next press ends it, PERC runs on; next press stops PERC

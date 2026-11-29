@@ -176,7 +176,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
-| `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
+| `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
 | `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
 
@@ -330,7 +330,14 @@ message-thread, checked by `JASS_Render --selftest`.
   parse). A port that was missing or busy is tried again on every ~2 s rescan
   while lights are wanted. The device's program-change report sets
   `padLedRepaint` in capture: connect is sent again and everything repainted
-  at once and ~0.3 s later. The destructor sends the disconnect
+  at once and ~0.3 s later. That report is unreliable for the DAW program
+  (measured 2026-11-27: seen once, missing once), so while the port is open the
+  poll also sends the mode query (`minilab3ModeQuery`) about once a second;
+  capture parses the reply (`minilab3ModeReply`: 1 = DAW, colours shown; 0 =
+  ARTURIA, colours ignored) into the atomic `padLedMode`. Mode 0: nothing is
+  sent and the shown colours are marked unknown; mode 1 newly, or with colours
+  unknown: connect again and repaint all eight. Mode unknown (no reply yet):
+  paint as usual. In the ARTURIA program connect does not switch the device. The destructor sends the disconnect
   SysEx, which gives the pads back to the device. No output port: nothing is
   painted, the pads still act. The SysEx is undocumented by Arturia (taken
   from the Bitwig extension and the Ableton script, checked at the device).

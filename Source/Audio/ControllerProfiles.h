@@ -413,6 +413,23 @@ public:
         return { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x02, 0x16, (juce::uint8) (padId & 0x7F),
                  (juce::uint8) (c.r & 0x7F), (juce::uint8) (c.g & 0x7F), (juce::uint8) (c.b & 0x7F), 0xF7 };
     }
+    // Mode query and its reply (measured at the device 2026-11-29): the reply
+    // F0 00 20 6B 7F 42 02 00 40 01 xx F7 says xx = 01 DAW program (connected, colours shown) or
+    // 00 ARTURIA program (colours ignored). The DAW program's own report (40 62 02) is unreliable,
+    // so JASS asks. minilab3ModeReply: 1 / 0, -1 = not this reply. Raw bytes, audio-thread safe.
+    static std::vector<juce::uint8> minilab3ModeQuery()
+    {
+        return { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x01, 0x00, 0x40, 0x01, 0xF7 };
+    }
+    static int minilab3ModeReply (const juce::uint8* d, int n) noexcept
+    {
+        static constexpr juce::uint8 head[] = { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x01 };
+        if (d == nullptr || n != 12 || d[11] != 0xF7 || d[10] > 1)
+            return -1;
+        for (int i = 0; i < 10; ++i)
+            if (d[i] != head[i]) return -1;
+        return d[10];
+    }
     static bool isLitPadNote (int note) noexcept { return note >= kLedPadFirstNote && note < kLedPadFirstNote + kPadsPerBank; }
     // The colour of each bank-B pad (index 0..7 = pad id kLedFirstId + index): its declared pad's
     // state, dark when no pad is declared on it. `stateOf (PadTarget)` reads the module.

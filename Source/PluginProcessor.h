@@ -553,6 +553,10 @@ private:
     std::array<int, ControllerProfiles::kPadsPerBank> padLedShown {};
     std::atomic<bool> padLedRepaint { false };
     int padLedRepaintTicks = 0;               // a second repaint shortly after a program change
+    // The device's mode as its reply to the ~1 s mode query says: 1 DAW (colours shown), 0 ARTURIA
+    // (colours ignored), -1 unknown. Set at capture, read by the poll; padLedModeSeen = last read.
+    std::atomic<int> padLedMode { -1 };
+    int padLedModeSeen = -1, padLedQueryTicks = 0;
     void updatePadLedPort();                  // open / close as the active profile and the outputs need
     bool padLedsWanted() const;               // standalone, the active profile has padLeds, pads and a drum channel
     void sendPadLedConnect();                 // the DAW connect SysEx (padLedOut must be open)

@@ -2954,6 +2954,13 @@ namespace
                     && CP::minilab3PadColour (CP::kLedFirstId + 1, CP::padColour (PS::Recording)) == b2red,
                     "SysEx: connect, disconnect, pad B2 red");
             expect (CP::kLedPadFirstNote == 44 && CP::kLedFirstId == 0x44, "lights: bank B notes 44-51 are pad ids 0x44-0x4B");
+            const std::vector<juce::uint8> ask { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x01, 0x00, 0x40, 0x01, 0xF7 };
+            const juce::uint8 daw[]   { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x01, 0x01, 0xF7 };
+            const juce::uint8 art[]   { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x01, 0x00, 0xF7 };
+            const juce::uint8 other[] { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x62, 0x01, 0xF7 };   // program report
+            expect (CP::minilab3ModeQuery() == ask && CP::minilab3ModeReply (daw, 12) == 1 && CP::minilab3ModeReply (art, 12) == 0
+                    && CP::minilab3ModeReply (daw, 11) == -1 && CP::minilab3ModeReply (other, 12) == -1 && CP::minilab3ModeReply (nullptr, 12) == -1,
+                    "mode query; reply 01 = DAW, 00 = ARTURIA; wrong length or header = no reply");
         }
         {
             auto pads = minilab.pads;

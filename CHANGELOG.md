@@ -84,7 +84,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     before.
   - **Colours:** dark = off or unassigned, dim white = stopped, red = recording, blue = playing
     (chosen at the device: all four are easy to tell apart). They follow the state within a
-    tenth of a second, are painted again when the MiniLab changes its program, and closing JASS
+    tenth of a second, are painted again when the MiniLab changes its program (JASS asks the
+    device its program about once a second, because its own report on returning to the DAW
+    program does not always come - the pads stayed white without it), and closing JASS
     gives the pads their own colours back. This is the first MIDI JASS sends: the MiniLab's DAW
     SysEx (from the Bitwig and Ableton scripts - Arturia does not document it), standalone
     only. Without the MiniLab's output port - missing, or held by another program such as MIDI

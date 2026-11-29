@@ -52,7 +52,7 @@ Drehregler und Fader eines MIDI-Controllers bewegen JASS in der Standalone-App (
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Pad-Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 - **Pads, Bank A** — spielen PERCs Spuren 1-8 (Kanal 10); siehe Hilfe zu PERC
-- **Pads, Bank B** — Funktions-Pads, ihre Farbe zeigt den Zustand: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 bleiben dunkel und tun nichts
+- **Pads, Bank B** — Funktions-Pads, ihre Farbe zeigt den Zustand: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4-B8 bleiben dunkel und tun nichts; nach Shift + Pad 3 steht das MiniLab wieder auf Bank A - erneut Bank B wählen (Shift + Pad 2), die Farben sind binnen einer Sekunde wieder da
 - **Jeder Druck** — gestoppt (schwach weiß) → Aufnahme (rot) → spielt (blau) → gestoppt; ein ausgeschaltetes Modul bleibt dunkel, ein Druck tut nichts
 - **STEP-SEQ-Pad** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; nächster Druck spielt die Figur auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); nächster Druck stoppt diesen Layer
 - **PERC-Pad** — Live-Aufnahme, das Muster läuft; nächster Druck beendet sie, PERC läuft weiter; nächster Druck stoppt PERC
