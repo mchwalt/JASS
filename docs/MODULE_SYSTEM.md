@@ -370,6 +370,7 @@ Rules:
 - One markdown file per help topic: `Resources/EN/<id>.md` +
   `Resources/DE/<id>.md` (module IDs + `zone-*` IDs). The **filename stem is
   the help ID**.
+- `controller` is a header-owned page, not a module: opened by the "?" beside the controller selector (`showControllerHelp`), with its own branch in the language switch.
 - Embedded via **one [`juce_add_binary_data`](Glossary.md#binary-data) target per language**
   (`JASS_HelpEN`/`JASS_HelpDE` with distinct `NAMESPACE` + `HEADER_NAME` —
   JUCE derives symbols from basenames only, so EN/DE files would collide in a
@@ -422,6 +423,8 @@ Rules:
    hand-built descriptor if it needs displays/actions/dynamic combos.
 6. Help texts `Resources/EN/<id>.md` + `Resources/DE/<id>.md` (CMake
    re-globs; build the help targets with `/t:Rebuild /nodeReuse:false`).
+   A help page that belongs to no module (like `controller`, opened by the header's "?" via
+   `showControllerHelp`) needs its own opener and its own branch in the language switch.
 7. Matrix exposure, PAN slot, zone placement as needed (see §7 and
    ARCHITECTURE.md §8). A new module ships `defaultVisible = false` unless the
    Init patch switches it on — the stock rack is the Init set (2026-10-03). An

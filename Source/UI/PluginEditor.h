@@ -593,6 +593,10 @@ private:
     // Story 22.1: which controller profile moves the knobs — "Auto" (from the MIDI input names) or a
     // hand pick. Standalone only (hidden in a DAW). Refilled when the Controllers folder changes.
     juce::ComboBox controllerBox;
+    // Story 22.11: a small "?" beside the controller combo opens the controller help page
+    // (Resources/<LANG>/controller.md) in the shared HelpPanel. Shown wherever the combo is.
+    juce::TextButton controllerHelpBtn { "?" };
+    void showControllerHelp();
     int controllerBoxRevision = -1;
     void refreshControllerBox();
     // Story 22.5: the knobs follow the selected module. The processor owns the selection; the

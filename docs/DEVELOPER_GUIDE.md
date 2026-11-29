@@ -149,7 +149,7 @@ and **clean-rebuild** (the table size is compiled into the voice).
 
 | Repo folder | Contents | Runtime role |
 |---|---|---|
-| `Resources/EN/`, `Resources/DE/` | one `.md` per module + per zone | online help (embedded only) |
+| `Resources/EN/`, `Resources/DE/` | one `.md` per module + per zone, plus `controller.md` (header-owned page, opened by the "?" beside the controller selector via `showControllerHelp`, with its own language-switch branch) | online help (embedded only) |
 | `DemoPresets/` | 7 `.jass` demo presets | seeded to `Presets\`; F1–F7 factory bank |
 | `Wavetables/` | 5 example morph wavetables + `generate_wavetables.py` | seeded to `Wavetables\` |
 | `Samples/` | 17 example WAVs + `generate_samples.py` | seeded to `Samples\`, pre-loaded into the SAMPLER SET combo |

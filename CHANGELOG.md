@@ -68,15 +68,27 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **The controller has its own help page.** Everything about the MiniLab 3 - profiles, knobs and
+  main encoder, faders, both pad banks, Shift + pads, other keyboards, the profile files - had
+  grown story by story into some 40 lines at the end of KEYBOARD's help, where nobody looks for a
+  controller (maintainer 2026-11-29: "haben wir eigentlich schon eine Hilfe für die
+  Kontroller?"). It now has a page of its own, ordered by the device's controls, opened by a
+  small **?** beside the controller selector in the header (standalone, like the selector).
+  KEYBOARD's help keeps one line pointing there; the content was moved, regrouped by control and
+  brought up to date, in EN and DE (Story 22.11).
 - **Factory controller profiles update themselves.** The factory files were copied to
   `%AppData%\JASS\Controllers` only when missing, so every change to `MiniLab 3.json` (pads,
   transport, function pads) reached the player only after he deleted his copy by hand - the
   maintainer hit it with each story, every user would. At startup a shipped profile now replaces
   its AppData copy when that copy is still exactly a factory version: one this JASS wrote (noted
   in a small `.factory` file beside the profiles) or any version shipped before. Line endings do
-  not count, so a copy saved with CRLF is still unedited. A copy you edited is never touched -
-  delete it to get the new entries; a profile you added yourself is never looked at. No dialog,
-  no backup copies (Story 22.12).
+  not count, so a copy saved with CRLF is still unedited; neither do a leading BOM or a trailing
+  newline. A copy you edited is never touched - delete it to get the new entries, or keep your
+  edits and still get updates by saving your copy under another file name with another `"name"`
+  inside: the factory file then comes back and updates itself. A profile you added yourself is
+  never looked at; once JASS has recorded a version, an older factory layout you put back on
+  purpose is kept too. Standalone only - DAW instances leave the folder alone. No dialog, no
+  backup copies (Story 22.12).
 - **The MiniLab's pad bank B runs the sequencers, and its pads light up with their state.**
   Recording and playing a figure from the MiniLab needed Shift + transport pads acting on the
   marked module, and the device showed nothing of what JASS was doing. The maintainer wanted pads

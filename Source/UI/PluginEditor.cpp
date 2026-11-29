@@ -17,6 +17,11 @@
 // SynthyLookAndFeel now lives in Source/UI/rack/SynthyLookAndFeel.{h,cpp} (AD-7) —
 // the rack framework owns the single shared look.
 
+// Story 22.11: the header-owned controller help page (Resources/<LANG>/controller.md) — one id and
+// title for showControllerHelp() and the language-switch re-fit.
+static constexpr const char* kControllerHelpId    = "controller";
+static constexpr const char* kControllerHelpTitle = "CONTROLLER";
+
 // --- Editor geometry (shared by refitHeight and the MODULES panel's budget line) -------------
 // The design width went 1520 → 1920 with Story 7.3, hand in hand with the 24 → 30 column grid:
 // together they keep the column at ~53 px, so no module changed physical size — the rack simply
@@ -632,6 +637,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             if (auto* f = rackBody->moduleById(currentHelpId))
                 fitHelpContent(f->moduleTitle(),
                                HelpTextStore::instance().get(f->helpId(), currentLang));
+            else if (currentHelpId == kControllerHelpId)   // 22.11: the header's controller page
+                fitHelpContent(kControllerHelpTitle, HelpTextStore::instance().get(currentHelpId, currentLang));
             else if (currentHelpId.startsWith("zone-"))   // a group's help is showing
                 for (auto z : rackBody->zones())
                     if (rack::Rack::zoneHelpId(z) == currentHelpId)
@@ -654,6 +661,14 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     refreshControllerBox();
     if (! processor.isHostedByDaw())
         addAndMakeVisible(controllerBox);
+
+    // Story 22.11: the controller's own help page, opened beside the combo it belongs to.
+    controllerHelpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
+    controllerHelpBtn.setTooltip("How the controller plays JASS");
+    controllerHelpBtn.setWantsKeyboardFocus(false);
+    controllerHelpBtn.onClick = [this] { showControllerHelp(); };
+    if (! processor.isHostedByDaw())
+        addAndMakeVisible(controllerHelpBtn);
 
     // Current-preset display
     presetNameLabel.setFont(juce::FontOptions(15.0f, juce::Font::bold));
@@ -2393,6 +2408,38 @@ void SynthyEditor::showZoneHelp(rack::Rack::Zone zone)
     helpPanel->toFront(false);
 }
 
+void SynthyEditor::showControllerHelp()
+{
+    if (helpPanel == nullptr)
+        return;
+
+    const juce::String helpId = kControllerHelpId;
+
+    // Toggle like the module and group icons: a second click on "?" closes the open page.
+    if (helpPanel->isVisible() && currentHelpId == helpId)
+    {
+        helpPanel->setVisible(false);
+        return;
+    }
+
+    fitHelpContent(kControllerHelpTitle, HelpTextStore::instance().get(helpId, currentLang));
+    currentHelpId = helpId;
+
+    // Just below the header, right-aligned to the "?" so the page hangs under the combo.
+    const int panelW = helpPanelWidthOnScreen();
+    int x = getWidth() / 2 - panelW / 2, y = 96;
+    if (controllerHelpBtn.isShowing())
+    {
+        const auto b = controllerHelpBtn.getBoundsInParent();
+        x = b.getRight() - panelW;
+        y = b.getBottom() + 6;
+    }
+    placeHelpPanel(x, y);
+
+    helpPanel->setVisible(true);
+    helpPanel->toFront(false);
+}
+
 juce::File SynthyEditor::uiLanguageFile()
 {
     return PresetIO::jassFolder().getChildFile("ui-language.txt");
@@ -3474,7 +3521,8 @@ void SynthyEditor::resized()
     modulesBtn.setBounds(headerRow.removeFromRight(120).reduced(8, 17));
     // Help-language selector sits just left of the MODULES button (Story 6.1).
     langBox.setBounds(headerRow.removeFromRight(66).reduced(4, 20));
-    // Controller profile (22.1) just left of the language box.
+    // Controller profile (22.1) just left of the language box, its help "?" (22.11) between them.
+    controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
     controllerBox.setBounds(headerRow.removeFromRight(140).reduced(4, 20));
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the
     // current-preset name belong together (the preset name is about what was loaded/saved).
