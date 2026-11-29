@@ -3637,7 +3637,7 @@ namespace
         using SA = CP::SeedAction;
         std::cout << "Factory profile update (22.12)" << std::endl;
         const juce::String ml ("MiniLab 3.json");
-        const juce::uint64 old226 = 0x248bb606fee58ad5ull;   // MiniLab 3.json as shipped by 22.6
+        const juce::uint64 old226 = 0xad3d209615c5ad5dull;   // MiniLab 3.json as shipped by 22.6
         const juce::uint64 shipped = 0x1111ull, edited = 0x2222ull, recorded = 0x3333ull;
 
         expect (CP::seedAction (false, 0, shipped, ml, 0) == SA::Write, "fresh: a missing file is written");
@@ -3645,10 +3645,25 @@ namespace
         expect (CP::seedAction (true, recorded, shipped, ml, recorded) == SA::Write, "recorded unedited: replaced when the factory changed");
         expect (CP::seedAction (true, shipped, shipped, ml, shipped) == SA::Current, "recorded unedited: untouched when the factory is the same");
         expect (CP::seedAction (true, edited, shipped, ml, recorded) == SA::Keep, "edited: kept");
+        expect (CP::seedAction (true, old226, shipped, ml, recorded) == SA::Keep, "with a record, an older factory layout put back on purpose is kept");
         expect (CP::seedAction (true, old226, shipped, "Generic (GM).json", 0) == SA::Keep, "a MiniLab version is no factory version of another file");
         expect (CP::seedAction (true, old226, shipped, "My Keys.json", 0) == SA::Keep, "own profile name: no factory versions");
         const char lf[] = "{\n  \"name\": \"x\"\n}\n", crlf[] = "{\r\n  \"name\": \"x\"\r\n}\r\n";
         expect (CP::contentHash (lf, sizeof (lf) - 1) == CP::contentHash (crlf, sizeof (crlf) - 1), "CRLF: the same hash as LF");
+        const char bom[] = "\xEF\xBB\xBF{\n  \"name\": \"x\"\n}\n", bare[] = "{\n  \"name\": \"x\"\n}", extra[] = "{\n  \"name\": \"x\"\n}\n\n  \n";
+        expect (CP::contentHash (bom, sizeof (bom) - 1) == CP::contentHash (lf, sizeof (lf) - 1), "a leading UTF-8 BOM does not count");
+        expect (CP::contentHash (bare, sizeof (bare) - 1) == CP::contentHash (lf, sizeof (lf) - 1)
+                && CP::contentHash (extra, sizeof (extra) - 1) == CP::contentHash (lf, sizeof (lf) - 1), "a trailing newline added or removed does not count");
+        // The rule: every embedded factory file's hash is in the historical list (a factory JSON
+        // changed without appending its hash to isHistoricalFactoryHash fails here).
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int n = 0;
+            const char* d = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], n);
+            const juce::String fn (ControllerProfileFiles::getNamedResourceOriginalFilename (ControllerProfileFiles::namedResourceList[i]));
+            expect (d != nullptr && CP::isHistoricalFactoryHash (fn, CP::contentHash (d, (size_t) n)),
+                    ("the shipped " + fn + " is listed in isHistoricalFactoryHash").toRawUTF8());
+        }
         expect (CP::parseSidecar ("garbage\n\x01\x02\nzzzzzzzzzzzzzzzz\tMiniLab 3.json\n").empty(), "sidecar garbage: no record");
         const auto rec = CP::parseSidecar ("00000000deadbeef\tMiniLab 3.json\r\n");
         expect (rec.size() == 1 && rec.count (ml) == 1 && rec.at (ml) == 0xdeadbeefull, "sidecar: a record parses (CRLF too)");
@@ -3671,7 +3686,7 @@ namespace
                 && dir.getChildFile (CP::kSidecarName).existsAsFile(), "seed: fresh folder gets both files and the sidecar");
 
         // A copy JASS wrote (recorded) is replaced, an edited one kept, an own profile untouched.
-        const juce::String edit = shippedText.replace ("\"MiniLab 3\"", "\"MiniLab 3\" ", false) + " ";
+        const juce::String edit = shippedText.replace ("\"MiniLab 3\"", "\"MiniLab 3\" ", false);
         file.replaceWithText (edit);
         auto own = dir.getChildFile ("My Keys.json");
         own.replaceWithText ("{ \"name\": \"My Keys\" }");
@@ -3679,10 +3694,18 @@ namespace
         expect (contentIs (edit), "seed: an edited copy is kept");
         expect (own.loadFileAsString() == "{ \"name\": \"My Keys\" }", "seed: an own profile is untouched");
 
-        // The shipped content saved with CRLF / LF only counts as unedited (equals shipped: kept as is).
-        file.replaceWithText (shippedText.removeCharacters ("\r"), false, false, "\n");
-        CP::seedFactoryProfiles (dir);
-        expect (contentIs (shippedText) && ! file.loadFileAsString().containsChar (''), "seed: the shipped content with other line endings counts as unedited and is not rewritten");
+        // The shipped content saved with CRLF or with LF counts as unedited and equals the shipped
+        // file: not rewritten (its modification time stays).
+        const juce::Time past (2001, 0, 1, 12, 0);
+        for (const char* eol : { "\r\n", "\n" })
+        {
+            file.replaceWithText (shippedText.removeCharacters ("\r"), false, false, eol);
+            file.setLastModificationTime (past);
+            CP::seedFactoryProfiles (dir);
+            expect (contentIs (shippedText) && file.getLastModificationTime() == past,
+                    juce::String (eol).length() == 2 ? "seed: the shipped content saved with CRLF is not rewritten"
+                                                     : "seed: the shipped content saved with LF is not rewritten");
+        }
 
         // A recorded version (the sidecar says JASS wrote it) is replaced by the shipped one.
         const juce::String older = "{ \"name\": \"MiniLab 3\", \"controls\": [] }\n";

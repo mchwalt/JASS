@@ -717,12 +717,18 @@ public:
     // is a factory version (one this JASS wrote, recorded in the sidecar, or one shipped before
     // 22.12, listed below) — is replaced by the shipped file; an edited copy is never touched.
 
-    // FNV-1a 64 over the bytes with every CR skipped (a copy saved with CRLF = the same content).
+    // FNV-1a 64 over the bytes, a leading UTF-8 BOM, trailing whitespace and every CR skipped (a
+    // copy re-saved with CRLF, a BOM or a trailing newline added or removed = the same content).
     static juce::uint64 contentHash (const void* data, size_t size)
     {
-        juce::uint64 h = 0xcbf29ce484222325ull;
         const auto* p = static_cast<const unsigned char*> (data);
-        for (size_t i = 0; i < size; ++i)
+        size_t begin = 0;
+        if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF)
+            begin = 3;
+        while (size > begin && (p[size - 1] == ' ' || p[size - 1] == '\t' || p[size - 1] == '\r' || p[size - 1] == '\n'))
+            --size;
+        juce::uint64 h = 0xcbf29ce484222325ull;
+        for (size_t i = begin; i < size; ++i)
         {
             if (p[i] == '\r')
                 continue;
@@ -733,28 +739,30 @@ public:
     }
 
     // Every version of a shipped file in the git history of Resources/Controllers (contentHash of
-    // the blob; the commit that shipped it). Append a hash whenever a factory file changes — the
-    // sidecar covers a copy this JASS wrote, the list covers copies from builds without a sidecar.
+    // the blob; the commit that shipped it). Rule: whenever a factory file changes, append the
+    // contentHash of its new content here — `JASS_Render --selftest` fails while the embedded file's
+    // hash is missing. The list is what lets a copy without a sidecar record (any build before
+    // 22.12) update itself.
     static bool isHistoricalFactoryHash (const juce::String& fileName, juce::uint64 hash)
     {
         static const juce::uint64 miniLab[] = {
-            0x9cb4d59d0bdadecfull, // abc042f 22.1
-            0xb099f5227329efc0ull, // 0d30e41
-            0x2d8e631eb0a561e2ull, // b48bf32
-            0xc51632fd78562cb2ull, // e84d30f
-            0xe99edfe035cbf944ull, // 81ca930 22.5
-            0x40595ef526960f45ull, // 8c9ed48
-            0x581d43fd5f5d66c6ull, // 6e4390a
-            0x13b5c0525b0322b7ull, // eea0f34
-            0xedf7bc348603fde9ull, // b7b103e 22.8
-            0x248bb606fee58ad5ull, // 2ca4b3f 22.6
-            0xb329e95f5a5b93e1ull, // d14fcc2 22.3
-            0xd3964fe5bf64f88cull, // b4b87c0 22.7
+            0xb7877555b1c1887full, // abc042f 22.1
+            0xca26a4056030f14aull, // 0d30e41
+            0xea902d32ae9a919cull, // b48bf32
+            0x21b962ad9a77138cull, // e84d30f
+            0xe9ec278c946d57a6ull, // 81ca930 22.5
+            0x3e5bb854b84a7f2dull, // 8c9ed48
+            0x0d2c6d8a4af59f28ull, // 6e4390a
+            0xdec1ec7a029030e7ull, // eea0f34
+            0x57e19bd3fb999bf9ull, // b7b103e 22.8
+            0xad3d209615c5ad5dull, // 2ca4b3f 22.6
+            0xf1889ff5a0480211ull, // d14fcc2 22.3
+            0xdd59444b44b4e74eull, // b4b87c0 22.7
         };
         static const juce::uint64 generic[] = {
-            0x99b5a6da06102e05ull, // abc042f 22.1
-            0x0520b2b01c0ca8e1ull, // d14fcc2 22.3
-            0x33c470d1ffe687beull, // 4e20f52
+            0x0eda26fcf85d056dull, // abc042f 22.1
+            0x1607ab03ef961911ull, // d14fcc2 22.3
+            0x9bde6eba7358ce40ull, // 4e20f52
         };
         auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
         if (fileName == "MiniLab 3.json")     return in (miniLab);
@@ -765,15 +773,17 @@ public:
     enum class SeedAction { Write, Current, Keep };   // write the shipped file / already it / edited, leave it
 
     // Pure: what happens to the AppData copy of shipped file `fileName`. `copyHash` matters only if
-    // the copy exists; `recordedHash` = what this JASS last wrote there (0 = no record).
+    // the copy exists; `recordedHash` = what this JASS last wrote there (0 = no record). With a
+    // record only the recorded version counts as unedited — an older factory layout the player put
+    // back on purpose is kept; the historical list applies only without a record.
     static SeedAction seedAction (bool copyExists, juce::uint64 copyHash, juce::uint64 shippedHash,
                                   const juce::String& fileName, juce::uint64 recordedHash)
     {
         if (! copyExists)                 return SeedAction::Write;
         if (copyHash == shippedHash)      return SeedAction::Current;
-        if ((recordedHash != 0 && copyHash == recordedHash) || isHistoricalFactoryHash (fileName, copyHash))
-            return SeedAction::Write;
-        return SeedAction::Keep;
+        const bool unedited = recordedHash != 0 ? copyHash == recordedHash
+                                                : isHistoricalFactoryHash (fileName, copyHash);
+        return unedited ? SeedAction::Write : SeedAction::Keep;
     }
 
     // The sidecar ".factory": one line per file JASS wrote, "<16 hex digits><TAB><file name>".
@@ -806,7 +816,7 @@ public:
     // Copy each shipped profile into `dir`: a missing one is written (a deleted file comes back on
     // the next start), an unedited one is updated to the shipped content, an edited one is kept.
     // A profile the player added has no shipped file of its name and is never looked at. Call once
-    // at startup (the selftest passes a temp folder).
+    // at startup, standalone only (the selftest passes a temp folder).
     static void seedFactoryProfiles (juce::File dir = folder())
     {
         const auto sidecar = dir.getChildFile (kSidecarName);

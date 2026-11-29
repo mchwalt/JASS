@@ -103,8 +103,9 @@ file(GLOB JASS_SAMPLES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Samples/*.
                                          "${CMAKE_CURRENT_SOURCE_DIR}/Samples/*.flac")
 juce_add_binary_data(JASS_Samples HEADER_NAME Samples.h NAMESPACE Samples SOURCES ${JASS_SAMPLES})
 
-# Factory controller profiles (Story 22.1): embedded and copied into %AppData%\JASS\Controllers
-# when missing (ControllerProfiles::seedFactoryProfiles) — an edited file is never overwritten.
+# Factory controller profiles (Story 22.1 / 22.12): embedded and copied into %AppData%\JASS\Controllers
+# when missing or unedited (ControllerProfiles::seedFactoryProfiles; what JASS wrote is recorded in the
+# .factory sidecar there) — an edited file is never overwritten.
 # Header/namespace "ControllerProfileFiles" so it cannot clash with Source/Audio/ControllerProfiles.h.
 file(GLOB JASS_CONTROLLER_PROFILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Controllers/*.json")
 juce_add_binary_data(JASS_ControllerProfiles HEADER_NAME ControllerProfileFiles.h NAMESPACE ControllerProfileFiles
