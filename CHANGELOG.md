@@ -68,6 +68,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Factory controller profiles update themselves.** The factory files were copied to
+  `%AppData%\JASS\Controllers` only when missing, so every change to `MiniLab 3.json` (pads,
+  transport, function pads) reached the player only after he deleted his copy by hand - the
+  maintainer hit it with each story, every user would. At startup a shipped profile now replaces
+  its AppData copy when that copy is still exactly a factory version: one this JASS wrote (noted
+  in a small `.factory` file beside the profiles) or any version shipped before. Line endings do
+  not count, so a copy saved with CRLF is still unedited. A copy you edited is never touched -
+  delete it to get the new entries; a profile you added yourself is never looked at. No dialog,
+  no backup copies (Story 22.12).
 - **The MiniLab's pad bank B runs the sequencers, and its pads light up with their state.**
   Recording and playing a figure from the MiniLab needed Shift + transport pads acting on the
   marked module, and the device showed nothing of what JASS was doing. The maintainer wanted pads
@@ -93,9 +102,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     Control Center or a DAW - everything works, nothing is lit; JASS tries the port again every
     few seconds, so closing the other program is enough.
   - **Profiles:** the new `"pads"` and `"padLeds"` fields in `MiniLab 3.json`. A profile that
-    declares function pads plays PERC from bank A only. An AppData copy of `MiniLab 3.json` from
-    before this version keeps bank B drumming until you delete it. The Generic (GM) profile and
-    the DAW are unchanged: there both banks still drum.
+    declares function pads plays PERC from bank A only. An AppData copy of `MiniLab 3.json` you
+    edited keeps bank B drumming until you delete it (an unedited one updates itself, see above).
+    The Generic (GM) profile and the DAW are unchanged: there both banks still drum.
 - **PERC records the pads live.** Since the pads play PERC, nothing they played stayed: a beat
   could only be entered by clicking the grid (maintainer 2026-11-28: "es wird kein PERC
   recorded"). Step recording as the STEP SEQ has it does not suit drums - most drum steps are
@@ -148,9 +157,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   - **In a DAW, channel 10 changes meaning:** there is no profile there, so channel 10 is assumed.
     An existing project whose track sends channel-10 notes to JASS now hears PERC's drums (or
     nothing, with PERC off) instead of the synth.
-  - **Old profiles:** a `MiniLab 3.json` or `Generic (GM).json` already in AppData is not
-    overwritten and has no drum channel - its pads keep playing the synth until you delete the
-    file.
+  - **Old profiles:** a `MiniLab 3.json` or `Generic (GM).json` in AppData that you edited is
+    not overwritten and has no drum channel - its pads keep playing the synth until you delete the
+    file (an unedited one updates itself).
   - **AD-15:** PERC's rule now reads 'driven by a sequencer or the pads, never by the keyboard' -
     the pads are a drum controller, not a second keyboard.
 - **LEN in eights, and BANK / SET / KIT from a hardware knob.** Three gaps found at the MiniLab 3
@@ -212,7 +221,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   timed on the audio thread, because the 30 Hz poll alone would put up to 33 ms of error on each.
   Loop (Shift + Pad 4) stays unassigned, ARP is not driven (it plays held keys). The new profile
   targets are `@stop`, `@play`, `@record` and `@tap`; standalone only - in a DAW the host owns
-  transport and tempo. PERC's STOP button now shows the latch whoever set it. An existing
+  transport and tempo. PERC's STOP button now shows the latch whoever set it. An edited
   `MiniLab 3.json` in AppData is not overwritten: delete it to get the pad entries (Story 22.6).
 - **Pitch bend and mod wheel.** The pitch strip bends the notes, the mod strip is a new MOD
   MATRIX source. The hardware strips reach JASS in the standalone app only: a DAW does not pass
@@ -281,9 +290,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   MiniLab is in. No control jumps to its own position on first touch (soft takeover, below).
   `Generic (GM)` uses the GM2 sound
   controller numbers most synths use (74 cutoff, 71 resonance, 73 attack, 72 release, 91 reverb,
-  93 chorus), so a keyboard behind the UM-ONE does something sensible too. Both are copied in only
-  when missing: an edited file is never overwritten, a deleted one comes back - so a
-  `MiniLab 3.json` written by an earlier build keeps the old layout until it is deleted. The
+  93 chorus), so a keyboard behind the UM-ONE does something sensible too. Both are copied in when
+  missing: an edited file is never overwritten, a deleted one comes back (an unedited one updates
+  itself, Story 22.12). The
   profile is picked from the MIDI input name, or by hand in the new header combo (remembered, not
   part of presets). A control moves the layer you edit - A, B, or both in A+B - unless its entry
   pins `"layer"`. Standalone only: in a DAW the host maps controllers itself, reading them as well
@@ -359,7 +368,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   marked module (with nothing marked: the first going right, the last going left). A program
   change at the MiniLab makes JASS forget where the controls stand, because each program sends
   its own numbers. The factory `MiniLab 3` profile marks its knobs 1-7 as encoders - an edited
-  or older `MiniLab 3.json` has no such field, so its knobs behave like faders until
+  `MiniLab 3.json` from before has no such field, so its knobs behave like faders until
   `"takeover": "encoder"` is added or the file is deleted (Story 22.8).
 - **ARP SYNC - the arpeggio on the tempo grid.** The ARPEGGIATOR ran on RATE in steps per second
   only; it predates tempo sync and was never brought along when the LFOs, DELAY, STEP SEQ and PERC

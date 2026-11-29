@@ -35,7 +35,7 @@ SynthyProcessor::SynthyProcessor()
     PresetIO::seedDemoPresets();
     PresetIO::seedWavetables();
     PresetIO::seedSamples();     // Story 12.1: SAMPLER example recordings
-    ControllerProfiles::seedFactoryProfiles();   // Story 22.1: MiniLab 3 + Generic (GM), only if missing
+    ControllerProfiles::seedFactoryProfiles();   // Story 22.1 / 22.12: MiniLab 3 + Generic (GM), missing or unedited
     // ... and pre-load them so the SET combo fills up — on a background thread (12.6), because
     // decoding every installed set (grand pianos: ~1.2 GB) held up the start of the app. The
     // hook lets a preset ask for ITS set: that one is pulled to the front of the queue and

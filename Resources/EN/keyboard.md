@@ -58,11 +58,11 @@ Knobs and faders of a MIDI controller move JASS in the standalone app (in a DAW,
 - **PERC pad** — live recording, the pattern runs; next press ends it, PERC runs on; next press stops PERC
 - **One recording at a time** — starting a recording elsewhere ends the running one: a STEP SEQ then stands stopped, PERC runs on; a click on a STEP SEQ step also starts step recording, so its pad turns red
 - **Colours** — standalone only; closing JASS gives the pads their own colours back
-- **Pads play the synth, bank B drums, or Shift + Pad does nothing?** — your `MiniLab 3.json` or `Generic (GM).json` is from before this version: delete it to get the new entries
-- **No colours?** — besides an old `MiniLab 3.json`: another program (MIDI Control Center, a DAW) holds the MiniLab's output; close it, the pads light up within a few seconds
+- **Pads play the synth, bank B drums, or Shift + Pad does nothing?** — you edited your `MiniLab 3.json` or `Generic (GM).json`, so JASS does not update it: delete it to get the new entries
+- **No colours?** — besides an edited `MiniLab 3.json`: another program (MIDI Control Center, a DAW) holds the MiniLab's output; close it, the pads light up within a few seconds
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **No jumps** — a knob moves the value from where it is, by as much as you turn it; a fader moves it in its own direction, and both reach the top and the bottom together
 - **Knob at its end** — keep turning: the value keeps moving
 - **Layer** — a control moves the layer you edit: A, B, or both in A+B
-- **Files** — one `.json` per controller in `%AppData%\JASS\Controllers`; edit `cc` and `param` there (MiniLab 3 knobs 1–7: `fallback`), delete a file to get the factory version back on the next start
-- **`"takeover"`** — per control in the file: `"encoder"` for an endless knob, `"scale"` for a fader (the default), `"jump"` sets the position at once; a `MiniLab 3` file from before this version has none, so its knobs behave like faders until you delete it
+- **Files** — one `.json` per controller in `%AppData%\JASS\Controllers`; edit `cc` and `param` there (MiniLab 3 knobs 1–7: `fallback`), delete a file to get the factory version back on the next start; a factory file you never edited updates itself with a new JASS, an edited one stays as it is
+- **`"takeover"`** — per control in the file: `"encoder"` for an endless knob, `"scale"` for a fader (the default), `"jump"` sets the position at once; an edited `MiniLab 3` file from before this version has none, so its knobs behave like faders until you delete it

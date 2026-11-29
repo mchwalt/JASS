@@ -208,7 +208,14 @@ Hardware knobs and faders reach parameters through **controller profiles**:
 JSON files in `%AppData%\JASS\Controllers\` (`name`, `match`, `controls[]` of
 `name`, `cc`, `channel` (0 = any), `param` = layer-A id, optional
 `layer: "A" | "B"`). `MiniLab 3.json` and `Generic (GM).json` ship as binary
-data (`JASS_ControllerProfiles`) and are copied in only when missing. Parsing,
+data (`JASS_ControllerProfiles`) and are copied in when missing or **unedited**
+(Story 22.12): at startup `seedFactoryProfiles` replaces a copy whose content
+(FNV-1a 64, CR bytes skipped) equals a factory version — the one this JASS last
+wrote, recorded in the sidecar `.factory` (`<hash hex><TAB><file name>` per line;
+missing or garbage = no record), or one of the historical hashes listed in
+`isHistoricalFactoryHash` (append the new hash whenever a factory file changes).
+An edited copy is kept (DBG line), a profile with no shipped file of its name is
+never looked at; no dialog, no backup. Parsing,
 matching and resolution live in `Source/Audio/ControllerProfiles.h` — pure,
 message-thread, checked by `JASS_Render --selftest`.
 

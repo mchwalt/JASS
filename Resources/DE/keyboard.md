@@ -58,11 +58,11 @@ Drehregler und Fader eines MIDI-Controllers bewegen JASS in der Standalone-App (
 - **PERC-Pad** — Live-Aufnahme, das Muster läuft; nächster Druck beendet sie, PERC läuft weiter; nächster Druck stoppt PERC
 - **Eine Aufnahme zur Zeit** — eine anderswo gestartete Aufnahme beendet die laufende: ein STEP SEQ steht dann gestoppt, PERC läuft weiter; ein Klick auf einen STEP-SEQ-Step startet ebenfalls die Step-Aufnahme, sein Pad wird rot
 - **Farben** — nur Standalone; beim Schließen von JASS bekommen die Pads ihre eigenen Farben zurück
-- **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — deine `MiniLab 3.json` oder `Generic (GM).json` ist von vor dieser Version: Datei löschen, dann sind die neuen Einträge da
-- **Keine Farben?** — außer einer alten `MiniLab 3.json`: ein anderes Programm (MIDI Control Center, eine DAW) belegt den Ausgang des MiniLab; schließen, nach ein paar Sekunden leuchten die Pads
+- **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — du hast deine `MiniLab 3.json` oder `Generic (GM).json` bearbeitet, darum aktualisiert JASS sie nicht: Datei löschen, dann sind die neuen Einträge da
+- **Keine Farben?** — außer einer bearbeiteten `MiniLab 3.json`: ein anderes Programm (MIDI Control Center, eine DAW) belegt den Ausgang des MiniLab; schließen, nach ein paar Sekunden leuchten die Pads
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
 - **Keine Sprünge** — ein Drehregler bewegt den Wert von dort, wo er steht, um so viel, wie du drehst; ein Fader bewegt ihn in seine Richtung, und beide kommen oben und unten gemeinsam an
 - **Drehregler am Anschlag** — weiterdrehen: der Wert läuft weiter
 - **Layer** — ein Regler bewegt den Layer, den du bearbeitest: A, B oder beide bei A+B
-- **Dateien** — eine `.json` pro Controller in `%AppData%\JASS\Controllers`; dort `cc` und `param` ändern (MiniLab 3 Regler 1–7: `fallback`), Datei löschen holt beim nächsten Start die Werksfassung zurück
-- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort; eine `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
+- **Dateien** — eine `.json` pro Controller in `%AppData%\JASS\Controllers`; dort `cc` und `param` ändern (MiniLab 3 Regler 1–7: `fallback`), Datei löschen holt beim nächsten Start die Werksfassung zurück; eine nie bearbeitete Werksdatei aktualisiert sich mit einem neuen JASS selbst, eine bearbeitete bleibt, wie sie ist
+- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort; eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst

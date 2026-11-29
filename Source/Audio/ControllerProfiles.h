@@ -1,8 +1,10 @@
 #pragma once
 #include <JuceHeader.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <vector>
 #include "PresetIO.h"                  // jassFolder()
 #include "ControllerProfileFiles.h"    // embedded factory profiles (juce_add_binary_data)
@@ -710,21 +712,141 @@ public:
         return dir;
     }
 
-    // Copy each shipped profile in if it is missing — an edited file is never overwritten, a
-    // deleted one comes back on the next start. Call once at startup.
-    static void seedFactoryProfiles()
+    //==============================================================================================
+    // Story 22.12: factory profiles update themselves. A copy the player never edited — its content
+    // is a factory version (one this JASS wrote, recorded in the sidecar, or one shipped before
+    // 22.12, listed below) — is replaced by the shipped file; an edited copy is never touched.
+
+    // FNV-1a 64 over the bytes with every CR skipped (a copy saved with CRLF = the same content).
+    static juce::uint64 contentHash (const void* data, size_t size)
     {
-        auto dir = folder();
+        juce::uint64 h = 0xcbf29ce484222325ull;
+        const auto* p = static_cast<const unsigned char*> (data);
+        for (size_t i = 0; i < size; ++i)
+        {
+            if (p[i] == '\r')
+                continue;
+            h ^= p[i];
+            h *= 0x100000001b3ull;
+        }
+        return h;
+    }
+
+    // Every version of a shipped file in the git history of Resources/Controllers (contentHash of
+    // the blob; the commit that shipped it). Append a hash whenever a factory file changes — the
+    // sidecar covers a copy this JASS wrote, the list covers copies from builds without a sidecar.
+    static bool isHistoricalFactoryHash (const juce::String& fileName, juce::uint64 hash)
+    {
+        static const juce::uint64 miniLab[] = {
+            0x9cb4d59d0bdadecfull, // abc042f 22.1
+            0xb099f5227329efc0ull, // 0d30e41
+            0x2d8e631eb0a561e2ull, // b48bf32
+            0xc51632fd78562cb2ull, // e84d30f
+            0xe99edfe035cbf944ull, // 81ca930 22.5
+            0x40595ef526960f45ull, // 8c9ed48
+            0x581d43fd5f5d66c6ull, // 6e4390a
+            0x13b5c0525b0322b7ull, // eea0f34
+            0xedf7bc348603fde9ull, // b7b103e 22.8
+            0x248bb606fee58ad5ull, // 2ca4b3f 22.6
+            0xb329e95f5a5b93e1ull, // d14fcc2 22.3
+            0xd3964fe5bf64f88cull, // b4b87c0 22.7
+        };
+        static const juce::uint64 generic[] = {
+            0x99b5a6da06102e05ull, // abc042f 22.1
+            0x0520b2b01c0ca8e1ull, // d14fcc2 22.3
+            0x33c470d1ffe687beull, // 4e20f52
+        };
+        auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
+        if (fileName == "MiniLab 3.json")     return in (miniLab);
+        if (fileName == "Generic (GM).json")  return in (generic);
+        return false;
+    }
+
+    enum class SeedAction { Write, Current, Keep };   // write the shipped file / already it / edited, leave it
+
+    // Pure: what happens to the AppData copy of shipped file `fileName`. `copyHash` matters only if
+    // the copy exists; `recordedHash` = what this JASS last wrote there (0 = no record).
+    static SeedAction seedAction (bool copyExists, juce::uint64 copyHash, juce::uint64 shippedHash,
+                                  const juce::String& fileName, juce::uint64 recordedHash)
+    {
+        if (! copyExists)                 return SeedAction::Write;
+        if (copyHash == shippedHash)      return SeedAction::Current;
+        if ((recordedHash != 0 && copyHash == recordedHash) || isHistoricalFactoryHash (fileName, copyHash))
+            return SeedAction::Write;
+        return SeedAction::Keep;
+    }
+
+    // The sidecar ".factory": one line per file JASS wrote, "<16 hex digits><TAB><file name>".
+    // A missing file or a garbage line = no record.
+    static constexpr const char* kSidecarName = ".factory";
+
+    static std::map<juce::String, juce::uint64> parseSidecar (const juce::String& text)
+    {
+        std::map<juce::String, juce::uint64> out;
+        for (const auto& line : juce::StringArray::fromLines (text))
+        {
+            const auto tab = line.indexOfChar ('\t');
+            const auto hex = line.substring (0, tab).trim();
+            const auto name = line.substring (tab + 1).trim();
+            if (tab != 16 || hex.length() != 16 || ! hex.containsOnly ("0123456789abcdefABCDEF") || name.isEmpty())
+                continue;
+            out[name] = (juce::uint64) hex.getHexValue64();
+        }
+        return out;
+    }
+
+    static juce::String sidecarText (const std::map<juce::String, juce::uint64>& records)
+    {
+        juce::String s;
+        for (const auto& [name, hash] : records)
+            s << juce::String::toHexString ((juce::int64) hash).paddedLeft ('0', 16) << '\t' << name << '\n';
+        return s;
+    }
+
+    // Copy each shipped profile into `dir`: a missing one is written (a deleted file comes back on
+    // the next start), an unedited one is updated to the shipped content, an edited one is kept.
+    // A profile the player added has no shipped file of its name and is never looked at. Call once
+    // at startup (the selftest passes a temp folder).
+    static void seedFactoryProfiles (juce::File dir = folder())
+    {
+        const auto sidecar = dir.getChildFile (kSidecarName);
+        auto records = parseSidecar (sidecar.existsAsFile() ? sidecar.loadFileAsString() : juce::String());
+        const auto before = records;
         for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
         {
             int size = 0;
             const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
             if (data == nullptr || size <= 0)
                 continue;
-            auto dest = dir.getChildFile (ControllerProfileFiles::getNamedResourceOriginalFilename (ControllerProfileFiles::namedResourceList[i]));
-            if (! dest.existsAsFile())
-                dest.replaceWithData (data, (size_t) size);
+            const juce::String fileName (ControllerProfileFiles::getNamedResourceOriginalFilename (ControllerProfileFiles::namedResourceList[i]));
+            auto dest = dir.getChildFile (fileName);
+            const auto shippedHash = contentHash (data, (size_t) size);
+            const bool exists = dest.existsAsFile();
+            juce::uint64 copyHash = 0;
+            if (exists)
+            {
+                juce::MemoryBlock mb;
+                if (! dest.loadFileAsData (mb))
+                    continue;   // unreadable: leave it alone
+                copyHash = contentHash (mb.getData(), mb.getSize());
+            }
+            const auto rec = records.find (fileName);
+            switch (seedAction (exists, copyHash, shippedHash, fileName, rec != records.end() ? rec->second : 0))
+            {
+                case SeedAction::Write:
+                    if (dest.replaceWithData (data, (size_t) size))
+                        records[fileName] = shippedHash;
+                    break;
+                case SeedAction::Current:
+                    records[fileName] = shippedHash;
+                    break;
+                case SeedAction::Keep:
+                    DBG ("Controller profile " << fileName << " was edited: kept, factory update skipped");
+                    break;
+            }
         }
+        if (records != before || (! records.empty() && ! sidecar.existsAsFile()))
+            sidecar.replaceWithText (sidecarText (records));
     }
 
     // Every *.json in the folder that parses, sorted by name; a second file with a name already
