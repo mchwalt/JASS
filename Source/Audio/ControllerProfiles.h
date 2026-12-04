@@ -345,6 +345,13 @@ public:
             if (d[i] != head[i]) return false;
         return true;
     }
+    // The program that report names (measured 2026-11-27): 01 = ARTURIA -> 0, 02 = DAW -> 1, as
+    // minilab3ModeReply counts; a User program or anything else -> -1 (unknown, the query decides).
+    static int programReportMode (const juce::uint8* d, int n) noexcept
+    {
+        if (! isProgramChangeSysEx (d, n)) return -1;
+        return d[10] == 0x01 ? 0 : d[10] == 0x02 ? 1 : -1;
+    }
     // Story 22.3: which PERC lane (0-based) a pad note fires - by position, the same in both pad
     // banks of the MiniLab 3 (A: 36-43, B: 44-51). -1 = no lane (the note is still swallowed).
     static constexpr int kPadFirstNote = 36;

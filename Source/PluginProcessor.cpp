@@ -2444,6 +2444,10 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
             ccShiftHeld.store (false);
             ccForgetPositions.store (true);   // 22.8: the other program's CCs may stand elsewhere now
             padLedRepaint.store (true);       // 22.7: the device painted its own pad colours
+            // 22.13: the report names the program - in ARTURIA nothing may follow it (a reconnect
+            // and the display would make ARTURIA look like DAW until the next mode query).
+            if (const int m = ControllerProfiles::programReportMode (meta.data, meta.numBytes); m >= 0)
+                padLedMode.store (m);
             continue;
         }
         if (const int mode = ControllerProfiles::minilab3ModeReply (meta.data, meta.numBytes); mode >= 0)

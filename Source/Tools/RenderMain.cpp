@@ -1450,6 +1450,17 @@ namespace
         expect (CP::isProgramChangeSysEx (programChange.getRawData(), programChange.getRawDataSize())
                 && ! CP::isProgramChangeSysEx (otherSysEx.getRawData(), otherSysEx.getRawDataSize()),
                 "the MiniLab's program-change SysEx is recognised, another one is not");
+        {
+            const juce::uint8 dawBody[]  = { 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x62, 0x02 };
+            const juce::uint8 userBody[] = { 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x02, 0x00, 0x40, 0x62, 0x03 };
+            const auto daw  = juce::MidiMessage::createSysExMessage (dawBody, (int) sizeof (dawBody));
+            const auto user = juce::MidiMessage::createSysExMessage (userBody, (int) sizeof (userBody));
+            expect (CP::programReportMode (programChange.getRawData(), programChange.getRawDataSize()) == 0
+                    && CP::programReportMode (daw.getRawData(), daw.getRawDataSize()) == 1
+                    && CP::programReportMode (user.getRawData(), user.getRawDataSize()) == -1
+                    && CP::programReportMode (otherSysEx.getRawData(), otherSysEx.getRawDataSize()) == -1,
+                    "22.13: the program report names ARTURIA (0) / DAW (1); a User program or another SysEx is unknown");
+        }
 
         CP::Profile mod;
         const bool modParsed = CP::parseText (R"({ "name": "Mod", "match": "Mod Box", "controls": [
