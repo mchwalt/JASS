@@ -16,7 +16,7 @@ Die LFOs haben kein eigenes eingebautes Ziel — sie sind *reine* Matrix-Quellen
 
 Praktisch jeder kontinuierliche Knopf jedes Moduls ist ein Ziel. Highlights:
 
-- **OSC 1 / OSC 2 / OSC 3** — moduliert einen EINZELNEN Oszillator: FREQ · AMP · DETUNE · FB · VOICES. Ein Routing hier bewegt nur diesen einen Oszillator.
+- **OSC 1 / OSC 2 / OSC 3** — moduliert einen EINZELNEN Oszillator: FREQ · AMP · DETUNE · FB · VOICES · PAN · ROUND. Ein Routing hier bewegt nur diesen einen Oszillator.
 - **Alle OSC** — dieselben Parameter auf ALLE Oszillatoren gleichzeitig (klassisches globales Vibrato / Tremolo).
 - **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **FILTER** (CUTOFF · RESO), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
 - **KARPLUS** bietet nur AMP · DAMP · STR — die Tonhöhe der Saite wird beim Anzupfen festgelegt, FREQ lässt sich während des Ausklingens also nicht modulieren.

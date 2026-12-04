@@ -3,10 +3,12 @@
 
 // OSC 1-3 — indexed factory (like addOsc). FREQ shows the played frequency (freqDisplay) and
 // carries the Frequency ring; AMP carries the Amplitude ring. Default freq differs per osc
-// (octave stack C4/C5/C3). Body order: WAVE, FREQ, VOICES, DETUNE, FB, then AMP·PAN grouped
-// last as the output stage (rack-wide convention). Values verbatim. MIX (Story 21.10, SuperSaw
-// only) is appended after PAN on purpose: the first seven controls keep their controller knob
-// numbers (banks of seven), MIX opens bank 2.
+// (octave stack C4/C5/C3). Body order (bodyOrder below): WAVE and ROUND together as the shape
+// controls, then FREQ, VOICES, DETUNE, FB, MIX (Story 21.10, SuperSaw only), and AMP·PAN last as
+// the output stage - AMP and PAN close every module (rack-wide rule, maintainer 2026-12-05). ROUND
+// (Story 21.11) and MIX are appended to the params (the registration / persistence contract); only
+// the display order places them. Controller knob numbers follow the display order: bank 1 =
+// WAVE..MIX, bank 2 = AMP, PAN. Values verbatim.
 namespace Modules
 {
     inline ModuleSpec osc (int i)
@@ -27,7 +29,10 @@ namespace Modules
             { p + "Amp",       "Amplitude",    "AMP",    ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f, {}, {}, LFOTarget::Amplitude },
             { p + "Pan",       "Pan",          "PAN",    ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, {}, {}, LFOTarget::OscPan },   // Epic 10: stereo placement + auto-pan target (only active in Stereo-Pan mode)
             { p + "SsMix",     "SuperSawMix",  "MIX",    ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.75f },   // append-only (21.10): SuperSaw centre / sides, 0.75 = equal
+            // append-only (21.11): softens the wave per oscillator, pitch-tracked; 0 = off (old presets)
+            { p + "Round",     "Round",        "ROUND",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscRound },
         };
+        m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Amp", p + "Pan" };
         return m;
     }
 }

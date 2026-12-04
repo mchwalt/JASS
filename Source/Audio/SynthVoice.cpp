@@ -226,6 +226,9 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     const std::array<double, 3> baseFeedback { oscillators[0].getFeedback(),
                                                oscillators[1].getFeedback(),
                                                oscillators[2].getFeedback() };
+    const std::array<double, 3> baseRound { oscillators[0].getRound(),   // 21.11
+                                            oscillators[1].getRound(),
+                                            oscillators[2].getRound() };
     const std::array<double, 3> baseVoices { (double) oscillators[0].getUnisonCount(),
                                              (double) oscillators[1].getUnisonCount(),
                                              (double) oscillators[2].getUnisonCount() };
@@ -287,6 +290,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     bool anyOscFeedback  = false;                      // any per-oscillator FEEDBACK routing exists
     bool anyOscVoices    = false;                      // any per-oscillator VOICES routing exists
     bool anyOscPan       = false;                      // any per-oscillator PAN routing exists (Epic 10)
+    bool anyOscRound     = false;                      // any per-oscillator ROUND routing exists (21.11)
     if (modMatrixOn)
         for (const auto& s : modSlots)
             if (s.target > 0 && s.target < ModMatrixConfig::kNumTargets && s.amount != 0.0f)
@@ -298,6 +302,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                     if (s.target == (int) LFOTarget::OscFeedback) anyOscFeedback = true;
                     if (s.target == (int) LFOTarget::OscVoices)   anyOscVoices = true;
                     if (s.target == (int) LFOTarget::OscPan)      anyOscPan    = true;
+                    if (s.target == (int) LFOTarget::OscRound)    anyOscRound  = true;
                     continue;   // pitch is always applied (harmless at 0); the rest use the flags
                 }
                 tActive[(size_t) s.target] = true;
@@ -559,6 +564,15 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                 oscillators[i].setFeedback(std::clamp(baseFeedback[(size_t) i] + gFb
                                                       + oscOffset.feedback[i] * 0.5, 0.0, 1.0));
         }
+        // ROUND (21.11): base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset, like FB.
+        if (tActive[(size_t) LFOTarget::OscRound] || anyOscRound)
+        {
+            const double gRound = tActive[(size_t) LFOTarget::OscRound]
+                                      ? modOffset[(size_t) LFOTarget::OscRound] * 0.5 : 0.0;
+            for (int i = 0; i < 3; ++i)
+                oscillators[i].setRound(std::clamp(baseRound[(size_t) i] + gRound
+                                                   + oscOffset.round[i] * 0.5, 0.0, 1.0));
+        }
         // Unison voice count: base + GLOBAL ("Alle OSC") + per-OSC offset (stepped 1..7, rounded).
         if (tActive[(size_t) LFOTarget::OscVoices] || anyOscVoices)
         {
@@ -766,4 +780,5 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     bitcrusher.mix = baseCrushMix;
     subOsc.setAmplitude(baseSubLevel);
     for (int i = 0; i < 3; ++i) oscillators[i].setDetuneAmount(baseDetune[(size_t) i]);
+    for (int i = 0; i < 3; ++i) oscillators[i].setRound(baseRound[(size_t) i]);   // 21.11
 }

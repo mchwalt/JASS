@@ -1,6 +1,7 @@
 Core oscillator (defaults to the played pitch).
 
 - **WAVE** (the basic tone shape) — timbre: sine = pure, sawtooth = bright/buzzy, square = hollow, triangle = soft, SuperSaw = seven detuned saws (JP-8000 trance lead / pad).
+- **ROUND** (softer corners, warmer) — rounds the wave: 0 = off, higher = warmer; 1 is still a saw, just soft. Follows the pitch, so it sounds the same on every key; also softens what this OSC feeds into CROSS MOD; FB is not softened. Greyed for Sine.
 - **FREQ** (how high or low) — pitch.
 - **VOICES** (stacked detuned copies, fatter) — stacks detuned unison copies for a fatter sound. Greyed for SuperSaw: it is always seven saws.
 - **DETUNE** (slight pitch offset) — spreads the voices apart (wider, chorus-like). For SuperSaw: how far the six side saws drift from the centre; classic around 0.5; the top spreads up to about two semitones.

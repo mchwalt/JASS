@@ -331,6 +331,20 @@ namespace
         void run (double seconds) { for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i) block(); }
     };
 
+    // Hann-windowed Goertzel magnitude of `x` at `hz` (SuperSaw and ROUND spectra).
+    double hannGoertzel (const std::vector<double>& x, double hz)
+    {
+        const double w = 2.0 * juce::MathConstants<double>::pi * hz / kSampleRate, c = 2.0 * std::cos (w);
+        const size_t n = x.size();
+        double s1 = 0.0, s2 = 0.0;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const double win = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (double) (n - 1));
+            const double s0 = x[i] * win + c * s1 - s2; s2 = s1; s1 = s0;
+        }
+        return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
+    }
+
     // SuperSaw (Story 21.10): Szabo's curves, the choice order, the seven lines in the spectrum, and
     // WAVE / MIX through a preset save -> load.
     void superSawChecks()
@@ -357,19 +371,7 @@ namespace
                     && want.indexOf ("Triangle") == (int) WaveformType::Triangle,
                 "WAVE choices (spec + preset labels) == WaveformType order");
 
-        // Hann-windowed Goertzel magnitude of `x` at `hz`.
-        auto goertzel = [] (const std::vector<double>& x, double hz)
-        {
-            const double w = 2.0 * juce::MathConstants<double>::pi * hz / kSampleRate, c = 2.0 * std::cos (w);
-            const size_t n = x.size();
-            double s1 = 0.0, s2 = 0.0;
-            for (size_t i = 0; i < n; ++i)
-            {
-                const double win = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (double) (n - 1));
-                const double s0 = x[i] * win + c * s1 - s2; s2 = s1; s1 = s0;
-            }
-            return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
-        };
+        auto goertzel = hannGoertzel;
         auto makeOsc = [] (Oscillator& o, WaveformType w, double hz)
         {
             o.setSampleRate (kSampleRate); o.setEnabled (true); o.setAmplitude (1.0);
@@ -470,6 +472,188 @@ namespace
             expect (json.contains ("\"SuperSaw\"") && juce::roundToInt (raw (ID::oscWave (1))) == (int) WaveformType::SuperSaw
                         && std::abs (raw (ID::oscSsMix (1)) - 0.3f) < 1.0e-4f,
                     "preset save -> load: WAVE SuperSaw and MIX come back");
+        }
+    }
+
+    // OSC ROUND (Story 21.11): bypass at 0, the softening of a saw's upper harmonics with H1 held,
+    // the pitch tracking, the Nyquist clamp, the rack order, the MOD MATRIX route and a preset
+    // save -> load.
+    void roundChecks()
+    {
+        using namespace Parameters;
+        std::cout << "OSC ROUND" << std::endl;
+        auto db = [] (double v) { return 20.0 * std::log10 (std::max (v, 1.0e-30)); };
+        auto makeOsc = [] (Oscillator& o, WaveformType w, double hz)
+        {
+            o.setSampleRate (kSampleRate); o.setEnabled (true); o.setAmplitude (0.7);
+            o.setFrequency (hz); o.setWaveform (w);
+            o.setUnisonCount (3); o.setDetuneAmount (20.0); o.setFeedback (0.3);
+        };
+
+        {   // ROUND 0 == an oscillator that never heard of ROUND, sample for sample, every wave. Copies
+            // taken after reset() share the SuperSaw's random phases. `upDown` renders 0.5 s at ROUND
+            // 0.6, then goes to 0 WITHOUT a reset: from there on it is the raw signal again.
+            // A sine is never rounded: ROUND 1 on a sine with FB and FM is the raw sine too.
+            bool same = true, back = true, sine = true;
+            for (auto w : { WaveformType::Sine, WaveformType::Sawtooth, WaveformType::Square, WaveformType::Triangle, WaveformType::SuperSaw })
+            {
+                Oscillator plain;
+                makeOsc (plain, w, 220.0);
+                plain.reset();
+                Oscillator zero = plain, upDown = plain, one = plain;
+                zero.setRound (0.0);
+                one.setRound (1.0);
+                for (int i = 0; i < 48000; ++i)
+                {
+                    const double fm = i % 7 == 0 ? 3.0 : 0.0;
+                    const float raw = plain.nextSample (fm);
+                    same = same && raw == zero.nextSample (fm);
+                    upDown.setRound (i < 24000 ? 0.6 : 0.0);
+                    const float ud = upDown.nextSample (fm);
+                    if (i >= 24000) back = back && ud == raw;
+                    const float o1 = one.nextSample (fm);
+                    if (w == WaveformType::Sine) sine = sine && o1 == raw;
+                }
+            }
+            expect (same, "ROUND 0: every wave incl. SuperSaw sample-identical to an unrounded oscillator (FB, unison, FM input)");
+            expect (back, "ROUND 0.6 for 0.5 s, then 0 without a reset: the raw signal again, every wave");
+            expect (sine, "Sine + FB + FM: ROUND 1 == ROUND 0 (a sine is never rounded)");
+        }
+
+        // A plain saw's H1 and H8 at ROUND r (2 s, after 0.25 s to settle).
+        struct H { double h1, h8; };
+        auto saw = [] (double hz, double r)
+        {
+            Oscillator o;
+            o.setSampleRate (kSampleRate); o.setEnabled (true); o.setAmplitude (1.0);
+            o.setFrequency (hz); o.setWaveform (WaveformType::Sawtooth); o.setUnisonCount (1);
+            o.setRound (r);
+            o.reset();
+            for (int i = 0; i < (int) (0.25 * kSampleRate); ++i) o.nextSample();
+            std::vector<double> x ((size_t) (2.0 * kSampleRate));
+            for (auto& v : x) v = o.nextSample();
+            return H { hannGoertzel (x, hz), hannGoertzel (x, 8.0 * hz) };
+        };
+        const H lo0 = saw (65.0, 0.0), lo1 = saw (65.0, 1.0), hi0 = saw (1000.0, 0.0), hi1 = saw (1000.0, 1.0);
+        const double drop   = db (lo1.h8 / lo1.h1) - db (lo0.h8 / lo0.h1);
+        const double h1Move = db (lo1.h1 / lo0.h1);
+        const double slopeLo = db (lo1.h8 / lo1.h1), slopeHi = db (hi1.h8 / hi1.h1);
+        const double dropHi  = db (hi1.h8 / hi1.h1) - db (hi0.h8 / hi0.h1);
+        std::cout << "        65 Hz saw, ROUND 0 -> 1: H8/H1 " << db (lo0.h8 / lo0.h1) << " -> " << slopeLo
+                  << " dB, H1 moves " << h1Move << " dB" << std::endl;
+        std::cout << "        ROUND 1, H8/H1: 65 Hz " << slopeLo << " dB, 1 kHz " << slopeHi << " dB (drop vs ROUND 0: "
+                  << drop << " / " << dropHi << " dB)" << std::endl;
+        expect (drop <= -12.0 && std::abs (h1Move) <= 0.5, "saw, ROUND 1: H8/H1 at least 12 dB below ROUND 0, H1 within 0.5 dB");
+        expect (std::abs (slopeLo - slopeHi) <= 1.0, "pitch tracking: ROUND 1 gives the same H8/H1 (1 dB) at 65 Hz and 1 kHz");
+        {
+            const H mid = saw (65.0, 0.5);
+            expect (db (mid.h8 / mid.h1) < db (lo0.h8 / lo0.h1) && db (mid.h8 / mid.h1) > slopeLo, "ROUND 0.5 sits between 0 and 1");
+        }
+
+        {   // SuperSaw: the centre saw's lines (DETUNE 1 keeps the side lines >= 4 Hz away), 4 s Hann
+            Oscillator base;
+            base.setSampleRate (kSampleRate); base.setEnabled (true); base.setAmplitude (1.0);
+            base.setFrequency (220.0); base.setWaveform (WaveformType::SuperSaw);
+            base.setDetuneAmount (100.0); base.setSuperSawMix (0.75);
+            base.reset();
+            auto lines = [] (Oscillator o, double r)   // a copy: both runs share the random phases
+            {
+                o.setRound (r);
+                for (int i = 0; i < (int) (0.25 * kSampleRate); ++i) o.nextSample();
+                std::vector<double> x ((size_t) (4.0 * kSampleRate));
+                for (auto& v : x) v = o.nextSample();
+                return H { hannGoertzel (x, 220.0), hannGoertzel (x, 8.0 * 220.0) };
+            };
+            const H s0 = lines (base, 0.0), s1 = lines (base, 1.0);
+            const double ssDrop = db (s1.h8 / s1.h1) - db (s0.h8 / s0.h1), ssH1 = db (s1.h1 / s0.h1);
+            std::cout << "        SuperSaw 220 Hz, ROUND 0 -> 1: centre H8/H1 drops " << ssDrop << " dB, H1 moves " << ssH1 << " dB" << std::endl;
+            expect (ssDrop <= -10.0 && std::abs (ssH1) <= 0.5, "SuperSaw, ROUND 1: centre H8/H1 at least 10 dB below ROUND 0, H1 within 0.5 dB");
+        }
+
+        {   // cutoff above Nyquist: a top note, small ROUND (fc clamped to 0.45 fs) and a big one, both stable
+            bool sane = true;
+            for (double r : { 0.02, 1.0 })
+            {
+                Oscillator o;
+                makeOsc (o, WaveformType::Square, 10000.0);
+                o.setRound (r);
+                o.reset();
+                for (int i = 0; i < 48000; ++i)
+                {
+                    const float v = o.nextSample (i % 3 == 0 ? 9000.0 : 0.0);
+                    sane = sane && std::isfinite (v) && std::abs (v) < 4.0f;
+                }
+            }
+            expect (sane, "10 kHz square + FM, ROUND 0.02 and 1: finite and bounded (cutoff clamp)");
+        }
+
+        {   // rack: ROUND right after WAVE; the params vector keeps ROUND appended
+            const auto ids = rack::countableParamIds (makeModuleDescriptor (Modules::osc (1)));
+            const auto& params = Modules::osc (1).params;
+            expect (ids.joinIntoString (",") == "osc1Wave,osc1Round,osc1Freq,osc1UniVoices,osc1UniDetune,osc1Feedback,osc1SsMix,osc1Amp,osc1Pan"
+                        && params.back().id == ID::oscRound (1),
+                    "OSC rack order: WAVE, ROUND, FREQ .. FB, MIX, then AMP, PAN; ROUND registered last");
+        }
+
+        // The MOD MATRIX route: Velocity -> OSC 1 . ROUND, amount 1 (velocity 0.8 = ROUND +0.4, like FB's 0.5 scale).
+        const int osc1Module = ModDest::moduleIndexForLabel ("OSC 1");
+        int roundParam = -1;
+        for (int k = 0; k < ModDest::numParams (osc1Module); ++k)
+            if (ModDest::targetOf (osc1Module, k) == LFOTarget::OscRound) roundParam = k;
+        expect (roundParam == 6 && ModDest::targetOf (ModDest::moduleIndexForLabel ("Alle OSC"), 6) == LFOTarget::OscRound
+                    && ModDest::oscParamSlot (LFOTarget::OscRound) == 6,
+                "MOD MATRIX: ROUND is param 7 on OSC 1-3 and Alle OSC, with its own ring slot");
+        auto route = [osc1Module, roundParam] (SynthyProcessor& p, int module = -1)
+        {
+            setParam (p, ID::modMatrixOn, 1.0f);
+            setParam (p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+            setParam (p, ID::modSlotModule (1), (float) (module >= 0 ? module : osc1Module));
+            setParam (p, ID::modSlotParam (1),  (float) roundParam);
+            setParam (p, ID::modSlotAmount (1), 1.0f);
+        };
+        {
+            auto h8OverH1 = [&route] (bool routed, int module = -1)
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 1.0f);  setParam (*r.p, ID::oscWave (1), (float) WaveformType::Sawtooth);
+                setParam (*r.p, ID::oscFreq (1), 262.0f); setParam (*r.p, ID::oscUniVoices (1), 1.0f);   // FREQ snaps to whole Hz
+                setParam (*r.p, ID::oscOn (2), 0.0f);  setParam (*r.p, ID::oscOn (3), 0.0f);
+                setParam (*r.p, ID::filterOn, 0.0f);   setParam (*r.p, ID::lfoOn (1), 0.0f);
+                setParam (*r.p, ID::modMatrixOn, 0.0f);
+                setParam (*r.p, ID::sustain, 1.0f);
+                setParam (*r.p, ID::oscRound (1), 0.6f);   // base 0.6; the route adds 0.4 -> ROUND 1
+                if (routed) route (*r.p, module);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                std::vector<double> x;
+                for (int b = 0; b < (int) (2.0 * kSampleRate / kBlock); ++b)
+                {
+                    r.block();
+                    const float* d = r.buf.getReadPointer (0);
+                    x.insert (x.end(), d, d + kBlock);
+                }
+                return hannGoertzel (x, 8.0 * 262.0) / std::max (hannGoertzel (x, 262.0), 1.0e-12);
+            };
+            const double plain = h8OverH1 (false), routed = h8OverH1 (true);
+            const double all = h8OverH1 (true, ModDest::moduleIndexForLabel ("Alle OSC"));
+            std::cout << "        engine C4 saw at ROUND 0.6, H8/H1: no route " << db (plain) << " dB, Velocity -> OSC 1 ROUND " << db (routed)
+                      << " dB, -> Alle OSC ROUND " << db (all) << " dB" << std::endl;
+            expect (db (routed) < db (plain) - 3.0, "engine: a MOD MATRIX route to OSC 1 . ROUND softens OSC 1");
+            expect (db (all) < db (plain) - 3.0 && std::abs (db (all) - db (routed)) < 0.5, "engine: the same route on Alle OSC . ROUND gives the same drop");
+        }
+
+        {
+            Rig built;
+            setParam (*built.p, ID::oscRound (1), 0.4f);
+            route (*built.p);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "round"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            auto raw = [&fresh] (const juce::String& id) { return fresh.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (std::abs (raw (ID::oscRound (1)) - 0.4f) < 1.0e-4f
+                        && juce::roundToInt (raw (ID::modSlotModule (1))) == osc1Module
+                        && juce::roundToInt (raw (ID::modSlotParam (1))) == roundParam,
+                    "preset save -> load: ROUND and the OSC 1 . ROUND route come back");
         }
     }
 
@@ -4370,6 +4554,7 @@ int main (int argc, char* argv[])
         bendChecks();
         presetChecks();
         superSawChecks();
+        roundChecks();
         controllerChecks();
         percChecks();
         padChecks();

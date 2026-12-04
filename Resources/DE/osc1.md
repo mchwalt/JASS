@@ -1,6 +1,7 @@
 Haupt-Oszillator (Standard: die gespielte Tonhöhe).
 
 - **WAVE** (Grund-Klangform) — Klangfarbe: Sinus = rein, Sägezahn = hell/schnarrend, Rechteck = hohl, Dreieck = weich, SuperSaw = sieben verstimmte Sägezähne (JP-8000-Trance-Lead / -Pad).
+- **ROUND** (weichere Ecken, wärmer) — rundet die Wellenform ab: 0 = aus, höher = wärmer; 1 ist immer noch ein Sägezahn, nur weich. Folgt der Tonhöhe, klingt also auf jeder Taste gleich; wirkt auch auf das, was dieser OSC in CROSS MOD schickt; FB wird nicht weicher. Bei Sinus ausgegraut.
 - **FREQ** — Tonhöhe.
 - **VOICES** (gestapelte verstimmte Kopien, fetter) — stapelt verstimmte Unisono-Kopien für einen fetteren Klang. Bei SuperSaw ausgegraut: es sind immer sieben Sägezähne.
 - **DETUNE** (leichte Verstimmung) — spreizt die Voices auf (breiter, chorus-artig). Bei SuperSaw: wie weit die sechs Seiten-Sägezähne von der Mitte wegdriften; klassisch um 0,5; ganz oben bis etwa zwei Halbtöne.

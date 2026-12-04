@@ -1309,7 +1309,7 @@ namespace rack
         LiveModFeed both = feedA;
         for (size_t t = 0; t < both.byTarget.size(); ++t) both.byTarget[t] += feedB.byTarget[t];
         for (int o = 0; o < 3; ++o)
-            for (int k = 0; k < 6; ++k) both.osc[o][k] += feedB.osc[o][k];
+            for (int k = 0; k < ModDest::kOscRingSlots; ++k) both.osc[o][k] += feedB.osc[o][k];
         // 21.6: the hidden layer's frames (and hidden modules) skip the 20 Hz fan-out.
         for (const auto& p : placed)
             if (p.frame != nullptr && p.frame->isVisible())

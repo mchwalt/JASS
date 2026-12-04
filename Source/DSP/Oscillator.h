@@ -38,6 +38,14 @@ public:
         superSawCentre = superSawCentreGain(mix);
         superSawSide   = superSawSideGain(mix);
     }
+    // ROUND (Story 21.11): 0..1 softens the oscillator's own output - a pitch-tracked one-pole
+    // low-pass (cutoff roundCutoffRatio(round) x the frequency, clamped below Nyquist) with the
+    // fundamental's level held. 0 = bypass, bit-identical to the sound before 21.11.
+    void setRound(double r) { roundAmount = std::clamp(r, 0.0, 1.0); }
+    double getRound() const { return roundAmount; }
+    // fc / f0 for a ROUND value: 64 just above 0 (the top harmonics only), sqrt 2 at 1 (still a
+    // saw, rounded and warm - upper harmonics about 10 dB per octave instead of 6).
+    static double roundCutoffRatio(double r) { return std::exp2(0.5 + 5.5 * (1.0 - std::clamp(r, 0.0, 1.0))); }
     // Note-on. The SuperSaw starts its seven saws at fresh random phases (the JP-8000's free-running
     // oscillators); every other wave keeps starting at phase 0.
     // Reads the current wave: the voice applies its parameters before startNote calls this.
@@ -45,6 +53,7 @@ public:
     {
         phases.fill(0.0); lastRaw = 0.0; prevRaw = 0.0;
         hpIn = 0.0; hpOut = 0.0;
+        roundY = 0.0;
         if (waveform == WaveformType::SuperSaw)
             randomisePhases();
     }
@@ -87,6 +96,7 @@ private:
     double generateSample(double ph) const;
     float nextSuperSaw(double fbOffset, double fmOffset);
     void randomisePhases();
+    double applyRound(double x);
 
     std::array<double, maxUnison> phases{};
     bool enabled = false;
@@ -105,4 +115,9 @@ private:
     double superSawX = -1.0;       // DETUNE x the cached D belongs to (-1 = none yet)
     double superSawD = 0.0;
     double hpIn = 0.0, hpOut = 0.0;   // one-pole high-pass at the fundamental, on the sum
+    // ROUND (Story 21.11). New members only; at roundAmount == 0 nothing but roundY is touched.
+    double roundAmount = 0.0;      // ROUND 0..1
+    double roundY = 0.0;           // one-pole low-pass state (follows the input while bypassed)
+    double roundForR = -1.0, roundForF = -1.0, roundForSr = -1.0;   // what the cached coefficients belong to
+    double roundG = 1.0, roundComp = 1.0;   // y += g·(x − y); output × comp (H1 held)
 };

@@ -2843,14 +2843,17 @@ void SynthyEditor::buildRack()
     for (int i = 1; i <= 3; ++i)
     {
         // 21.10: the SuperSaw is always seven saws (VOICES greyed); MIX only acts on the SuperSaw.
+        // 21.11: ROUND softens corners - the sine has none, so ROUND is greyed there.
         auto d = makeModuleDescriptor(LS(Modules::osc(i)));
         auto* wave = apvts.getRawParameterValue(lid(pre, P::oscWave(i)));
         auto isSuperSaw = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::SuperSaw; };
+        auto isSine     = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::Sine; };
         for (auto& el : d.body)
             if (auto* k = std::get_if<Knob>(&el))
             {
                 if (k->paramId == lid(pre, P::oscUniVoices(i))) k->activeWhen = [isSuperSaw] { return ! isSuperSaw(); };
                 if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
+                if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
             }
         addRackModule(std::move(d));
     }

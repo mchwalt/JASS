@@ -6,6 +6,7 @@
 #include <functional>
 #include "../SynthySlider.h"   // KnobSize
 #include "../../DSP/ModTargets.h"   // LFOTarget = the shared modulation-target vocabulary (dependency-free)
+#include "../../DSP/ModMatrixCatalog.h"   // ModDest::kOscRingSlots (dependency-free too)
 
 struct StepPattern;   // Audio/PatternStore.h — the STEP SEQ figure a pattern cell binds to (AD-14)
 
@@ -40,7 +41,7 @@ namespace rack
     struct LiveModFeed
     {
         std::array<float, (size_t) ModTargets::kCount> byTarget {};
-        float osc[3][6] {};   // [oscIndex 0..2][slot 0=FREQ,1=AMP,2=DETUNE,3=FB,4=VOICES,5=PAN] (ModDest::oscParamSlot)
+        float osc[3][ModDest::kOscRingSlots] {};   // [oscIndex 0..2][slot 0=FREQ,1=AMP,2=DETUNE,3=FB,4=VOICES,5=PAN,6=ROUND] (ModDest::oscParamSlot)
     };
 
     // Rack zones (AD-10). Defined HERE (not inside Rack) so a ModuleDescriptor can carry
@@ -495,7 +496,8 @@ namespace rack
             case SizeClass::W5H1:  return {  5, 1,  4,  6, KnobSize::Small };  // ~4 controls incl. 1–2 combos (LFO)
             case SizeClass::W6H1:  return {  6, 1,  4,  6, KnobSize::Small };  // 3–4 controls   (was S)
             case SizeClass::W7H1:  return {  7, 1,  4,  7, KnobSize::Small };  // ~4 controls, one unit narrower than W8 (LFO)
-            case SizeClass::W8H1:  return {  8, 1,  4,  8, KnobSize::Small };  // 5–6 controls   (was M; 3 per row)
+            // W8H1 holds 9: OSC 1-3 carry WAVE + 8 knobs since 21.11 ROUND (debug guard only, see above).
+            case SizeClass::W8H1:  return {  8, 1,  4,  9, KnobSize::Small };  // 5–6 controls   (was M; 3 per row)
             case SizeClass::W8H2:  return {  8, 2,  8, 16, KnobSize::Small };  // knobs + curve display (was L)
             case SizeClass::W9H2:  return {  9, 2,  8, 24, KnobSize::Small };  // MOD MATRIX (2 routing rows, ~LFO width)
             case SizeClass::W9H3:  return {  9, 3, 12, 36, KnobSize::Small };  // MOD MATRIX (3 routing rows = 6 slots)

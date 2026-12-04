@@ -18,7 +18,7 @@
 
 namespace ModDest
 {
-    inline constexpr int kMaxParams = 7;   // most params any one module exposes (WAVETABLE: AMP/DETUNE/FREQ/POS/VOICES/PAN/FB)
+    inline constexpr int kMaxParams = 7;   // most params any one module exposes (WAVETABLE: AMP/DETUNE/FREQ/POS/VOICES/PAN/FB; OSC rows since 21.11 ROUND)
 
     struct Param  { const char* label; LFOTarget target; };
     struct Module
@@ -39,16 +39,16 @@ namespace ModDest
         // INT, so a v5→v6 migration remaps saved presets (PresetIO::migrateV5ParamOrder). OSC 1/2/3
         // are PER-OSCILLATOR (oscIndex 0..2); "Alle OSC" (-1) is the classic global variant.
         { "Off",        "",             -1, { { "-",      LFOTarget::Off } }, 1 },
-        { "Alle OSC",   "",             -1, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan } }, 6 },
+        { "Alle OSC",   "",             -1, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },
         { "BITCRUSH",   "bitcrushOn",   -1, { { "BITS",   LFOTarget::BitcrushBits }, { "MIX", LFOTarget::BitcrushMix }, { "RATE", LFOTarget::BitcrushRate } }, 3 },
         { "CHORUS",     "chorusOn",     -1, { { "DEPTH",  LFOTarget::ChorusDepth }, { "MIX", LFOTarget::ChorusMix }, { "RATE", LFOTarget::ChorusRate } }, 3 },
         { "DELAY",      "delayOn",      -1, { { "FB",     LFOTarget::DelayFeedback }, { "MIX", LFOTarget::DelayMix }, { "TIME", LFOTarget::DelayTime } }, 3 },
         { "DISTORTION", "distortionOn", -1, { { "DRIVE",  LFOTarget::DistortionDrive }, { "MIX", LFOTarget::DistortionMix } }, 2 },
         { "FILTER",     "filterOn",     -1, { { "CUTOFF", LFOTarget::FilterCutoff }, { "RESO", LFOTarget::FilterResonance } }, 2 },
         { "FORMANT",    "formantOn",    -1, { { "MIX",    LFOTarget::FormantMix }, { "RESO", LFOTarget::FormantReso }, { "VOWEL", LFOTarget::FormantVowel } }, 3 },
-        { "OSC 1",      "osc1On",        0, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan } }, 6 },
-        { "OSC 2",      "osc2On",        1, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan } }, 6 },
-        { "OSC 3",      "osc3On",        2, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan } }, 6 },
+        { "OSC 1",      "osc1On",        0, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },
+        { "OSC 2",      "osc2On",        1, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },
+        { "OSC 3",      "osc3On",        2, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },
         { "PHASER",     "phaserOn",     -1, { { "DEPTH",  LFOTarget::PhaserDepth }, { "FB", LFOTarget::PhaserFeedback }, { "MIX", LFOTarget::PhaserMix }, { "RATE", LFOTarget::PhaserRate } }, 4 },
         { "REVERB",     "reverbOn",     -1, { { "DAMP",   LFOTarget::ReverbDamp }, { "MIX", LFOTarget::ReverbMix }, { "ROOM", LFOTarget::ReverbRoom } }, 3 },
         { "SUB",        "subOn",        -1, { { "AMP",    LFOTarget::SubLevel }, { "PAN", LFOTarget::SubPan }, { "FB", LFOTarget::SubFeedback } }, 3 },   // label AMP (generator standard); param INDEX unchanged, so presets are safe
@@ -91,9 +91,9 @@ namespace ModDest
     // Resolve a (module,param) selection to its DSP target (LFOTarget). Off => LFOTarget::Off.
     inline LFOTarget targetOf (int m, int p) noexcept { return modules[clampModule (m)].params[clampParam (m, p)].target; }
 
-    inline constexpr int kOscRingSlots = 6;   // per-OSC ring slots: FREQ, AMP, DETUNE, FB, VOICES, PAN
+    inline constexpr int kOscRingSlots = 7;   // per-OSC ring slots: FREQ, AMP, DETUNE, FB, VOICES, PAN, ROUND
 
-    // Per-oscillator ring slot for the OSC-scoped targets (FREQ=0..VOICES=4); -1 else.
+    // Per-oscillator ring slot for the OSC-scoped targets (FREQ=0 .. ROUND=6); -1 else.
     // Used by the live-ring feed so a per-OSC routing lights ONLY that oscillator's knob.
     inline int oscParamSlot (LFOTarget t) noexcept
     {
@@ -105,6 +105,7 @@ namespace ModDest
             case LFOTarget::OscFeedback: return 3;
             case LFOTarget::OscVoices:   return 4;
             case LFOTarget::OscPan:      return 5;
+            case LFOTarget::OscRound:    return 6;   // 21.11
             default:                     return -1;
         }
     }

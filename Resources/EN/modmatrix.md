@@ -16,7 +16,7 @@ The LFOs have no built-in target of their own — they are *purely* matrix sourc
 
 Essentially every continuous knob on every module is a target. Highlights:
 
-- **OSC 1 / OSC 2 / OSC 3** — modulate a SINGLE oscillator: FREQ · AMP · DETUNE · FB · VOICES. A routing here moves only that one oscillator.
+- **OSC 1 / OSC 2 / OSC 3** — modulate a SINGLE oscillator: FREQ · AMP · DETUNE · FB · VOICES · PAN · ROUND. A routing here moves only that one oscillator.
 - **Alle OSC** — the same params applied to ALL oscillators at once (classic global vibrato / tremolo).
 - **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **FILTER** (CUTOFF · RESO), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
 - **KARPLUS** offers AMP · DAMP · STR only — the string's pitch is baked in the moment it is plucked, so FREQ can't be modulated while it rings.

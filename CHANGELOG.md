@@ -78,6 +78,19 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   JP-8000's oscillator - width comes from CHORUS or STEREO (maintainer 2026-12-04). A new wave and
   a new knob only: old presets sound as before. A demo preset, **SuperSawDemo** (F10 on a fresh
   install or after RESET), plays two SuperSaws an octave apart over a sine sub through Pseudo-Stereo.
+- **ROUND on OSC 1-3 (Story 21.11): a softer, warmer wave per oscillator.** A soft, 'analog' saw
+  was only reachable through the shared FILTER, which sits after CROSS MOD and treats every
+  oscillator alike - one oscillator could not be soft while another stayed bright, and an FM /
+  ring-mod modulator could not be softened before it modulates. The new **ROUND** knob, next to
+  WAVE, rounds the corners of the oscillator's own wave (saw, square, triangle, SuperSaw) inside
+  the oscillator, so CROSS MOD gets the softened signal. The rounding follows the played pitch:
+  one setting sounds equally soft across the keyboard. Small values take off only the top
+  harmonics; ROUND 1 is still a saw, rounded and warm - not a triangle; the fundamental keeps its
+  level throughout (maintainer 2026-12-04). Greyed for Sine, which has no corners. ROUND is a
+  MOD MATRIX target per oscillator and on 'Alle OSC', like FB. Appended knob, 0 = off: old presets
+  sound exactly as before. In the rack it sits right after WAVE, and MIX moved in front of AMP ·
+  PAN, which close every module (rack-wide rule). Controller knobs follow the display order: bank 1
+  is WAVE .. MIX, and AMP and PAN now sit together on bank 2.
 - **The standalone can be driven from outside (control channel, Story 19.1 stage 1).** JASS
   answered only to mouse, keys and MIDI, so no script or agent could set up a sound in the
   standalone - the plug-in has a headless rig, the standalone had none. A file
