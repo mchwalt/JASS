@@ -76,7 +76,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   the spread along Szabo's curve; the new **MIX** knob (live only for SuperSaw) sets centre against
   sides, 0.75 = equal. VOICES is greyed: the SuperSaw is always seven saws. It stays mono like the
   JP-8000's oscillator - width comes from CHORUS or STEREO (maintainer 2026-12-04). A new wave and
-  a new knob only: old presets sound as before.
+  a new knob only: old presets sound as before. A demo preset, **SuperSawDemo** (F10 on a fresh
+  install or after RESET), plays two SuperSaws an octave apart over a sine sub through Pseudo-Stereo.
 - **The standalone can be driven from outside (control channel, Story 19.1 stage 1).** JASS
   answered only to mouse, keys and MIDI, so no script or agent could set up a sound in the
   standalone - the plug-in has a headless rig, the standalone had none. A file

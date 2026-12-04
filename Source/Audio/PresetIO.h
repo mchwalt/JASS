@@ -160,7 +160,8 @@ namespace PresetIO
         // presets that introduced the STEP SEQ — both retired 2026-08-11: `DAF Beat` plays the same
         // bass figure with PERC underneath it, which is the better demonstration of either, and a
         // drum map driven through the STEP SEQ was the workaround PERC replaced. F9 was taken by
-        // `Grain Cloud` on 2026-09-21.
+        // `Grain Cloud` on 2026-09-21; F10 by `SuperSawDemo` on 2026-12-04.
+        slots[9]  = "SuperSawDemo";     // 21.10: two SuperSaws an octave apart over a sine sub, Pseudo-Stereo (user-authored)
         slots[10] = "DAF Beat";         // 16.1: the bass figure with PERC underneath it
         slots[11] = "Los Ninos";        // Liaisons Dangereuses: 24-step polymetric bass over 4/4 PERC
         return slots;
