@@ -170,6 +170,7 @@ DSP with your own FFT/cmath):
 | `Wavetables/generate_wavetables.py` | regenerate the example wavetables |
 | `Samples/generate_samples.py` | regenerate the example samples |
 | `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
+| `tools/control/jass_play.py` | play notes, chords and short phrases on a running standalone (§7.4) |
 | `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` (§7.4) |
 | `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0 (also on its own) |
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
@@ -455,6 +456,15 @@ python -I tools/control/jass_ctl.py session.begin
 python -I tools/control/jass_ctl.py param.set id=filterCutoff value=800
 python -I tools/control/jass_ctl.py session.end
 Get-Content requests.txt | python -I tools/control/jass_ctl.py -
+```
+
+To listen to the sound by ear, `jass_play.py` plays notes, chords (`C3+E3+G3`) and
+rests (`R`), each with `:beats`, at `--bpm`, over one connection and inside a
+session of its own (an open session is used and left open). Its timing is
+`sleep`, not the audio clock: use `render` to measure.
+
+```powershell
+python -I tools/control/jass_play.py C4 E4 G4:2 R C3+E3+G3:4 --bpm 133
 ```
 
 Before testing, back up `LiveState.jass`; delete `control.json` to switch the

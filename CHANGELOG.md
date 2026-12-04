@@ -104,6 +104,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   is not running the call says how to switch the channel on - the bridge starts nothing itself. Its `measure` tool turns a render into
   numbers inside the session: level, RMS per beat, onsets and how far each lies from the 1/16
   grid, and an f0 estimate. Standard library only, like every tool in the repository.
+  `tools/control/jass_play.py` plays a note, a chord or a short phrase by name (`C4 E4 G4:2`,
+  `C3+E3+G3:4`, `--bpm`) to listen to a sound: with `jass_ctl.py` each call was its own
+  connection, so a note stopped as soon as it started, and a phrase needed a script by hand.
+  It wraps its own session around the phrase, so the player's sound is back afterwards.
 - **The MiniLab 3's display shows what the knobs do.** Connected to JASS the MiniLab's screen
   showed nothing useful, so the player had to look at the computer to know which module was
   marked and what a knob was moving (maintainer 2026-11-29). In the DAW program JASS now writes
