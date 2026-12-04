@@ -6,6 +6,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 - **Header-Auswahl** — **Auto** wählt das Profil nach dem Namen des MIDI-Eingangs (MiniLab 3, sonst Generic (GM)); oder von Hand wählen
 - **Layer** — ein Regler bewegt den Layer, den du bearbeitest: A, B oder beide bei A+B
+- **Display** — im DAW-Programm, nur Standalone: das markierte Modul (und seine Bank); beim Drehen eines Reglers oder Faders dessen Name und Wert, bei Drehregler und Fader mit Balken (eine Liste oder ein Schalter zeigt ihren Text); 1,5 s danach wieder das Modul
 
 **Drehregler und Hauptencoder**
 

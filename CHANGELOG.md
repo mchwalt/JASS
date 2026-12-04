@@ -68,6 +68,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **The MiniLab 3's display shows what the knobs do.** Connected to JASS the MiniLab's screen
+  showed nothing useful, so the player had to look at the computer to know which module was
+  marked and what a knob was moving (maintainer 2026-11-29). In the DAW program JASS now writes
+  two lines to it over the pad-light port: at rest the marked module with its layer and bank
+  (`FILTER A`, `Bank 1/2`); while a knob or fader moves a parameter its caption and value as the
+  rack shows them, with a text bar for a knob (`1.20 kHz  ######--`), back to the module 1.5 s
+  after the last move. Text only: firmware 1.20 ignores every knob / fader graphic screen we
+  tried, so a bar of characters stands in for them. Closing JASS blanks the screen and hands it
+  back to the device; the ARTURIA program gets nothing (Story 22.13).
 - **The controller has its own help page.** Everything about the MiniLab 3 - profiles, knobs and
   main encoder, faders, both pad banks, Shift + pads, other keyboards, the profile files - had
   grown story by story into some 40 lines at the end of KEYBOARD's help, where nobody looks for a

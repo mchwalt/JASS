@@ -339,7 +339,12 @@ public:
         bool layerB = false;                                     // the frame on screen is B's
         std::vector<ControllerProfiles::ModuleControl> controls; // countable controls, all banks, display order
         juce::String enableParam;                                // the frame's on/off parameter as it uses it (B frame: the "b" id); "" = none
+        juce::String title;                                      // 22.13: module title + layer ("FILTER A", "FILTER A+B"), built by the editor
     };
+    // Story 22.13: the editor's readout of a parameter as the rack shows it - caption, value text
+    // and, for a knob, its 0..1 position (bar01 < 0 = no bar). False = not on screen. Set and
+    // cleared by the editor; called on the message thread only.
+    std::function<bool (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01)> controllerReadout;
     struct ControllerSelection
     {
         bool valid = false;
@@ -366,6 +371,9 @@ public:
     void setPercKitForTest (const SampleSet* kit) { percKitForTest = kit; }
     bool isPercLaneRollingForTest (int lane) const { return perc.isRolling (lane); }
     int  getDrumChannel() const noexcept { return drumChannel.load(); }
+    // Story 22.13, selftest only: one tick of the display's view (no port needed).
+    void displayViewForTest (juce::String& line1, juce::String& line2) { displayView (line1, line2); }
+    static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
 
 private:
     // Story 12.6: the startup preload of the Samples folder runs here instead of blocking the
@@ -558,10 +566,21 @@ private:
     std::atomic<int> padLedMode { -1 };
     int padLedModeSeen = -1, padLedQueryTicks = 0;
     void updatePadLedPort();                  // open / close as the active profile and the outputs need
-    bool padLedsWanted() const;               // standalone, the active profile has padLeds, pads and a drum channel
+    bool padLedsWanted() const;               // standalone, the active profile has padLeds and a match (22.13: the display uses the port too)
+    bool padLightsWanted() const;             // ...and function pads on a drum channel: the pads are painted
     void sendPadLedConnect();                 // the DAW connect SysEx (padLedOut must be open)
-    void paintPadLeds();                      // from the poll: send what changed
-    void closePadLeds();                      // disconnect: the device shows its own colours again
+    void paintPadLeds();                      // from the poll: send what changed (pads and display)
+    void closePadLeds();                      // blank the display, disconnect: the device shows its own colours and screen again
+    // Story 22.13 — the MiniLab's display, on the same port and mode. Message thread only.
+    // displayTurnedId = the parameter a controller wrote this tick (applyControllerValue); the
+    // next tick reads its text, when the widgets show the new value. The turn view stays
+    // kDisplayTurnTicks (~1.5 s) after the last move, then the rest view (the marked module).
+    static constexpr int kDisplayTurnTicks = kDisplayTurnTicksForTest;
+    juce::String displayTurnedId, displayParam;
+    int displayTurnTicks = 0, displaySelRevision = -1;
+    juce::String displayShown1, displayShown2;
+    bool displayKnown = false;                // false = send the next view whatever it is
+    void displayView (juce::String& line1, juce::String& line2);   // the view this tick (turn or rest)
     const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc
     std::atomic<bool> percRecording { false }; // 22.10: live recording armed, see setPercRecording

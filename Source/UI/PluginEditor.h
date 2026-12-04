@@ -391,6 +391,7 @@ public:
             // 22.5: no rack on screen, nothing to select — the knobs are back on their fallback.
             rackBody->onShownFramesChanged = nullptr;
             rackBody->onModuleTouched = nullptr;
+            processor.controllerReadout = nullptr;   // 22.13: the display falls back to the parameter's own text
             processor.setControllerFrames ({});
         }
         processor.getKeyboardState().removeListener (this);
@@ -541,6 +542,7 @@ private:
     int  percShownPage = 0;
     bool percFollow    = true;
     int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed
+    int controllerFocusPushed = -1;          // 22.13: layer focus when the controller frames were last pushed (frame titles)
     PercGrid* percGrid = nullptr;            // typed pointer (rackOwned owns it): page offset pushes
     int  seqPlayingPage (int lane) const;   // page under that lane's playhead, -1 when not running
     int  percPlayingPage() const;
@@ -603,6 +605,7 @@ private:
     // editor pushes the frames the rack shows (after every applied layout) and reads the selection
     // back for the marker. Standalone only — in a DAW neither is wired.
     void pushControllerFrames();
+    bool controllerReadoutFor (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01);   // 22.13
     void syncControllerMark();
     int controllerMarkRevision = -1;        // selection revision the marker was last drawn for
     juce::String currentLang { "EN" };      // active help language (persisted as a global app setting)

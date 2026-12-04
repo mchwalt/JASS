@@ -352,6 +352,24 @@ message-thread, checked by `JASS_Render --selftest`.
   SysEx, which gives the pads back to the device. No output port: nothing is
   painted, the pads still act. The SysEx is undocumented by Arturia (taken
   from the Bitwig extension and the Ableton script, checked at the device).
+  The same port carries the MiniLab's display (Story 22.13, a profile with
+  `"padLeds"` and a `match` opens it even without function pads; the pads are
+  then not painted). Text only: screen `1F 07`
+  (`ControllerProfiles::minilab3Screen`, two zero-terminated lines, 7-bit
+  ASCII through `displayText`, at most 16 / 19 characters) is the only screen
+  firmware 1.20 shows - the knob / fader graphic screens are ignored (measured
+  2026-12-04), and the Ableton connect drops the host screen, so it is never
+  sent. `applyControllerValue`, the one write path of every controller move,
+  notes the parameter id; on the next poll tick (when the widget shows the new
+  value) `displayView` asks the editor's `controllerReadout` hook for the
+  caption and value text as the rack shows them (`ModuleFrame::readoutFor`;
+  not on screen: the parameter's name and `getCurrentValueAsText`), a knob
+  adding an 8-character bar (`valueBar`). ~1.5 s (45 ticks) after the last
+  move, or at once on a module / bank change, the rest view returns: the
+  marked frame's `title` (module + layer, built by the editor) and its bank,
+  or `JASS` / `Knob 8: module`. Sent only on a text change, never in the
+  ARTURIA program, again after every reconnect; `closePadLeds` blanks the
+  screen before the disconnect, so the device takes its own screen back.
 - **Selection UI (Story 22.5).** One owner, three roles. The *processor* owns
   the selection and its bank. The *rack* only reports: a mouse press on a frame
   or a wheel turn over one of its controls (`ModuleFrame::onTouched` →

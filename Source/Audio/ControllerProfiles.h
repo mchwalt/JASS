@@ -81,7 +81,8 @@
 // does nothing. The notes come on "drumChannel"; without one there are no function pads and no
 // lights. An optional `"padLeds": "minilab3"` paints the MiniLab 3's bank-B pads - notes 44-51
 // only; a pad elsewhere acts but is never lit - with the state (padColour, over the device's DAW
-// SysEx) - the only MIDI JASS sends. An unknown target, a
+// SysEx) - and writes the MiniLab's display (Story 22.13, also without function pads) - the only
+// MIDI JASS sends. An unknown target, a
 // bad note or a second entry for one note is skipped with a DBG line.
 //
 // A bank is up to seven controls ("page" is taken by the step pages of STEP SEQ / PERC); which
@@ -431,6 +432,54 @@ public:
         for (int i = 0; i < 10; ++i)
             if (d[i] != head[i]) return -1;
         return d[10];
+    }
+    // Story 22.13 — the OLED, two text lines (measured at the device 2026-12-04, firmware 1.20):
+    // screen 1F 07 is the only one the firmware shows; it stays until the next one replaces it.
+    // Knob / fader graphic screens (1F 03/04/05/08, 04 01 60 headers) are ignored. Never send the
+    // Ableton connect (02 00 40 6A 21) or 40 6A 10: they drop the host screen.
+    static constexpr int kDisplayLine1Max = 16, kDisplayLine2Max = 19;   // measured
+    static constexpr int kDisplayBarWidth = 8;
+    // The text as the display can take it: 7-bit printable ASCII ('·' becomes '-', anything else
+    // '?'), trimmed, at most maxChars.
+    static juce::String displayText (const juce::String& s, int maxChars)
+    {
+        const auto trimmed = s.trim();   // held: the char pointer must not outlive it
+        juce::String out;
+        for (auto p = trimmed.getCharPointer(); ! p.isEmpty() && out.length() < maxChars; ++p)
+        {
+            const auto c = *p;
+            out += c == 0x00B7 ? juce::juce_wchar ('-') : (c >= 0x20 && c <= 0x7E) ? c : juce::juce_wchar ('?');
+        }
+        return out;
+    }
+    // A text bar of `width` characters for a 0..1 value: '#' filled, '-' empty (rounded).
+    static juce::String valueBar (float v01, int width = kDisplayBarWidth)
+    {
+        const int filled = juce::roundToInt (juce::jlimit (0.0f, 1.0f, v01) * (float) width);
+        return juce::String::repeatedString ("#", filled) + juce::String::repeatedString ("-", width - filled);
+    }
+    // The turn view's line 2: the value text, and for a continuous knob (bar01 >= 0) two spaces
+    // and the bar - dropped when the value would not fit beside it (the value matters more).
+    static juce::String displayValueLine (const juce::String& text, float bar01)
+    {
+        const auto t = displayText (text, kDisplayLine2Max);
+        if (bar01 < 0.0f || t.length() + 2 + kDisplayBarWidth > kDisplayLine2Max)
+            return t;
+        return t + "  " + valueBar (bar01, kDisplayBarWidth);
+    }
+    static std::vector<juce::uint8> minilab3Screen (const juce::String& line1, const juce::String& line2)
+    {
+        std::vector<juce::uint8> out { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x04, 0x02, 0x60,   // Arturia header, display command
+                                       0x1F, 0x07,          // screen 1F 07: two text lines (the only one firmware 1.20 shows)
+                                       0x01,                // stays until the next screen replaces it
+                                       0x00, 0x00, 0x00,    // three pictogram slots, none
+                                       0x00,                // terminator of the option block
+                                       0x01 };              // line 1 tag
+        for (auto c : displayText (line1, kDisplayLine1Max).toStdString()) out.push_back ((juce::uint8) (c & 0x7F));
+        out.insert (out.end(), { 0x00, 0x02 });             // line 1 terminator, line 2 tag
+        for (auto c : displayText (line2, kDisplayLine2Max).toStdString()) out.push_back ((juce::uint8) (c & 0x7F));
+        out.insert (out.end(), { 0x00, 0xF7 });             // line 2 terminator, end of SysEx
+        return out;
     }
     static bool isLitPadNote (int note) noexcept { return note >= kLedPadFirstNote && note < kLedPadFirstNote + kPadsPerBank; }
     // The colour of each bank-B pad (index 0..7 = pad id kLedFirstId + index): its declared pad's

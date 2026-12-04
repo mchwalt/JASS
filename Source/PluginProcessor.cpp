@@ -2701,6 +2701,8 @@ void SynthyProcessor::applyControllerValue (juce::RangedAudioParameter& p, float
     p.beginChangeGesture();
     p.setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v01));
     p.endChangeGesture();
+    // 22.13: the display shows it - read on the next tick, when the widget has the new value.
+    displayTurnedId = p.getParameterID();
 }
 
 // Story 22.8 — soft takeover: one hardware control (`at`) moves one parameter from the value the
@@ -3162,9 +3164,15 @@ ControllerProfiles::PadState SynthyProcessor::getFunctionPadState (ControllerPro
 // painted, the pads still act.
 bool SynthyProcessor::padLedsWanted() const
 {
+    // 22.13: the display needs the port as well - pads are not required.
     const auto* profile = activeControllerProfile();
-    return wrapperType == wrapperType_Standalone && profile != nullptr && profile->minilab3Leds && profile->drumChannel > 0
-        && ! profile->pads.empty() && profile->match.isNotEmpty();
+    return wrapperType == wrapperType_Standalone && profile != nullptr && profile->minilab3Leds && profile->match.isNotEmpty();
+}
+
+bool SynthyProcessor::padLightsWanted() const
+{
+    const auto* profile = activeControllerProfile();
+    return padLedsWanted() && profile->drumChannel > 0 && ! profile->pads.empty();
 }
 
 void SynthyProcessor::updatePadLedPort()
@@ -3221,6 +3229,7 @@ void SynthyProcessor::updatePadLedPort()
     padLedOutId = want;
     sendPadLedConnect();
     padLedShown.fill (-1);   // paint everything on the next poll
+    displayKnown = false;    // 22.13: and write the display
     padLedMode.store (-1);   // not known for this port yet: paint, and ask on the next poll
     padLedModeSeen = -1;
     padLedQueryTicks = 29;
@@ -3247,7 +3256,14 @@ void SynthyProcessor::paintPadLeds()
     else if (padLedRepaintTicks > 0 && --padLedRepaintTicks == 0)
         reconnect = true;
     if (padLedOut == nullptr)
+    {
+        displayTurnedId.clear();   // 22.13: a move without a port is no turn view when it opens
         return;
+    }
+    // 22.13: the display's view this tick - also in the ARTURIA program, so a turn view times out
+    // there too and the DAW program comes back on the current view.
+    juce::String line1, line2;
+    displayView (line1, line2);
     // The DAW program's own report is unreliable: ask the device its mode about once a second.
     // ARTURIA (0): colours are ignored - send none, repaint when it is back. DAW (1) newly, or
     // with colours not shown yet: connect again and repaint all eight.
@@ -3263,35 +3279,112 @@ void SynthyProcessor::paintPadLeds()
     if (mode == 0)
     {
         padLedShown.fill (-1);
+        displayKnown = false;   // 22.13: nothing is sent in ARTURIA; back in DAW the view goes out again
         return;
     }
-    if (mode == 1 && (modeChanged || std::find (padLedShown.begin(), padLedShown.end(), -1) != padLedShown.end()))
+    const bool lights = padLightsWanted();
+    if (mode == 1 && (modeChanged || (lights && std::find (padLedShown.begin(), padLedShown.end(), -1) != padLedShown.end())))
         reconnect = true;
     if (reconnect)
     {
         sendPadLedConnect();
         padLedShown.fill (-1);
+        displayKnown = false;
     }
-    const auto* profile = activeControllerProfile();
-    const auto colours = CP::ledColours (profile != nullptr ? profile->pads : std::vector<CP::Pad>(),
-                                         [this] (CP::PadTarget t) { return getFunctionPadState (t); });
-    for (const int i : CP::ledsToSend (colours, padLedShown))
+    if (lights)
     {
-        const auto bytes = CP::minilab3PadColour (CP::kLedFirstId + i, colours[(size_t) i]);
-        padLedOut->sendMessageNow (juce::MidiMessage (bytes.data(), (int) bytes.size()));
+        const auto* profile = activeControllerProfile();
+        const auto colours = CP::ledColours (profile->pads, [this] (CP::PadTarget t) { return getFunctionPadState (t); });
+        for (const int i : CP::ledsToSend (colours, padLedShown))
+        {
+            const auto bytes = CP::minilab3PadColour (CP::kLedFirstId + i, colours[(size_t) i]);
+            padLedOut->sendMessageNow (juce::MidiMessage (bytes.data(), (int) bytes.size()));
+        }
     }
+    // 22.13: the display, only when its text changed (or nothing is known about the screen).
+    line1 = CP::displayText (line1, CP::kDisplayLine1Max);
+    line2 = CP::displayText (line2, CP::kDisplayLine2Max);
+    if (! displayKnown || line1 != displayShown1 || line2 != displayShown2)
+    {
+        const auto bytes = CP::minilab3Screen (line1, line2);
+        padLedOut->sendMessageNow (juce::MidiMessage (bytes.data(), (int) bytes.size()));
+        displayShown1 = line1;
+        displayShown2 = line2;
+        displayKnown = true;
+    }
+}
+
+// Story 22.13 — the display's view: while a control moves a parameter (and ~1.5 s after its last
+// move) that parameter's caption and value as the rack shows them, else the marked module.
+void SynthyProcessor::displayView (juce::String& line1, juce::String& line2)
+{
+    using CP = ControllerProfiles;
+    if (controllerSelRevision != displaySelRevision)
+    {
+        displaySelRevision = controllerSelRevision;
+        displayTurnTicks = 0;   // a module or bank change shows the new rest view at once
+    }
+    if (displayTurnedId.isNotEmpty())
+    {
+        displayParam = displayTurnedId;
+        displayTurnedId.clear();
+        displayTurnTicks = kDisplayTurnTicks;
+    }
+    if (displayTurnTicks > 0)
+    {
+        --displayTurnTicks;
+        juce::String caption, text;
+        float bar01 = -1.0f;
+        bool found = controllerReadout != nullptr && controllerReadout (displayParam, caption, text, bar01);
+        if (! found)
+            if (auto* p = apvts.getParameter (displayParam))
+            {
+                // Not on screen: the parameter's own name and text.
+                caption = p->getName (CP::kDisplayLine1Max);
+                text = p->getCurrentValueAsText();
+                bar01 = (! p->isDiscrete() && ! p->isBoolean()) ? p->getValue() : -1.0f;
+                found = true;
+            }
+        if (found)
+        {
+            if (caption.trim().isEmpty())
+                if (auto* p = apvts.getParameter (displayParam))
+                    caption = p->getName (CP::kDisplayLine1Max);
+            line1 = caption;
+            line2 = CP::displayValueLine (text, bar01);
+            return;
+        }
+        displayTurnTicks = 0;
+    }
+    if (const auto* f = selectedControllerFrame())
+    {
+        line1 = f->title.isNotEmpty() ? f->title : f->entryId;
+        const int banks = controllerBankCount (*f);
+        line2 = banks > 1 ? "Bank " + juce::String (controllerSel.bank + 1) + "/" + juce::String (banks) : juce::String();
+        return;
+    }
+    line1 = "JASS";
+    line2 = "Knob 8: module";
 }
 
 void SynthyProcessor::closePadLeds()
 {
     if (padLedOut != nullptr)
     {
+        // 22.13: a blank screen first - after the disconnect the device takes its own screen back.
+        // The ARTURIA program gets nothing.
+        if (padLedMode.load() != 0)
+        {
+            const auto blank = ControllerProfiles::minilab3Screen ({}, {});
+            padLedOut->sendMessageNow (juce::MidiMessage (blank.data(), (int) blank.size()));
+        }
         const auto bye = ControllerProfiles::minilab3Connect (false);
         padLedOut->sendMessageNow (juce::MidiMessage (bye.data(), (int) bye.size()));
     }
     padLedOut.reset();
     padLedOutId.clear();
     padLedShown.fill (-1);
+    displayKnown = false;
 }
 
 void SynthyProcessor::runControllersForTest (std::vector<ControllerProfiles::Profile> profiles, const juce::MidiBuffer& midi)

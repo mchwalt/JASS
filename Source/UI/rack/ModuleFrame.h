@@ -105,6 +105,11 @@ namespace rack
         void setControllerMark (bool selected, const juce::String& bankText, int bank);
         // What the knobs reach here, in display order (see rack::countableControls).
         std::vector<CountableControl> countableControls() const { return rack::countableControls (desc); }
+        // Story 22.13: `paramId` as this frame shows it, for the MiniLab's display - the caption
+        // under its control and the value text (a knob: its read-out and, as bar01, the
+        // parameter's 0..1 value; a combo: its item; a switch: On / Off, bar01 -1). The power
+        // switch reads as the module title. False = not on this frame.
+        bool readoutFor (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01) const;
 
     private:
         void applyCollapsed();   // show/hide the Display cells + re-flow this frame's body

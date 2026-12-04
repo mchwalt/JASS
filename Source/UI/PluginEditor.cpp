@@ -748,6 +748,13 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 syncControllerMark();
             };
             rackBody->onShownFramesChanged = [this] { pushControllerFrames(); };
+            // 22.13: the MiniLab's display reads a turned parameter as the rack shows it.
+            juce::Component::SafePointer<SynthyEditor> self (this);
+            processor.controllerReadout = [self] (const juce::String& paramId, juce::String& caption,
+                                                  juce::String& text, float& bar01)
+            {
+                return self != nullptr && self->controllerReadoutFor (paramId, caption, text, bar01);
+            };
         }
         // AD-13 (Story 18.1): in a DAW the host owns mute, level and tempo — MASTER renders locked
         // + dimmed; its stored params stay as they are for the standalone.
@@ -960,17 +967,44 @@ void SynthyEditor::pushControllerFrames()
     if (rackBody == nullptr || processor.isHostedByDaw())
         return;
     std::vector<SynthyProcessor::ControllerFrame> frames;
+    const int focus = processor.getLayerFocus();
     for (const auto& shown : rackBody->shownFramesInReadingOrder())
     {
         SynthyProcessor::ControllerFrame f { shown.entryId, shown.layerB, {} };
         f.enableParam = shown.frame->enableParamId();   // "@power": the encoder press switches it
         for (const auto& c : shown.frame->countableControls())
             f.controls.push_back (ControllerProfiles::moduleControlFrom (c));
+        // 22.13: the display's rest view - the title and the layer the knobs reach.
+        f.title = shown.frame->moduleTitle();
+        if (shown.layerB || std::any_of (f.controls.begin(), f.controls.end(),
+                                         [] (const auto& c) { return Modules::isLayeredParamId (c.paramId); }))
+            f.title << (focus == 2 ? " A+B" : shown.layerB ? " B" : " A");
         if (! f.controls.empty())   // nothing to turn: not selectable
             frames.push_back (std::move (f));
     }
+    controllerFocusPushed = focus;
     processor.setControllerFrames (std::move (frames));
     syncControllerMark();
+}
+
+// Story 22.13: a parameter as the rack shows it, for the MiniLab's display - the first shown frame
+// that carries it. In A+B a layered id may be on screen as B's frame only (linked editing moved B
+// with it): its "b" twin is asked then.
+bool SynthyEditor::controllerReadoutFor (const juce::String& paramId, juce::String& caption,
+                                         juce::String& text, float& bar01)
+{
+    if (rackBody == nullptr || paramId.isEmpty())
+        return false;
+    const auto frames = rackBody->shownFramesInReadingOrder();
+    auto find = [&] (const juce::String& id)
+    {
+        for (const auto& shown : frames)
+            if (shown.frame != nullptr && shown.frame->readoutFor (id, caption, text, bar01))
+                return true;
+        return false;
+    };
+    return find (paramId)
+        || (processor.getLayerFocus() == 2 && Modules::isLayeredParamId (paramId) && find (lid ("b", paramId)));
 }
 
 // The marker follows the processor's selection: a touch, knob 8, Shift + knob 8, a frame swap, a
@@ -1003,6 +1037,9 @@ void SynthyEditor::timerCallback()
             controllerPercLane = lane;
             pushControllerFrames();
         }
+        // 22.13: the display's module title carries the layer focus (A, B, A+B).
+        if (processor.getLayerFocus() != controllerFocusPushed)
+            pushControllerFrames();
         syncControllerMark();   // 22.5: knob 8 / Shift + knob 8 / a profile change moved the selection
         applyTransportRequests();   // 22.6: Record / Stop from the controller move the write cursor
     }

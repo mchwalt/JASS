@@ -1566,6 +1566,42 @@ namespace
         expect (near (cutoff->getValue(), 0.3f) && cutoffB->getValue() == 1.0f, "nothing selected, focus B: the fallback's b id");
         r.set (Parameters::ID::layerFocus, 0.0f);
 
+        // 22.13: the display's view, one call per poll tick. No editor here: a turned parameter
+        // reads through the fallback (its name and getCurrentValueAsText, a bar for a float).
+        {
+            juce::String l1, l2;
+            auto view = [&] { r.p->displayViewForTest (l1, l2); };
+            for (int i = 0; i <= SynthyProcessor::kDisplayTurnTicksForTest; ++i)
+                view();   // earlier moves time out
+            expect (l1 == "JASS" && l2 == "Knob 8: module", "display, nothing marked: JASS / Knob 8: module");
+            forget();
+            setup (0.3f, 0.2f, 0);
+            run (mod, { Ev { 1, 30, 0 } });
+            run (mod, { Ev { 1, 30, 127 } });
+            view();
+            const auto turn1 = cutoff->getName (CP::kDisplayLine1Max);
+            const auto turn2 = CP::displayValueLine (cutoff->getCurrentValueAsText(), cutoff->getValue());
+            const bool turned = l1 == turn1 && l2 == turn2 && l2.endsWith ("########");
+            for (int i = 1; i < SynthyProcessor::kDisplayTurnTicksForTest; ++i)
+                view();
+            const bool held = l1 == turn1 && l2 == turn2;
+            view();
+            expect (turned && held && l1 == "JASS" && l2 == "Knob 8: module",
+                    "display: a fallback knob shows its name + value + bar for 45 ticks, then the rest view");
+            auto frames = sixFrames();
+            frames[0].title = "FILTER A";
+            r.p->setControllerFrames (frames);
+            run (mod, { Ev { 1, 30, 0 } });
+            view();
+            const bool turnedAgain = l1 == turn1;
+            r.p->selectControllerModule ("filter", false);
+            view();
+            expect (turnedAgain && l1 == "FILTER A" && l2 == "Bank 1/2",
+                    "display: a module change during a turn shows the rest view at once (title, bank n/m)");
+            r.p->clearControllerSelection();
+            r.p->setControllerFrames (sixFrames());
+        }
+
         // Knob 8 (22.8) is relative: one module per kBankStep of travel, from the selected module -
         // its position never names one. Six selectable frames (the one without controls is none).
         forget();
@@ -2961,6 +2997,27 @@ namespace
             expect (CP::minilab3ModeQuery() == ask && CP::minilab3ModeReply (daw, 12) == 1 && CP::minilab3ModeReply (art, 12) == 0
                     && CP::minilab3ModeReply (daw, 11) == -1 && CP::minilab3ModeReply (other, 12) == -1 && CP::minilab3ModeReply (nullptr, 12) == -1,
                     "mode query; reply 01 = DAW, 00 = ARTURIA; wrong length or header = no reply");
+            // 22.13: the display.
+            const std::vector<juce::uint8> screen { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x04, 0x02, 0x60, 0x1F, 0x07, 0x01,
+                                                    0x00, 0x00, 0x00, 0x00, 0x01, 'C', 'U', 'T', 0x00, 0x02, '1', '-', '?', 0x00, 0xF7 };
+            const std::vector<juce::uint8> blank { 0xF0, 0x00, 0x20, 0x6B, 0x7F, 0x42, 0x04, 0x02, 0x60, 0x1F, 0x07, 0x01,
+                                                   0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0xF7 };
+            expect (CP::minilab3Screen ("CUT", juce::String::fromUTF8 ("1\xc2\xb7\xc3\xa4")) == screen
+                    && CP::minilab3Screen ({}, {}) == blank,
+                    "display SysEx: screen 1F 07, line 1 and line 2 zero-terminated; blank screen");
+            expect (CP::displayText (juce::String::fromUTF8 ("  A\xc2\xb7" "B\xc3\xbc" "C  "), 16) == "A-B?C"
+                    && CP::displayText ("ABCDEFGHIJKLMNOPQRST", 16) == "ABCDEFGHIJKLMNOP"
+                    && CP::displayText ("ABCDEFGHIJKLMNOPQRST", 19).length() == 19
+                    && CP::minilab3Screen ("ABCDEFGHIJKLMNOPQRST", {}).size() == 17 + 16 + 2 + 0 + 2,
+                    "display text: 7-bit ASCII ('·' -> '-', others '?'), trimmed, line 1 clipped to 16");
+            expect (CP::valueBar (0.0f) == "--------" && CP::valueBar (0.5f) == "####----" && CP::valueBar (1.0f) == "########"
+                    && CP::valueBar (-1.0f) == "--------" && CP::valueBar (2.0f) == "########",
+                    "display bar: 8 characters, '#' filled by the 0..1 value, clamped");
+            expect (CP::displayValueLine ("1.20 kHz", 0.75f) == "1.20 kHz  ######--"
+                    && CP::displayValueLine ("Saw", -1.0f) == "Saw"
+                    && CP::displayValueLine ("123456789", 0.5f) == "123456789  ####----"
+                    && CP::displayValueLine ("1234567890", 0.5f) == "1234567890",
+                    "display line 2: value + two spaces + bar for a knob; no bar for a combo or when the value would not fit");
         }
         {
             auto pads = minilab.pads;

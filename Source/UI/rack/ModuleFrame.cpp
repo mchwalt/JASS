@@ -266,6 +266,81 @@ namespace rack
         repaint();
     }
 
+    bool ModuleFrame::readoutFor (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01) const
+    {
+        if (paramId.isEmpty())
+            return false;
+        auto onOff = [this] (const juce::String& id)
+        {
+            const auto* v = apvts.getRawParameterValue (id);
+            return juce::String (v != nullptr && v->load() >= 0.5f ? "On" : "Off");
+        };
+        if (paramId == desc.enableParam)
+        {
+            caption = desc.title;
+            text = onOff (paramId);
+            bar01 = -1.0f;
+            return true;
+        }
+        // The id a body element is bound to right now (a step page, the selected lane).
+        auto bound = [this] (const juce::String& id) { return idIsPaged (id) ? pagedId (id) : rack::laneKnobId (desc, id); };
+        // One cell per body element, except a Display without a component (as setControllerMark).
+        size_t cell = 0;
+        for (const auto& el : desc.body)
+        {
+            if (const auto* disp = std::get_if<Display> (&el); disp != nullptr && disp->component == nullptr)
+                continue;
+            const size_t ci = cell++;
+            if (ci >= cells.size())
+                break;
+            const auto& c = cells[ci];
+            const juce::String shownCaption = c.caption != nullptr ? c.caption->getText() : juce::String();
+            if (const auto* k = std::get_if<Knob> (&el))
+            {
+                const bool main = k->paramId.isNotEmpty() && bound (k->paramId) == paramId;
+                const bool alt  = ! main && k->altParamId.isNotEmpty() && bound (k->altParamId) == paramId;
+                if (! main && ! alt)
+                    continue;
+                juce::Slider* s = dynamic_cast<juce::Slider*> (c.widget);
+                if (alt)
+                {
+                    s = nullptr;
+                    for (const auto& a : altKnobs)
+                        if (a.main == c.widget) s = a.alt;
+                }
+                if (s == nullptr)
+                    return false;
+                caption = shownCaption;
+                text = s->getTextFromValue (s->getValue());
+                const auto* p = apvts.getParameter (paramId);   // the bar only for a continuous knob
+                bar01 = (p != nullptr && ! p->isDiscrete() && ! p->isBoolean()) ? p->getValue() : -1.0f;
+                return true;
+            }
+            if (const auto* cb = std::get_if<Combo> (&el))
+            {
+                if (cb->paramId.isEmpty() || cb->paramId != paramId)
+                    continue;
+                const auto* box = dynamic_cast<const juce::ComboBox*> (c.widget);
+                if (box == nullptr)
+                    return false;
+                caption = shownCaption;
+                text = box->getText();
+                bar01 = -1.0f;
+                return true;
+            }
+            if (const auto* t = std::get_if<Toggle> (&el))
+            {
+                if (t->paramId.isEmpty() || t->paramId != paramId)
+                    continue;
+                caption = shownCaption;
+                text = onOff (paramId);
+                bar01 = -1.0f;
+                return true;
+            }
+        }
+        return false;
+    }
+
     void ModuleFrame::lockForHost()
     {
         hostLocked = true;
