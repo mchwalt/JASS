@@ -43,6 +43,10 @@ target_sources(JASS PRIVATE
     # Plugin core
     Source/PluginProcessor.cpp
 
+    # Control channel (Story 19.1): drive the standalone from outside (off unless control.json)
+    Source/Control/ControlChannel.cpp
+    Source/Control/ControlCommands.cpp
+
     # UI
     Source/UI/PluginEditor.cpp
 

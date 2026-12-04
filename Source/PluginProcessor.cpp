@@ -1,6 +1,8 @@
 #include "PluginProcessor.h"
 #include "UI/PluginEditor.h"
 #include "Audio/PresetIO.h"
+#include "Control/ControlChannel.h"    // Story 19.1
+#include "Control/ControlCommands.h"
 #include <set>
 #include <bit>
 #if JucePlugin_Build_Standalone
@@ -183,6 +185,9 @@ SynthyProcessor::SynthyProcessor()
             if (weak == nullptr) return;   // processor destroyed before this async ran
             const bool fromScratch = loadLiveState();
             if (onStateReloaded) onStateReloaded(fromScratch);
+            // Story 19.1: the control channel opens only now - after the wrapper's own state
+            // restore and this reload - so no command ever acts on a state about to be replaced.
+            startControlChannel();
         });
     }
     else
@@ -327,6 +332,14 @@ void SynthyProcessor::selectSamplerSet (int index, int generation, const juce::S
 
 SynthyProcessor::~SynthyProcessor()
 {
+    // Story 19.1: the control channel goes first - its thread is joined, the notes a client left
+    // down are released, and nothing it posted can run against what follows.
+    if (controlChannel != nullptr)
+    {
+        controlChannel->stop();
+        controlChannel.reset();
+    }
+
     // Stop the loader before anything else goes away, and drop the hook first so a late preset
     // load cannot queue work into a dying thread. The abort is polled per zone, so this returns
     // in milliseconds even mid-piano.
@@ -343,7 +356,9 @@ SynthyProcessor::~SynthyProcessor()
         closePadLeds();   // 22.7: the MiniLab shows its own pad colours again
         stopTimer();
         apvts.state.removeListener(this);
-        saveLiveState();
+        // Quit during an agent session: the LiveState stays as it was before the session (19.1).
+        if (! controlSession)
+            saveLiveState();
     }
 }
 
@@ -393,8 +408,74 @@ void SynthyProcessor::timerCallback()
 #if JASS_HOSTSYNC_DIAG
     if (isHostedByDaw()) { flushDiag(); return; }
 #endif
+    // Story 19.1: not during an agent session - the player's sound survives it. session.end
+    // restores the snapshot and sets the flag, so the next tick saves that.
+    if (controlSession)
+        return;
     if (liveDirty.exchange(false))
         saveLiveState();
+}
+
+int SynthyProcessor::getControlPort() const noexcept
+{
+    return controlChannel != nullptr && controlChannel->isRunning() ? controlChannel->getPort() : 0;
+}
+
+void SynthyProcessor::startControlChannel()
+{
+    // Only when %AppData%\JASS\control.json names a port: no file, no socket, no thread. A port
+    // that cannot be bound, or a file that is rejected, leaves it off - the title says which.
+    controlPortWanted = ControlChannel::portFromConfig (PresetIO::jassFolder().getChildFile ("control.json"));
+    if (controlPortWanted <= 0)
+        return;
+    controlChannel = std::make_unique<ControlChannel>();
+    ControlCommands::registerAll (*controlChannel, *this);
+    if (! controlChannel->start (controlPortWanted))
+        controlChannel.reset();
+}
+
+juce::String SynthyProcessor::controlTitleSuffix() const
+{
+    if (const int port = getControlPort(); port > 0)
+        return " [control :" + juce::String (port) + "]"
+               + (controlSession ? juce::String::fromUTF8 (" \xc2\xb7 session") : juce::String());
+    if (controlPortWanted > 0)
+        return " [control :" + juce::String (controlPortWanted) + " failed]";   // the port is taken
+    if (controlPortWanted < 0)
+        return " [control.json invalid]";
+    return {};
+}
+
+bool SynthyProcessor::beginControlSession()
+{
+    if (controlSession)
+        return false;
+    // Whatever was waiting for the 1.5 s save is the player's: on disk before the pause.
+    if (wrapperType == wrapperType_Standalone && liveDirty.exchange(false))
+        saveLiveState();
+    sessionPresetName = currentPresetName;
+    sessionModified = isPresetModified();
+    // Through the JSON text, exactly as the LiveState file would hold it (same reader on restore).
+    sessionSnapshot = juce::JSON::parse(juce::JSON::toString(PresetIO::toVar(apvts, sessionPresetName, sessionModified), false, 12));
+    controlSession = true;
+    return true;
+}
+
+bool SynthyProcessor::endControlSession()
+{
+    if (! controlSession)
+        return false;
+    // The LiveState path (startup reload): the whole state, then name and clean flag. The editor
+    // follows in between (layout, label, picks), as after a load.
+    PresetIO::applyVar(apvts, sessionSnapshot);
+    currentPresetName = sessionPresetName;
+    if (editorHooks.stateRestored)
+        editorHooks.stateRestored();
+    restoreModifiedState(sessionModified);
+    controlSession = false;
+    sessionSnapshot = juce::var();
+    liveDirty = true;   // the restored state is the LiveState again
+    return true;
 }
 
 #if JASS_HOSTSYNC_DIAG

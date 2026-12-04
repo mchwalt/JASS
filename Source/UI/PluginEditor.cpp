@@ -520,9 +520,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             auto f = fc.getResult();
             if (f == juce::File{}) return;
             if (! f.hasFileExtension("jass")) f = f.withFileExtension("jass");
-            PresetIO::saveToFile(self->processor.getAPVTS(), f, f.getFileNameWithoutExtension());
-            self->processor.markPresetClean();   // current state now matches the saved file
-            self->setPresetName(f.getFileNameWithoutExtension());
+            self->savePresetFile(f);
         });
     };
     loadBtn.onClick = [this]
@@ -606,11 +604,40 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // sound, the STEP SEQ emptied, WAVETABLE back to its built-ins, the F-key bank restored
     // through the PRESETS module's reset. The rack's layout is NOT part of it — that is the
     // MODULES menu's reset. Clean snapshot AFTER the module resets, so Init reads as Init.
-    resetBtn.onClick = [this] { processor.resetToDefault(); setPresetName("Init");
-                                if (rackBody) rackBody->resetAllModules();
-                                processor.markPresetClean();
-                                processor.clearControllerSelection();   // 22.5: like a preset load
-                                syncControllerMark(); };
+    resetBtn.onClick = [this] { resetAll(); };
+
+    // Story 19.1: the control channel reaches these handlers, never copies of them - a preset
+    // loaded from outside gets the label, layout, clean flag and controller selection a click gets.
+    {
+        juce::Component::SafePointer<SynthyEditor> self (this);
+        auto& h = processor.editorHooks;
+        h.loadPreset = [self] (const juce::File& f, int scope, bool& migrated) -> juce::String
+        {
+            if (self == nullptr) return "no editor";
+            std::optional<PresetIO::LoadScope> sc;
+            if (scope >= 0) sc = (PresetIO::LoadScope) scope;
+            const auto r = self->loadPresetFile(f, sc, true);
+            migrated = r.migrated;
+            return r.error;
+        };
+        h.savePreset    = [self] (const juce::File& f) -> juce::String
+                          { return self != nullptr ? self->savePresetFile(f) : juce::String ("no editor"); };
+        h.resetContent  = [self] { if (self != nullptr) self->resetAll(); };
+        h.resetLayout   = [self] { if (self != nullptr && self->rackBody) self->rackBody->resetLayout(); };
+        h.revealEnabled = [self] { if (self != nullptr && self->rackBody) self->rackBody->revealAfterLayerLoad(); };
+        // session.end: the state from before the session is back - show it as after a load, with
+        // the layout it carries (the LiveState path, not a preset load's enforcement).
+        h.stateRestored = [self]
+        {
+            if (self == nullptr) return;
+            self->setPresetName(self->processor.getCurrentPresetName());
+            if (self->rackBody) self->rackBody->reloadLayoutFromState();
+            self->seqStopCursor();
+            if (self->rackBody) self->rackBody->clearLayerPicks();
+            self->processor.clearControllerSelection();
+            self->syncControllerMark();
+        };
+    }
 
     // Show/hide MODULES menu (Story 4.2): opens a popup of zones + modules to toggle.
     addAndMakeVisible(modulesBtn);
@@ -841,9 +868,9 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             if (auto* dw = dynamic_cast<juce::DocumentWindow*> (self->getTopLevelComponent()))
             {
                 self->standaloneTitleLnF = std::make_unique<StandaloneTitleLnF>();
-                dw->setName ("JUCE");
                 dw->setLookAndFeel (self->standaloneTitleLnF.get());
                 self->standaloneWin = dw;
+                self->updateStandaloneTitle();
                 dw->repaint();
             }
         });
@@ -1028,6 +1055,7 @@ void SynthyEditor::timerCallback()
 {
     if (! processor.isHostedByDaw())
     {
+        updateStandaloneTitle();   // 19.1: the channel opens after the editor; sessions come and go
         refreshControllerBox();
         // 16.4: PERC's NOTE / AMP / PAN reach the selected lane's parameters — a new lane is a new
         // set of ids under the hardware knobs, so the frames are pushed again.
@@ -1361,30 +1389,67 @@ void SynthyEditor::setPresetName(const juce::String& name)
     updatePresetLabel();
 }
 
+// Shared SAVE path: the SAVE dialog and the control channel's preset.save (Story 19.1).
+// Returns "" or why the file could not be written (then nothing is marked saved).
+juce::String SynthyEditor::savePresetFile(const juce::File& f)
+{
+    if (! PresetIO::saveToFile(processor.getAPVTS(), f, f.getFileNameWithoutExtension()))
+        return "could not write " + f.getFullPathName();
+    processor.markPresetClean();   // current state now matches the saved file
+    setPresetName(f.getFileNameWithoutExtension());
+    return {};
+}
+
+// Standalone title strip: "JUCE" plus the control channel's tag (19.1) - the only UI it has.
+void SynthyEditor::updateStandaloneTitle()
+{
+    if (auto* dw = standaloneWin.getComponent())
+        if (const auto title = "JUCE" + processor.controlTitleSuffix(); dw->getName() != title)
+            dw->setName (title);
+}
+
+// The header's RESET (also the control channel's app.reset, Story 19.1).
+void SynthyEditor::resetAll()
+{
+    processor.resetToDefault(); setPresetName("Init");
+    if (rackBody) rackBody->resetAllModules();
+    processor.markPresetClean();
+    processor.clearControllerSelection();   // 22.5: like a preset load
+    syncControllerMark();
+}
+
 // Shared LOAD path: used by the LOAD button and by the preset-bank F-keys. Loads a .jass file,
 // fails loudly on a bad file, keeps the header label in sync, reflects the loaded layout, and
 // surfaces a format migration. (Was inline in loadBtn.onClick; extracted for reuse.)
-void SynthyEditor::loadPresetFile(const juce::File& f)
+SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f,
+                                                              std::optional<PresetIO::LoadScope> forcedScope, bool quiet)
 {
     // AD-16 (21.6, revised 2026-11-23): B alone lit loads the file's sound into B; otherwise the
     // file decides — a two-layer preset loads whole with its own selection, a single-layer one
-    // reaches the instrument and A and keeps B (PresetIO::loadPreset).
+    // reaches the instrument and A and keeps B (PresetIO::loadPreset). The control channel may
+    // name the scope itself (19.1) and loads `quiet`: errors come back as text, no dialog opens.
     const int focus = processor.getLayerFocus();
-    const auto scope = focus == 1 ? PresetIO::LoadScope::IntoLayerB
+    const auto scope = forcedScope.has_value() ? *forcedScope
+                     : focus == 1 ? PresetIO::LoadScope::IntoLayerB
                      : focus == 2 ? PresetIO::LoadScope::Whole
                                   : PresetIO::LoadScope::KeepLayerB;
     const auto res = PresetIO::loadPreset(processor.getAPVTS(), f, scope);
+    PresetLoadOutcome out;
+    out.ok = res.ok;
+    out.migrated = res.migrated;
     // Only a file that is really too OLD gets the "load it with A once" advice; a corrupt or
     // foreign file falls through to the loud generic error below (review 2026-11-18).
     if (! res.ok && scope == PresetIO::LoadScope::IntoLayerB && res.fileVersion > 0 && res.fileVersion < 10)
     {
+        out.error = "'" + f.getFileNameWithoutExtension() + "' is in an older format: load it with A once and save it, then load it into B";
+        if (quiet) return out;
         juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "In Layer B laden" : "Load into layer B",
             currentLang == "DE"
                 ? juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension() + juce::String::fromUTF8 ("\xe2\x80\x9c")
                       + " ist in einem alten Format. Einmal mit A laden und speichern, dann in B laden."
                 : "\"" + f.getFileNameWithoutExtension() + "\" is in an older format. Load it with A once and save it, then load it into B.");
-        return;
+        return out;
     }
     if (res.ok && scope == PresetIO::LoadScope::IntoLayerB)
     {
@@ -1395,10 +1460,12 @@ void SynthyEditor::loadPresetFile(const juce::File& f)
         if (rackBody) rackBody->revealAfterLayerLoad();
         processor.clearControllerSelection();   // 22.5: a loaded sound starts with nothing selected
         syncControllerMark();
-        return;
+        return out;
     }
     if (! res.ok)
     {
+        out.error = "'" + f.getFileNameWithoutExtension() + "' could not be loaded (corrupt or not a JASS preset)";
+        if (quiet) return out;
         // Fail LOUDLY — a corrupt / non-JASS / missing file must not silently reset to defaults.
         juce::NativeMessageBox::showMessageBoxAsync(
             juce::MessageBoxIconType::WarningIcon,
@@ -1408,7 +1475,7 @@ void SynthyEditor::loadPresetFile(const juce::File& f)
                       + "\xe2\x80\x9c konnte nicht geladen werden (defekt oder kein JASS-Preset)."
                 : "\"" + f.getFileNameWithoutExtension()
                       + "\" could not be loaded (corrupt or not a JASS preset)."));
-        return;
+        return out;
     }
 
     loadedFormatVersion = res.migrated ? PresetIO::kFormatVersion : res.fileVersion;
@@ -1442,7 +1509,7 @@ void SynthyEditor::loadPresetFile(const juce::File& f)
     processor.clearControllerSelection();
     syncControllerMark();
 
-    if (res.migrated)
+    if (res.migrated && ! quiet)
     {
         // Surface the conversion (AC6): the user should know a format upgrade happened
         // and that the original was backed up.
@@ -1457,6 +1524,7 @@ void SynthyEditor::loadPresetFile(const juce::File& f)
                       + juce::String(PresetIO::kFormatVersion)
                       + ".\nA backup was saved to the PresetsBackup folder."));
     }
+    return out;
 }
 
 // STEP SEQ's LOAD MIDI / SAVE MIDI (story 15.8): the choosers behind the module's own header

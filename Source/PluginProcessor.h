@@ -28,6 +28,8 @@
 #include <map>
 #include <unordered_map>
 
+class ControlChannel;   // Story 19.1 (Source/Control/ControlChannel.h)
+
 class SynthyProcessor : public juce::AudioProcessor,
                         private juce::Timer,
                         private juce::ValueTree::Listener,
@@ -374,6 +376,41 @@ public:
     // Story 22.13, selftest only: one tick of the display's view (no port needed).
     void displayViewForTest (juce::String& line1, juce::String& line2) { displayView (line1, line2); }
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
+
+    // Story 19.1 - the control channel (standalone only; %AppData%\JASS\control.json names the port).
+    // The editor-bound commands reach the editor's own handlers through these, so a preset loaded
+    // from outside gets the name label, rack layout, clean flag and controller selection exactly as
+    // a LOAD click does. The editor fills them in its constructor and clears them in its
+    // destructor; empty = no editor (the command then answers "no editor"). Message thread only.
+    struct EditorHooks
+    {
+        // scope: -1 = what the header's LOAD would do (the layer selection decides), else
+        // PresetIO::LoadScope as int (0 KeepLayerB, 1 IntoLayerB, 2 Whole). Returns "" on success
+        // or the error; `migrated` = the file was upgraded in place. Never opens a dialog.
+        std::function<juce::String (const juce::File& file, int scope, bool& migrated)> loadPreset;
+        // SAVE: file, clean flag, name label. Returns "" or the error (the file could not be written).
+        std::function<juce::String (const juce::File& file)> savePreset;
+        std::function<void()> resetContent;                       // the header's RESET
+        std::function<void()> resetLayout;                        // MODULES > Reset layout
+        std::function<void()> revealEnabled;                      // "on => visible" after a module switch
+        // session.end put the player's state back: rack layout, name label, picks and controller
+        // selection follow as after a load (the clean flag is restored by the processor after it).
+        std::function<void()> stateRestored;
+    };
+    EditorHooks editorHooks;
+    int  getControlPort() const noexcept;          // 0 = channel off
+    // The title strip's tag: " [control :7788]" (+ " · session"), " [control :7788 failed]",
+    // " [control.json invalid]" or "" (no control.json). The editor polls it.
+    juce::String controlTitleSuffix() const;
+
+    // Agent sessions (19.1, maintainer 2026-12-04, option b). begin: snapshot the state the LiveState
+    // would hold (+ name, modified flag) and pause LiveState saving (the 1.5 s save and the one on
+    // quit). end: put the snapshot back on screen as a load would, resume saving. Commands that
+    // change the sound are refused outside a session (ControlCommands). Message thread.
+    bool beginControlSession();                     // false = one is running already
+    bool endControlSession();                       // false = none was running
+    bool isControlSession() const noexcept { return controlSession; }
+    juce::String getControlSessionPresetName() const { return sessionPresetName; }
 
 private:
     // Story 12.6: the startup preload of the Samples folder runs here instead of blocking the
@@ -815,6 +852,16 @@ private:
     int controllerBankRef = -1;                                   // the selector's last value seen under Shift; -1 = none yet
     float controllerBankTravel = 0.0f;                            // its travel since the last bank step, in CC units
     static int controllerBankCount (const ControllerFrame& f);    // highest bank of its controls + 1
+
+    // Story 19.1: started in the deferred LiveState reload (standalone + control.json), stopped
+    // first in the destructor.
+    std::unique_ptr<ControlChannel> controlChannel;
+    int  controlPortWanted = 0;          // control.json: > 0 port, 0 no file, -1 rejected
+    void startControlChannel();
+    bool controlSession = false;         // an agent session is running: LiveState is not saved
+    juce::var sessionSnapshot;           // PresetIO::toVar of the state before the session
+    juce::String sessionPresetName;
+    bool sessionModified = false;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE(SynthyProcessor)   // for lifetime-guarding async (callAsync) callbacks
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SynthyProcessor)

@@ -31,6 +31,12 @@ namespace Modules
     // Is `id` (unprefixed) the on/off switch of a patch module (oscOn1, filterOn, ...)? Linked editing
     // leaves these alone: in A+B a module's switch acts on the layer on screen (maintainer 2026-11-23).
     bool isLayeredEnableParamId (const juce::String& id);
+    // Story 19.1 (control channel): a module's on/off parameter by its module id ("filter", "osc1",
+    // "envelopeadsr"), layer A's spelling; "" = no such module, or one without a switch. `layered`
+    // (optional) says whether the module exists per layer (layer B's switch is then "b" + the id).
+    juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered = nullptr);
+    // Story 19.1: is `id` a module's on/off switch in layer A's spelling (filterOn, percOn, ...)?
+    bool isModuleEnableParamId (const juce::String& id);
     // The patch modules only, ids prefixed with `prefix`, persisted under the SAME object and field
     // names as layer A — so a layer is "a preset's patch part", wherever it is stored (`LayerB`).
     void writeLayerState (juce::AudioProcessorValueTreeState& apvts, const juce::String& prefix, juce::DynamicObject& root);

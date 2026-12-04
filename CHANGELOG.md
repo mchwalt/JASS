@@ -68,6 +68,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **The standalone can be driven from outside (control channel, Story 19.1 stage 1).** JASS
+  answered only to mouse, keys and MIDI, so no script or agent could set up a sound in the
+  standalone - the plug-in has a headless rig, the standalone had none. A file
+  `%AppData%\JASS\control.json` with `{"port": 7788}` now opens a local line-JSON socket
+  (127.0.0.1 only, off without the file; the title strip reads `JUCE [control :7788]`). It sets
+  parameters, switches modules, loads and saves presets, writes STEP SEQ figures and PERC grids,
+  plays notes and reads / writes the state, each through the path the UI takes. Clients connect
+  per command, so a connection cannot guard the player's sound: commands that change it need a
+  session - `session.begin` remembers the sound and pauses the LiveState, `session.end` brings it
+  back. A browser's HTTP request is closed unanswered. Measuring the standalone's clock paths
+  comes with stage 2 (render and window capture). Client: `tools/control/jass_ctl.py`;
+  protocol in `docs/DEVELOPER_GUIDE.md` §7.4.
 - **The MiniLab 3's display shows what the knobs do.** Connected to JASS the MiniLab's screen
   showed nothing useful, so the player had to look at the computer to know which module was
   marked and what a knob was moving (maintainer 2026-11-29). In the DAW program JASS now writes

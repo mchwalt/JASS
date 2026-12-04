@@ -242,4 +242,29 @@ namespace Modules
         }();
         return ids.contains (id);
     }
+
+    bool isModuleEnableParamId (const juce::String& id)
+    {
+        static const juce::StringArray ids = []
+        {
+            juce::StringArray a;
+            for (const auto& m : all())
+                if (m.enableParamId.isNotEmpty())
+                    a.add (m.enableParamId);
+            return a;
+        }();
+        return ids.contains (id);
+    }
+
+    juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered)
+    {
+        for (const auto& m : all())
+            if (m.id == moduleId)
+            {
+                if (layered != nullptr) *layered = m.layered;
+                return m.enableParamId;
+            }
+        if (layered != nullptr) *layered = false;
+        return {};
+    }
 }

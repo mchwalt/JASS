@@ -184,9 +184,9 @@ encodes the parameter as a small int precisely to avoid constructing a
 
 | Timer | Rate | Job |
 |---|---|---|
-| `SynthyProcessor` (Standalone only) | 1.5 s debounce | LiveState auto-save when `liveDirty` |
+| `SynthyProcessor` (Standalone only) | 1.5 s debounce | LiveState auto-save when `liveDirty` (paused during a control-channel session, 19.1) |
 | `SynthyProcessor::controllerPoll` (Standalone only) | 30 Hz | controller CCs → parameters; every ~2 s re-read enabled MIDI inputs + the Controllers folder (Story 22.1) |
-| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate, controller-profile combo refresh (22.1), controller selection marker (22.5) |
+| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate, controller-profile combo refresh (22.1), controller selection marker (22.5), standalone title tag (19.1) |
 | `ModuleFrame` | 20 Hz (only if the module has dynamic state) | dim state, conditional knobs, combo dependencies, slot LEDs |
 | Displays (`WaveformDisplay`, `SpectrumDisplay`, `SpinningTitle3D`) | 30 Hz | repaint |
 | `EnvelopeDisplay` | 20 Hz | ADSR curve |
@@ -476,6 +476,17 @@ message-thread, checked by `JASS_Render --selftest`.
   loop set in One-Shot, and `jump` repeats fire nothing. The hook may capture
   the editor: the editor's destructor pushes an empty frame list, which also
   drops pending picks.
+
+### 3.7 Control channel thread (Story 19.1)
+
+A third thread exists only in the standalone with `%AppData%\JASS\control.json`:
+the **control channel** (Story 19.1, `Source/Control/`). It accepts, frames and
+parses request lines and then *waits*; every command runs on the message thread
+(`callAsync` + a shared request + `WaitableEvent`, 10 s limit, a timed-out
+command is abandoned and never runs late). It never touches the engine or the
+processor directly, and nothing is added to `processBlock`. The processor stops
+it first in its destructor; a command posted after that finds a cleared "alive"
+flag and does nothing ([DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) §7.4).
 
 ---
 

@@ -1,6 +1,8 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../PluginProcessor.h"
+#include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
+#include <optional>
 #include "WaveformDisplay.h"
 #include "SpectrumDisplay.h"
 #include "PresetBankPanel.h"          // PRESETS quick-access bank (F1..F12)
@@ -386,6 +388,7 @@ public:
     {
         stopTimer();
         processor.onStateReloaded = nullptr;   // the async re-load must not reach a dead editor
+        processor.editorHooks = {};            // 19.1: the control channel answers "no editor" now
         if (rackBody != nullptr && rackBody->onShownFramesChanged != nullptr)
         {
             // 22.5: no rack on screen, nothing to select — the knobs are back on their fallback.
@@ -442,7 +445,14 @@ private:
     juce::String shownLabel;                     // last text pushed to the label (change-detect)
     void setPresetName(const juce::String& name);
     void updatePresetLabel();                    // composes "Preset: X" / "Current State"
-    void loadPresetFile(const juce::File& f);    // shared LOAD path (LOAD button + bank F-keys)
+    // Shared LOAD path (LOAD button, bank F-keys, control channel). `scope` unset = the layer
+    // selection decides; `quiet` (19.1) = no dialogs, the outcome carries the error text instead.
+    struct PresetLoadOutcome { bool ok = false; bool migrated = false; juce::String error; };
+    PresetLoadOutcome loadPresetFile(const juce::File& f, std::optional<PresetIO::LoadScope> scope = std::nullopt,
+                                     bool quiet = false);
+    juce::String savePresetFile(const juce::File& f);   // shared SAVE path (SAVE dialog + control channel); "" or the error
+    void updateStandaloneTitle();                // "JUCE" + the control channel's tag (19.1)
+    void resetAll();                             // the header's RESET (also the control channel's app.reset)
     void doublePercPattern();                    // PERC header x2: pattern doubles behind itself
     // STEP SEQ header LOAD MIDI / SAVE MIDI (15.8) — of the layer whose module was clicked (21.8).
     void chooseMidiImport(int lane);

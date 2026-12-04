@@ -9,7 +9,8 @@
 //   --roundtrip         after loading: preset (toVar → applyVar) and DAW state (get/setState) into a
 //                       fresh processor; every parameter must come back identical (exit 3 if not)
 //   --note <n>          play only note n (held 0.35 s, three times) instead of the fixed script
-//   JASS_Render.exe --selftest   router / Split filter / pattern channel / layer-B preset checks
+//   JASS_Render.exe --selftest   router / Split filter / pattern channel / layer-B preset checks,
+//                                control channel commands (19.1)
 //                                (run from the repo root: it reads DemoPresets), exit 4 on a failure
 //   --over-init         start from Init, then load as the app does with A+B lit (the whole file)
 //   --save <file.jass>  write the loaded state back as a preset (round-trip a file byte for byte)
@@ -26,12 +27,15 @@
 // a backup) — the driver therefore hands in copies, never the user's files.
 
 #include <JuceHeader.h>
+#include <thread>
 #include "../PluginProcessor.h"
 #include "../Audio/PresetIO.h"
 #include "../Audio/SeqMidiIO.h"   // review group 2: MIDI import / export per lane
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
+#include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
+#include "../Control/ControlCommands.h"
 
 namespace
 {
@@ -3796,6 +3800,331 @@ namespace
     }
 }
 
+namespace
+{
+    // Story 19.1: the transport. A client on a worker thread talks to a channel on a free loopback
+    // port while this (message) thread dispatches; the worker ends the dispatch loop when done, so
+    // this runs last in the selftest.
+    struct LineClient
+    {
+        juce::StreamingSocket s;
+        std::string buf;
+        bool closed = false;
+        bool connect (int port) { return s.connect ("127.0.0.1", port, 3000); }
+        void send (const std::string& bytes) { s.write (bytes.data(), (int) bytes.size()); }
+        // The next reply line, "" after a timeout or when the peer closed (then `closed`).
+        juce::String line (int timeoutMs = 3000)
+        {
+            const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+            for (;;)
+            {
+                if (const auto nl = buf.find ('\n'); nl != std::string::npos)
+                {
+                    const auto l = buf.substr (0, nl);
+                    buf.erase (0, nl + 1);
+                    return juce::String::fromUTF8 (l.data(), (int) l.size());
+                }
+                if (closed || juce::Time::getMillisecondCounter() > end)
+                    return {};
+                const int ready = s.waitUntilReady (true, 100);
+                if (ready < 0) { closed = true; continue; }
+                if (ready == 0) continue;
+                char tmp[4096];
+                const int n = s.read (tmp, (int) sizeof (tmp), false);
+                if (n <= 0) { closed = true; continue; }
+                buf.append (tmp, (size_t) n);
+            }
+        }
+    };
+
+    void loopbackChecks (Rig& r)
+    {
+        std::cout << "Control channel transport (19.1, loopback)" << std::endl;
+        ControlChannel ch;
+        ControlCommands::registerAll (ch, *r.p);
+        int port = 47321;
+        while (port < 47421 && ! ch.start (port)) ++port;
+        if (! ch.isRunning()) { expect (false, "loopback: a free port 47321..47420"); return; }
+
+        auto idOf = [] (const juce::String& line) { return (int) juce::JSON::parse (line)["id"]; };
+        bool twoInOne = false, crlf = false, blankSilent = false, busy = false, stillServed = false;
+        bool httpClosed = false, httpSilent = false;
+        std::thread worker ([&]
+        {
+            LineClient c;
+            if (c.connect (port))
+            {
+                c.send ("{\"id\":1,\"cmd\":\"app.info\"}\n{\"id\":2,\"cmd\":\"session.status\"}\n");
+                const auto a = c.line(), b = c.line();
+                twoInOne = idOf (a) == 1 && idOf (b) == 2;
+                c.send ("{\"id\":3,\"cmd\":\"session.status\"}\r\n");
+                crlf = idOf (c.line()) == 3;
+                c.send ("\n   \n{\"id\":4,\"cmd\":\"session.status\"}\n");
+                blankSilent = idOf (c.line()) == 4;   // the first reply after the blanks is 4's
+                LineClient second;
+                if (second.connect (port))
+                    busy = second.line().contains ("busy");
+                c.send ("{\"id\":5,\"cmd\":\"session.status\"}\n");
+                stillServed = idOf (c.line()) == 5;
+                c.s.close();
+            }
+            juce::Thread::sleep (200);   // the channel notices the close and accepts again
+            LineClient h;
+            if (h.connect (port))
+            {
+                h.send ("POST / HTTP/1.1\r\nHost: x\r\n\r\n{\"cmd\":\"session.begin\"}\n");
+                httpSilent = h.line (2000).isEmpty();
+                httpClosed = h.closed;
+            }
+            juce::MessageManager::getInstance()->stopDispatchLoop();
+        });
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        worker.join();
+        ch.stop();
+
+        expect (twoInOne, "loopback: two requests in one write -> two replies, in order");
+        expect (crlf, "loopback: a CRLF-terminated line works");
+        expect (blankSilent, "loopback: blank lines get no reply");
+        expect (busy, "loopback: a second concurrent client gets busy");
+        expect (stillServed, "loopback: the first client is still served after that");
+        expect (httpSilent && httpClosed, "loopback: an HTTP POST -> closed with no reply");
+        expect (! r.p->isControlSession(), "loopback: the POST body (session.begin) did not run");
+    }
+
+    // Story 19.1: the control channel without a socket - handleLine runs the command right here on
+    // the message thread, so the framing, the dispatch and every command can be asserted directly.
+    void controlChecks()
+    {
+        using namespace Parameters;
+        std::cout << "Control channel (19.1)" << std::endl;
+        Rig r;
+        ControlChannel ch;   // after the Rig: destroyed first
+        ControlCommands::registerAll (ch, *r.p);
+        auto call = [&ch] (const juce::String& line) { return juce::JSON::parse (ch.handleLine (line)); };
+        auto okOf = [] (const juce::var& v) { return v["ok"].isBool() && (bool) v["ok"]; };
+        auto errHas = [] (const juce::var& v, const char* s)
+        {
+            const bool hit = v["ok"].isBool() && ! (bool) v["ok"] && v["error"].toString().contains (s);
+            if (! hit) std::cerr << "        reply: " << juce::JSON::toString (v, true) << std::endl;
+            return hit;
+        };
+        auto raw = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        auto cmd = [&call] (const juce::String& name, const juce::String& argsJson = "{}")
+        { return call ("{\"id\":1,\"cmd\":\"" + name + "\",\"args\":" + argsJson + "}"); };
+
+        // ---- framing / dispatch ----
+        expect (errHas (call ("{nope"), "malformed JSON"), "malformed JSON -> error reply");
+        expect (errHas (call ("[1,2]"), "one JSON object"), "a JSON array -> error reply");
+        expect (errHas (call ("{\"id\":3}"), "missing \"cmd\""), "missing cmd -> error reply");
+        {
+            const auto v = call ("{\"id\":7,\"cmd\":\"no.such\"}");
+            expect (errHas (v, "unknown command") && (int) v["id"] == 7, "unknown command -> error, id echoed");
+        }
+        expect (errHas (call ("{\"cmd\":\"app.info\",\"args\":[1]}"), "\"args\" must be an object"), "args not an object -> error");
+        expect (ch.handleLine ("POST / HTTP/1.1").isEmpty() && ch.handleLine ("GET /x HTTP/1.1").isEmpty(),
+                "HTTP request lines -> closed unanswered");
+        expect (errHas (call ("Host: 127.0.0.1:7788"), "malformed JSON") && errHas (call ("cmd:app.info"), "malformed JSON"),
+                "header-like lines (or a typo) -> a normal malformed-JSON error");
+        expect (! ControlChannel::looksLikeHttp ("{\"cmd\":\"app.info\"}") && ! ControlChannel::looksLikeHttp ("not json"),
+                "a JSON line / plain garbage is no HTTP line");
+        expect (okOf (cmd ("app.info")), "app.info -> ok");
+
+        // ---- sessions: gating ----
+        expect (errHas (cmd ("param.set", R"({"id":"filterCutoff","value":800})"), "session.begin"), "param.set outside a session -> refused");
+        expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"X"}})"), "session.begin"), "pattern.set outside a session -> refused");
+        expect (errHas (cmd ("state.set", R"({"base64":"AAAA"})"), "session.begin"), "state.set outside a session -> refused");
+        expect (errHas (cmd ("session.end"), "no session"), "session.end without a session -> error");
+
+        setParam (*r.p, ID::filterCutoff, 1234.0f);   // the player's sound before the session
+        r.p->getPatterns().steps[0].clear();
+        r.p->setCurrentPresetName ("Player");
+        r.p->markPresetClean();
+        {
+            const auto v = cmd ("session.begin");
+            expect (okOf (v) && (bool) v["result"]["started"], "session.begin -> started");
+            expect (okOf (cmd ("session.begin")) && ! (bool) cmd ("session.begin")["result"]["started"], "a second session.begin keeps the running one");
+            expect ((bool) cmd ("session.status")["result"]["active"], "session.status -> active");
+        }
+
+        // ---- param.set ----
+        {
+            const auto v = cmd ("param.set", R"({"id":"filterCutoff","value":1e9})");
+            const auto* fc = r.p->getAPVTS().getParameter (ID::filterCutoff);
+            expect (okOf (v) && (bool) v["result"]["clamped"] && v["result"].hasProperty ("requested")
+                        && std::abs (raw (ID::filterCutoff) - fc->getNormalisableRange().end) < 0.5f,
+                    "param.set out of range -> clamped to max, clamp + request reported");
+            const auto huge = cmd ("param.set", R"({"id":"filterCutoff","value":1e300})");
+            expect (okOf (huge) && (bool) huge["result"]["clamped"] && (double) huge["result"]["requested"] == 1e300
+                        && std::abs (raw (ID::filterCutoff) - fc->getNormalisableRange().end) < 0.5f,
+                    "param.set 1e300 -> clamped in double, requested = the asked number");
+            expect (errHas (cmd ("param.set", R"({"id":"noSuchParam","value":1})"), "unknown parameter"), "param.set unknown id -> error");
+            expect (errHas (cmd ("param.set", R"({"id":"filterCutoff","value":"loud"})"), "number"), "param.set text on a knob -> error");
+            expect (r.p->isPresetModified(), "param.set marks the preset modified");
+        }
+        juce::AudioParameterChoice* choice = nullptr;
+        juce::AudioParameterInt* intP = nullptr;
+        for (auto* ap : r.p->getParameters())
+        {
+            if (choice == nullptr) if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (ap); c != nullptr && c->choices.size() >= 3) choice = c;
+            if (intP == nullptr)   if (auto* i = dynamic_cast<juce::AudioParameterInt*> (ap); i != nullptr && i->getRange().getLength() >= 2) intP = i;
+        }
+        if (choice != nullptr)
+        {
+            const auto v = cmd ("param.set", "{\"id\":\"" + choice->paramID + "\",\"value\":\"" + choice->choices[2].toUpperCase() + "\"}");
+            expect (okOf (v) && choice->getIndex() == 2, "param.set choice by text (any case) -> that index");
+            expect (errHas (cmd ("param.set", "{\"id\":\"" + choice->paramID + "\",\"value\":\"no such choice\"}"), "choices"),
+                    "param.set unknown choice text -> error listing the choices");
+            expect (errHas (cmd ("param.set", "{\"id\":\"" + choice->paramID + "\",\"value\":1.5}"), "choices"), "param.set fractional choice index -> error");
+        }
+        else expect (false, "a choice parameter with 3+ choices exists");
+        {
+            expect (okOf (cmd ("param.set", R"({"id":"filterOn","value":"off"})")) && raw (ID::filterOn) < 0.5f
+                        && okOf (cmd ("param.set", R"({"id":"filterOn","value":"on"})")) && raw (ID::filterOn) > 0.5f,
+                    "param.set switch with \"on\" / \"off\"");
+            expect (errHas (cmd ("param.set", R"({"id":"filterOn","value":"maybe"})"), "switch"), "param.set switch with other text -> error");
+            expect (errHas (cmd ("param.set", R"({"id":"filterOn","value":0.7})"), "switch"), "param.set switch with 0.7 -> error (same rule as module.enable)");
+        }
+        if (intP != nullptr)
+        {
+            const int lo = intP->getRange().getStart();
+            const auto v = cmd ("param.set", "{\"id\":\"" + intP->paramID + "\",\"value\":" + juce::String (lo + 1.4) + "}");
+            expect (okOf (v) && intP->get() == lo + 1 && v["result"].hasProperty ("requested") && ! (bool) v["result"]["clamped"],
+                    "param.set int 1.4 above min -> rounded, requested reported");
+        }
+        else expect (false, "an int parameter exists");
+
+        // ---- module.enable ----
+        {
+            const juce::String bOn = juce::String (Modules::kLayerBPrefix) + ID::filterOn;
+            const auto v = cmd ("module.enable", R"({"id":"bfilter","on":false})");
+            expect (okOf (v) && v["result"]["param"].toString() == bOn && raw (bOn) < 0.5f, "module.enable bfilter -> layer B's FILTER switch");
+            expect (errHas (cmd ("module.enable", R"({"id":"bfilter","on":true,"layer":"A"})"), "layer B's"), "module.enable bfilter with layer A -> conflict error");
+            expect (errHas (cmd ("module.enable", "{\"id\":\"" + bOn + "\",\"on\":true,\"layer\":\"A\"}"), "layer B's"), "module.enable bfilterOn with layer A -> conflict error");
+            expect (errHas (cmd ("module.enable", R"({"id":"perc","on":true,"layer":"B"})"), "no layer B"), "module.enable perc with layer B -> error");
+            expect (okOf (cmd ("module.enable", R"({"id":"filter","on":true,"layer":"B"})")) && raw (bOn) > 0.5f, "module.enable filter layer B -> B's switch");
+            expect (errHas (cmd ("module.enable", R"({"id":"filter","on":0.5})"), "\"on\""), "module.enable on 0.5 -> error");
+        }
+
+        // ---- pattern.set / get ----
+        {
+            auto v = cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"X.X","pitch":[0,7,12],"gate":"100 50 100"}})");
+            v = cmd ("pattern.get", R"({"lane":"A"})");
+            expect (okOf (v) && v["result"]["attrs"]["on"].toString() == "X.X" && v["result"]["attrs"]["pitch"].toString() == "0 7 12"
+                        && v["result"]["attrs"]["gate"].toString() == "100 50 100", "pattern.set / get A round trip");
+            cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"X"}})");
+            v = cmd ("pattern.get", R"({"lane":"A"})");
+            expect (v["result"]["attrs"]["on"].toString() == "X" && v["result"]["attrs"]["pitch"].toString() == "0",
+                    "pattern.set replaces (attributes not given read empty)");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"pitch":"0 x 7"}})"), "whole number"), "pattern.set pitch token 'x' -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"gate":[100,50.5]}})"), "whole number"), "pattern.set gate 50.5 -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"on":["X"]}})"), "arrays only"), "pattern.set on as an array -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"lane1":"X"}})"), "unknown attribute"), "pattern.set a perc row on A -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"C","attrs":{}})"), "\"lane\""), "pattern.set lane C -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"XoX"}})"), "only 'X'"), "pattern.set on with 'o' -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"perc","attrs":{"lane1":"X-X"}})"), "only 'X'"), "pattern.set perc row with '-' -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"perc","attrs":{"vel1":"7F4"}})"), "hex"), "pattern.set vel odd length -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"perc","attrs":{"vel1":"7FZZ"}})"), "hex"), "pattern.set vel non-hex -> error");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"pitch":[0,30]}})"), "-24..24"), "pattern.set pitch 30 -> error naming the range");
+            expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"gate":"100 200"}})"), "5..102"), "pattern.set gate 200 -> error naming the range");
+
+            cmd ("pattern.set", R"({"lane":"perc","attrs":{"lane1":"X...X"}})");
+            v = cmd ("pattern.get", R"({"lane":"perc"})");
+            expect (v["result"]["attrs"]["lane1"].toString() == "X...X", "pattern.set / get perc round trip");
+            cmd ("pattern.set", R"({"lane":"perc","attrs":{"lane2":"X"}})");
+            v = cmd ("pattern.get", R"({"lane":"perc"})");
+            expect (! v["result"]["attrs"]["lane1"].toString().contains ("X") && v["result"]["attrs"]["lane2"].toString() == "X",
+                    "pattern.set perc replaces the whole grid");
+        }
+
+        // ---- state ----
+        {
+            const auto blob = cmd ("state.get")["result"]["base64"].toString();
+            const float before = raw (ID::filterCutoff);
+            setParam (*r.p, ID::filterCutoff, 300.0f);
+            const auto v = cmd ("state.set", "{\"base64\":\"" + blob + "\"}");
+            expect (okOf (v) && std::abs (raw (ID::filterCutoff) - before) < 0.5f, "state.get -> state.set restores the state");
+            expect (errHas (cmd ("state.set", R"({"base64":"AAAAAAAA"})"), "not a JASS state"), "state.set garbage blob -> error");
+            expect (errHas (cmd ("state.set", R"({"base64":""})"), "missing"), "state.set empty -> error");
+        }
+
+        // ---- notes / names (no editor in the selftest) ----
+        expect (errHas (cmd ("note.on", R"({"note":60.5})"), "whole number"), "note.on 60.5 -> error");
+        expect (errHas (cmd ("note.on", R"({"note":1e300})"), "whole number"), "note.on 1e300 -> error (no cast)");
+        expect (errHas (cmd ("note.on", R"({"note":60,"velocity":0})"), "velocity"), "note.on velocity 0 -> error");
+        r.p->getKeyboardState().noteOn (1, 64, 0.8f);   // the player's own key
+        expect (okOf (cmd ("note.on", R"({"note":62})")) && okOf (cmd ("notes.off"))
+                    && ! r.p->getKeyboardState().isNoteOn (1, 62) && r.p->getKeyboardState().isNoteOn (1, 64),
+                "notes.off -> only the client's notes, the player's key stays down");
+        r.p->getKeyboardState().noteOff (1, 64, 0.0f);
+        expect (okOf (cmd ("note.on", R"({"note":60})")) && r.p->getKeyboardState().isNoteOn (1, 60), "note.on -> key down on channel 1");
+        if (ch.onClientGone) ch.onClientGone();
+        expect (! r.p->getKeyboardState().isNoteOn (1, 60), "client gone -> its notes released");
+        expect (errHas (cmd ("sampler.wait", R"({"timeout_ms":-1})"), "timeout_ms"), "sampler.wait negative timeout -> error");
+        expect (errHas (cmd ("preset.save", R"({"name":"a/b"})"), "no path"), "preset.save with a path -> refused");
+        expect (errHas (cmd ("preset.save", R"({"name":".."})"), "no path"), "preset.save '..' -> refused");
+        expect (errHas (cmd ("preset.save", R"({"name":"con<1>"})"), "no path"), "preset.save Windows-illegal name -> refused");
+        expect (errHas (cmd ("preset.save", R"({"name":"CON"})"), "no path") && errHas (cmd ("preset.save", R"({"name":"nul.txt"})"), "no path")
+                    && errHas (cmd ("preset.save", R"({"name":"com1"})"), "no path") && errHas (cmd ("preset.save", R"({"name":"LPT9"})"), "no path"),
+                "preset.save Windows device names (CON, nul.txt, com1, LPT9) -> refused");
+        {
+            const auto v = cmd ("sampler.wait", R"({"timeout_ms":0})");
+            expect (okOf (v) && (bool) v["result"]["ready"] && v["result"]["pending"].size() == 0,
+                    "sampler.wait timeout 0, nothing pending -> ready, pending []");
+        }
+        {
+            const auto name = "zz-selftest-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64());
+            const auto file = PresetIO::presetsFolder().getChildFile (name + ".jass");
+            file.replaceWithText ("{}");
+            expect (errHas (cmd ("preset.save", "{\"name\":\"" + name + "\"}"), "exists"), "preset.save an existing name without overwrite -> refused (before the editor check)");
+            file.deleteFile();
+        }
+        {
+            juce::String plainBool;   // a switch that is no module's on/off
+            for (auto* ap : r.p->getParameters())
+                if (auto* b = dynamic_cast<juce::AudioParameterBool*> (ap))
+                    if (! Modules::isModuleEnableParamId (b->paramID) && ! b->paramID.startsWith (Modules::kLayerBPrefix)) { plainBool = b->paramID; break; }
+            const std::string what = "module.enable on a switch that is no module's (" + plainBool.toStdString() + ") -> unknown module";
+            expect (plainBool.isNotEmpty() && errHas (cmd ("module.enable", "{\"id\":\"" + plainBool + "\",\"on\":true}"), "unknown module"),
+                    what.c_str());
+        }
+        expect (errHas (cmd ("preset.save", R"({"name":"zz selftest #2, dark; @x"})"), "no editor"),
+                "preset.save '#,;@' name accepted (then: no editor)");
+
+        // ---- session.end: the sound from before ----
+        {
+            const auto v = cmd ("session.end");
+            expect (okOf (v) && std::abs (raw (ID::filterCutoff) - 1234.0f) < 0.5f, "session.end -> the knob from before the session");
+            expect (r.p->getPatterns().steps[0].lastUsed() < 0 && r.p->getPatterns().perc.lastHit() < 0,
+                    "session.end -> figure and grid from before the session");
+            expect (r.p->getCurrentPresetName() == "Player" && ! r.p->isPresetModified(), "session.end -> name and clean flag from before");
+            expect (! r.p->isControlSession() && errHas (cmd ("param.set", R"({"id":"filterCutoff","value":800})"), "session.begin"),
+                    "after session.end changing commands are refused again");
+        }
+
+        // ---- control.json ----
+        {
+            const auto f = juce::File::createTempFile (".json");
+            f.deleteFile();
+            expect (ControlChannel::portFromConfig (f) == 0, "control.json missing -> 0 (off)");
+            auto with = [&f] (const char* text) { f.replaceWithText (text); return ControlChannel::portFromConfig (f); };
+            expect (with ("{\"port\": \"7788\"}") == -1, "control.json port as a string -> rejected");
+            expect (with ("{\"port\": 7788.5}") == -1, "control.json fractional port -> rejected");
+            expect (with ("{\"port\": 70000}") == -1 && with ("{\"port\": 0}") == -1, "control.json port out of range -> rejected");
+            expect (with ("not json") == -1 && with ("[7788]") == -1, "control.json not an object -> rejected");
+            expect (with ("{\"port\": 7788}") == 7788, "control.json valid port -> 7788");
+            {
+                const char bom[] = "\xef\xbb\xbf{\"port\": 7789}";   // raw bytes, as PowerShell 5.1 writes them
+                f.replaceWithData (bom, sizeof (bom) - 1);
+                expect (ControlChannel::portFromConfig (f) == 7789, "control.json with a UTF-8 BOM -> 7789");
+            }
+            f.deleteFile();
+        }
+
+        // ---- the transport over a real loopback socket (LAST: it ends the dispatch loop) ----
+        loopbackChecks (r);
+    }
+}
+
 int main (int argc, char* argv[])
 {
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
@@ -3809,6 +4138,7 @@ int main (int argc, char* argv[])
         percChecks();
         padChecks();
         factorySeedChecks();
+        controlChecks();
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }

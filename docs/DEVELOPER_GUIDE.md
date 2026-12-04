@@ -169,6 +169,7 @@ DSP with your own FFT/cmath):
 | `tools/measure_binaural_room.py` | measurement harness used to calibrate the ROOM detents |
 | `Wavetables/generate_wavetables.py` | regenerate the example wavetables |
 | `Samples/generate_samples.py` | regenerate the example samples |
+| `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
 
 ---
 
@@ -276,6 +277,7 @@ Two independent version numbers — don't conflate them:
 | `ui-language.txt` | help language (`EN`/`DE`; written once changed) |
 | `title-anim.txt` | 3-D title animation flag (`0` = off) |
 | `PresetsBackup\` | originals backed up before format migration rewrites |
+| `control.json` | optional, **absent by default**: `{"port": 7788}` switches on the control channel (§7.4) |
 | `JASS.settings` | **JUCE standalone wrapper's own file** (not JASS code): audio/MIDI device setup, window position, its own plugin-state blob. On Linux: `~/.config/JASS/JASS.settings`. |
 
 **Migration**: on first launch, if `%AppData%\JASS` doesn't exist and
@@ -306,6 +308,108 @@ what the current module selection costs against it.
 To simulate a fresh install: quit JASS, delete (or rename) `%AppData%\JASS`.
 Seeding recreates presets/wavetables/samples on next start. Deleting only
 `JASS.settings` resets window placement + audio/MIDI device selection.
+
+### 7.4 Control channel (standalone, Story 19.1)
+
+Drives the running standalone from a script or an agent: load a preset, set a
+parameter, write a figure, play a note, read / write the state. Stage 1 of
+19.1 (stage 2, render and window capture, and stage 3, the Python MCP
+bridge, are later). Code:
+`Source/Control/ControlChannel.*` (socket, framing, dispatch) and
+`Source/Control/ControlCommands.cpp` (the commands).
+
+- **Off by default.** Only when `%AppData%\JASS\control.json` exists with a
+  valid port: `{"port": 7788}` (a whole number 1..65535; a UTF-8 BOM is fine).
+  No file, no socket, no thread. The title strip then reads
+  `JUCE [control :7788]` (`· session` while a session runs, `:7788 failed]`
+  when the port is taken, `[control.json invalid]` when the file is rejected).
+  It opens after the startup LiveState reload. Never in a DAW, never in
+  `JASS_Render`.
+- **Local only, no authentication - and local is not safe.** It binds
+  `127.0.0.1`, so it cannot be reached from another machine; but every program
+  running on this machine can connect and drive JASS (load, overwrite presets
+  with `overwrite: true`, set state). Switch it on only while you use it.
+  Browsers are refused: an HTTP request line (`POST / HTTP/1.1`, anything
+  containing ` HTTP/`) closes the connection unanswered. A browser always
+  sends that line first, so its headers and body never run - a web page
+  cannot post commands to it. A header-like line on its own is just
+  malformed JSON. One client at a time; a second one gets a `busy` error and
+  is closed - checked between commands, so it waits while a long command
+  (`sampler.wait`) runs.
+- **Protocol:** TCP, one JSON object per line (UTF-8, `\n`), one reply line
+  per request:
+  `{"id":1,"cmd":"param.set","args":{"id":"filterCutoff","value":800}}` →
+  `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error":"..."}`.
+  Malformed JSON, an unknown command, bad arguments or a line over 4 MB get an
+  error reply (`id` null when unreadable); the connection stays open.
+- **Threading:** the channel's thread only reads, parses and waits; every
+  command runs on the message thread (`callAsync` + wait, 10 s limit), through
+  the same path the UI takes. Nothing is added to `processBlock`. Quitting
+  stops the channel first; a command posted but not yet run is dropped.
+- **Sessions protect the player's sound.** Commands that change the sound
+  (`param.set`, `module.enable`, `preset.load`, `pattern.set`, `state.set`,
+  `app.reset`, `rack.reset`) are refused outside a session. `session.begin`
+  snapshots the current state in memory (what the LiveState would hold, with
+  the preset name and the modified flag) and pauses LiveState saving - the
+  1.5 s save and the save on quit. `session.end` puts the snapshot back on
+  screen (rack, name label, clean flag as after a load) and resumes saving. A
+  session survives disconnects (clients may connect per command); it ends only
+  with `session.end` or by quitting JASS - then the LiveState stays as it was
+  before the session. An agent's sound is kept only with `preset.save`.
+  Reading commands, notes, `preset.save` and `sampler.wait` need no session.
+- **A session never ended keeps the LiveState paused until quit** - the
+  player's own edits made after `session.begin` are not saved either, and
+  `session.end` throws them away with the agent's. The title's `· session`
+  shows that one is running.
+- **`preset.load` may rewrite an old-format preset file in place** (the format
+  migration, original backed up to `PresetsBackup\`); `session.end` restores
+  the sound, not that file.
+- **Notes** need no session. They take the on-screen keyboard's path, so
+  while the player has STEP SEQ recording armed, a client's `note.on` enters
+  the figure like a played key. The notes a connection turned on are released
+  when that connection closes and when the channel stops - to hold a note,
+  keep the connection open (send `note.on` ... `note.off` in one stdin run of
+  `jass_ctl.py`). `notes.off` releases only the client's own notes, never keys
+  the player holds.
+- **Editor-bound commands** (`preset.load`, `preset.save`, `app.reset`,
+  `rack.reset`) call the editor's own handlers (`SynthyProcessor::EditorHooks`)
+  and answer `no editor` while the window is closed.
+
+| Command | Args | Does |
+|---|---|---|
+| `session.begin` / `session.end` / `session.status` | – | start an agent session (snapshot, LiveState paused) / restore the snapshot and resume / `{"active", "restores"}` |
+| `app.info` | – | name, version, hosted, sample rate, block size, audio device, preset, modified, layer focus, port, editor (whether the editor-bound commands work now), session, command list |
+| `param.list` | `prefix?` | every parameter: id, name, kind, plain value, text, min/max/default, choices |
+| `param.get` | `id` | one parameter |
+| `param.set` | `id`, `value` | a knob move: plain units (choice: index or choice text; switch: true/false, 0/1, `"on"`/`"off"`/`"true"`/`"false"`, nothing else); out of range is clamped (`clamped`), and `requested` is reported whenever the value read back differs (clamp or int / step rounding) |
+| `module.enable` | `id`, `on`, `layer?` (`A`/`B`) | module id (`filter`, `osc1`, `envelopeadsr`; `bfilter` = B) or its on/off switch id (`filterOn`, `bfilterOn`; no other switch); `on` as for `param.set` switches; an explicit `layer` that contradicts the id is an error; switching on also shows it in the rack |
+| `preset.list` | – | names in the Presets folder |
+| `preset.load` | `name`, `scope?` (`whole`/`keepB`/`intoB`) | the header's LOAD (without `scope` the layer selection decides); `pending` lists sample sets still loading |
+| `preset.save` | `name`, `overwrite?` | the header's SAVE into the Presets folder; refuses an existing name unless `overwrite: true`, and a name with a path separator, `..` or a character Windows forbids; a failed write is an error |
+| `sampler.wait` | `timeout_ms?` (30000) | waits until no sample set is pending: `{"ready": bool, "pending": [...]}` |
+| `pattern.get` | `lane` (`A`/`B`/`perc`) | the figure / grid in its DAW-state text form (`on`, `accent`, `pitch`, `gate`; `lane1..8`, `vel1..8`) |
+| `pattern.set` | `lane`, `attrs` | replaces it from that form (an attribute not given reads empty). Rows (`on`, `accent`, `laneN`) take only `X` and `.`; `velN` two hex digits per step; `pitch` (-24..24) / `gate` (5..102) whole numbers, as a space-separated string or an array - anything else is an error |
+| `note.on` / `note.off` | `note`, `velocity?` (1..127, 100) | the on-screen keyboard's path, channel 1: latch, root and quantised entry as for a played key. Every integer argument must be a whole number in range |
+| `notes.off` | – | releases the notes this client turned on (`released`); the player's keys stay down |
+| `state.get` / `state.set` | – / `base64` | the host-state blob (`getStateInformation`, standard base64). `state.set` keeps `setStateInformation`'s semantics: the restored state is the clean baseline, the preset name is unchanged |
+| `rack.reset` | – | MODULES › Reset layout |
+| `app.reset` | – | the header's RESET |
+
+Client: `python -I tools/control/jass_ctl.py <cmd> [key=value ... | '{json}']`
+(`--raw LINE`, `-` for stdin lines, `--port N`). It reads the port by the same
+rules as JASS. From PowerShell 5.1 use `key=value` (`name="Light Pad"`) or
+stdin: PowerShell strips the inner double quotes of a `'{json}'` argument.
+
+```powershell
+python -I tools/control/jass_ctl.py session.begin
+python -I tools/control/jass_ctl.py param.set id=filterCutoff value=800
+python -I tools/control/jass_ctl.py session.end
+Get-Content requests.txt | python -I tools/control/jass_ctl.py -
+```
+
+Before testing, back up `LiveState.jass`; delete `control.json` to switch the
+channel off again. `JASS_Render --selftest` drives every command through
+`ControlChannel::handleLine` without a socket.
 
 ---
 
