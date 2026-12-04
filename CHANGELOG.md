@@ -94,6 +94,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   `notes.off`). A render occupies the channel until it ends. It is refused while a sample set
   or kit is still loading, and an aborted render (quit, device change, write error) keeps the
   old file.
+  Stage 3 puts an MCP server in front of the channel (`tools/mcp/jass_mcp.py`, registered in
+  Claude Code with `claude mcp add --scope local jass -- python -I <repo>/tools/mcp/jass_mcp.py`): an
+  agent had to shell out to `jass_ctl.py` once per command, and since every call was a new
+  connection a played note stopped as soon as it started, and a rendered WAV still needed a
+  separate analysis by hand. The bridge offers every command as a tool and keeps one
+  connection open, so a note sounds until it is released; when JASS is restarted the next call
+  reconnects once before sending and says so (a command is never sent twice), and when JASS
+  is not running the call says how to switch the channel on - the bridge starts nothing itself. Its `measure` tool turns a render into
+  numbers inside the session: level, RMS per beat, onsets and how far each lies from the 1/16
+  grid, and an f0 estimate. Standard library only, like every tool in the repository.
 - **The MiniLab 3's display shows what the knobs do.** Connected to JASS the MiniLab's screen
   showed nothing useful, so the player had to look at the computer to know which module was
   marked and what a knob was moving (maintainer 2026-11-29). In the DAW program JASS now writes

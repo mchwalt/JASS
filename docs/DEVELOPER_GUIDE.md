@@ -170,6 +170,9 @@ DSP with your own FFT/cmath):
 | `Wavetables/generate_wavetables.py` | regenerate the example wavetables |
 | `Samples/generate_samples.py` | regenerate the example samples |
 | `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
+| `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` (§7.4) |
+| `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0 (also on its own) |
+| `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
 
 ---
 
@@ -313,8 +316,8 @@ Seeding recreates presets/wavetables/samples on next start. Deleting only
 
 Drives the running standalone from a script or an agent: load a preset, set a
 parameter, write a figure, play a note, read / write the state, render the
-engine to a WAV and capture the window as a PNG. Stages 1 and 2 of 19.1
-(stage 3, the Python MCP bridge with `measure`, is later). Code:
+engine to a WAV and capture the window as a PNG - and, through the MCP bridge
+below, let Claude Code do all of it and measure the WAV. Code:
 `Source/Control/ControlChannel.*` (socket, framing, dispatch) and
 `Source/Control/ControlCommands.cpp` (the commands).
 
@@ -459,6 +462,81 @@ channel off again. `JASS_Render --selftest` drives every command through
 `ControlChannel::handleLine` without a socket, including one real 0.5 s
 `render` of the test processor read back as a WAV. `jass_ctl.py` scales its
 socket timeout from `seconds` (render) and `timeout_ms` (sampler.wait).
+
+#### MCP bridge (`tools/mcp/jass_mcp.py`, 19.1 stage 3)
+
+An MCP server over stdio in front of the channel, so an agent in Claude Code
+calls the commands as tools instead of shelling out to `jass_ctl.py`.
+Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
+
+- **Register once** (the maintainer's call - it is not registered by
+  default), then restart Claude Code:
+  `claude mcp add --scope local jass -- python -I D:/Projects/C++/JASS/tools/mcp/jass_mcp.py`
+  (append `--port N` to override `control.json`). Give the script's absolute
+  path: Claude Code does not promise to start the server in the repo folder.
+  `--scope local` stores the server for this project path only - it shows up
+  in sessions started from this folder, not elsewhere. Run it by hand only to
+  debug - it waits for JSON-RPC on stdin.
+- **It starts nothing.** JASS must already run with `control.json`. Without a
+  port (no `control.json`, no `--port`) a call answers `no port: JASS's
+  control channel is off - create ...control.json...`; with a port but nobody
+  listening it answers `JASS not reachable on 127.0.0.1:7788 - is it running
+  with control.json?`. Either way the server keeps running. The port follows
+  `jass_ctl.py`'s rules (shared code), re-read on every connect.
+- **One connection**, opened on the first tool call and kept for every call
+  after it - so a `note_on` keeps sounding until `note_off`. The bridge then
+  holds JASS's one client slot: a `jass_ctl.py` beside it gets `busy`, and a
+  bridge that finds the slot taken answers that another client holds the
+  channel (nothing was run). To free the slot, restart the server from
+  Claude Code's `/mcp` menu or quit Claude Code.
+- **Reconnect, never resend.** Before each call the bridge checks the kept
+  connection; if it is gone (JASS restarted, or the last call failed) it
+  reconnects once before sending, and the result carries a second text block
+  saying so. JASS released the notes held over the old connection; a session
+  survives a dropped connection (`session_end` is still due) unless JASS was
+  restarted - `session_status` tells. A failure after a command was sent (no
+  reply in time - the timeout scales like `jass_ctl.py`'s -, a lost
+  connection, a reply for another request) closes the connection and is a
+  tool error saying the outcome is unknown: check with a reading command. The
+  command is never sent twice.
+- **Keep renders short.** The bridge answers one call at a time and waits for
+  the whole render; the MCP client may give up on a long one before JASS is
+  done. Seconds to a minute are safe.
+- **Tools:** every channel command, `.` spelled `_` - `session_begin`,
+  `session_end`, `session_status`, `app_info`, `app_reset`, `rack_reset`,
+  `param_list`, `param_get`, `param_set`, `module_enable`, `preset_list`,
+  `preset_load`, `preset_save`, `sampler_wait`, `pattern_get`, `pattern_set`,
+  `note_on`, `note_off`, `notes_off`, `state_get`, `state_set`, `render`,
+  `window_capture` - with the arguments of the table above, passed through
+  unchanged (the channel checks them). The reply's `result` is the tool's
+  text (JSON); a channel error is a tool error (`isError`) with the channel's
+  message as it is. The session rule applies as for any client.
+- **`measure {path, bpm?, grid?: 16, window?: [t0, t1]}`** runs in the bridge
+  (`tools/mcp/jass_measure.py`, also a command-line tool) and needs no JASS.
+  `path` must be absolute; at most 10 min of audio (the longest render). It
+  reads float (32/64-bit) and PCM (8/16/24/32-bit) WAVs, plain or
+  `WAVE_FORMAT_EXTENSIBLE`, and returns `seconds`, `peakDb` / `rmsDb` (dBFS
+  over all channels; non-finite samples left out and counted in `nonFinite`,
+  as `render` does), and on the mono mix `onsetCount` and `onsets` by
+  `tools/rig/clocktest.py`'s method: the first sample above -40 dBFS after at
+  least 5 ms below a quarter of that. At most 2000 onsets are listed
+  (`onsetsListed` when capped). Without `bpm` they are plain seconds. With
+  `bpm` each is `{t, step, devMs}` - its offset to the nearest 1/`grid` step
+  counted from t = 0 (where a render starts; `grid` = steps per 4/4 bar, 16 =
+  1/16 notes) - plus `maxAbsDevMs`, `meanDevMs`, `meanAbsDevMs` and
+  `rmsPerBeatDb`. With `window`: `f0` (`f0Hz`, `clarity`, `note`, `cents`) by
+  autocorrelation (own FFT, at most 16384 samples from the middle of the
+  window, 40..2000 Hz; `t1` past the end is clamped). The onset method wants
+  gaps: a dense mix that never falls below -52 dBFS for 5 ms shows only the
+  starts after its rests, and a sound with a soft lead-in shows its first
+  audible sample, not its peak. Pure Python: seconds of audio take well under
+  a second, minutes take tens of seconds.
+- **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
+  against a fake channel (initialize, tools/list, a call, a channel error, one
+  connection, reconnect, a stalled command sent once, busy, JASS down,
+  protocol errors) and runs `measure` on synthesised WAVs (1/16 clicks at
+  120 BPM incl. JUNK / EXTENSIBLE / NaN variants, a 220 Hz sine) and its
+  refusals.
 
 ---
 
