@@ -3,8 +3,9 @@ r"""Story 19.1 stage 3 - MCP bridge: Claude Code (or any MCP client) drives the 
 An MCP server over stdio (JSON-RPC 2.0, one message per line) in front of the control channel
 (DEVELOPER_GUIDE §7.4). Every channel command is one tool, `.` spelled `_` (`param_set`,
 `session_begin`, ...); the channel's `result` comes back as the tool's text (JSON), a channel
-error as a tool error carrying the channel's message unchanged. Plus `measure`, which analyses
-a rendered WAV (tools/mcp/jass_measure.py).
+error as a tool error carrying the channel's message unchanged. Plus two local tools: `measure`,
+which analyses a rendered WAV (tools/mcp/jass_measure.py), and `help` (Story 19.2), which serves
+the in-app help (Resources/<EN|DE>/<module>.md) as the agent's knob knowledge.
 
     claude mcp add --scope local jass -- python -I D:/Projects/C++/JASS/tools/mcp/jass_mcp.py
     python -I tools/mcp/jass_mcp.py [--port N]
@@ -30,7 +31,7 @@ import jass_ctl        # noqa: E402  - port rules, line protocol, timeouts: one 
 import jass_measure    # noqa: E402
 
 SERVER_NAME = "jass"
-SERVER_VERSION = "19.1.3"
+SERVER_VERSION = "19.2.0"
 REFUSAL_WAIT_S = 0.15   # JASS refuses a second client within ~100 ms (ControlChannel::refuseWaitingClients)
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 
@@ -94,14 +95,79 @@ MEASURE_TOOL = {
                     ">= 5 ms quiet; at most 2000 listed, onsetsListed when capped). Without bpm onsets are seconds; with bpm "
                     "each is {t, step, devMs} - the offset to the nearest 1/grid step from t = 0 - plus maxAbsDevMs, "
                     "meanDevMs, meanAbsDevMs and rmsPerBeatDb. With window [t0, t1]: f0 (f0Hz, clarity, note, cents) by "
-                    "autocorrelation, 40..2000 Hz. Reads 32/64-bit float and 8/16/24/32-bit PCM. Needs no JASS."),
+                    "autocorrelation, 40..2000 Hz. Timbre over the window when given, else the whole file (timbreSpan): "
+                    "centroidHz (spectral centroid), hfRatioDb (energy >= 3 kHz vs total; warm = low, biting / glassy = high), "
+                    "lowRatioDb (energy < 150 Hz vs total; bass weight), widthCorr (L/R correlation: 1 mono, ~0 wide), "
+                    "decayS (loudest 10 ms frame - at or after noteOff when given - to -20 dB; null if it never gets there; "
+                    "dry = short). Reads 32/64-bit float and 8/16/24/32-bit PCM. Needs no JASS."),
     "inputSchema": {"type": "object", "properties": {
         "path": _PATH,
         "bpm": {"type": "number", "description": "tempo the render ran at"},
         "grid": {"type": "integer", "description": "steps per 4/4 bar, default 16 (1/16 notes)"},
-        "window": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[t0, t1] seconds for the f0 estimate"}},
+        "window": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "[t0, t1] seconds for the f0 estimate and the timbre numbers"},
+        "noteOff": {"type": "number", "description": "seconds: the render's last note-off; decayS is measured from there"}},
         "required": ["path"]},
 }
+
+# Story 19.2: the in-app help as the agent's knob knowledge - one source, read from the repo.
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+HELP_LANGS = ("EN", "DE")
+HELP_ALIASES = {"osc2": "osc1", "osc3": "osc1"}
+
+HELP_TOOL = {
+    "name": "help",
+    "description": ("The in-app help of a JASS module: the help source in the repo (Resources/<lang>/<module>.md; "
+                    "the app shows the copy built into it): what each knob does. Without module: the list of help pages "
+                    "(module ids plus overview pages such as zone-* - osc1, filter, envelopeadsr, ...; osc2 / osc3 read "
+                    "osc1; a layer-B id such as bfilter reads filter). Read it before setting a module's knobs. Needs no JASS."),
+    "inputSchema": {"type": "object", "properties": {
+        "module": {"type": "string", "description": "module id, e.g. filter; omit for the list"},
+        "lang": {"type": "string", "enum": list(HELP_LANGS), "description": "default EN"}}},
+}
+
+LOCAL_TOOLS = ("measure", "help")
+
+
+def help_modules(lang):
+    folder = os.path.join(REPO_ROOT, "Resources", lang)
+    try:
+        names = os.listdir(folder)
+    except OSError as e:
+        raise ToolError(f"help folder not readable: {folder} ({e.strerror or e})") from None
+    return sorted(n[:-3] for n in names if n.endswith(".md"))
+
+
+def help_text(args):
+    """Returns the help text, or the module list as JSON. Raises ToolError."""
+    lang = args.get("lang")
+    if lang is None:
+        lang = "EN"
+    if not isinstance(lang, str) or lang.upper() not in HELP_LANGS:
+        raise ToolError(f"lang must be one of {', '.join(HELP_LANGS)}")
+    lang = lang.upper()
+    modules = help_modules(lang)
+    module = args.get("module")
+    if module is None or module == "":
+        return json.dumps({"lang": lang, "modules": modules, "aliases": HELP_ALIASES}, ensure_ascii=False)
+    if not isinstance(module, str):
+        raise ToolError("module must be a string (a module id)")
+    key = module.strip().lower()
+    if key.endswith(".md"):
+        key = key[:-3]
+    key = HELP_ALIASES.get(key, key)
+    if key not in modules and key.startswith("b"):   # layer B: bfilter -> filter, bosc2 -> osc1
+        rest = HELP_ALIASES.get(key[1:], key[1:])
+        if rest in modules:
+            key = rest
+    if key not in modules:   # only listed ids are opened: no path from outside reaches the file system
+        raise ToolError(f"unknown module {module!r} - known ({lang}): {', '.join(modules)}; aliases: "
+                        + ", ".join(f"{a} -> {b}" for a, b in HELP_ALIASES.items()))
+    path = os.path.join(REPO_ROOT, "Resources", lang, key + ".md")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ToolError(f"cannot read {path}: {e}") from None
 
 
 def tool_name(cmd):
@@ -118,6 +184,7 @@ def build_tools():
         tools.append({"name": name, "description": desc, "inputSchema": schema})
         by_name[name] = cmd
     tools.append(MEASURE_TOOL)
+    tools.append(HELP_TOOL)
     return tools, by_name
 
 
@@ -265,11 +332,17 @@ class Bridge:
             if not isinstance(path, str) or not os.path.isabs(path):
                 return _result("path must be absolute", True)
             try:
-                res = jass_measure.measure(path, args.get("bpm"), args.get("grid", 16), args.get("window"))
+                res = jass_measure.measure(path, args.get("bpm"), args.get("grid", 16), args.get("window"),
+                                           args.get("noteOff"))
             except Exception as e:   # every measure failure is the tool's error, never a protocol error
                 msg = str(e) if isinstance(e, jass_measure.MeasureError) else f"measure failed: {type(e).__name__}: {e}"
                 return _result(msg, True)
             return _result(json.dumps(res, ensure_ascii=False), False)
+        if name == "help":
+            try:
+                return _result(help_text(args), False)
+            except ToolError as e:
+                return _result(str(e), True)
         cmd = TOOL_TO_CMD[name]
         try:
             reply, note = self.call(cmd, args)
@@ -372,7 +445,8 @@ class Server:
                     "instructions": ("Drives the running JASS standalone over its control channel (DEVELOPER_GUIDE 7.4). "
                                      "Commands that change the sound need session_begin first; session_end restores the "
                                      "player's sound, so keep a result with preset_save before. One connection: held notes "
-                                     "sound until note_off. render writes a WAV, measure analyses it.")}
+                                     "sound until note_off. render writes a WAV, measure analyses it; help serves the in-app "
+                                     "help of a module (what its knobs do).")}
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -382,7 +456,7 @@ class Server:
             args = params.get("arguments")
             if args is None:
                 args = {}
-            if not isinstance(name, str) or (name not in TOOL_TO_CMD and name != "measure"):
+            if not isinstance(name, str) or (name not in TOOL_TO_CMD and name not in LOCAL_TOOLS):
                 raise RpcError(-32602, f"unknown tool: {name!r}")
             if not isinstance(args, dict):
                 raise RpcError(-32602, "arguments must be an object")

@@ -6,7 +6,9 @@ Starts jass_mcp.py as a child over stdio, puts a fake control channel in front o
 socket server with canned replies) and checks: initialize, tools/list (every channel command +
 measure), a call, a channel error, one connection over several calls, reconnect after a drop,
 JASS down, a JSON-RPC parse error; then `measure` on synthesised WAVs (clicks on a 1/16 grid at
-120 BPM as 32-bit float stereo, one of them 2 ms late; a 220 Hz sine as 16- and 24-bit PCM).
+120 BPM as 32-bit float stereo, one of them 2 ms late; a 220 Hz sine as 16- and 24-bit PCM) and
+its timbre numbers (Story 19.2: sine / saw / 55 Hz, mono and decorrelated noise, a decaying tone,
+silence); and the `help` tool (EN / DE list and every file, the osc2 / osc3 alias, refusals).
 Exit code 0 when every check passes.
 """
 import array
@@ -200,9 +202,15 @@ def bridge_checks():
         for cmd in CHANNEL_COMMANDS:
             check(cmd.replace(".", "_") in names, f"tools/list: {cmd} present")
         check("measure" in names, "tools/list: measure present")
-        check(len(names) == len(CHANNEL_COMMANDS) + 1, f"tools/list: {len(names)} tools, expected {len(CHANNEL_COMMANDS) + 1}")
+        check("help" in names, "tools/list: help present")
+        check(len(names) == len(CHANNEL_COMMANDS) + 2, f"tools/list: {len(names)} tools, expected {len(CHANNEL_COMMANDS) + 2}")
+        mdesc = next((t.get("description", "") for t in tools if t["name"] == "measure"), "")
+        for field in ("centroidHz", "hfRatioDb", "lowRatioDb", "widthCorr", "decayS"):
+            check(field in mdesc, f"tools/list: measure description names {field}")
         check(all(t.get("inputSchema", {}).get("type") == "object" for t in tools), "tools/list: every schema an object")
         check(fake.accepts == 0, "no connection before the first tool call")
+        help_checks(c)
+        check(fake.accepts == 0, "help needs no connection to JASS")
 
         res = c.tool("app_info")
         check(res.get("isError") is False, "app_info: no error")
@@ -265,6 +273,41 @@ def bridge_checks():
     except Exception:
         c.close()
         raise
+
+
+def help_checks(c):
+    """Story 19.2: the in-app help, read from the repo's Resources folder."""
+    root = os.path.dirname(os.path.dirname(HERE))
+    for lang in ("EN", "DE"):
+        res = c.tool("help", {"lang": lang} if lang == "DE" else {})
+        body = json.loads(text(res)) if res.get("isError") is False else {}
+        want = sorted(n[:-3] for n in os.listdir(os.path.join(root, "Resources", lang)) if n.endswith(".md"))
+        check(body.get("modules") == want and body.get("lang") == lang, f"help list {lang}: every help file as an id")
+        check("filter" in want and "osc1" in want, f"help list {lang}: filter and osc1 present")
+        for module in want:
+            res = c.tool("help", {"module": module, "lang": lang})
+            with open(os.path.join(root, "Resources", lang, module + ".md"), encoding="utf-8-sig") as f:
+                check(res.get("isError") is False and text(res) == f.read(), f"help {lang} {module}: the file as is")
+    with open(os.path.join(root, "Resources", "EN", "osc1.md"), encoding="utf-8-sig") as f:
+        osc1 = f.read()
+    for alias in ("osc2", "osc3", "OSC3"):
+        res = c.tool("help", {"module": alias})
+        check(res.get("isError") is False and text(res) == osc1, f"help {alias}: reads osc1.md")
+    with open(os.path.join(root, "Resources", "EN", "filter.md"), encoding="utf-8-sig") as f:
+        filt = f.read()
+    res = c.tool("help", {"module": "bfilter"})
+    check(res.get("isError") is False and text(res) == filt, "help bfilter: layer B reads filter.md")
+    res = c.tool("help", {"module": "bosc3"})
+    check(res.get("isError") is False and text(res) == osc1, "help bosc3: layer B alias reads osc1.md")
+    res = c.tool("help", {"module": "filter", "lang": None})
+    check(res.get("isError") is False and text(res) == filt, "help lang null: EN")
+    res = c.tool("help", {"module": "nosuchmodule"})
+    check(res.get("isError") is True and "unknown module" in text(res) and "filter" in text(res),
+          f"help unknown module: tool error naming the list ({text(res)[:120]!r})")
+    res = c.tool("help", {"module": "../../CLAUDE"})
+    check(res.get("isError") is True and "unknown module" in text(res), "help: a path is refused")
+    res = c.tool("help", {"module": "filter", "lang": "FR"})
+    check(res.get("isError") is True and "lang" in text(res), "help: unknown language refused")
 
 
 def busy_checks():
@@ -385,9 +428,125 @@ def measure_checks(c, tmp):
     res = c.tool("measure", {"path": clicks, "bpm": "fast"})
     check(res.get("isError") is True, "measure: bad bpm is a tool error")
 
+    timbre_checks(c, tmp, sr)
+
     # the module on its own (CLI path uses the same function)
     m = jass_measure.measure(clicks, 120, 16)
     check(m["onsetCount"] == 16, "jass_measure.measure directly")
+
+
+def timbre_checks(c, tmp, sr):
+    """Story 19.2: centroidHz, hfRatioDb, lowRatioDb, widthCorr, decayS on synthesised files."""
+    import random
+    rng = random.Random(19)
+    n = sr * 2
+    files = {
+        "sine": [0.5 * math.sin(2 * math.pi * 220.0 * i / sr) for i in range(n)],
+        "saw": [0.5 * (2.0 * ((220.0 * i / sr) % 1.0) - 1.0) for i in range(n)],
+        "bass": [0.5 * math.sin(2 * math.pi * 55.0 * i / sr) for i in range(n)],
+    }
+    got = {}
+    for name, mono in files.items():
+        path = os.path.join(tmp, f"timbre_{name}.wav")
+        write_wav(path, sr, 2, [v for s in mono for v in (s, s)], "f32")
+        res = c.tool("measure", {"path": path})
+        got[name] = json.loads(text(res)) if res.get("isError") is False else {}
+    sine, saw, bass = got["sine"], got["saw"], got["bass"]
+    for name, m in got.items():
+        for field in ("centroidHz", "hfRatioDb", "lowRatioDb", "widthCorr", "decayS", "timbreSpan"):
+            check(field in m, f"timbre {name}: {field} present")
+    check(abs((sine.get("centroidHz") or 0) - 220.0) < 5.0, f"sine: centroid ~ 220 Hz (got {sine.get('centroidHz')})")
+    check((sine.get("hfRatioDb") or 0) < -80.0, f"sine: hfRatio far down (got {sine.get('hfRatioDb')})")
+    check((saw.get("centroidHz") or 0) > 2 * (sine.get("centroidHz") or 1e9), "saw: centroid well above the sine's")
+    check(-20.0 < (saw.get("hfRatioDb") or -999) < -8.0, f"saw: hfRatio ~ -13.5 dB (got {saw.get('hfRatioDb')})")
+    low_b, low_s = bass.get("lowRatioDb"), sine.get("lowRatioDb")
+    check(low_b is not None and low_b > -1.0 and low_s is not None and low_s < -20.0,
+          f"lowRatio: 55 Hz full ({bass.get('lowRatioDb')}), 220 Hz thin ({sine.get('lowRatioDb')})")
+    check(sine.get("widthCorr") == 1.0, f"L = R: widthCorr 1 (got {sine.get('widthCorr')})")
+    check(sine.get("decayS") is None, f"steady tone: decayS null (got {sine.get('decayS')})")
+    check(sine.get("timbreSpan") == [0.0, 2.0], f"no window: span = whole file (got {sine.get('timbreSpan')})")
+
+    left = [rng.uniform(-0.5, 0.5) for _ in range(n)]
+    right = [rng.uniform(-0.5, 0.5) for _ in range(n)]
+    path = os.path.join(tmp, "timbre_noise_mono.wav")
+    write_wav(path, sr, 2, [v for s in left for v in (s, s)], "f32")
+    res = c.tool("measure", {"path": path})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(abs((m.get("widthCorr") or 0) - 1.0) < 1e-3, f"mono noise: widthCorr ~ 1 (got {m.get('widthCorr')})")
+    check((m.get("hfRatioDb") or -999) > -2.0, f"white noise: hfRatio ~ 0 dB (got {m.get('hfRatioDb')})")
+    path = os.path.join(tmp, "timbre_noise_wide.wav")
+    write_wav(path, sr, 2, [v for p in zip(left, right) for v in p], "f32")
+    res = c.tool("measure", {"path": path})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(abs(m.get("widthCorr", 1.0) if m.get("widthCorr") is not None else 1.0) < 0.05,
+          f"decorrelated noise: widthCorr ~ 0 (got {m.get('widthCorr')})")
+
+    # a tone held for 0.5 s, then an exponential tail (tau 0.2 s): -20 dB after tau * ln 10 = 0.46 s
+    tau, hold = 0.2, int(sr * 0.5)
+    tone = [0.5 * math.sin(2 * math.pi * 220.0 * i / sr) * (1.0 if i < hold else math.exp(-(i - hold) / (sr * tau)))
+            for i in range(n)]
+    path = os.path.join(tmp, "timbre_decay.wav")
+    write_wav(path, sr, 1, tone, "f32")
+    res = c.tool("measure", {"path": path, "noteOff": 0.5})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    want = tau * math.log(10.0)
+    check(abs((m.get("decayS") or 0) - want) < 0.03, f"decaying tone: decayS ~ {want:.3f} s (got {m.get('decayS')})")
+    check(m.get("widthCorr") == 1.0, f"one-channel file: widthCorr 1 (got {m.get('widthCorr')})")
+    res = c.tool("measure", {"path": path, "window": [0.0, 0.4]})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(m.get("decayS") is None and m.get("timbreSpan") == [0.0, 0.4],
+          f"window before the tail: decayS null, span = window ({m.get('decayS')}, {m.get('timbreSpan')})")
+    check(abs((m.get("centroidHz") or 0) - 220.0) < 10.0, f"window: centroid of the held tone (got {m.get('centroidHz')})")
+    res = c.tool("measure", {"path": path, "noteOff": -1})
+    check(res.get("isError") is True and "noteOff" in text(res), "measure: negative noteOff refused")
+    res = c.tool("measure", {"path": path, "noteOff": 0.5, "window": [0.3, 2.0]})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(abs((m.get("decayS") or 0) - want) < 0.03, f"window [0.3, 2]: decayS ~ {want:.3f} s (got {m.get('decayS')})")
+    for args, what in (({"noteOff": 2.0}, "at the file end"), ({"noteOff": 1e308}, "huge"),
+                       ({"noteOff": 0.5, "window": [0.0, 0.4]}, "after the window")):
+        res = c.tool("measure", dict(args, path=path))
+        check(res.get("isError") is True and "span" in text(res), f"measure: noteOff {what} refused ({text(res)[:100]!r})")
+    res = c.tool("measure", {"path": path, "noteOff": 0.2, "window": [0.0, 0.4]})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(res.get("isError") is False and m.get("decayS") is None, "noteOff inside the window: accepted")
+
+    # a 10 s sine: more than 96 frames (thinning) and a window not starting at 0
+    long_sine = [0.5 * math.sin(2 * math.pi * 220.0 * i / sr) for i in range(sr * 10)]
+    path = os.path.join(tmp, "timbre_long.wav")
+    write_wav(path, sr, 1, long_sine, "f32")
+    for extra in ({}, {"window": [1.0, 10.0]}):
+        res = c.tool("measure", dict(extra, path=path))
+        m = json.loads(text(res)) if res.get("isError") is False else {}
+        check(abs((m.get("centroidHz") or 0) - 220.0) < 5.0 and (m.get("hfRatioDb") or 0) < -80.0,
+              f"10 s sine {extra}: centroid ~220, hf far down ({m.get('centroidHz')}, {m.get('hfRatioDb')})")
+
+    # short window (< 4096 samples) and a remainder frame: a tone that only starts in the remainder
+    gap = 4096 + 1000
+    late_tone = [0.0] * gap + [0.5 * math.sin(2 * math.pi * 440.0 * i / sr) for i in range(1500)]
+    path = os.path.join(tmp, "timbre_remainder.wav")
+    write_wav(path, sr, 1, late_tone, "f32")
+    res = c.tool("measure", {"path": path})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(abs((m.get("centroidHz") or 0) - 440.0) < 40.0, f"remainder frame analysed: centroid ~440 (got {m.get('centroidHz')})")
+    res = c.tool("measure", {"path": path, "window": [gap / sr, (gap + 1500) / sr]})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(abs((m.get("centroidHz") or 0) - 440.0) < 60.0, f"window < 4096 samples: centroid ~440 (got {m.get('centroidHz')})")
+
+    # anti-phase stereo: L = -R; the mono mix would cancel to silence
+    path = os.path.join(tmp, "timbre_antiphase.wav")
+    write_wav(path, sr, 2, [v for s in files["saw"] for v in (s, -s)], "f32")
+    res = c.tool("measure", {"path": path})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(m.get("centroidHz") is not None and abs(m["centroidHz"] - (saw.get("centroidHz") or 0)) < 5.0,
+          f"anti-phase: centroid of the saw (got {m.get('centroidHz')}, saw {saw.get('centroidHz')})")
+    check(m.get("widthCorr") is not None and m["widthCorr"] < -0.99, f"anti-phase: widthCorr ~ -1 (got {m.get('widthCorr')})")
+
+    silent = os.path.join(tmp, "timbre_silent.wav")
+    write_wav(silent, sr, 2, [0.0] * (2 * sr // 4), "f32")
+    res = c.tool("measure", {"path": silent})
+    m = json.loads(text(res)) if res.get("isError") is False else {}
+    check(res.get("isError") is False and all(m.get(f, 0) is None for f in
+          ("centroidHz", "hfRatioDb", "lowRatioDb", "widthCorr", "decayS")), "silence: timbre fields null")
 
 
 def main():

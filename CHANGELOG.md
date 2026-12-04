@@ -68,6 +68,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Sound from words: an agent designs a patch from a description (Story 19.2).** A sound was
+  built knob by knob - a long evening per preset to turn 'warm, biting, dry bass' into some forty
+  settings. Now Claude Code (or any MCP client) does the knob work through the control channel:
+  it starts from INIT, reads the in-app help of every module it touches, sets the knobs, renders a
+  few seconds, measures, and reports what it set and why; the maintainer's ear decides, and a
+  sound is saved only under a name the maintainer approves. To make the words checkable, the MCP
+  bridge's `measure` now also returns timbre numbers - spectral centroid, the share of energy
+  above 3 kHz and below 150 Hz, the L/R correlation and the decay after the last note-off - and a
+  new `help` tool serves the in-app help, so what a knob does has one source rather than a second
+  sound-design document that drifts. The recipe and its word table live in a Claude Code skill
+  outside the repo. JASS itself gains no AI code, no API key and no network access (maintainer
+  decision 2026-12-04) and no C++ changed.
 - **SuperSaw on OSC 1-3 (Story 21.10).** The trance lead / pad of the Roland JP-8000 was out of
   reach: UNISON stacks evenly spread copies, which beat in a regular pattern instead of the
   JP-8000's shimmer. WAVE now offers **SuperSaw** - a centre saw and three detuned pairs at the

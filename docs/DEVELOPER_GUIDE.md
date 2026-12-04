@@ -171,8 +171,8 @@ DSP with your own FFT/cmath):
 | `Samples/generate_samples.py` | regenerate the example samples |
 | `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
 | `tools/control/jass_play.py` | play notes, chords and short phrases on a running standalone (§7.4) |
-| `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` (§7.4) |
-| `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0 (also on its own) |
+| `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` and `help` (§7.4) |
+| `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0, timbre (centroid, HF / low ratio, L/R correlation, decay) (also on its own) |
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
 
 ---
@@ -521,7 +521,7 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   unchanged (the channel checks them). The reply's `result` is the tool's
   text (JSON); a channel error is a tool error (`isError`) with the channel's
   message as it is. The session rule applies as for any client.
-- **`measure {path, bpm?, grid?: 16, window?: [t0, t1]}`** runs in the bridge
+- **`measure {path, bpm?, grid?: 16, window?: [t0, t1], noteOff?}`** runs in the bridge
   (`tools/mcp/jass_measure.py`, also a command-line tool) and needs no JASS.
   `path` must be absolute; at most 10 min of audio (the longest render). It
   reads float (32/64-bit) and PCM (8/16/24/32-bit) WAVs, plain or
@@ -541,12 +541,50 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   starts after its rests, and a sound with a soft lead-in shows its first
   audible sample, not its peak. Pure Python: seconds of audio take well under
   a second, minutes take tens of seconds.
+- **Timbre numbers (Story 19.2)** - the numbers behind words like *warm*,
+  *biting*, *dry*, *wide*, *full* - come with every `measure`, over `window`
+  when given, else over the whole file (`timbreSpan` says which):
+  `centroidHz` (spectral centroid), `hfRatioDb` (energy at and above 3 kHz
+  against the total), `lowRatioDb` (energy below 150 Hz against the total) -
+  from Hann frames of 4096 samples summed as power (a stereo file sums the L
+  and R power spectra, so wide or anti-phase content does not cancel; silent
+  frames add nothing; a remainder gets one last frame ending at the span's
+  end; at most 96 frames spread over a longer span) -, `widthCorr` (L/R
+  correlation over the span: 1 = mono, near 0 = wide, below 0 phase-opposed; a
+  one-channel file reads 1) and `decayS` (from the loudest 10 ms frame - at or
+  after `noteOff` when given, the render's last note-off in seconds - to the
+  first frame 20 dB below it; `null` when the level never falls that far in
+  the span, e.g. a long reverb tail cut off). `noteOff` is optional, in
+  seconds, echoed in the result, and must lie inside the span (the window, or
+  the whole file) - otherwise a tool error naming the span. Silence gives
+  `null` throughout.
+- **`help {module?, lang?: "EN"|"DE"}`** (Story 19.2) runs in the bridge and
+  needs no JASS: it returns the help source in the repo,
+  `Resources/<lang>/<module>.md`, read next to the bridge (the app shows the
+  copy built into it, which differs until a rebuild) - so an agent's knowledge
+  of what a knob does has one source, the help. Ids are the help file names
+  (`osc1`, `filter`, `envelopeadsr`, ...; `osc2` / `osc3` read `osc1.md`; a
+  layer-B id such as `bfilter` reads `filter`; `lang: null` means EN); without
+  `module` it lists the help pages (module ids plus overview pages such as
+  `zone-*`). An unknown id is a
+  tool error naming the list; only listed ids are opened. A knob text found
+  missing or unclear during sound design is fixed in the help itself.
+- **Sound design from words (Story 19.2)** is a recipe, not code: a Claude
+  Code skill `jass-sound-design` (with its word -> measurement table) lives in
+  the maintainer's own skills folder, outside this repo. It starts every sound
+  from `app_reset`, reads `help` for each module it touches, renders, measures
+  against the word targets, reports, and saves with `preset_save` only under a
+  name the maintainer approves (AppData). The ear decides; JASS itself has no
+  AI code, no API key, no network access.
 - **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
   against a fake channel (initialize, tools/list, a call, a channel error, one
   connection, reconnect, a stalled command sent once, busy, JASS down,
   protocol errors) and runs `measure` on synthesised WAVs (1/16 clicks at
   120 BPM incl. JUNK / EXTENSIBLE / NaN variants, a 220 Hz sine) and its
-  refusals.
+  refusals; the timbre numbers on a sine, a saw, a 55 Hz tone, mono and
+  decorrelated noise, a decaying tone and silence; and `help` (EN / DE list
+  and every file, the `osc2` / `osc3` alias, unknown module, a path, an
+  unknown language).
 
 ---
 

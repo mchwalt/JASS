@@ -1,4 +1,5 @@
-r"""Story 19.1 stage 3 - measure a WAV (a JASS render, or any other): level, beats, onsets, f0.
+r"""Story 19.1 stage 3 / 19.2 - measure a WAV (a JASS render, or any other): level, beats, onsets,
+f0, timbre.
 
 Standard library only (no numpy - DEVELOPER_GUIDE §3.4); run it with `python -I`. Used by the
 MCP bridge's `measure` tool and on its own from the command line:
@@ -6,6 +7,7 @@ MCP bridge's `measure` tool and on its own from the command line:
     python -I tools/mcp/jass_measure.py render.wav
     python -I tools/mcp/jass_measure.py render.wav --bpm 120 --grid 16
     python -I tools/mcp/jass_measure.py render.wav --window 1.0 1.5
+    python -I tools/mcp/jass_measure.py render.wav --note-off 4.0
 
 Reads RIFF WAV: 32 / 64-bit float, 8 / 16 / 24 / 32-bit PCM, plain or WAVE_FORMAT_EXTENSIBLE.
 Reports duration, peak and RMS in dBFS over every channel (non-finite samples left out and
@@ -15,7 +17,14 @@ counted, as `render` does), and on the mono mix:
   - with bpm: RMS per beat and each onset's offset to the nearest 1/grid step counted from
     t = 0 (where a render starts), with the max |offset| and the mean offset;
   - with window [t0, t1]: an f0 estimate by autocorrelation (own FFT) over at most 16384
-    samples from the middle of the window, 40..2000 Hz.
+    samples from the middle of the window, 40..2000 Hz;
+  - timbre (Story 19.2), over the window when given, else the whole file (`timbreSpan`):
+    centroidHz (spectral centroid), hfRatioDb (energy >= 3 kHz against the total), lowRatioDb
+    (energy < 150 Hz against the total) from Hann frames of 4096 samples summed as power (stereo:
+    L and R power spectra summed, so wide content does not cancel);
+    widthCorr (L/R correlation: 1 mono, ~0 wide); decayS (from the loudest 10 ms frame - at or
+    after --note-off when given, which must lie inside the span - to 20 dB below it; null when it
+    never gets there).
 At most 10 min of audio (the longest render). Pure Python: a few seconds of audio take
 well under a second; minutes take tens of seconds.
 """
@@ -36,6 +45,12 @@ F0_MIN_HZ = 40.0
 F0_MAX_HZ = 2000.0
 SILENCE_DB = -200.0
 MAX_SECONDS = 600   # 10 min of audio - the longest render
+TIMBRE_FRAME = 4096        # Hann frame for the spectra (Story 19.2)
+TIMBRE_MAX_FRAMES = 96     # spread evenly over a longer span: keeps a minute fast in pure Python
+TIMBRE_HF_HZ = 3000.0      # hfRatioDb: energy at and above this against the total
+TIMBRE_LOW_HZ = 150.0      # lowRatioDb: energy below this against the total
+TIMBRE_ENV_S = 0.010       # decay envelope: RMS in 10 ms frames
+TIMBRE_DECAY_DB = 20.0     # decayS: time to fall this far below the peak
 
 _FMT_PCM, _FMT_FLOAT, _FMT_EXTENSIBLE = 1, 3, 0xFFFE
 _NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -231,13 +246,120 @@ def estimate_f0(sr, seg):
     return out
 
 
+def _hann(n):
+    if n < 2:
+        return [1.0] * n
+    return [0.5 - 0.5 * math.cos(2.0 * math.pi * i / (n - 1)) for i in range(n)]
+
+
+def _ratio_db(part, total):
+    """part / total in dB; None when there is no energy at all."""
+    if total <= 0.0:
+        return None
+    return _r(to_db(part / total, power=True), 2)
+
+
+def timbre(sr, ch, samples, mono, i0, i1, note_off=None):
+    """Story 19.2 - the numbers behind words like warm, biting, dry, wide, full, over frames
+    i0..i1 (whole file or window):
+      centroidHz  - spectral centroid of the summed power spectrum (brightness); a stereo file
+                    sums the L and R power spectra (wide or anti-phase content does not cancel),
+                    other files use the mono mix,
+      hfRatioDb   - energy above 3 kHz against the total (warm = low, biting / glassy = high),
+      lowRatioDb  - energy below 150 Hz against the total (bass weight),
+      widthCorr   - L/R correlation (1 = mono, near 0 = wide, < 0 = phase-opposed),
+      decayS      - from the loudest 10 ms frame (at or after note_off when given) to the first
+                    frame 20 dB below it; None when the level never falls that far.
+    Spectra: Hann frames of 4096 samples back to back plus one last frame ending at i1 for a
+    remainder, summed as power (silent frames add nothing, loud ones weigh most); at most
+    TIMBRE_MAX_FRAMES spread evenly over a longer span."""
+    out = {"centroidHz": None, "hfRatioDb": None, "lowRatioDb": None, "widthCorr": None, "decayS": None}
+    n = i1 - i0
+    if n <= 0:
+        return out
+
+    # spectra: stereo = L power + R power (no cancellation of wide / anti-phase content),
+    # otherwise the mono mix
+    size = TIMBRE_FRAME
+    flen = min(size, n)
+    win = _hann(flen)
+    count = max(1, n // flen)
+    if count > TIMBRE_MAX_FRAMES:
+        starts = [i0 + int(round(k * (n - flen) / (TIMBRE_MAX_FRAMES - 1))) for k in range(TIMBRE_MAX_FRAMES)]
+    else:
+        starts = [i0 + k * flen for k in range(count)]
+        if n > flen and n % flen:
+            starts.append(i1 - flen)   # the remainder: one last frame ending at i1
+    half = size // 2
+    power = [0.0] * (half + 1)
+    for s in starts:
+        if ch == 2:
+            # L as real, R as imaginary part in one FFT: |L[k]|^2 + |R[k]|^2 = (|Z[k]|^2 + |Z[N-k]|^2) / 2
+            segl, segr = samples[2 * s:2 * (s + flen):2], samples[2 * s + 1:2 * (s + flen):2]
+            ml, mr = sum(segl) / flen, sum(segr) / flen
+            buf = [complex((a - ml) * w, (b - mr) * w) for a, b, w in zip(segl, segr, win)]
+        else:
+            seg = mono[s:s + flen]
+            mean = sum(seg) / flen
+            buf = [complex((v - mean) * w, 0.0) for v, w in zip(seg, win)]
+        if not any(buf):
+            continue   # silent frame: skip the FFT, it adds nothing
+        buf += [0j] * (size - flen)
+        fft(buf)
+        for k in range(1, half + 1):
+            c = buf[k]
+            p = c.real * c.real + c.imag * c.imag
+            if ch == 2:
+                d = buf[size - k]
+                p = 0.5 * (p + d.real * d.real + d.imag * d.imag)
+            power[k] += p
+    bin_hz = sr / size
+    total = math.fsum(power[1:])
+    if total > 0.0:
+        out["centroidHz"] = _r(math.fsum(k * bin_hz * power[k] for k in range(1, half + 1)) / total, 1)
+        k_hf = int(math.ceil(TIMBRE_HF_HZ / bin_hz))
+        k_low = int(math.ceil(TIMBRE_LOW_HZ / bin_hz))
+        out["hfRatioDb"] = _ratio_db(math.fsum(power[k_hf:]), total)
+        out["lowRatioDb"] = _ratio_db(math.fsum(power[1:k_low]), total)
+
+    # width: L/R correlation (a one-channel file is mono by definition)
+    if ch == 1:
+        out["widthCorr"] = 1.0 if total > 0.0 else None
+    elif ch == 2:
+        left, right = samples[2 * i0:2 * i1:2], samples[2 * i0 + 1:2 * i1:2]
+        ll = math.fsum(v * v for v in left)
+        rr = math.fsum(v * v for v in right)
+        if ll > 0.0 and rr > 0.0:
+            out["widthCorr"] = _r(math.fsum(a * b for a, b in zip(left, right)) / math.sqrt(ll * rr), 3)
+
+    # decay: RMS envelope in 10 ms frames
+    hop = max(1, int(sr * TIMBRE_ENV_S))
+    env = []
+    for s in range(i0, i1, hop):
+        seg = mono[s:min(i1, s + hop)]
+        env.append(math.fsum(v * v for v in seg) / len(seg))
+    first = 0
+    if note_off is not None:
+        first = min(len(env), max(0, int((note_off * sr - i0) // hop)))
+    if first < len(env):
+        peak_i = max(range(first, len(env)), key=env.__getitem__)
+        peak = env[peak_i]
+        if peak > 0.0:
+            limit = peak * 10.0 ** (-TIMBRE_DECAY_DB / 10.0)
+            for k in range(peak_i + 1, len(env)):
+                if env[k] <= limit:
+                    out["decayS"] = _r((k - peak_i) * hop / sr, 3)
+                    break
+    return out
+
+
 def _number(name, v):
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise MeasureError(f"{name} must be a finite number")
     return float(v)
 
 
-def measure(path, bpm=None, grid=16, window=None):
+def measure(path, bpm=None, grid=16, window=None, note_off=None):
     if not isinstance(path, str) or not path:
         raise MeasureError("path must be a file path")
     if bpm is not None:
@@ -256,6 +378,8 @@ def measure(path, bpm=None, grid=16, window=None):
         window = (_number("window[0]", window[0]), _number("window[1]", window[1]))
         if not 0.0 <= window[0] < window[1]:
             raise MeasureError("window needs 0 <= t0 < t1 (seconds)")
+    if note_off is not None:
+        note_off = _number("noteOff", note_off)   # checked against the span once its length is known
 
     sr, ch, samples, kind = read_wav(path)
     frames = len(samples) // ch
@@ -329,6 +453,17 @@ def measure(path, bpm=None, grid=16, window=None):
         f0 = estimate_f0(sr, list(mono[i0:i1]))
         f0["window"] = [t0, t1]
         res["f0"] = f0
+    else:
+        t0, t1, i0, i1 = 0.0, duration, 0, frames
+    if note_off is not None and not t0 <= note_off < t1:
+        raise MeasureError(f"noteOff must lie inside the span [{t0:.3f}, {t1:.3f}) s "
+                           f"({'the window' if window is not None else 'the whole file'})")
+
+    # Story 19.2: timbre over the same span (the window when given, else the whole file)
+    res.update(timbre(sr, ch, samples, mono, i0, i1, note_off))
+    res["timbreSpan"] = [_r(t0, 4), _r(t1, 4)]
+    if note_off is not None:
+        res["noteOff"] = note_off
     return res
 
 
@@ -339,7 +474,7 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 2
-    path, bpm, grid, window = argv[0], None, 16, None
+    path, bpm, grid, window, note_off = argv[0], None, 16, None, None
     i = 1
     try:
         while i < len(argv):
@@ -348,6 +483,8 @@ def main(argv):
                 bpm = float(argv[i + 1]); i += 2
             elif a == "--grid":
                 grid = int(argv[i + 1]); i += 2
+            elif a == "--note-off":
+                note_off = float(argv[i + 1]); i += 2
             elif a == "--window":
                 window = [float(argv[i + 1]), float(argv[i + 2])]; i += 3
             else:
@@ -356,7 +493,7 @@ def main(argv):
         print(f"jass_measure: {e or 'missing value'}\n\n{__doc__}", file=sys.stderr)
         return 2
     try:
-        res = measure(path, bpm, grid, window)
+        res = measure(path, bpm, grid, window, note_off)
     except MeasureError as e:
         print(f"jass_measure: {e}", file=sys.stderr)
         return 1
