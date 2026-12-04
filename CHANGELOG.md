@@ -68,6 +68,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Two bass samples for the SAMPLER: `Bass_E2` and `Bass_120BPM`.** A bass recording sat in the
+  repo as one 14.6 s phrase - too long to play from the keyboard and too varied to loop. It is now
+  two files: `Bass_E2`, the cleanest held note of the phrase (1.25 s, natural decay), retuned by
+  +18 cents so its attack measures E2 exactly and maps in tune; and `Bass_120BPM`, the phrase's
+  riff (G#1 E2 D2 E2) cut to exactly two bars at 120 BPM so it loops on the beat. Both seed into
+  `%AppData%\JASS\Samples` on first run like the other examples.
 - **Sound from words: an agent designs a patch from a description (Story 19.2).** A sound was
   built knob by knob - a long evening per preset to turn 'warm, biting, dry bass' into some forty
   settings. Now Claude Code (or any MCP client) does the knob work through the control channel:
