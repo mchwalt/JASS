@@ -7,14 +7,17 @@
 #if JucePlugin_Build_Standalone
  #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>   // app.info: the audio device
 #endif
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <set>
+#include <vector>
 
-// Story 19.1 stage 1. Every handler below runs on the MESSAGE thread (ControlChannel posts it
-// there and waits), so it may do what a click does: write parameters with a gesture, call the
-// editor's handlers, play the on-screen keyboard. sampler.wait is the one thread command: it only
-// polls, through ctx.onMessageThread.
+// Story 19.1 stages 1 and 2. Every handler below runs on the MESSAGE thread (ControlChannel posts
+// it there and waits), so it may do what a click does: write parameters with a gesture, call the
+// editor's handlers, play the on-screen keyboard. The thread commands are sampler.wait (it only
+// polls, through ctx.onMessageThread) and render (checks through ctx.onMessageThread, then drives
+// processBlock itself with the engine suspended and the callback lock held per block).
 
 namespace
 {
@@ -357,6 +360,375 @@ namespace
     }
 
     Reply noEditor() { return fail ("no editor (the JASS window is not open)"); }
+
+    // ---- stage 2: files, render, window capture ---------------------------------------------------
+
+    // An output file for render / window.capture: an absolute path ending in `ext`, not a folder,
+    // an existing file only with "overwrite": true. The parent folders are created later, by the
+    // writer. Reads only the arguments and the file system - no app state.
+    bool outputFile (const juce::var& args, const char* ext, juce::File& out, Reply& error)
+    {
+        const juce::var pathArg = args["path"];
+        const auto path = pathArg.isString() ? pathArg.toString().trim() : juce::String();
+        if (path.isEmpty())
+        {
+            error = fail ("missing \"path\" (an absolute path ending in " + juce::String (ext) + ")");
+            return false;
+        }
+        if (! juce::File::isAbsolutePath (path) || ! path.endsWithIgnoreCase (ext)
+            || path.endsWithIgnoreCase (juce::String ("/") + ext) || path.endsWithIgnoreCase (juce::String ("\\") + ext))
+        {
+            error = fail ("\"path\" must be an absolute path ending in " + juce::String (ext) + ": '" + path + "'");
+            return false;
+        }
+        bool overwrite = false;
+        if (const juce::var o = args["overwrite"]; given (o))
+        {
+            if (! o.isBool())
+            {
+                error = fail ("\"overwrite\" is true or false");
+                return false;
+            }
+            overwrite = (bool) o;
+        }
+        out = juce::File (path);
+        if (out.isDirectory())
+        {
+            error = fail ("'" + out.getFullPathName() + "' is a folder");
+            return false;
+        }
+        if (out.existsAsFile() && ! overwrite)
+        {
+            error = fail ("'" + out.getFullPathName() + "' exists - pass \"overwrite\": true to replace it");
+            return false;
+        }
+        return true;
+    }
+
+    // A temporary sibling of `target` (the folders created): the result is written there and moved
+    // over the target only when complete, so a failed or aborted write never leaves half a file
+    // or destroys the one it would replace.
+    std::unique_ptr<juce::TemporaryFile> tempFor (const juce::File& target, Reply& error)
+    {
+        if (const auto r = target.getParentDirectory().createDirectory(); r.failed())
+        {
+            error = fail ("cannot create the folder " + target.getParentDirectory().getFullPathName() + ": " + r.getErrorMessage());
+            return nullptr;
+        }
+        return std::make_unique<juce::TemporaryFile> (target);
+    }
+
+    double toDb (double gain) { return gain > 1.0e-10 ? 20.0 * std::log10 (gain) : -200.0; }   // JSON has no -inf
+
+    constexpr int kMaxRenderEvents = 10000;
+
+    struct RenderEvent
+    {
+        double at = 0.0;
+        int note = 60, velocity = 100;
+        bool off = false;
+        int index = 0;   // its place in the request, for the error and a stable order
+    };
+
+    // {"at": s, "note": n, "velocity"?: v} or {"at": s, "note": n, "off": true}; 0 <= at < seconds.
+    bool renderEvents (const juce::var& arg, double seconds, std::vector<RenderEvent>& out, Reply& error)
+    {
+        if (! given (arg))
+            return true;
+        const auto* arr = arg.getArray();
+        if (arr == nullptr)
+        {
+            error = fail ("\"events\" is an array of {\"at\": s, \"note\": n, \"velocity\"?: v} / {\"at\": s, \"note\": n, \"off\": true}");
+            return false;
+        }
+        if (arr->size() > kMaxRenderEvents)
+        {
+            error = fail ("\"events\": " + juce::String (arr->size()) + " events - at most " + juce::String (kMaxRenderEvents));
+            return false;
+        }
+        for (int i = 0; i < arr->size(); ++i)
+        {
+            const juce::var& e = arr->getReference (i);
+            const juce::String where = "events[" + juce::String (i) + "]: ";
+            auto* obj = e.getDynamicObject();
+            if (obj == nullptr)
+            {
+                error = fail (where + "not an object");
+                return false;
+            }
+            for (const auto& prop : obj->getProperties())
+                if (! juce::StringArray { "at", "note", "velocity", "off" }.contains (prop.name.toString()))
+                {
+                    error = fail (where + "unknown key '" + prop.name.toString() + "' (at, note, velocity, off)");
+                    return false;
+                }
+            RenderEvent ev;
+            ev.index = i;
+            const juce::var at = e["at"];
+            if (! isNumber (at) || at.isBool() || ! std::isfinite ((double) at) || (double) at < 0.0 || (double) at >= seconds)
+            {
+                error = fail (where + "\"at\" is a time in seconds, 0 <= at < " + juce::String (seconds));
+                return false;
+            }
+            ev.at = (double) at;
+            if (! intArg (e["note"], 0, 127, ev.note))
+            {
+                error = fail (where + "\"note\" is a MIDI note, a whole number 0..127");
+                return false;
+            }
+            if (const juce::var off = e["off"]; given (off))
+            {
+                if (! off.isBool())
+                {
+                    error = fail (where + "\"off\" is true or false");
+                    return false;
+                }
+                ev.off = (bool) off;
+            }
+            if (const juce::var v = e["velocity"]; given (v))
+            {
+                if (ev.off)
+                {
+                    error = fail (where + "a note-off takes no \"velocity\"");
+                    return false;
+                }
+                if (! intArg (v, 1, 127, ev.velocity))
+                {
+                    error = fail (where + "\"velocity\" is a whole number 1..127");
+                    return false;
+                }
+            }
+            out.push_back (ev);
+        }
+        // Sorted by time here; at the same time the request's order stays.
+        std::stable_sort (out.begin(), out.end(), [] (const RenderEvent& a, const RenderEvent& b) { return a.at < b.at; });
+        return true;
+    }
+
+    // render {seconds, path, events?, overwrite?} - runs on the CHANNEL'S thread (never the message
+    // thread: the UI stays live). Exclusive access to the running engine without re-preparing it:
+    // suspendProcessing(true) makes the audio callback play silence (it takes the callback lock
+    // and skips processBlock while suspended), and every rendered block runs under the same
+    // callback lock - so no audio-thread call can overlap. The lock is taken per block, not for
+    // the whole render, so the device thread is never stalled for seconds. No releaseResources /
+    // prepareToPlay: the engine continues from the rendered state (sequencer phase, voices).
+    Reply render (SynthyProcessor& p, const juce::var& args, ControlChannel::ThreadContext& ctx)
+    {
+        // ---- arguments (no app state touched) ----
+        const juce::var secArg = args["seconds"];
+        if (! isNumber (secArg) || secArg.isBool() || ! std::isfinite ((double) secArg)
+            || (double) secArg <= 0.0 || (double) secArg > 600.0)
+            return fail ("\"seconds\" is a number, 0 < seconds <= 600");
+        const double seconds = (double) secArg;
+        juce::File target;
+        Reply err;
+        if (! outputFile (args, ".wav", target, err)) return err;
+        std::vector<RenderEvent> events;
+        if (! renderEvents (args["events"], seconds, events, err)) return err;
+
+        // ---- readiness, on the message thread ----
+        double sr = 0.0;
+        int bs = 0, numCh = 0, generation = 0;
+        {
+            const auto r = ctx.onMessageThread ([&p, &sr, &bs, &numCh, &generation]
+            {
+                const auto pending = pendingSets (p);
+                if (pending.size() > 0 || p.isPercKitPending())
+                {
+                    juce::StringArray names;
+                    for (const auto& v : *pending.getArray()) names.add (v.toString());
+                    if (p.isPercKitPending() && ! names.contains (Parameters::ID::percKit)) names.add (Parameters::ID::percKit);
+                    return fail ("sample set still loading: sampler.wait (pending: " + names.joinIntoString (", ") + ")");
+                }
+                if (p.isSuspended())
+                    return fail ("the engine is suspended (another render running?)");
+                sr = p.getSampleRate();
+                bs = p.getBlockSize();
+                numCh = juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels());
+                generation = p.getPrepareGeneration();
+                if (sr <= 0.0 || bs <= 0 || numCh <= 0)
+                    return fail ("the engine is not prepared (no audio device running?)");
+                return ok();
+            });
+            if (! r.ok) return r;
+        }
+        const auto total = (juce::int64) std::llround (seconds * sr);
+        if (total <= 0)
+            return fail ("\"seconds\" is shorter than one sample at " + juce::String (sr) + " Hz");
+
+        // ---- the file: written as it goes into a temporary sibling ----
+        auto tmp = tempFor (target, err);
+        if (tmp == nullptr) return err;
+        std::unique_ptr<juce::AudioFormatWriter> writer;
+        {
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (tmp->getFile());
+            if (! static_cast<juce::FileOutputStream*> (stream.get())->openedOk())
+                return fail ("cannot write " + target.getFullPathName());
+            juce::WavAudioFormat wav;
+            writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                      .withSampleRate (sr)
+                                                      .withNumChannels (2)
+                                                      .withBitsPerSample (32)
+                                                      .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            if (writer == nullptr)
+                return fail ("cannot write a 32-bit float WAV to " + target.getFullPathName());
+        }
+
+        juce::AudioBuffer<float> block (numCh, bs), stereo (2, bs);
+        juce::MidiBuffer midi;
+        midi.ensureSize (4096);
+        std::set<int> held;   // notes the events left on: released after the render
+
+        // RAII: whatever happens below (error, shutdown, device change), the held notes are
+        // released and the device plays the engine again.
+        // Under the callback lock: the engine is still the one prepared at the start. A device
+        // restart re-prepares (generation), may change the rate, the block size or - through
+        // setPlayConfigDetails, outside any lock of ours - the channel count.
+        auto unchanged = [&p, sr, generation, numCh] (int n)
+        {
+            return p.getPrepareGeneration() == generation && p.getSampleRate() == sr && p.getBlockSize() >= n
+                && juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()) == numCh;
+        };
+
+        struct Suspension
+        {
+            std::function<bool (int)> unchanged;
+            SynthyProcessor& proc;
+            std::set<int>& held;
+            juce::AudioBuffer<float>& scratch;
+            juce::MidiBuffer& midi;
+            int bs;
+            juce::Array<juce::var> released;
+            explicit Suspension (std::function<bool (int)> same, SynthyProcessor& pr, std::set<int>& h, juce::AudioBuffer<float>& b, juce::MidiBuffer& m, int blockSize)
+                : unchanged (std::move (same)), proc (pr), held (h), scratch (b), midi (m), bs (blockSize) { proc.suspendProcessing (true); }
+            // One more block, unrecorded, carrying the note-offs: the release takes the very path
+            // the note-ons took (latch, root, PERC routing). Then the device plays on.
+            void releaseHeld()
+            {
+                if (held.empty()) return;
+                {
+                    const juce::ScopedLock sl (proc.getCallbackLock());
+                    const int n = juce::jmin (bs, proc.getBlockSize());   // never more than prepared
+                    if (n > 0 && unchanged (n))
+                    {
+                        midi.clear();
+                        for (const int note : held) midi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+                        scratch.setSize (scratch.getNumChannels(), n, false, false, true);
+                        scratch.clear();
+                        proc.processBlock (scratch, midi);
+                    }
+                    else   // the device stopped / changed meanwhile: the keyboard's path on the next block
+                        for (const int note : held) proc.getKeyboardState().noteOff (1, note, 0.0f);
+                }
+                for (const int note : held) released.add (note);
+                held.clear();
+            }
+            ~Suspension() { releaseHeld(); proc.suspendProcessing (false); }
+        };
+
+        double peak = 0.0, sumSq = 0.0;
+        juce::int64 nonFinite = 0;   // NaN / inf samples: written as they are, left out of peak / RMS
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        juce::Array<juce::var> released;
+        {
+            Suspension guard (unchanged, p, held, block, midi, bs);
+            size_t next = 0;
+            for (juce::int64 pos = 0; pos < total; pos += bs)
+            {
+                if (ctx.shouldExit())
+                    return fail ("JASS is shutting down - render aborted, nothing written");
+                const int n = (int) juce::jmin ((juce::int64) bs, total - pos);
+                midi.clear();
+                while (next < events.size())
+                {
+                    // An event just below `seconds` may round to `total`: it belongs to the last sample.
+                    const auto s = juce::jmin (total - 1, (juce::int64) std::llround (events[next].at * sr));
+                    if (s >= pos + n) break;
+                    const auto& ev = events[next++];
+                    const int at = (int) juce::jlimit ((juce::int64) 0, (juce::int64) n - 1, s - pos);
+                    if (ev.off)
+                    {
+                        midi.addEvent (juce::MidiMessage::noteOff (1, ev.note), at);
+                        held.erase (ev.note);
+                    }
+                    else
+                    {
+                        midi.addEvent (juce::MidiMessage::noteOn (1, ev.note, (juce::uint8) ev.velocity), at);
+                        held.insert (ev.note);
+                    }
+                }
+                block.setSize (numCh, n, false, false, true);
+                block.clear();
+                {
+                    const juce::ScopedLock sl (p.getCallbackLock());
+                    if (! unchanged (n))
+                        return fail ("the audio device changed during the render - aborted, nothing written");
+                    p.processBlock (block, midi);
+                }
+                stereo.setSize (2, n, false, false, true);
+                stereo.copyFrom (0, 0, block, 0, 0, n);
+                stereo.copyFrom (1, 0, block, numCh > 1 ? 1 : 0, 0, n);
+                for (int c = 0; c < 2; ++c)
+                {
+                    const float* d = stereo.getReadPointer (c);
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const double x = (double) d[i];
+                        if (! std::isfinite (x)) { ++nonFinite; continue; }
+                        peak = juce::jmax (peak, std::abs (x));
+                        sumSq += x * x;
+                    }
+                }
+                if (! writer->writeFromAudioSampleBuffer (stereo, 0, n))
+                    return fail ("writing " + target.getFullPathName() + " failed - nothing written");
+            }
+            guard.releaseHeld();
+            released = guard.released;
+        }   // the device plays the engine again here
+        const double renderMs = juce::Time::getMillisecondCounterHiRes() - t0;
+
+        writer.reset();   // flushes the header
+        // A failed flush / header write is not reported by the writer: the data alone must be there.
+        if (tmp->getFile().getSize() < total * 2 * (juce::int64) sizeof (float))
+            return fail ("writing " + target.getFullPathName() + " failed (file short) - nothing written");
+        if (! tmp->overwriteTargetFileWithTemporary())
+            return fail ("cannot replace " + target.getFullPathName());
+
+        auto o = object();
+        put (o, "path",       target.getFullPathName());
+        put (o, "seconds",    (double) total / sr);
+        put (o, "sampleRate", sr);
+        put (o, "frames",     total);
+        put (o, "blockSize",  bs);
+        put (o, "peakDb",     toDb (peak));
+        const auto finiteCount = 2 * total - nonFinite;
+        put (o, "rmsDb",      toDb (finiteCount > 0 ? std::sqrt (sumSq / (double) finiteCount) : 0.0));
+        put (o, "nonFinite",  nonFinite);
+        put (o, "renderMs",   renderMs);
+        put (o, "released",   released);
+        return ok (o);
+    }
+
+    // window.capture {path, scale?: 1 | 2, overwrite?} - message thread, through the editor.
+    Reply windowCapture (SynthyProcessor& p, const juce::var& args)
+    {
+        juce::File target;
+        Reply err;
+        if (! outputFile (args, ".png", target, err)) return err;
+        int scale = 1;
+        if (given (args["scale"]) && ! intArg (args["scale"], 1, 2, scale))
+            return fail ("\"scale\" is 1 or 2");
+        if (! p.editorHooks.captureWindow) return noEditor();
+        if (const auto r = target.getParentDirectory().createDirectory(); r.failed())
+            return fail ("cannot create the folder " + target.getParentDirectory().getFullPathName() + ": " + r.getErrorMessage());
+        if (const auto error = p.editorHooks.captureWindow (target, (float) scale); error.isNotEmpty())
+            return fail (error);
+        auto o = object();
+        put (o, "path",  target.getFullPathName());
+        put (o, "scale", scale);
+        put (o, "bytes", (juce::int64) target.getSize());
+        return ok (o);
+    }
 }
 
 void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
@@ -674,4 +1046,11 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
     });
 
     addChanging ("state.set", [&p] (const juce::var& args) { return stateSet (p, args); });
+
+    // ---- stage 2: hear and see the result -------------------------------------------------------
+    // Neither changes the saved sound, so neither needs a session.
+    // {seconds, path, events?, overwrite?} - an offline render of the running engine to a WAV.
+    ch.addThreadCommand ("render", [&p] (const juce::var& args, ControlChannel::ThreadContext& ctx) { return render (p, args, ctx); });
+    // {path, scale?: 1 | 2, overwrite?} - a PNG of the editor.
+    ch.addCommand ("window.capture", [&p] (const juce::var& args) { return windowCapture (p, args); });
 }

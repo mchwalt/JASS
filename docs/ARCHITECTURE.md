@@ -484,7 +484,12 @@ the **control channel** (Story 19.1, `Source/Control/`). It accepts, frames and
 parses request lines and then *waits*; every command runs on the message thread
 (`callAsync` + a shared request + `WaitableEvent`, 10 s limit, a timed-out
 command is abandoned and never runs late). It never touches the engine or the
-processor directly, and nothing is added to `processBlock`. The processor stops
+processor directly - with one exception, `render` (stage 2): it suspends the
+processor (`suspendProcessing(true)`, the audio callback then plays silence and
+skips `processBlock`) and calls `processBlock` itself, each block under the
+processor's callback lock, so the two threads never overlap; the engine is not
+re-prepared and plays on from the rendered state. Nothing is added to
+`processBlock`. The processor stops
 it first in its destructor; a command posted after that finds a cleared "alive"
 flag and does nothing ([DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) §7.4).
 

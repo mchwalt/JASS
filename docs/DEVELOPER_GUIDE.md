@@ -312,9 +312,9 @@ Seeding recreates presets/wavetables/samples on next start. Deleting only
 ### 7.4 Control channel (standalone, Story 19.1)
 
 Drives the running standalone from a script or an agent: load a preset, set a
-parameter, write a figure, play a note, read / write the state. Stage 1 of
-19.1 (stage 2, render and window capture, and stage 3, the Python MCP
-bridge, are later). Code:
+parameter, write a figure, play a note, read / write the state, render the
+engine to a WAV and capture the window as a PNG. Stages 1 and 2 of 19.1
+(stage 3, the Python MCP bridge with `measure`, is later). Code:
 `Source/Control/ControlChannel.*` (socket, framing, dispatch) and
 `Source/Control/ControlCommands.cpp` (the commands).
 
@@ -372,8 +372,53 @@ bridge, are later). Code:
   `jass_ctl.py`). `notes.off` releases only the client's own notes, never keys
   the player holds.
 - **Editor-bound commands** (`preset.load`, `preset.save`, `app.reset`,
-  `rack.reset`) call the editor's own handlers (`SynthyProcessor::EditorHooks`)
-  and answer `no editor` while the window is closed.
+  `rack.reset`, `window.capture`) call the editor's own handlers
+  (`SynthyProcessor::EditorHooks`) and answer `no editor` while the window is
+  closed.
+- **`render` drives the running engine offline** - no second engine, no copy
+  of the processor, no device change. It suspends the processor
+  (`suspendProcessing(true)`): **the speakers play silence while it renders**
+  (an 8 s render of DAF Beat takes about half a second). It then calls
+  `processBlock` itself in the prepared block size and channel count, each
+  block under the processor's callback lock - the same lock the audio
+  callback takes, so no audio-thread call can overlap; the lock is taken per
+  block, so the device thread is never stalled for long. No
+  `releaseResources` / `prepareToPlay`: **the engine plays on from the
+  rendered state** - the sequencer phase, voices and LFOs have moved on by
+  the rendered time, exactly as if it had played. A device restart during a
+  render (`prepareToPlay` / `releaseResources` take the callback lock too; a
+  changed rate, block size, channel count or a re-prepare is checked per
+  block) aborts it: "device changed - aborted, nothing written". It runs on
+  the channel's thread, so the UI stays live; its checks go through the
+  message thread. **A render occupies the channel:** other commands on the
+  connection and a second client wait until it ends. It is refused while a
+  sample set or a PERC kit is still loading (wait with `sampler.wait`).
+- **Render `events`** (at most 10000) go into the blocks' MIDI on channel 1
+  like played keys (latch, root, PERC routing) - so, like `note.on`, a render
+  with events can move the latch and its root, and it needs no session (the
+  same exception as `note.on`). Notes still on at the end are released after
+  the render, in one more unrecorded block (the engine then stands one block
+  further). Keys the player hits on the on-screen keyboard during a render go
+  into it. **Hardware MIDI played during a render is lost** (JUCE's player
+  empties its queue before it checks the suspension), so a key released
+  during a render may hang - press and release it again, or send `notes.off`
+  or a short note. The code is like that on purpose: `processBlock` stays
+  untouched. The meters and scopes show the rendered audio while it runs.
+- **What a render measures:** the sample-counted timing of the engine -
+  STEP SEQ, PERC, LFOs, envelopes - without a playhead and faster than real
+  time. It does not measure the device callback's timing (jitter, buffer
+  sizes of the live device). The output is 32-bit float stereo at the
+  engine's rate, so peaks above 0 dBFS survive; non-finite samples (NaN /
+  inf) are written as they are, left out of `peakDb` / `rmsDb` and counted in
+  `nonFinite`.
+- **`window.capture`** is the editor only - no OS title bar, no popup menus,
+  combo lists or tooltips. `scale: 1` = logical pixels (the editor's own
+  size), `2` = twice that. It needs the window open.
+- **Files** (`render`, `window.capture`): an absolute path ending `.wav` /
+  `.png`; missing folders are created; an existing file is refused unless
+  `overwrite: true`. The file is written to a temporary sibling and moved
+  into place when complete, so an aborted render (quit, device change, write
+  error) leaves no half file and keeps the one it would replace.
 
 | Command | Args | Does |
 |---|---|---|
@@ -392,6 +437,8 @@ bridge, are later). Code:
 | `note.on` / `note.off` | `note`, `velocity?` (1..127, 100) | the on-screen keyboard's path, channel 1: latch, root and quantised entry as for a played key. Every integer argument must be a whole number in range |
 | `notes.off` | – | releases the notes this client turned on (`released`); the player's keys stay down |
 | `state.get` / `state.set` | – / `base64` | the host-state blob (`getStateInformation`, standard base64). `state.set` keeps `setStateInformation`'s semantics: the restored state is the clean baseline, the preset name is unchanged |
+| `render` | `seconds` (0 < s <= 600), `path`, `events?`, `overwrite?` | an offline render of the running engine to a 32-bit float stereo WAV. `events`: `{"at": s, "note": n, "velocity"?: v}` / `{"at": s, "note": n, "off": true}` with 0 <= at < seconds, note 0..127, velocity 1..127 (100); sorted by time here; a bad one is an error naming `events[i]`. Reply: `path`, `seconds`, `sampleRate`, `frames`, `blockSize`, `peakDb` / `rmsDb` (dBFS, -200 for silence), `nonFinite`, `renderMs`, `released` (notes let go after it). At most 10000 events; shorter than one sample is an error. No session needed (events move latch / root like `note.on`) |
+| `window.capture` | `path`, `scale?` (1/2), `overwrite?` | a PNG of the editor as it is drawn now (no title bar, popups or tooltips; scale 1 = logical pixels); `bytes` in the reply; `no editor` while the window is closed. No session needed |
 | `rack.reset` | – | MODULES › Reset layout |
 | `app.reset` | – | the header's RESET |
 
@@ -409,7 +456,9 @@ Get-Content requests.txt | python -I tools/control/jass_ctl.py -
 
 Before testing, back up `LiveState.jass`; delete `control.json` to switch the
 channel off again. `JASS_Render --selftest` drives every command through
-`ControlChannel::handleLine` without a socket.
+`ControlChannel::handleLine` without a socket, including one real 0.5 s
+`render` of the test processor read back as a WAV. `jass_ctl.py` scales its
+socket timeout from `seconds` (render) and `timeout_ms` (sampler.wait).
 
 ---
 

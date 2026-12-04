@@ -73,11 +73,18 @@ def parse_args(rest):
 
 
 def timeout_for(args):
-    """Socket timeout: long enough for a command that waits (sampler.wait timeout_ms)."""
-    t = args.get("timeout_ms") if isinstance(args, dict) else None
+    """Socket timeout: long enough for a command that waits (sampler.wait timeout_ms) or
+    renders (render seconds: an offline render of a heavy patch may run slower than real time)."""
+    if not isinstance(args, dict):
+        return BASE_TIMEOUT_S
+    timeout = BASE_TIMEOUT_S
+    t = args.get("timeout_ms")
     if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0:
-        return max(BASE_TIMEOUT_S, t / 1000.0 + 15.0)
-    return BASE_TIMEOUT_S
+        timeout = max(timeout, t / 1000.0 + 15.0)
+    s = args.get("seconds")
+    if isinstance(s, (int, float)) and not isinstance(s, bool) and s > 0:
+        timeout = max(timeout, s * 4.0 + 30.0)
+    return timeout
 
 
 class Channel:
@@ -138,7 +145,8 @@ def main(argv):
 
     requests = None
     if argv[0] == "-":
-        requests = [line.rstrip("\r\n") for line in sys.stdin if line.strip()]
+        # PowerShell 5.1 may put a UTF-8 BOM in front of what it pipes in: drop it.
+        requests = [line.lstrip("\ufeff").rstrip("\r\n") for line in sys.stdin if line.strip("\ufeff \t\r\n")]
         if not requests:
             return usage("no request lines on stdin")
     elif argv[0] != "--raw":
@@ -159,7 +167,12 @@ def main(argv):
     replies = []
     try:
         if argv[0] == "--raw":
-            replies.append(ch.send_line(" ".join(argv[1:])))
+            raw = " ".join(argv[1:])
+            try:
+                t = timeout_for(json.loads(raw).get("args", {}))
+            except (ValueError, AttributeError):
+                t = BASE_TIMEOUT_S
+            replies.append(ch.send_line(raw, t))
         elif requests is not None:
             for line in requests:
                 try:

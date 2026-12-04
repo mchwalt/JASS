@@ -1213,6 +1213,11 @@ void SynthyProcessor::restoreModifiedState(bool modified)
 
 void SynthyProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
+    // 19.1 stage 2: the player re-prepares under ITS lock only (device restart); the control
+    // channel's render calls processBlock under the callback lock - so prepare takes it too
+    // (order as on the audio thread: player lock -> callback lock).
+    const juce::ScopedLock callbackSl(getCallbackLock());
+    ++prepareGeneration;
 #if JASS_HOSTSYNC_DIAG
     if (isHostedByDaw()) diagNote ("prepareToPlay");
 #endif

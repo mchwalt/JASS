@@ -41,7 +41,9 @@ public:
     ~SynthyProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    // 19.1 stage 2: under the callback lock, like prepareToPlay - a device restart calls both under
+    // the player's own lock only, and the control channel's render may be inside processBlock.
+    void releaseResources() override { const juce::ScopedLock sl (getCallbackLock()); }
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -396,9 +398,16 @@ public:
         // session.end put the player's state back: rack layout, name label, picks and controller
         // selection follow as after a load (the clean flag is restored by the processor after it).
         std::function<void()> stateRestored;
+        // Story 19.1 stage 2 - window.capture: a PNG of the editor as on screen (scale 1 or 2).
+        // Returns "" or the error (the file could not be written).
+        std::function<juce::String (const juce::File& file, float scale)> captureWindow;
     };
     EditorHooks editorHooks;
     int  getControlPort() const noexcept;          // 0 = channel off
+    // 19.1 stage 2: render refuses while a preset's PERC kit is still being fetched (any thread).
+    bool isPercKitPending() const noexcept { return percKitPending.load(); }
+    // 19.1 stage 2: bumped by every prepareToPlay - render aborts when it changes mid-render.
+    int getPrepareGeneration() const noexcept { return prepareGeneration.load(); }
     // The title strip's tag: " [control :7788]" (+ " · session"), " [control :7788 failed]",
     // " [control.json invalid]" or "" (no control.json). The editor polls it.
     juce::String controlTitleSuffix() const;
@@ -625,6 +634,7 @@ private:
     // index still points at whatever set sits there, and playing a random one — a drum loop, a
     // piano — is worse than playing nothing (maintainer heard exactly that, 2026-08-11).
     std::atomic<bool> percKitPending { false };
+    std::atomic<int> prepareGeneration { 0 };   // 19.1 stage 2, see getPrepareGeneration
     juce::MidiBuffer arpKeptScratch;       // RT-safety (11.1): reused per block instead of a fresh
                                            // MidiBuffer (the chord filter); glide's lives in the engine
     bool autoNoteOn = false;

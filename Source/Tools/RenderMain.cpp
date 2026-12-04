@@ -4101,6 +4101,99 @@ namespace
                     "after session.end changing commands are refused again");
         }
 
+        // ---- stage 2: render + window.capture (no session needed) ----
+        {
+            const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("jass-selftest-render-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()));
+            const auto wavPath = dir.getChildFile ("sub").getChildFile ("r.wav");   // the parent folders do not exist yet
+            const juce::String wp = wavPath.getFullPathName().replaceCharacter ('\\', '/');
+            auto renderArgs = [&wp] (const juce::String& extra) { return "{\"path\":\"" + wp + "\"" + extra + "}"; };
+            expect (errHas (cmd ("render", renderArgs ("")), "\"seconds\""), "render without seconds -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":0")), "\"seconds\""), "render 0 s -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":601")), "\"seconds\""), "render 601 s -> error");
+            expect (errHas (cmd ("render", R"({"seconds":1,"path":"r.wav"})"), "absolute"), "render to a relative path -> error");
+            expect (errHas (cmd ("render", "{\"seconds\":1,\"path\":\"" + wp.replace (".wav", ".mp3") + "\"}"), "ending in .wav"),
+                    "render to a .mp3 path -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"events\":[{\"at\":0,\"note\":60},{\"at\":1,\"note\":60,\"off\":true}]")), "events[1]"),
+                    "render event at == seconds -> error naming events[1]");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"events\":[{\"at\":0,\"note\":128}]")), "events[0]"),
+                    "render event note 128 -> error naming events[0]");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"events\":[{\"at\":0,\"note\":60,\"velocity\":0}]")), "velocity"),
+                    "render event velocity 0 -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"events\":[{\"at\":0.5,\"note\":60,\"vel\":90}]")), "unknown key"),
+                    "render event with an unknown key -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"events\":{}")), "\"events\""), "render events not an array -> error");
+            expect (! wavPath.exists(), "no file left behind by refused renders");
+
+            // A real render through the command: a note on at 0, off at 0.25 s, a note left on
+            // (released after the render), events given out of order (sorted here).
+            const double sec = 0.5;
+            const auto v = cmd ("render", renderArgs (",\"seconds\":0.5,\"events\":[{\"at\":0.25,\"note\":60,\"off\":true},"
+                                                      "{\"at\":0,\"note\":60,\"velocity\":110},{\"at\":0.3,\"note\":67}]"));
+            const auto want = (juce::int64) std::llround (sec * kSampleRate);
+            bool wavOk = false;
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (new juce::FileInputStream (wavPath), true));
+                if (rd != nullptr)
+                {
+                    juce::AudioBuffer<float> got (2, (int) rd->lengthInSamples);
+                    rd->read (&got, 0, (int) rd->lengthInSamples, 0, true, true);
+                    const float pk = got.getMagnitude (0, got.getNumSamples());
+                    wavOk = rd->lengthInSamples == want && rd->numChannels == 2 && rd->bitsPerSample == 32
+                            && rd->usesFloatingPointData && std::abs (rd->sampleRate - kSampleRate) < 0.5
+                            && std::isfinite (pk) && pk > 0.0f;
+                }
+            }
+            if (! okOf (v)) std::cerr << "        reply: " << juce::JSON::toString (v, true) << std::endl;
+            expect (okOf (v) && (juce::int64) v["result"]["frames"] == want && std::isfinite ((double) v["result"]["peakDb"])
+                        && (double) v["result"]["peakDb"] > -200.0,
+                    "render 0.5 s -> ok, frames = 0.5 s at the rate, finite peak");
+            expect (wavOk, "render -> a 2-channel 32-bit float WAV of the right length, finite non-zero peak");
+            expect (v["result"]["released"].size() == 1 && (int) v["result"]["released"][0] == 67 && ! r.p->getKeyboardState().isNoteOn (1, 67),
+                    "render -> the note left on (67) released after it, 60 (switched off by its event) not among them");
+            expect (! r.p->isSuspended(), "render -> the engine is no longer suspended");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":0.1")), "exists"), "render to an existing file without overwrite -> refused");
+            expect (okOf (cmd ("render", renderArgs (",\"seconds\":0.1,\"overwrite\":true"))) && wavPath.getSize() < 50000,
+                    "render overwrite: true -> replaced (shorter file)");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":0.1,\"overwrite\":\"yes\"")), "overwrite"), "render overwrite not a bool -> error");
+            expect (errHas (cmd ("render", renderArgs (",\"seconds\":0.000001,\"overwrite\":true")), "one sample"), "render shorter than one sample -> error");
+            {
+                juce::StringArray many;
+                for (int i = 0; i < 10001; ++i) many.add ("{\"at\":0,\"note\":60}");
+                expect (errHas (cmd ("render", renderArgs (",\"seconds\":1,\"overwrite\":true,\"events\":[" + many.joinIntoString (",") + "]")), "at most 10000"),
+                        "render with 10001 events -> error (cap 10000)");
+            }
+            {
+                // The events reach the engine: one note held for 1 s vs the same note off at 0.1 s.
+                auto tailRms = [] (const juce::File& f)
+                {
+                    juce::WavAudioFormat wav;
+                    std::unique_ptr<juce::AudioFormatReader> rd (wav.createReaderFor (new juce::FileInputStream (f), true));
+                    if (rd == nullptr) return -1.0f;
+                    const int len = (int) rd->lengthInSamples, from = len - (int) (0.3 * rd->sampleRate);
+                    juce::AudioBuffer<float> got (2, len);
+                    rd->read (&got, 0, len, 0, true, true);
+                    return juce::jmax (got.getRMSLevel (0, from, len - from), got.getRMSLevel (1, from, len - from));
+                };
+                const auto heldWav = dir.getChildFile ("held.wav"), offWav = dir.getChildFile ("off.wav");
+                const auto pathOf = [] (const juce::File& f) { return f.getFullPathName().replaceCharacter ('\\', '/'); };
+                const auto vh = cmd ("render", "{\"seconds\":1,\"path\":\"" + pathOf (heldWav) + "\",\"events\":[{\"at\":0,\"note\":60}]}");
+                const auto vo = cmd ("render", "{\"seconds\":1,\"path\":\"" + pathOf (offWav) + "\",\"events\":[{\"at\":0,\"note\":60},{\"at\":0.1,\"note\":60,\"off\":true}]}");
+                const float h = tailRms (heldWav), o = tailRms (offWav);
+                std::cout << "        tail RMS held " << h << ", off at 0.1 s " << o << std::endl;
+                expect (okOf (vh) && okOf (vo) && h > 0.0f && o >= 0.0f && o < h * 0.1f,
+                        "render events reach the engine: the last 0.3 s after an off at 0.1 s are far quieter than a held note");
+            }
+
+            expect (errHas (cmd ("window.capture", "{\"path\":\"" + dir.getChildFile ("w.png").getFullPathName().replaceCharacter ('\\', '/') + "\"}"), "no editor"),
+                    "window.capture without an editor -> no editor");
+            expect (errHas (cmd ("window.capture", R"({"path":"w.png"})"), "absolute"), "window.capture to a relative path -> error");
+            expect (errHas (cmd ("window.capture", "{\"path\":\"" + dir.getChildFile ("w.png").getFullPathName().replaceCharacter ('\\', '/') + "\",\"scale\":3}"), "scale"),
+                    "window.capture scale 3 -> error");
+            dir.deleteRecursively();
+        }
+
         // ---- control.json ----
         {
             const auto f = juce::File::createTempFile (".json");

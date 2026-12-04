@@ -37,8 +37,10 @@ public:
     // A command run on the message thread.
     using Handler = std::function<Reply (const juce::var& args)>;
 
-    // A command that has to wait for something (sampler.wait): it runs on the channel's thread and
-    // reaches the app only through `onMessageThread`. Never touch the owner directly from it.
+    // A command that has to wait for something (sampler.wait) or takes long (render): it runs on
+    // the channel's thread and reaches the app through `onMessageThread`. The one exception is
+    // render, which drives processBlock itself under the processor's own exclusion (suspended +
+    // callback lock); it must poll `shouldExit` so stop() can join it.
     struct ThreadContext
     {
         std::function<Reply (std::function<Reply()>)> onMessageThread;

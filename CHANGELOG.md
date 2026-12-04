@@ -77,9 +77,23 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   plays notes and reads / writes the state, each through the path the UI takes. Clients connect
   per command, so a connection cannot guard the player's sound: commands that change it need a
   session - `session.begin` remembers the sound and pauses the LiveState, `session.end` brings it
-  back. A browser's HTTP request is closed unanswered. Measuring the standalone's clock paths
-  comes with stage 2 (render and window capture). Client: `tools/control/jass_ctl.py`;
+  back. A browser's HTTP request is closed unanswered. Client: `tools/control/jass_ctl.py`;
   protocol in `docs/DEVELOPER_GUIDE.md` §7.4.
+  Stage 2 lets the agent hear and see the result, so a sound check no longer needs the
+  maintainer's ears and the standalone's sample-counted sequencer and PERC timing can be
+  measured (no playhead, faster than real time - not the device callback's timing): `render`
+  plays the running engine offline for up to 600 s, with timed notes, into a 32-bit float WAV
+  (peaks above 0 dBFS stay measurable) and answers with peak and RMS; `window.capture` writes a
+  PNG of the editor (the window must be open; no title bar, popups or tooltips). The render
+  uses the live engine itself rather than a copy - a copy would not have the sequencer phase,
+  the loaded samples or the player's state - so the speakers are silent while it runs (an 8 s
+  render of DAF Beat takes about half a second), the meters show the render, and the engine
+  plays on from where the render left it. Its notes move the latch and root like `note.on`, so
+  like `note.on` it needs no session. Keys pressed on screen during a render go into it;
+  hardware MIDI played meanwhile is lost (a key released then may hang - press it again or send
+  `notes.off`). A render occupies the channel until it ends. It is refused while a sample set
+  or kit is still loading, and an aborted render (quit, device change, write error) keeps the
+  old file.
 - **The MiniLab 3's display shows what the knobs do.** Connected to JASS the MiniLab's screen
   showed nothing useful, so the player had to look at the computer to know which module was
   marked and what a knob was moving (maintainer 2026-11-29). In the DAW program JASS now writes

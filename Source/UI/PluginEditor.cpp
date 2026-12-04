@@ -637,6 +637,28 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             self->processor.clearControllerSelection();
             self->syncControllerMark();
         };
+        // 19.1 stage 2 - window.capture: the editor as it is drawn now (the rack, header, panels),
+        // at 1x or 2x, as a PNG. Written to a temporary sibling first: a failed write leaves an
+        // existing file untouched.
+        h.captureWindow = [self] (const juce::File& f, float scale) -> juce::String
+        {
+            if (self == nullptr) return "no editor";
+            if (self->getWidth() <= 0 || self->getHeight() <= 0) return "the editor has no size";
+            const auto image = self->createComponentSnapshot(self->getLocalBounds(), true, scale);
+            juce::TemporaryFile tmp(f);
+            {
+                juce::FileOutputStream out(tmp.getFile());
+                juce::PNGImageFormat png;
+                if (! out.openedOk() || ! png.writeImageToStream(image, out))
+                    return "cannot write " + f.getFullPathName();
+                out.flush();
+                if (out.getStatus().failed())
+                    return "cannot write " + f.getFullPathName() + ": " + out.getStatus().getErrorMessage();
+            }
+            if (! tmp.overwriteTargetFileWithTemporary())
+                return "cannot replace " + f.getFullPathName();
+            return {};
+        };
     }
 
     // Show/hide MODULES menu (Story 4.2): opens a popup of zones + modules to toggle.
