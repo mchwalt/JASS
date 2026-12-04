@@ -68,6 +68,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **SuperSaw on OSC 1-3 (Story 21.10).** The trance lead / pad of the Roland JP-8000 was out of
+  reach: UNISON stacks evenly spread copies, which beat in a regular pattern instead of the
+  JP-8000's shimmer. WAVE now offers **SuperSaw** - a centre saw and three detuned pairs at the
+  JP-8000's measured, asymmetric offsets (Adam Szabo, 'How to Emulate the Super Saw', 2010), with
+  random start phases per note and a high-pass at the played pitch, as in the original. DETUNE sets
+  the spread along Szabo's curve; the new **MIX** knob (live only for SuperSaw) sets centre against
+  sides, 0.75 = equal. VOICES is greyed: the SuperSaw is always seven saws. It stays mono like the
+  JP-8000's oscillator - width comes from CHORUS or STEREO (maintainer 2026-12-04). A new wave and
+  a new knob only: old presets sound as before.
 - **The standalone can be driven from outside (control channel, Story 19.1 stage 1).** JASS
   answered only to mouse, keys and MIDI, so no script or agent could set up a sound in the
   standalone - the plug-in has a headless rig, the standalone had none. A file

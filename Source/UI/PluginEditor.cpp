@@ -2841,7 +2841,19 @@ void SynthyEditor::buildRack()
     // OSC 1-3 — spec-driven (OscSpecs.h). FREQ display-transform + AMP ring come from the spec.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     for (int i = 1; i <= 3; ++i)
-        addRackModule(makeModuleDescriptor(LS(Modules::osc(i))));
+    {
+        // 21.10: the SuperSaw is always seven saws (VOICES greyed); MIX only acts on the SuperSaw.
+        auto d = makeModuleDescriptor(LS(Modules::osc(i)));
+        auto* wave = apvts.getRawParameterValue(lid(pre, P::oscWave(i)));
+        auto isSuperSaw = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::SuperSaw; };
+        for (auto& el : d.body)
+            if (auto* k = std::get_if<Knob>(&el))
+            {
+                if (k->paramId == lid(pre, P::oscUniVoices(i))) k->activeWhen = [isSuperSaw] { return ! isSuperSaw(); };
+                if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
+            }
+        addRackModule(std::move(d));
+    }
     });
     // CROSS MOD now lives in the MODULATION zone (it shapes the oscillators, it is not a source).
     // Added below with the other modulators so its default within-zone position is natural.

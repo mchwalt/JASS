@@ -17,7 +17,7 @@
 // canonical (no-space) names the old format used, so old presets keep loading after the rename.
 namespace PresetIO
 {
-    inline const juce::StringArray kWaveform   { "Sine", "Sawtooth", "Square", "Triangle" };
+    inline const juce::StringArray kWaveform   { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" };   // append-only (21.10)
     inline const juce::StringArray kMixMode    { "Additive", "RingMod", "FM" };
     inline const juce::StringArray kMixSrc     { "OSC 1", "OSC 2", "OSC 3" };   // Epic 5
     inline const juce::StringArray kFilterType { "Off", "Lowpass", "Highpass" };

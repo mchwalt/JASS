@@ -10,7 +10,7 @@
 //                       fresh processor; every parameter must come back identical (exit 3 if not)
 //   --note <n>          play only note n (held 0.35 s, three times) instead of the fixed script
 //   JASS_Render.exe --selftest   router / Split filter / pattern channel / layer-B preset checks,
-//                                control channel commands (19.1)
+//                                control channel commands (19.1), SuperSaw curves + lines (21.10)
 //                                (run from the repo root: it reads DemoPresets), exit 4 on a failure
 //   --over-init         start from Init, then load as the app does with A+B lit (the whole file)
 //   --save <file.jass>  write the loaded state back as a preset (round-trip a file byte for byte)
@@ -330,6 +330,148 @@ namespace
         }
         void run (double seconds) { for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i) block(); }
     };
+
+    // SuperSaw (Story 21.10): Szabo's curves, the choice order, the seven lines in the spectrum, and
+    // WAVE / MIX through a preset save -> load.
+    void superSawChecks()
+    {
+        using namespace Parameters;
+        std::cout << "SuperSaw" << std::endl;
+        auto about = [] (double v, double want, double tol) { return std::abs (v - want) <= tol; };
+        expect (about (Oscillator::superSawDetune (0.0), 0.0030115596, 1.0e-9), "detune curve: x 0 -> D 0.0030");
+        expect (about (Oscillator::superSawDetune (0.5), 0.098, 0.001),         "detune curve: x 0.5 -> D 0.098");
+        expect (about (Oscillator::superSawDetune (1.0), 1.0, 0.001),           "detune curve: x 1 -> D 1.0");
+        expect (about (Oscillator::superSawCentreGain (0.0), 0.99785, 1.0e-6) && about (Oscillator::superSawSideGain (0.0), 0.044372, 1.0e-6),
+                "mix 0: centre 0.998, sides 0.044");
+        expect (about (Oscillator::superSawCentreGain (0.75), Oscillator::superSawSideGain (0.75), 0.02),
+                "mix 0.75: centre == sides");
+        expect (about (Oscillator::superSawCentreGain (1.0), 0.44419, 1.0e-6) && about (Oscillator::superSawSideGain (1.0), 0.590832, 1.0e-6),
+                "mix 1: centre 0.444, sides 0.591");
+
+        juce::StringArray specChoices;
+        for (const auto& ps : Modules::osc (1).params)
+            if (ps.id == ID::oscWave (1)) specChoices = ps.choices;
+        const juce::StringArray want { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" };
+        expect (specChoices == want && PresetIO::kWaveform == want
+                    && want.indexOf ("SuperSaw") == (int) WaveformType::SuperSaw
+                    && want.indexOf ("Triangle") == (int) WaveformType::Triangle,
+                "WAVE choices (spec + preset labels) == WaveformType order");
+
+        // Hann-windowed Goertzel magnitude of `x` at `hz`.
+        auto goertzel = [] (const std::vector<double>& x, double hz)
+        {
+            const double w = 2.0 * juce::MathConstants<double>::pi * hz / kSampleRate, c = 2.0 * std::cos (w);
+            const size_t n = x.size();
+            double s1 = 0.0, s2 = 0.0;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double win = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (double) (n - 1));
+                const double s0 = x[i] * win + c * s1 - s2; s2 = s1; s1 = s0;
+            }
+            return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
+        };
+        auto makeOsc = [] (Oscillator& o, WaveformType w, double hz)
+        {
+            o.setSampleRate (kSampleRate); o.setEnabled (true); o.setAmplitude (1.0);
+            o.setFrequency (hz); o.setWaveform (w);
+            o.setUnisonCount (7); o.setDetuneAmount (50.0); o.setSuperSawMix (0.75);
+        };
+
+        {   // (a) random start phases per note-on; a plain saw still restarts at phase 0
+            Oscillator ss, saw;
+            makeOsc (ss, WaveformType::SuperSaw, 1000.0);
+            makeOsc (saw, WaveformType::Sawtooth, 1000.0);
+            ss.reset();  const float ss1 = ss.nextSample();
+            ss.reset();  const float ss2 = ss.nextSample();
+            saw.reset(); const float sw1 = saw.nextSample(); saw.nextSample();
+            saw.reset(); const float sw2 = saw.nextSample();
+            expect (ss1 != ss2, "SuperSaw: two note-ons start at different phases");
+            expect (sw1 == sw2, "Sawtooth: a note-on still starts at the same phase");
+        }
+        {   // (b) the high-pass at the fundamental leaves no DC on a low note
+            Oscillator o;
+            makeOsc (o, WaveformType::SuperSaw, 55.0);
+            o.reset();
+            const int n = (int) (3.0 * kSampleRate);
+            double sum = 0.0, sumSq = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                const double v = o.nextSample();
+                if (i >= n - (int) kSampleRate) { sum += v; sumSq += v * v; }
+            }
+            const double mean = sum / kSampleRate, rms = std::sqrt (sumSq / kSampleRate);
+            std::cout << "        55 Hz, last second: mean " << mean << ", RMS " << rms << std::endl;
+            expect (std::abs (mean) < 0.01 * rms, "SuperSaw at 55 Hz: mean ~0 over the last second (high-pass acts)");
+        }
+
+        // Spectrum: 1 kHz, DETUNE 0.5 (cents 50), MIX 0.75, VOICES at 7 (ignored). Hann-windowed
+        // Goertzel over 8 s (0.125 Hz bins): each of the seven lines stands well above the gaps.
+        {
+            Oscillator o;
+            makeOsc (o, WaveformType::SuperSaw, 1000.0);
+            o.reset();
+            const int n = (int) (8.0 * kSampleRate);
+            std::vector<double> x ((size_t) n);
+            for (int i = 0; i < n; ++i)
+                x[(size_t) i] = o.nextSample();
+            auto mag = [&x, &goertzel] (double hz) { return goertzel (x, hz); };
+            const double d = Oscillator::superSawDetune (0.5);
+            double line[Oscillator::superSawVoices];
+            for (int k = 0; k < Oscillator::superSawVoices; ++k)
+                line[k] = 1000.0 * (1.0 + Oscillator::superSawOffsets[k] * d);
+            double weakestLine = 1.0e30, loudestGap = 0.0;
+            for (int k = 0; k < Oscillator::superSawVoices; ++k)
+                weakestLine = std::min (weakestLine, mag (line[k]));
+            for (int k = 0; k + 1 < Oscillator::superSawVoices; ++k)
+                loudestGap = std::max (loudestGap, mag (0.5 * (line[k] + line[k + 1])));
+            loudestGap = std::max ({ loudestGap, mag (line[0] - 2.0), mag (line[6] + 2.0) });
+            std::cout << "        weakest line / loudest gap: " << juce::Decibels::gainToDecibels (weakestLine / loudestGap) << " dB" << std::endl;
+            expect (weakestLine > 10.0 * loudestGap, "DETUNE 0.5: seven lines at Szabo's offsets, VOICES ignored (>20 dB over the gaps)");
+        }
+
+        {   // (c) MIX through the engine (Parameters.h apply path): C4 held, DETUNE 1; the centre line
+            // against the nearest side line. MIX 0 = the centre dominates, MIX 1 = the sides catch up.
+            auto centreOverSide = [&goertzel] (float mix)
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 1.0f);  setParam (*r.p, ID::oscWave (1), (float) WaveformType::SuperSaw);
+                setParam (*r.p, ID::oscFreq (1), 261.63f);
+                setParam (*r.p, ID::oscOn (2), 0.0f);  setParam (*r.p, ID::oscOn (3), 0.0f);
+                setParam (*r.p, ID::filterOn, 0.0f);   setParam (*r.p, ID::lfoOn (1), 0.0f);
+                setParam (*r.p, ID::modMatrixOn, 0.0f);
+                setParam (*r.p, ID::sustain, 1.0f);
+                setParam (*r.p, ID::oscUniDetune (1), 1.0f);
+                setParam (*r.p, ID::oscSsMix (1), mix);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                std::vector<double> x;
+                for (int b = 0; b < (int) (2.0 * kSampleRate / kBlock); ++b)
+                {
+                    r.block();
+                    const float* d = r.buf.getReadPointer (0);
+                    x.insert (x.end(), d, d + kBlock);
+                }
+                const double f0 = 261.63, side = f0 * (1.0 + Oscillator::superSawOffsets[4] * Oscillator::superSawDetune (1.0));
+                return goertzel (x, f0) / std::max (goertzel (x, side), 1.0e-12);
+            };
+            const double r0 = centreOverSide (0.0f), r1 = centreOverSide (1.0f);
+            std::cout << "        centre / side line: MIX 0 " << r0 << ", MIX 1 " << r1 << std::endl;
+            expect (r0 > 5.0 && r1 < 1.5 && r0 > 4.0 * r1, "engine MIX: 0 = centre dominant, 1 = sides as loud as the centre");
+        }
+
+        {
+            Rig built;
+            setParam (*built.p, ID::oscWave (1), (float) WaveformType::SuperSaw);
+            setParam (*built.p, ID::oscSsMix (1), 0.3f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "ss"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            auto raw = [&fresh] (const juce::String& id) { return fresh.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (json.contains ("\"SuperSaw\"") && juce::roundToInt (raw (ID::oscWave (1))) == (int) WaveformType::SuperSaw
+                        && std::abs (raw (ID::oscSsMix (1)) - 0.3f) < 1.0e-4f,
+                    "preset save -> load: WAVE SuperSaw and MIX come back");
+        }
+    }
 
     // Layer B in presets (review group 2): a B that differs from Init survives a save/load, an
     // untouched B is not written, and the LOAD scopes keep or replace B as documented.
@@ -4227,6 +4369,7 @@ int main (int argc, char* argv[])
         processorChecks();
         bendChecks();
         presetChecks();
+        superSawChecks();
         controllerChecks();
         percChecks();
         padChecks();

@@ -86,7 +86,7 @@ trägt dafür einen `<a id="…">`-Anker — beim Ergänzen bitte beibehalten.
 
 | Begriff | Bedeutung |
 |---------|-----------|
-| <a id="osc" name="osc"></a>**OSC** | *Oscillator* — Grund-Klangerzeuger (OSC 1–3: Sine/Saw/Square/Triangle, Unison, Self-FM). |
+| <a id="osc" name="osc"></a>**OSC** | *Oscillator* — Grund-Klangerzeuger (OSC 1–3: Sine/Saw/Square/Triangle/SuperSaw, Unison, Self-FM). |
 | <a id="unison" name="unison"></a>**Unison / Detune** | Mehrfach-Stimmen pro Oszillator (1–7) mit Verstimmung — macht den Klang breiter/fetter. |
 | <a id="self-fm" name="self-fm"></a>**Self-FM (FB)** | Feedback-Regler pro OSC: der Oszillator moduliert seine eigene Phase mit dem vorigen Ausgang — Sinus morpht Richtung Sägezahn, oben chaotisch. |
 | <a id="sub" name="sub"></a>**Sub** | Sub-Oszillator (−1/−2 Oktaven, folgt OSC 1). |

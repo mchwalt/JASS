@@ -3,7 +3,7 @@
 #include <array>
 #include <algorithm>
 
-enum class WaveformType { Sine, Sawtooth, Square, Triangle };
+enum class WaveformType { Sine, Sawtooth, Square, Triangle, SuperSaw };   // append-only (index == the WAVE choice)
 enum class MixMode { RingMod, FM };   // "Additive" (no coupling) = CROSS MOD module disabled (mixModeOn=false)
 
 class Oscillator
@@ -14,7 +14,17 @@ public:
     void setEnabled(bool on) { enabled = on; }
     void setFrequency(double freq) { frequency = freq; }
     void setAmplitude(double amp) { amplitude = amp; }
-    void setWaveform(WaveformType type) { waveform = type; }
+    // Into SuperSaw mid-note: fresh random phases (the unused unison phases would start coherent)
+    // and a cleared high-pass. Every other transition is a plain assignment, as before.
+    void setWaveform(WaveformType type)
+    {
+        if (type == WaveformType::SuperSaw && waveform != WaveformType::SuperSaw)
+        {
+            randomisePhases();
+            hpIn = 0.0; hpOut = 0.0;
+        }
+        waveform = type;
+    }
     void setSampleRate(double sr) { sampleRate = sr; }
     void setUnisonCount(int count) { unisonCount = std::clamp(count, 1, maxUnison); }
     void setDetuneAmount(double cents) { detuneCents = cents; }
@@ -22,7 +32,46 @@ public:
     // 0 = pure waveform; rising values morph a sine toward a saw and, near the top,
     // into inharmonic/chaotic timbres. See Oscillator::nextSample.
     void setFeedback(double fb) { feedbackAmount = std::clamp(fb, 0.0, 1.0); }
-    void reset() { phases.fill(0.0); lastRaw = 0.0; prevRaw = 0.0; }
+    // SuperSaw MIX (Story 21.10): 0..1 → centre / side gains (Szabo's JP-8000 curves).
+    void setSuperSawMix(double mix)
+    {
+        superSawCentre = superSawCentreGain(mix);
+        superSawSide   = superSawSideGain(mix);
+    }
+    // Note-on. The SuperSaw starts its seven saws at fresh random phases (the JP-8000's free-running
+    // oscillators); every other wave keeps starting at phase 0.
+    // Reads the current wave: the voice applies its parameters before startNote calls this.
+    void reset()
+    {
+        phases.fill(0.0); lastRaw = 0.0; prevRaw = 0.0;
+        hpIn = 0.0; hpOut = 0.0;
+        if (waveform == WaveformType::SuperSaw)
+            randomisePhases();
+    }
+
+    // SuperSaw curves (Szabo, 'How to Emulate the Super Saw', 2010). DETUNE x 0..1 → the scale D of
+    // the seven fixed offsets (11th-order fit); MIX 0..1 → the centre saw's and each side saw's gain.
+    static constexpr int superSawVoices = 7;
+    static_assert(superSawVoices <= maxUnison, "the SuperSaw runs on the unison phases");
+    static constexpr double superSawOffsets[superSawVoices] = {
+        -0.11002313, -0.06288439, -0.01952356, 0.0, 0.01991221, 0.06216538, 0.10745242 };
+    static double superSawDetune(double x)
+    {
+        static constexpr double c[] = {
+            10028.7312891634, -50818.8652045924, 111363.4808729368, -138150.6761080548,
+            106649.6679158292, -53046.9642751875, 17019.9518580080, -3425.0836591318,
+            404.2703938388, -24.1878824391, 0.6717417634, 0.0030115596 };
+        x = std::clamp(x, 0.0, 1.0);
+        double d = 0.0;
+        for (double k : c) d = d * x + k;   // Horner
+        return d;
+    }
+    static double superSawCentreGain(double mix) { mix = std::clamp(mix, 0.0, 1.0); return -0.55366 * mix + 0.99785; }
+    static double superSawSideGain(double mix)
+    {
+        mix = std::clamp(mix, 0.0, 1.0);
+        return -0.73764 * mix * mix + 1.2841 * mix + 0.044372;
+    }
 
     bool isEnabled() const { return enabled; }
     double getFrequency() const { return frequency; }
@@ -36,6 +85,8 @@ public:
 
 private:
     double generateSample(double ph) const;
+    float nextSuperSaw(double fbOffset, double fmOffset);
+    void randomisePhases();
 
     std::array<double, maxUnison> phases{};
     bool enabled = false;
@@ -48,4 +99,10 @@ private:
     double feedbackAmount = 0.0;   // Self-FM depth (0..1); 0 = off
     double lastRaw = 0.0;          // previous pre-gain output, fed back into the phase
     double prevRaw = 0.0;          // output before that — averaged with lastRaw (DX-style damping)
+    // SuperSaw (Story 21.10). New members only — the other waves never read them.
+    double superSawCentre = superSawCentreGain(0.75);
+    double superSawSide   = superSawSideGain(0.75);
+    double superSawX = -1.0;       // DETUNE x the cached D belongs to (-1 = none yet)
+    double superSawD = 0.0;
+    double hpIn = 0.0, hpOut = 0.0;   // one-pole high-pass at the fundamental, on the sum
 };
