@@ -51,11 +51,19 @@ public:
     // Reads the current wave: the voice applies its parameters before startNote calls this.
     void reset()
     {
-        phases.fill(0.0); lastRaw = 0.0; prevRaw = 0.0;
-        hpIn = 0.0; hpOut = 0.0;
-        roundY = 0.0;
+        phases.fill(0.0);
+        clearState();
         if (waveform == WaveformType::SuperSaw)
             randomisePhases();
+    }
+    // OSC wave view (Story 21.12): the wave and a note-on with the GIVEN start phases instead of
+    // random ones, so a picture is the same every time and no shared random seed is stepped.
+    // UI / selftest only - never called on the audio path.
+    void resetForView(WaveformType type, const std::array<double, maxUnison>& startPhases)
+    {
+        waveform = type;
+        phases = startPhases;
+        clearState();
     }
 
     // SuperSaw curves (Szabo, 'How to Emulate the Super Saw', 2010). DETUNE x 0..1 → the scale D of
@@ -97,6 +105,14 @@ private:
     float nextSuperSaw(double fbOffset, double fmOffset);
     void randomisePhases();
     double applyRound(double x);
+    // The note-on state both resets clear (everything but the phases): FB history, the SuperSaw
+    // high-pass, ROUND's low-pass. A new state member belongs here.
+    void clearState()
+    {
+        lastRaw = 0.0; prevRaw = 0.0;
+        hpIn = 0.0; hpOut = 0.0;
+        roundY = 0.0;
+    }
 
     std::array<double, maxUnison> phases{};
     bool enabled = false;

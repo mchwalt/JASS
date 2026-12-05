@@ -109,6 +109,20 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sound exactly as before. In the rack it sits right after WAVE, and MIX moved in front of AMP ·
   PAN, which close every module (rack-wide rule). Controller knobs follow the display order: bank 1
   is WAVE .. MIX, and AMP and PAN now sit together on bank 2.
+- **OSC 1-3 show their wave, in layer A and B (Story 21.12).** The OSC modules named their wave in a combo box but
+  never showed it, so ROUND's rounded corners, FB's sine-to-saw morph and the SuperSaw's stack
+  stayed invisible (maintainer 2026-12-04). A **WAVE** latch in the OSC header, like ADSR's CURVE,
+  unfolds a second row with two periods of the wave. The picture is rendered by the same
+  oscillator code that sounds, from the module's WAVE, ROUND, FB, VOICES, DETUNE and MIX, and it
+  follows the live modulation the knob rings show (LFOs, CHAOS, mod wheel - not envelope or
+  velocity, which need a sounding note), so an LFO on ROUND makes it breathe. It is a schematic,
+  not a scope: normalised to the view (AMP is not shown), with fixed start phases for the
+  SuperSaw and detuned unison stacks so the same knobs always give the same picture. It renders
+  at a real sample rate and pitch, so ROUND and FB look as they sound. The modules start folded,
+  at today's size, because six OSC frames (A and B) unfolded would cost a rack row each, and
+  folded nothing is rendered. No sound change: the voice now takes its
+  FB / ROUND / DETUNE / VOICES modulation scaling from the same helper the picture uses, with
+  identical arithmetic.
 - **The standalone can be driven from outside (control channel, Story 19.1 stage 1).** JASS
   answered only to mouse, keys and MIDI, so no script or agent could set up a sound in the
   standalone - the plug-in has a headless rig, the standalone had none. A file

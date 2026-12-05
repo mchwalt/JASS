@@ -469,6 +469,57 @@ void EnvelopeDisplay::paint(juce::Graphics& g)
     g.drawLine(left, bottom, right, bottom, 1.0f);
 }
 
+// --- OscWaveDisplay (Story 21.12) ---
+
+OscViewParams OscWaveDisplay::currentParams() const
+{
+    auto rd = [] (const std::atomic<float>* p, float def) { return p != nullptr ? p->load() : def; };
+    OscViewParams v;
+    v.wave        = static_cast<WaveformType>(juce::jlimit(0, (int) WaveformType::SuperSaw, (int) rd(pWave, 0.0f)));
+    v.round       = OscMod::round(rd(pRound, 0.0f), mRound.global, mRound.own);
+    v.feedback    = OscMod::feedback(rd(pFb, 0.0f), mFb.global, mFb.own);
+    v.detuneCents = OscMod::detuneCents(rd(pDetune, 0.0f) * 100.0, mDetune.global, mDetune.own);   // as Parameters.h: x100
+    v.voices      = OscMod::voices((double) (int) rd(pVoices, 1.0f), mVoices.global, mVoices.own);   // the voice starts from the int count
+    v.ssMix       = rd(pMix, 0.75f);
+    return v;
+}
+
+void OscWaveDisplay::paint(juce::Graphics& g)
+{
+    const auto cur = currentParams();
+    if (wave.empty() || cur != drawn)
+    {
+        wave = renderWavePeriod(cur, 128);   // 2 x 128 points: finer than the view is wide
+        drawn = cur;
+    }
+
+    auto b = getLocalBounds().toFloat().reduced(4.0f, 5.0f);
+    const float midY = b.getCentreY(), halfH = b.getHeight() * 0.5f;
+
+    // Centre line, and a faint mark where the second period starts.
+    g.setColour(col.withAlpha(0.25f));
+    g.drawHorizontalLine(juce::roundToInt(midY), b.getX(), b.getRight());
+    g.setColour(col.withAlpha(0.12f));
+    g.drawVerticalLine(juce::roundToInt(b.getCentreX()), b.getY(), b.getBottom());
+
+    if (wave.size() < 2) return;
+    juce::Path curve;
+    const float dx = b.getWidth() / (float) (wave.size() - 1);
+    for (size_t k = 0; k < wave.size(); ++k)
+    {
+        const float x = b.getX() + dx * (float) k, y = midY - wave[k] * halfH;
+        if (k == 0) curve.startNewSubPath(x, y); else curve.lineTo(x, y);
+    }
+    juce::Path fill = curve;
+    fill.lineTo(b.getRight(), midY);
+    fill.lineTo(b.getX(), midY);
+    fill.closeSubPath();
+    g.setColour(col.withAlpha(0.12f));
+    g.fillPath(fill);
+    g.setColour(col.withAlpha(0.9f));
+    g.strokePath(curve, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved));
+}
+
 // --- SynthyEditor ---
 
 namespace
@@ -2855,6 +2906,14 @@ void SynthyEditor::buildRack()
                 if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
                 if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
             }
+        // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
+        // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
+        // 10 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 8 knobs),
+        // so the picture gets a row of its own. The capacity count (elementSlots) sees 9 + 10 = 19.
+        d.body.push_back(Display{ rackOwned.add(new OscWaveDisplay(apvts, juce::Colour(0xff22d3ee), i, pre)), 10 });
+        d.collapseTitle = "WAVE";
+        d.collapsedSize = SizeClass::W8H1;
+        d.startCollapsed = true;
         addRackModule(std::move(d));
     }
     });

@@ -9,4 +9,6 @@ Haupt-Oszillator (Standard: die gespielte Tonhöhe).
 - **FB** (Selbst-Rückkopplung, schärfer) — Self-FM-Rückkopplung; höher morpht Sinus → Sägezahn → kratzig-inharmonisch.
 - **AMP** (Lautstärke) — Pegel im Mix.
 
+**WAVE (Titelzeile)** klappt das Wellenbild auf — zwei Perioden aus WAVE, ROUND, FB, VOICES, DETUNE und MIX, nur die Form, nicht der Pegel; LFO, CHAOS und Modulationsrad bewegen es, Hüllkurven und Anschlagstärke nicht.
+
 Die SuperSaw ist mono, wie beim JP-8000. Für Breite **CHORUS** oder einen **STEREO**-Modus dazunehmen.

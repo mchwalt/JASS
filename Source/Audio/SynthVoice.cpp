@@ -1,5 +1,6 @@
 #include "SynthVoice.h"
 #include "PatchEngine.h"   // 21.4: refreshVoice for a voice the block push skipped
+#include "../DSP/OscWaveView.h"   // 21.12: OscMod, the per-OSC modulation scaling shared with the wave view
 
 bool SynthVoice::canPlaySound(juce::SynthesiserSound* sound)
 {
@@ -550,37 +551,33 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         if (tActive[(size_t) LFOTarget::OscDetune] || anyOscDetune)
         {
             const double gDetune = tActive[(size_t) LFOTarget::OscDetune]
-                                       ? modOffset[(size_t) LFOTarget::OscDetune] * 50.0 : 0.0;
-            for (int i = 0; i < 3; ++i)
-                oscillators[i].setDetuneAmount(std::clamp(baseDetune[(size_t) i] + gDetune
-                                                          + oscOffset.detune[i] * 50.0, 0.0, 100.0));
+                                       ? modOffset[(size_t) LFOTarget::OscDetune] : 0.0;
+            for (int i = 0; i < 3; ++i)   // 21.12: OscMod is the scaling the OSC wave view draws with
+                oscillators[i].setDetuneAmount(OscMod::detuneCents(baseDetune[(size_t) i], gDetune, oscOffset.detune[i]));
         }
         // Self-FM feedback: base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset (per-OSC + global).
         if (tActive[(size_t) LFOTarget::OscFeedback] || anyOscFeedback)
         {
             const double gFb = tActive[(size_t) LFOTarget::OscFeedback]
-                                   ? modOffset[(size_t) LFOTarget::OscFeedback] * 0.5 : 0.0;
+                                   ? modOffset[(size_t) LFOTarget::OscFeedback] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setFeedback(std::clamp(baseFeedback[(size_t) i] + gFb
-                                                      + oscOffset.feedback[i] * 0.5, 0.0, 1.0));
+                oscillators[i].setFeedback(OscMod::feedback(baseFeedback[(size_t) i], gFb, oscOffset.feedback[i]));
         }
         // ROUND (21.11): base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset, like FB.
         if (tActive[(size_t) LFOTarget::OscRound] || anyOscRound)
         {
             const double gRound = tActive[(size_t) LFOTarget::OscRound]
-                                      ? modOffset[(size_t) LFOTarget::OscRound] * 0.5 : 0.0;
+                                      ? modOffset[(size_t) LFOTarget::OscRound] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setRound(std::clamp(baseRound[(size_t) i] + gRound
-                                                   + oscOffset.round[i] * 0.5, 0.0, 1.0));
+                oscillators[i].setRound(OscMod::round(baseRound[(size_t) i], gRound, oscOffset.round[i]));
         }
         // Unison voice count: base + GLOBAL ("Alle OSC") + per-OSC offset (stepped 1..7, rounded).
         if (tActive[(size_t) LFOTarget::OscVoices] || anyOscVoices)
         {
             const double gVoices = tActive[(size_t) LFOTarget::OscVoices]
-                                       ? modOffset[(size_t) LFOTarget::OscVoices] * 3.0 : 0.0;
+                                       ? modOffset[(size_t) LFOTarget::OscVoices] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setUnisonCount(juce::roundToInt(std::clamp(baseVoices[(size_t) i] + gVoices
-                                                                          + oscOffset.voices[i] * 3.0, 1.0, 7.0)));
+                oscillators[i].setUnisonCount(OscMod::voices(baseVoices[(size_t) i], gVoices, oscOffset.voices[i]));
         }
 
         // Mix oscillators according to the mix mode. When Mix-Mode is disabled (Story 2.4)

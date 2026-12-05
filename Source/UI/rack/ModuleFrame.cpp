@@ -2041,6 +2041,13 @@ namespace rack
             rk.slider->setModAmount (en ? amt : 0.0f);
         }
 
+        // A Display that follows the modulation (21.12, the OSC wave view) gets the same feed as
+        // the rings - an empty one while the module is off, as the rings show none then.
+        for (auto& cell : cells)
+            if (cell.display)
+                if (auto* rx = dynamic_cast<LiveFeedReceiver*> (cell.widget))
+                    rx->setLiveFeed (en ? ringByTarget : LiveModFeed {});
+
         // Display transforms: show base × ratio. Guard (AD-4): a disabled module or a
         // non-positive ratio (no note sounding) => identity, so we never divide a stale
         // ratio nor corrupt the base param.

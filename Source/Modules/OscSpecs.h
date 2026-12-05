@@ -18,7 +18,8 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = p; m.helpId = "osc1"; m.title = "OSC " + juce::String (i); m.persistObject = "Osc" + juce::String (i); m.enableParamId = p + "On";
-        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W8H1;
+        // W8U7 (21.12): the knob row plus the wave view the editor adds; folded (the default) it is W8H1.
+        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W8U7;
         m.params = {
             { p + "On",        "Enabled",      "",       ParamSpec::Kind::Bool },
             { p + "Wave",      "Waveform",     "WAVE",   ParamSpec::Kind::Choice, {}, (i == 1 ? 1.0f : 0.0f), { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" } },   // append-only (index == WaveformType); OSC 1 defaults to Sawtooth (harmonics-rich starting point); OSC 2/3 Sine

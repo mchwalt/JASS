@@ -11,6 +11,7 @@
 //   --note <n>          play only note n (held 0.35 s, three times) instead of the fixed script
 //   JASS_Render.exe --selftest   router / Split filter / pattern channel / layer-B preset checks,
 //                                control channel commands (19.1), SuperSaw curves + lines (21.10)
+//                                OSC wave view render + modulation mapping (21.12)
 //                                (run from the repo root: it reads DemoPresets), exit 4 on a failure
 //   --over-init         start from Init, then load as the app does with A+B lit (the whole file)
 //   --save <file.jass>  write the loaded state back as a preset (round-trip a file byte for byte)
@@ -36,6 +37,7 @@
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
+#include "../UI/PluginEditor.h"          // Story 21.12: OscWaveDisplay (the wave view's feed mapping)
 
 namespace
 {
@@ -654,6 +656,226 @@ namespace
                         && juce::roundToInt (raw (ID::modSlotModule (1))) == osc1Module
                         && juce::roundToInt (raw (ID::modSlotParam (1))) == roundParam,
                     "preset save -> load: ROUND and the OSC 1 . ROUND route come back");
+        }
+    }
+
+    // OSC wave view (Story 21.12): the pure render helper and the modulation mapping the picture is
+    // drawn with. ROUND visibly rounds a saw, the result is normalised to +-1 (AMP plays no part),
+    // a SuperSaw renders the same samples twice (no flicker from random phases), and a fed offset
+    // lands on the effective value the voice computes (the pre-21.12 voice formulas, restated).
+    void waveViewChecks()
+    {
+        using namespace Parameters;
+        std::cout << "OSC wave view" << std::endl;
+        auto maxStep = [] (const std::vector<float>& w)
+        {
+            float m = 0.0f;
+            for (size_t k = 1; k < w.size(); ++k) m = std::max (m, std::abs (w[k] - w[k - 1]));
+            return m;
+        };
+        auto peakOf = [] (const std::vector<float>& w)
+        {
+            float m = 0.0f;
+            for (float v : w) m = std::max (m, std::abs (v));
+            return m;
+        };
+        OscViewParams saw;
+        saw.wave = WaveformType::Sawtooth;
+        OscViewParams sawRound = saw;
+        sawRound.round = 1.0;
+        const auto w0 = renderWavePeriod (saw, 128), w1 = renderWavePeriod (sawRound, 128);
+        std::cout << "        saw max step per sample: ROUND 0 " << maxStep (w0) << ", ROUND 1 " << maxStep (w1) << std::endl;
+        expect (w0.size() == 256 && w1.size() == 256, "two periods of n samples each");
+        expect (maxStep (w1) < 0.5f * maxStep (w0), "saw: ROUND 1 has a far smaller max slope than ROUND 0 (rounded corners)");
+
+        bool normalised = true;
+        for (auto w : { WaveformType::Sine, WaveformType::Sawtooth, WaveformType::Square, WaveformType::Triangle, WaveformType::SuperSaw })
+            for (double r : { 0.0, 0.5, 1.0 })
+                for (double fb : { 0.0, 0.6 })
+                {
+                    OscViewParams v; v.wave = w; v.round = r; v.feedback = fb; v.voices = 3; v.detuneCents = 20.0;
+                    normalised = normalised && std::abs (peakOf (renderWavePeriod (v, 128)) - 1.0f) < 1.0e-6f;
+                }
+        expect (normalised, "every wave x ROUND x FB (3 unison voices): peak exactly 1 (shape, not level)");
+
+        OscViewParams ss; ss.wave = WaveformType::SuperSaw; ss.detuneCents = 60.0; ss.ssMix = 0.4;
+        expect (renderWavePeriod (ss, 128) == renderWavePeriod (ss, 128), "SuperSaw: the same values render the same samples twice");
+        OscViewParams ss2 = ss; ss2.detuneCents = 90.0;
+        expect (renderWavePeriod (ss, 128) != renderWavePeriod (ss2, 128), "SuperSaw: DETUNE changes the picture");
+
+        OscViewParams sine; sine.wave = WaveformType::Sine;
+        OscViewParams sineFb = sine; sineFb.feedback = 0.6;
+        expect (renderWavePeriod (sine, 128) != renderWavePeriod (sineFb, 128), "Sine: FB 0.6 changes the shape");
+
+        // The mapping: OscMod against the voice's formulas as they stood before 21.12 moved them.
+        bool same = true;
+        for (double base : { 0.0, 0.3, 0.9 })
+            for (float g : { -1.0f, 0.0f, 0.35f, 1.0f })
+                for (float o : { -0.5f, 0.0f, 0.7f })
+                {
+                    same = same && OscMod::feedback (base, g, o) == std::clamp (base + g * 0.5 + o * 0.5, 0.0, 1.0);
+                    same = same && OscMod::round (base, g, o) == std::clamp (base + g * 0.5 + o * 0.5, 0.0, 1.0);
+                    same = same && OscMod::detuneCents (base * 100.0, g, o) == std::clamp (base * 100.0 + g * 50.0 + o * 50.0, 0.0, 100.0);
+                    for (double vb : { 1.0, 4.0, 7.0 })
+                        same = same && OscMod::voices (vb, g, o) == juce::roundToInt (std::clamp (vb + g * 3.0 + o * 3.0, 1.0, 7.0));
+                }
+        expect (same, "OscMod: FB, ROUND, DETUNE, VOICES == the voice's scaling and clamps");
+
+        // The view itself, on layer B's OSC 2: knob values from the APVTS plus a fed offset.
+        {
+            Rig r;
+            const juce::String b (Modules::kLayerBPrefix);
+            setParam (*r.p, b + ID::oscWave (2), (float) WaveformType::Sawtooth);
+            setParam (*r.p, b + ID::oscRound (2), 0.2f);
+            setParam (*r.p, b + ID::oscFeedback (2), 0.1f);
+            setParam (*r.p, b + ID::oscUniDetune (2), 0.3f);
+            setParam (*r.p, b + ID::oscUniVoices (2), 2.0f);
+            OscWaveDisplay view (r.p->getAPVTS(), juce::Colours::white, 2, b);
+            rack::LiveModFeed feed {};
+            feed.osc[1][ModDest::oscParamSlot (LFOTarget::OscRound)] = 0.4f;        // own: OSC 2
+            feed.byTarget[(size_t) LFOTarget::OscRound]               = 0.2f;        // "Alle OSC"
+            feed.osc[0][ModDest::oscParamSlot (LFOTarget::OscFeedback)] = 1.0f;     // OSC 1's: not ours
+            feed.osc[1][ModDest::oscParamSlot (LFOTarget::OscDetune)] = 0.5f;
+            feed.byTarget[(size_t) LFOTarget::OscVoices]              = 0.5f;
+            view.setLiveFeed (feed);
+            const auto v = view.currentParams();
+            std::cout << "        B OSC 2 view: ROUND " << v.round << ", FB " << v.feedback << ", DETUNE " << v.detuneCents
+                      << " ct, VOICES " << v.voices << std::endl;
+            const float rnd = r.p->getAPVTS().getRawParameterValue (b + ID::oscRound (2))->load();
+            const float fbk = r.p->getAPVTS().getRawParameterValue (b + ID::oscFeedback (2))->load();
+            const float det = r.p->getAPVTS().getRawParameterValue (b + ID::oscUniDetune (2))->load();
+            expect (v.wave == WaveformType::Sawtooth
+                        && v.round == std::clamp ((double) rnd + 0.2f * 0.5 + 0.4f * 0.5, 0.0, 1.0)
+                        && v.feedback == (double) fbk
+                        && v.detuneCents == std::clamp (det * 100.0 + 0.5f * 50.0, 0.0, 100.0)
+                        && v.voices == juce::roundToInt (std::clamp (2.0 + 0.5f * 3.0, 1.0, 7.0)),
+                    "view: knobs + this OSC's own and the Alle OSC offsets, another OSC's ignored, layer B's params");
+        }
+
+        // The hand-off ModuleFrame -> LiveFeedReceiver: a headless OSC 1 frame with the view as its
+        // Display cell. The frame's feed moves the picture; with the module off it falls back to the knob.
+        {
+            Rig r;
+            auto& a = r.p->getAPVTS();
+            setParam (*r.p, ID::oscOn (1), 1.0f);
+            setParam (*r.p, ID::oscWave (1), (float) WaveformType::Sawtooth);
+            setParam (*r.p, ID::oscRound (1), 0.2f);
+            OscWaveDisplay view (a, juce::Colours::white, 1);
+            auto d = makeModuleDescriptor (Modules::osc (1));
+            d.body.push_back (rack::Display { &view, 10 });
+            d.collapseTitle = "WAVE"; d.collapsedSize = rack::SizeClass::W8H1; d.startCollapsed = true;
+            rack::ModuleFrame frame (a, d);
+            rack::LiveModFeed feed {};
+            feed.osc[0][ModDest::oscParamSlot (LFOTarget::OscRound)] = 0.4f;
+            frame.updateLiveFeed (feed, 1.0);
+            const double knob = a.getRawParameterValue (ID::oscRound (1))->load();
+            const double fed = view.currentParams().round;
+            setParam (*r.p, ID::oscOn (1), 0.0f);
+            frame.updateLiveFeed (feed, 1.0);
+            const double off = view.currentParams().round;
+            std::cout << "        frame feed: knob ROUND " << knob << ", fed " << fed << ", module off " << off << std::endl;
+            expect (fed == OscMod::round (knob, 0.0, 0.4f) && fed > knob + 0.1,
+                    "frame: updateLiveFeed hands the feed to the wave view (ROUND moves)");
+            expect (off == knob, "frame: module off -> the view falls back to the knob value");
+        }
+
+        // The voice's FB / DETUNE / VOICES / ROUND routes now go through OscMod: Velocity (127 = 1.0)
+        // -> OSC 1 . X and -> Alle OSC . X must sound like the knob set to base + offset x scale,
+        // and unlike the knob at base. Renders compared as relative RMS of the difference.
+        {
+            const int osc1Module = ModDest::moduleIndexForLabel ("OSC 1");
+            const int allModule  = ModDest::moduleIndexForLabel ("Alle OSC");
+            auto paramOf = [osc1Module] (LFOTarget t)
+            {
+                for (int k = 0; k < ModDest::numParams (osc1Module); ++k)
+                    if (ModDest::targetOf (osc1Module, k) == t) return k;
+                return -1;
+            };
+            struct Case { const char* name; LFOTarget target; juce::String id; float base, routedKnob; WaveformType wave; };
+            const Case cases[] = {
+                { "FB",     LFOTarget::OscFeedback, ID::oscFeedback (1),  0.2f, 0.7f, WaveformType::Sine },       // +1 x 0.5
+                { "DETUNE", LFOTarget::OscDetune,   ID::oscUniDetune (1), 0.1f, 0.6f, WaveformType::Sawtooth },   // +1 x 50 ct
+                { "VOICES", LFOTarget::OscVoices,   ID::oscUniVoices (1), 2.0f, 5.0f, WaveformType::Sawtooth },   // +1 x 3
+                { "ROUND",  LFOTarget::OscRound,    ID::oscRound (1),     0.3f, 0.8f, WaveformType::Sawtooth },   // +1 x 0.5
+            };
+            auto render = [] (const Case& c, float knob, int module, int param)
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 1.0f);  setParam (*r.p, ID::oscWave (1), (float) c.wave);
+                setParam (*r.p, ID::oscFreq (1), 262.0f);
+                setParam (*r.p, ID::oscUniVoices (1), c.target == LFOTarget::OscVoices ? 1.0f : 3.0f);
+                setParam (*r.p, ID::oscUniDetune (1), 0.2f);
+                setParam (*r.p, ID::oscOn (2), 0.0f);  setParam (*r.p, ID::oscOn (3), 0.0f);
+                setParam (*r.p, ID::filterOn, 0.0f);   setParam (*r.p, ID::lfoOn (1), 0.0f);
+                setParam (*r.p, ID::modMatrixOn, 0.0f);
+                setParam (*r.p, ID::sustain, 1.0f);
+                setParam (*r.p, c.id, knob);
+                if (module >= 0)
+                {
+                    setParam (*r.p, ID::modMatrixOn, 1.0f);
+                    setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                    setParam (*r.p, ID::modSlotModule (1), (float) module);
+                    setParam (*r.p, ID::modSlotParam (1),  (float) param);
+                    setParam (*r.p, ID::modSlotAmount (1), 1.0f);
+                }
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                std::vector<double> x;
+                for (int b = 0; b < (int) (0.5 * kSampleRate / kBlock); ++b)
+                {
+                    r.block();
+                    const float* d = r.buf.getReadPointer (0);
+                    x.insert (x.end(), d, d + kBlock);
+                }
+                return x;
+            };
+            auto relDiff = [] (const std::vector<double>& u, const std::vector<double>& v)
+            {
+                double e = 0.0, ref = 0.0;
+                for (size_t k = 0; k < std::min (u.size(), v.size()); ++k) { e += (u[k] - v[k]) * (u[k] - v[k]); ref += v[k] * v[k]; }
+                return std::sqrt (e / std::max (ref, 1.0e-30));
+            };
+            for (const auto& c : cases)
+            {
+                const int param = paramOf (c.target);
+                const auto knobAt   = render (c, c.routedKnob, -1, -1);
+                const auto atBase   = render (c, c.base, -1, -1);
+                const auto viaOsc1  = render (c, c.base, osc1Module, param);
+                const auto viaAll   = render (c, c.base, allModule, param);
+                const double dOsc = relDiff (viaOsc1, knobAt), dAll = relDiff (viaAll, knobAt), dBase = relDiff (atBase, knobAt);
+                std::cout << "        " << c.name << ": route OSC 1 vs knob " << dOsc << ", Alle OSC vs knob " << dAll
+                          << ", knob at base vs knob " << dBase << std::endl;
+                const juce::String what = juce::String ("engine: Velocity -> OSC 1 / Alle OSC . ") + c.name
+                                        + " == the knob at base + offset x scale (OscMod in the voice)";
+                expect (param >= 0 && dOsc < 1.0e-3 && dAll < 1.0e-3 && dBase > 1.0e-2, what.toRawUTF8());
+            }
+        }
+
+        // A real rate, not a toy one: the same parameters at two (fs, f0) pairs give nearly the same
+        // normalised picture. A sine (also with FB) matches closely; a naive saw / square / SuperSaw
+        // only up to where its edges fall on the sample grid (a point or two per edge). FB on those
+        // corner waves is left out on purpose: self-FM on a naive edge depends on the samples per
+        // period, so the SOUND differs between pitches, and the picture rightly shows the 220 Hz one.
+        {
+            double worstSine = 0.0, worstEdges = 0.0;
+            auto rms = [] (const OscViewParams& v)
+            {
+                const auto x = renderWavePeriod (v, 128, 48000.0, 220.0), y = renderWavePeriod (v, 128, 44100.0, 180.0);
+                double e = 0.0;
+                for (size_t k = 0; k < x.size(); ++k) e += (x[k] - y[k]) * (x[k] - y[k]);
+                return std::sqrt (e / (double) x.size());
+            };
+            for (auto w : { WaveformType::Sine, WaveformType::Sawtooth, WaveformType::Square, WaveformType::Triangle, WaveformType::SuperSaw })
+                for (double r : { 0.0, 0.05, 0.6 })
+                    for (double fb : { 0.0, 0.6 })
+                    {
+                        if (w != WaveformType::Sine && fb > 0.0) continue;
+                        OscViewParams v; v.wave = w; v.round = r; v.feedback = fb; v.voices = 3; v.detuneCents = 20.0;
+                        auto& worst = (w == WaveformType::Sine) ? worstSine : worstEdges;
+                        worst = std::max (worst, rms (v));
+                    }
+            std::cout << "        48 kHz / 220 Hz vs 44.1 kHz / 180 Hz, worst RMS difference: sine (FB 0 / 0.6) " << worstSine
+                      << ", saw / square / triangle / SuperSaw (FB 0) " << worstEdges << std::endl;
+            expect (worstSine < 0.01 && worstEdges < 0.2, "the picture is nearly the same at two real (fs, f0) pairs");
         }
     }
 
@@ -4555,6 +4777,7 @@ int main (int argc, char* argv[])
         presetChecks();
         superSawChecks();
         roundChecks();
+        waveViewChecks();
         controllerChecks();
         percChecks();
         padChecks();

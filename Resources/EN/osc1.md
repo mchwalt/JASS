@@ -9,4 +9,6 @@ Core oscillator (defaults to the played pitch).
 - **FB** (self-FM: oscillator fed into itself) — self-FM feedback; higher morphs sine → sawtooth → gritty inharmonic tones.
 - **AMP** (loudness) — level in the mix.
 
+**WAVE (title bar)** unfolds the wave picture — two periods drawn from WAVE, ROUND, FB, VOICES, DETUNE and MIX, shape only, not level; LFO, CHAOS and mod wheel move it, envelopes and velocity do not.
+
 The SuperSaw is mono, like the JP-8000's. For width, add **CHORUS** or a **STEREO** mode.
