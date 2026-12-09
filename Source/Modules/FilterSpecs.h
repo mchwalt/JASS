@@ -14,7 +14,7 @@ namespace Modules
         m.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set (maintainer 2026-10-03)
         m.type = rack::ModuleType::Processor;
         m.zone = rack::Zone::Processing;
-        m.size = rack::SizeClass::W6H1;   // 21.1: six controls (W4H1 held four)
+        m.size = rack::SizeClass::W7H1;   // 21.1: six controls; W6 made the knobs too small, one unit wider (maintainer 2026-12-09)
         m.params = {
             { "filterOn",     "Enabled",   "",       ParamSpec::Kind::Bool },
             { "filterType",   "Type",      "TYPE",   ParamSpec::Kind::Choice, {}, 0.0f, { "Lowpass", "Highpass" } },
