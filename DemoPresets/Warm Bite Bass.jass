@@ -37,7 +37,7 @@
     },
     "Perc": {
       "Enabled": false,
-      "Kit": 0.0,
+      "Kit": 1.0,
       "Amp": 0.5,
       "SyncDiv": "1/16",
       "Rate": 8.0,
@@ -123,7 +123,9 @@
       "Type": "Lowpass",
       "Cutoff": 260.0,
       "Resonance": 3.9899998,
-      "Track": 0.0
+      "Track": 0.0,
+      "Slope": "24",
+      "Drive": 0.29999998
     },
     "Sub": {
       "Enabled": true,

@@ -91,7 +91,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   and accepted by ear, so they now ship as demos. `Bite Saw Lead` was then rebuilt on the new
   SLOPE 24 with DRIVE 0.5: the 12 dB version had to trade its bite against a bright sustain, the
   ladder gives a +12 dB brighter attack than sustain (12 dB: +5) at the same loudness, and the
-  maintainer preferred it by ear. `ppg4` and `virus3` - renders of the pad and the
+  maintainer preferred it by ear. `Warm Bite Bass` moved to SLOPE 24 with DRIVE 0.3 as well (CUTOFF
+  and the rest as accepted): a darker sustain under the same bite (+19 dB brighter attack than
+  sustain, 12 dB: +17), accepted by ear. `ppg4` and `virus3` - renders of the pad and the
   lead - sit in the wavetable folder as a trial: whether a recorded chord makes a usable table is
   for the ear to decide.
 - **FILTER SLOPE 24 dB and DRIVE (Story 21.1): dark and full, and bite when pushed.** The FILTER
