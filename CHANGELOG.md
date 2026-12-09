@@ -12,6 +12,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **The controller knob numbers no longer hide the control names.** The number badge sat on the
+  caption line and covered the start of the name wherever a cell is narrow - FILTER since its
+  SLOPE and DRIVE, the OSCs since ROUND, SUB and the LFO (maintainer at the MiniLab, 2026-12-09).
+  On a knob it now sits below the name at the top-left of the rotary, on a checkbox left of the
+  box; combos keep the corner, where there was room.
 - **The MCP bridge takes 1.0 as a number.** In the first live sound-from-words session
   (2026-12-09) `param_set` refused 1.0 and 4.0 for float knobs while 0.99 went through: the value
   had no type in the tool schema, and the client passed decimals that do not survive a number
