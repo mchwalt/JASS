@@ -1779,8 +1779,19 @@ namespace rack
                 for (const auto& ck : condKnobs)
                     inactive = inactive || (ck.widget == cell.widget && ! ck.dimOnly && ck.active == 0);
                 if (inactive) continue;
+                // A knob's badge sits BELOW its caption, in the top-left corner of the rotary: on
+                // the caption line it covered the start of the name in narrow cells (FILTER since
+                // 21.1, the OSCs since 21.11 - maintainer 2026-12-09). Combos keep the cell corner.
+                // A toggle's badge stands left of its checkbox, on the box's line (the glyph fills
+                // the box's left side, the caption sits above).
                 auto b = cell.widget->getBounds();
-                if (cell.caption != nullptr) b = b.getUnion (cell.caption->getBounds());
+                if (dynamic_cast<juce::Button*> (cell.widget) != nullptr)
+                {
+                    const int left = cell.caption != nullptr ? cell.caption->getX() : b.getX() - 15;
+                    b.setX (juce::jmax (left, b.getX() - 15));
+                }
+                else if (cell.caption != nullptr && dynamic_cast<SynthySlider*> (cell.widget) == nullptr)
+                    b = b.getUnion (cell.caption->getBounds());
                 const juce::Rectangle<int> badge (b.getX(), b.getY(), 13, 13);
                 g.setColour (juce::Colours::white.withAlpha (0.92f));
                 g.fillRoundedRectangle (badge.toFloat(), 3.0f);
