@@ -70,6 +70,8 @@ namespace Parameters
         constexpr const char* filterCutoff = "filterCutoff";
         constexpr const char* filterReso   = "filterReso";
         constexpr const char* filterTrack  = "filterTrack";
+        constexpr const char* filterSlope  = "filterSlope";   // 21.1: 12 | 24 dB/oct (append-only)
+        constexpr const char* filterDrive  = "filterDrive";   // 21.1: saturation into the filter (append-only)
 
         // Distortion
         constexpr const char* distortionOn    = "distortionOn";
@@ -356,7 +358,7 @@ namespace Parameters
     #define JASS_PATCH_SCALAR_PARAMS(X) \
         X(modMatrixOn) X(mixMode) X(mixSrcA) X(mixSrcB) X(adsrOn) X(mixModeOn) \
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
-        X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) \
+        X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
@@ -491,6 +493,8 @@ namespace Parameters
                                  : FilterType::Off);
         filter.setCutoff(*p.filterCutoff);
         filter.setResonance(*p.filterReso);
+        filter.setSlope(static_cast<int>(*p.filterSlope) == 1 ? 24 : 12);   // 21.1 (choice 0 = 12, 1 = 24)
+        filter.setDrive(*p.filterDrive);                                     // 21.1 (0 = bypass)
         // Keytracking amount 0..1 (the voice applies it to baseCutoff with the played ratio, so
         // the note is factored in per block on top of this fixed cutoff, LFO/matrix and accent).
         filterKeytrackOut = *p.filterTrack / 100.0;

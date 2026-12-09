@@ -14,7 +14,7 @@ namespace Modules
         m.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set (maintainer 2026-10-03)
         m.type = rack::ModuleType::Processor;
         m.zone = rack::Zone::Processing;
-        m.size = rack::SizeClass::W4H1;
+        m.size = rack::SizeClass::W6H1;   // 21.1: six controls (W4H1 held four)
         m.params = {
             { "filterOn",     "Enabled",   "",       ParamSpec::Kind::Bool },
             { "filterType",   "Type",      "TYPE",   ParamSpec::Kind::Choice, {}, 0.0f, { "Lowpass", "Highpass" } },
@@ -25,7 +25,16 @@ namespace Modules
             // presets and the default patch are byte-identical); 100 = the cutoff tracks the note
             // one-for-one in octaves, referenced to C4 like every generator's FREQ.
             { "filterTrack",  "Track",     "TRACK",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f),          0.0f },
+            // Story 21.1, append-only: SLOPE 12 | 24 dB/oct (24 = a 4-pole ladder low-pass / a
+            // biquad-cascade high-pass) and DRIVE (tanh saturation into the filter with automatic
+            // make-up). The defaults (12, 0) take today's biquad unchanged - old presets identical.
+            { "filterSlope",  "Slope",     "SLOPE",  ParamSpec::Kind::Choice, {}, 0.0f, { "12", "24" } },
+            { "filterDrive",  "Drive",     "DRIVE",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f),           0.0f,   {}, {}, LFOTarget::FilterDrive },
         };
+        // Display order (maintainer 2026-12-09): TYPE, SLOPE, CUTOFF, RESO, DRIVE, TRACK. The params
+        // above stay in registration order (persistence contract); controller knob numbers follow
+        // this display order (CUTOFF 2 -> 3, RESO 3 -> 4, TRACK 4 -> 6).
+        m.bodyOrder = { "filterType", "filterSlope", "filterCutoff", "filterReso", "filterDrive", "filterTrack" };
         return m;
     }
 }

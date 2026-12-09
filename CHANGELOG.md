@@ -80,6 +80,24 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **FILTER SLOPE 24 dB and DRIVE (Story 21.1): dark and full, and bite when pushed.** The FILTER
+  was one 12 dB/oct biquad. It could not be dark and full and still bite: in the Virus-lead ear
+  test (2026-12-09) a fast filter sweep gave the bite but darkened the sustain, and the listening
+  round through 40 hardware demos (2026-11-11) called virtual analog like JASS 'zu harmlos'. The
+  Minimoog 1973 demo, measured the same day, fits a 4-pole filter and falls 21-22 dB/oct above
+  its cutoff - more than any 12 dB filter behind a saw can reach (-18). Two new knobs: **SLOPE**
+  (12 | 24) and **DRIVE**. SLOPE 24 turns the low-pass into a 4-pole ladder (Zavalishin's
+  zero-delay topology, saturation in the feedback, a little bass kept at high resonance); measured
+  on a C3 saw it falls about 28 dB/oct one to two octaves above the cutoff. At the top of RESO it
+  self-oscillates - a sine at the cutoff, playable, held below 0 dBFS. The 24 dB high-pass is two
+  cascaded biquads (the character lives in the low-pass). DRIVE saturates the signal into the
+  filter in both slopes and follows its own level back, so a sweep changes the colour, not the
+  loudness (within 2 dB on quiet to loud chords). FILTER › DRIVE is a new MOD MATRIX target, after
+  CUTOFF and RESO. Old presets sound exactly as before (SLOPE 12 and DRIVE 0 take the old biquad
+  unchanged; rig null test bit-identical). In the rack the order is TYPE, SLOPE, CUTOFF, RESO,
+  DRIVE, TRACK (maintainer 2026-12-09), so the controller knobs move: CUTOFF 2 → 3, RESO 3 → 4,
+  TRACK 4 → 6. Cost: 16 voices in Stereo-Pan with SLOPE 24 and DRIVE render about a third slower
+  than with the plain biquad.
 - **Two bass samples for the SAMPLER: `Bass_E2` and `Bass_120BPM`.** A bass recording sat in the
   repo as one 14.6 s phrase - too long to play from the keyboard and too varied to loop. It is now
   two files: `Bass_E2`, the cleanest held note of the phrase (1.25 s, natural decay), retuned by

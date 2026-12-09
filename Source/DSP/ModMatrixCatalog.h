@@ -44,7 +44,7 @@ namespace ModDest
         { "CHORUS",     "chorusOn",     -1, { { "DEPTH",  LFOTarget::ChorusDepth }, { "MIX", LFOTarget::ChorusMix }, { "RATE", LFOTarget::ChorusRate } }, 3 },
         { "DELAY",      "delayOn",      -1, { { "FB",     LFOTarget::DelayFeedback }, { "MIX", LFOTarget::DelayMix }, { "TIME", LFOTarget::DelayTime } }, 3 },
         { "DISTORTION", "distortionOn", -1, { { "DRIVE",  LFOTarget::DistortionDrive }, { "MIX", LFOTarget::DistortionMix } }, 2 },
-        { "FILTER",     "filterOn",     -1, { { "CUTOFF", LFOTarget::FilterCutoff }, { "RESO", LFOTarget::FilterResonance } }, 2 },
+        { "FILTER",     "filterOn",     -1, { { "CUTOFF", LFOTarget::FilterCutoff }, { "RESO", LFOTarget::FilterResonance }, { "DRIVE", LFOTarget::FilterDrive } }, 3 },   // DRIVE appended (21.1): the param INDEX is persisted, so not A-Z
         { "FORMANT",    "formantOn",    -1, { { "MIX",    LFOTarget::FormantMix }, { "RESO", LFOTarget::FormantReso }, { "VOWEL", LFOTarget::FormantVowel } }, 3 },
         { "OSC 1",      "osc1On",        0, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },
         { "OSC 2",      "osc2On",        1, { { "AMP",    LFOTarget::Amplitude }, { "DETUNE", LFOTarget::OscDetune }, { "FB", LFOTarget::OscFeedback }, { "FREQ", LFOTarget::Frequency }, { "VOICES", LFOTarget::OscVoices }, { "PAN", LFOTarget::OscPan }, { "ROUND", LFOTarget::OscRound } }, 7 },

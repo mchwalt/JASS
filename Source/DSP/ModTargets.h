@@ -106,7 +106,9 @@
     X(GrainPan,          "GrainPan",         "Grain Pan",    "grainOn")                           \
     /* OSC ROUND (Story 21.11): the pitch-tracked softening, per oscillator (oscIndex-scoped, like   \
        OscFeedback) and on "Alle OSC". Applied in SynthVoice like FB. */                            \
-    X(OscRound,          "OscRound",         "Round",        "")
+    X(OscRound,          "OscRound",         "Round",        "")                                  \
+    /* FILTER DRIVE (Story 21.1): the saturation into the filter, per voice, like RESO. */          \
+    X(FilterDrive,       "FilterDrive",      "Filter Drive", "filterOn")
 
 // Off = 0 (slot inactive / no ring). Order == the table above.
 enum class LFOTarget

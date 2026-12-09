@@ -59,7 +59,7 @@ nested format on load.
     // … Chaos, Scope, Spectrum, Keyboard, PresetBank
   },
   "LayerA": {               // layer A's patch: the 29 patch modules (incl. StepSeq, Arp)
-    "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0 },
+    "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0, "Slope": "12", "Drive": 0.0 },
     "Osc1":    { … },
     "Sampler": { …, "File": "Splendid" },
     "ModMatrix": { "Enabled": true, "Slots": [ … ] },

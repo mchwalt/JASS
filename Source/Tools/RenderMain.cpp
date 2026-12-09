@@ -659,6 +659,373 @@ namespace
         }
     }
 
+    // FILTER SLOPE + DRIVE (Story 21.1): SLOPE 12 / DRIVE 0 is the old biquad sample for sample;
+    // the 24 dB ladder's fall above the cutoff; a torture sweep stays finite and below 0 dBFS; the
+    // top of RESO self-oscillates at the cutoff; DRIVE changes the colour, not the level; the rack
+    // order; the MOD MATRIX target; a preset save -> load.
+    void filterChecks()
+    {
+        using namespace Parameters;
+        std::cout << "FILTER SLOPE + DRIVE" << std::endl;
+        auto db = [] (double v) { return 20.0 * std::log10 (std::max (v, 1.0e-30)); };
+        const double twoPi = 2.0 * juce::MathConstants<double>::pi;
+        auto rmsOf = [] (const std::vector<double>& x, size_t from = 0)
+        {
+            double s = 0.0;
+            for (size_t i = from; i < x.size(); ++i) s += x[i] * x[i];
+            return std::sqrt (s / (double) std::max<size_t> (1, x.size() - from));
+        };
+        // A band-limited saw by additive synthesis (every harmonic below 20 kHz), clean for Goertzel.
+        auto additiveSaw = [twoPi] (double hz, double amp, double seconds)
+        {
+            std::vector<double> x ((size_t) (seconds * kSampleRate), 0.0);
+            for (int n = 1; n * hz < 20000.0; ++n)
+                for (size_t i = 0; i < x.size(); ++i)
+                    x[i] += amp * (2.0 / juce::MathConstants<double>::pi) * std::sin (twoPi * n * hz * (double) i / kSampleRate) / n;
+            return x;
+        };
+
+        {   // SLOPE 12, DRIVE 0 == the pre-21.1 biquad, restated verbatim, sample for sample.
+            struct OldBiquad
+            {
+                FilterType type = FilterType::Off; double cutoff = 5000.0, resonance = 0.707, sampleRate = 44100.0;
+                double a0 = 0, a1 = 0, a2 = 0, b1 = 0, b2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+                FilterType lastType = FilterType::Off; double lastCutoff = 0, lastQ = 0;
+                void calc()
+                {
+                    lastType = type; lastCutoff = cutoff; lastQ = resonance;
+                    double w0 = 2.0 * M_PI * std::clamp (cutoff, 20.0, sampleRate * 0.45) / sampleRate;
+                    double alpha = std::sin (w0) / (2.0 * std::max (resonance, 0.1));
+                    double cosW0 = std::cos (w0);
+                    double normA0;
+                    switch (type)
+                    {
+                        case FilterType::Lowpass:  a0 = (1.0 - cosW0) / 2.0; a1 = 1.0 - cosW0;    a2 = (1.0 - cosW0) / 2.0; b1 = -2.0 * cosW0; b2 = 1.0 - alpha; normA0 = 1.0 + alpha; break;
+                        case FilterType::Highpass: a0 = (1.0 + cosW0) / 2.0; a1 = -(1.0 + cosW0); a2 = (1.0 + cosW0) / 2.0; b1 = -2.0 * cosW0; b2 = 1.0 - alpha; normA0 = 1.0 + alpha; break;
+                        default: return;
+                    }
+                    a0 /= normA0; a1 /= normA0; a2 /= normA0; b1 /= normA0; b2 /= normA0;
+                }
+                float process (float input)
+                {
+                    if (type == FilterType::Off) return input;
+                    if (type != lastType || std::abs (cutoff - lastCutoff) > 0.01 || std::abs (resonance - lastQ) > 0.001) calc();
+                    double output = a0 * input + a1 * x1 + a2 * x2 - b1 * y1 - b2 * y2;
+                    x2 = x1; x1 = input; y2 = y1; y1 = output;
+                    if (std::isnan (output) || std::isinf (output)) { output = 0; y1 = y2 = x1 = x2 = 0; }
+                    return static_cast<float> (output);
+                }
+            };
+            bool same = true;
+            juce::Random rnd (2101);
+            for (auto t : { FilterType::Lowpass, FilterType::Highpass })
+            {
+                OldBiquad o; BiquadFilter f;
+                o.sampleRate = kSampleRate; f.setSampleRate (kSampleRate);
+                f.setSlope (12); f.setDrive (0.0);
+                o.type = t; f.setType (t);
+                for (int i = 0; i < (int) kSampleRate; ++i)
+                {
+                    const double c = 20.0 * std::pow (1000.0, 0.5 + 0.5 * std::sin (twoPi * 3.0 * i / kSampleRate));   // 20 Hz .. 20 kHz
+                    const double q = 0.1 + 9.9 * (0.5 + 0.5 * std::sin (twoPi * 0.7 * i / kSampleRate));
+                    o.cutoff = c; f.setCutoff (c); o.resonance = q; f.setResonance (q);
+                    const float x = 0.8f * (2.0f * rnd.nextFloat() - 1.0f);
+                    if (o.process (x) != f.process (x)) same = false;
+                }
+            }
+            expect (same, "SLOPE 12, DRIVE 0: LP and HP sample-identical to the old biquad (cutoff and RESO swept)");
+        }
+
+        {   // The ladder's feedback from RESO.
+            expect (BiquadFilter::ladderFeedback (0.1) == 0.0 && BiquadFilter::ladderFeedback (0.707) == 0.0
+                        && BiquadFilter::ladderFeedback (10.0) > 4.0 && BiquadFilter::ladderFeedback (10.0) < 4.3
+                        && BiquadFilter::ladderFeedback (2.0) > 1.0 && BiquadFilter::ladderFeedback (2.0) < 2.5,
+                    "ladder k: 0 up to Q 0.707, between 1 and 2.5 at Q 2, just above 4 at Q 10 (self-oscillation)");
+        }
+
+        {   // Steep fall: a C3 saw, cutoff 1 kHz, moderate RESO; harmonics 15 (1.96 kHz) and 31 (4.06 kHz).
+            const double f0 = 130.81;
+            const auto saw = additiveSaw (f0, 0.5, 2.0);
+            auto fall = [&] (int slope)
+            {
+                BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (FilterType::Lowpass);
+                f.setCutoff (1000.0); f.setResonance (1.5); f.setSlope (slope); f.setDrive (0.0);
+                std::vector<double> y;
+                for (size_t i = 0; i < saw.size(); ++i) { const float o = f.process ((float) saw[i]); if (i >= 12000) y.push_back (o); }
+                return db (hannGoertzel (y, 31.0 * f0) / hannGoertzel (y, 15.0 * f0)) / std::log2 (31.0 / 15.0);
+            };
+            const double f24 = fall (24), f12 = fall (12);
+            std::cout << "        C3 saw, cutoff 1 kHz, RESO 1.5, H15 -> H31: SLOPE 12 " << f12 << " dB/oct, SLOPE 24 " << f24 << " dB/oct" << std::endl;
+            expect (f24 <= -22.0, "SLOPE 24: the harmonic fall 1-2 octaves above the cutoff is at least 22 dB/oct total");
+            expect (f12 > -22.0, "SLOPE 12 stays shallower (a 12 dB filter cannot reach it)");
+        }
+
+        {   // High-pass mirror: cutoff 4 kHz, harmonics 8 (1.05 kHz) and 15 (1.96 kHz), 1-2 octaves below.
+            // The filter's own rise: the saw's 1/n is taken out (x n per harmonic).
+            const double f0 = 130.81;
+            const auto saw = additiveSaw (f0, 0.5, 2.0);
+            auto rise = [&] (int slope)
+            {
+                BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (FilterType::Highpass);
+                f.setCutoff (4000.0); f.setResonance (0.707); f.setSlope (slope); f.setDrive (0.0);
+                std::vector<double> y;
+                for (size_t i = 0; i < saw.size(); ++i) { const float o = f.process ((float) saw[i]); if (i >= 12000) y.push_back (o); }
+                return db ((15.0 * hannGoertzel (y, 15.0 * f0)) / (8.0 * hannGoertzel (y, 8.0 * f0))) / std::log2 (15.0 / 8.0);
+            };
+            const double r24 = rise (24), r12 = rise (12);
+            std::cout << "        HP, cutoff 4 kHz, H8 -> H15, filter's own rise: SLOPE 12 " << r12 << " dB/oct, SLOPE 24 " << r24 << " dB/oct" << std::endl;
+            expect (r24 >= 22.0 && r12 < 22.0, "SLOPE 24 high-pass: at least 22 dB/oct below the cutoff, SLOPE 12 shallower");
+        }
+
+        {   // SLOPE 24 through the engine (the knob reaches the voice): a C3 saw note, LP, cutoff 1 kHz;
+            // layer A, then layer B alone (b ids, focus B).
+            auto engineFall = [] (bool layerB, float slope)
+            {
+                const juce::String pre = layerB ? juce::String (Modules::kLayerBPrefix) : juce::String();
+                Rig r;
+                if (layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }   // B alone
+                setParam (*r.p, pre + ID::oscOn (1), 1.0f);  setParam (*r.p, pre + ID::oscWave (1), (float) WaveformType::Sawtooth);
+                setParam (*r.p, pre + ID::oscFreq (1), 262.0f); setParam (*r.p, pre + ID::oscUniVoices (1), 1.0f);
+                setParam (*r.p, pre + ID::oscOn (2), 0.0f);  setParam (*r.p, pre + ID::oscOn (3), 0.0f);
+                setParam (*r.p, pre + ID::filterOn, 1.0f);   setParam (*r.p, pre + ID::filterType, 0.0f);
+                setParam (*r.p, pre + ID::filterCutoff, 1000.0f); setParam (*r.p, pre + ID::filterReso, 1.5f);
+                setParam (*r.p, pre + ID::filterSlope, slope);
+                setParam (*r.p, pre + ID::filterTrack, 0.0f); setParam (*r.p, pre + ID::oscAmp (1), 0.5f);   // B's Init: TRACK 100, AMP 1
+                setParam (*r.p, pre + ID::lfoOn (1), 0.0f);  setParam (*r.p, pre + ID::modMatrixOn, 0.0f);
+                setParam (*r.p, pre + ID::sustain, 1.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+                r.run (0.2);
+                std::vector<double> x;
+                for (int b = 0; b < (int) (2.0 * kSampleRate / kBlock); ++b)
+                {
+                    r.block();
+                    const float* d = r.buf.getReadPointer (0);
+                    x.insert (x.end(), d, d + kBlock);
+                }
+                const double f0 = 131.0;   // 262 Hz at C4, an octave down
+                return 20.0 * std::log10 (hannGoertzel (x, 31.0 * f0) / std::max (hannGoertzel (x, 15.0 * f0), 1.0e-30)) / std::log2 (31.0 / 15.0);
+            };
+            for (bool b : { false, true })
+            {
+                const double e24 = engineFall (b, 1.0f), e12 = engineFall (b, 0.0f);
+                std::cout << "        engine layer " << (b ? "B" : "A") << ", C3 saw, H15 -> H31: SLOPE 12 " << e12 << " dB/oct, SLOPE 24 " << e24 << " dB/oct" << std::endl;
+                expect (e24 <= -22.0 && e12 > -22.0, b ? "engine, layer B: bfilterSlope 24 falls at least 22 dB/oct, 12 does not"
+                                                        : "engine, layer A: filterSlope 24 falls at least 22 dB/oct, 12 does not");
+            }
+        }
+
+        {   // Torture: RESO 10, DRIVE 1, a loud saw chord plus noise, the cutoff swept 20 Hz <-> 20 kHz
+            // at 40 Hz and thrown about in jumps; LP and HP. Finite and below 0 dBFS throughout.
+            juce::Random rnd (2111);
+            const auto a = additiveSaw (110.0, 0.7, 3.0), b = additiveSaw (164.8, 0.7, 3.0);
+            bool finite = true; double peak = 0.0;
+            for (auto t : { FilterType::Lowpass, FilterType::Highpass })
+            {
+                BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (t);
+                f.setSlope (24); f.setResonance (10.0); f.setDrive (1.0);
+                for (size_t i = 0; i < a.size(); ++i)
+                {
+                    double c = 20.0 * std::pow (1000.0, 0.5 + 0.5 * std::sin (twoPi * 40.0 * (double) i / kSampleRate));
+                    if (i > a.size() / 2) c = (i / 997) % 2 == 0 ? 20.0 : 20000.0;   // hard jumps every ~20 ms
+                    f.setCutoff (c);
+                    const double x = a[i] + b[i] + 0.3 * (2.0 * rnd.nextDouble() - 1.0);
+                    const float y = f.process ((float) x);
+                    if (! std::isfinite (y)) finite = false;
+                    peak = std::max (peak, (double) std::abs (y));
+                }
+            }
+            std::cout << "        torture peak " << db (peak) << " dBFS" << std::endl;
+            expect (finite && peak < 1.0, "SLOPE 24, RESO 10, DRIVE 1, cutoff swept and jumped 20 Hz <-> 20 kHz: finite, peak below 0 dBFS (LP and HP)");
+        }
+
+        {   // Self-oscillation: one click, then silence; at RESO 10 the ladder keeps a sine at the cutoff.
+            BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (FilterType::Lowpass);
+            f.setSlope (24); f.setResonance (10.0); f.setCutoff (1000.0);
+            std::vector<double> y;
+            for (int i = 0; i < (int) (2.0 * kSampleRate); ++i)
+            {
+                const float o = f.process (i == 0 ? 0.5f : 0.0f);
+                if (i >= (int) kSampleRate) y.push_back (o);
+            }
+            int crossings = 0;
+            for (size_t i = 1; i < y.size(); ++i) if (y[i - 1] < 0.0 && y[i] >= 0.0) ++crossings;
+            double peak = 0.0; for (double v : y) peak = std::max (peak, std::abs (v));
+            std::cout << "        RESO 10, cutoff 1 kHz, 1 s after a click: " << crossings << " Hz, peak " << db (peak) << " dBFS" << std::endl;
+            expect (std::abs (crossings - 1000) <= 60 && peak > 0.05 && peak < 1.0,
+                    "SLOPE 24 at the top of RESO self-oscillates: a sine at the cutoff (within 6 %), below 0 dBFS");
+            BiquadFilter q; q.setSampleRate (kSampleRate); q.setType (FilterType::Lowpass);
+            q.setSlope (24); q.setResonance (5.0); q.setCutoff (1000.0);
+            double tail = 0.0;
+            for (int i = 0; i < (int) (2.0 * kSampleRate); ++i)
+            {
+                const float o = q.process (i == 0 ? 0.5f : 0.0f);
+                if (i >= (int) kSampleRate) tail = std::max (tail, (double) std::abs (o));
+            }
+            expect (tail < 1.0e-4, "SLOPE 24 at RESO 5 rings out (no self-oscillation below the top)");
+        }
+
+        {   // DRIVE sweep: the level stays within 3 dB while the colour changes. A chord of saws at
+            // the oscillator mix's usual level, and a quiet and a loud one, through both slopes.
+            const auto chord = [&] (double amp)
+            {
+                auto x = additiveSaw (130.81, amp, 1.5);
+                const auto e = additiveSaw (164.81, amp, 1.5), g = additiveSaw (196.0, amp, 1.5);
+                for (size_t i = 0; i < x.size(); ++i) x[i] += e[i] + g[i];
+                return x;
+            };
+            double worst = 0.0;
+            for (double amp : { 0.15, 0.5, 1.0 })
+            {
+                const auto x = chord (amp);
+                for (int slope : { 12, 24 })
+                {
+                    double ref = 0.0;
+                    for (double d : { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                    {
+                        BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (FilterType::Lowpass);
+                        f.setSlope (slope); f.setCutoff (2000.0); f.setResonance (0.707); f.setDrive (d);
+                        std::vector<double> y;
+                        for (double v : x) y.push_back (f.process ((float) v));
+                        const double r = rmsOf (y, (size_t) (0.25 * kSampleRate));
+                        if (d == 0.0) ref = r;
+                        worst = std::max (worst, std::abs (db (r / ref)));
+                    }
+                }
+            }
+            std::cout << "        DRIVE 0 -> 1, chords at 0.15 / 0.5 / 1.0 per saw, SLOPE 12 and 24: worst level change " << worst << " dB" << std::endl;
+            expect (worst <= 2.0, "DRIVE 0 -> 1: the level stays within 2 dB (both slopes, quiet to loud chords)");
+
+            // Colour: a 220 Hz sine, its 3rd harmonic.
+            auto h3 = [&] (double d)
+            {
+                BiquadFilter f; f.setSampleRate (kSampleRate); f.setType (FilterType::Lowpass);
+                f.setSlope (12); f.setCutoff (8000.0); f.setResonance (0.707); f.setDrive (d);
+                std::vector<double> y;
+                for (int i = 0; i < (int) kSampleRate; ++i)
+                {
+                    const float o = f.process ((float) (0.5 * std::sin (twoPi * 220.0 * i / kSampleRate)));
+                    if (i >= 12000) y.push_back (o);
+                }
+                return db (hannGoertzel (y, 660.0) / hannGoertzel (y, 220.0));
+            };
+            const double c0 = h3 (0.0), c1 = h3 (1.0);
+            std::cout << "        220 Hz sine, H3/H1: DRIVE 0 " << c0 << " dB, DRIVE 1 " << c1 << " dB" << std::endl;
+            expect (c0 < -80.0 && c1 > -30.0, "DRIVE changes the colour: a sine grows a 3rd harmonic");
+        }
+
+        {   // Rack: TYPE, SLOPE, CUTOFF, RESO, DRIVE, TRACK; SLOPE and DRIVE registered last.
+            const auto ids = rack::countableParamIds (makeModuleDescriptor (Modules::filter()));
+            const auto& params = Modules::filter().params;
+            expect (ids.joinIntoString (",") == "filterType,filterSlope,filterCutoff,filterReso,filterDrive,filterTrack"
+                        && params[params.size() - 2].id == ID::filterSlope && params.back().id == ID::filterDrive,
+                    "FILTER rack order: TYPE, SLOPE, CUTOFF, RESO, DRIVE, TRACK; SLOPE and DRIVE registered last");
+            Rig r;
+            auto raw = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (raw (ID::filterSlope) == 0.0f && raw (ID::filterDrive) == 0.0f
+                        && raw (juce::String (Modules::kLayerBPrefix) + ID::filterSlope) == 0.0f
+                        && raw (juce::String (Modules::kLayerBPrefix) + ID::filterDrive) == 0.0f,
+                    "defaults: SLOPE 12, DRIVE 0, in layer A and layer B");
+        }
+
+        // MOD MATRIX: FILTER keeps CUTOFF 0, RESO 1; DRIVE is param 2.
+        const int filterModule = ModDest::moduleIndexForLabel ("FILTER");
+        expect (ModDest::numParams (filterModule) == 3
+                    && ModDest::targetOf (filterModule, 0) == LFOTarget::FilterCutoff
+                    && ModDest::targetOf (filterModule, 1) == LFOTarget::FilterResonance
+                    && ModDest::targetOf (filterModule, 2) == LFOTarget::FilterDrive,
+                "MOD MATRIX: FILTER keeps CUTOFF (0) and RESO (1), DRIVE appended as param 2");
+        {
+            // Engine: a C4 sine through the filter (12 dB, open). H3/H1 with DRIVE from the knob,
+            // from Velocity -> FILTER . DRIVE (velocity 0.8 x 0.5 = DRIVE 0.4, like the knob at 0.4),
+            // and from LFO 1 -> FILTER . DRIVE.
+            auto h3 = [filterModule] (float knob, int source)   // source -1 = no route
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 1.0f);  setParam (*r.p, ID::oscWave (1), (float) WaveformType::Sine);
+                setParam (*r.p, ID::oscFreq (1), 262.0f); setParam (*r.p, ID::oscUniVoices (1), 1.0f);
+                setParam (*r.p, ID::oscOn (2), 0.0f);  setParam (*r.p, ID::oscOn (3), 0.0f);
+                setParam (*r.p, ID::filterOn, 1.0f);   setParam (*r.p, ID::filterType, 0.0f);
+                setParam (*r.p, ID::filterCutoff, 12000.0f);
+                setParam (*r.p, ID::filterDrive, knob);
+                setParam (*r.p, ID::lfoOn (1), source == (int) ModSource::LFO1 ? 1.0f : 0.0f);
+                setParam (*r.p, ID::lfoDepth (1), 1.0f);
+                setParam (*r.p, ID::modMatrixOn, 0.0f);
+                setParam (*r.p, ID::sustain, 1.0f);
+                if (source >= 0)
+                {
+                    setParam (*r.p, ID::modMatrixOn, 1.0f);
+                    setParam (*r.p, ID::modSlotSource (1), (float) source);
+                    setParam (*r.p, ID::modSlotModule (1), (float) filterModule);
+                    setParam (*r.p, ID::modSlotParam (1),  2.0f);
+                    setParam (*r.p, ID::modSlotAmount (1), 1.0f);
+                }
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                std::vector<double> x;
+                for (int b = 0; b < (int) (2.0 * kSampleRate / kBlock); ++b)
+                {
+                    r.block();
+                    const float* d = r.buf.getReadPointer (0);
+                    x.insert (x.end(), d, d + kBlock);
+                }
+                return hannGoertzel (x, 3.0 * 262.0) / std::max (hannGoertzel (x, 262.0), 1.0e-12);
+            };
+            const double plain = db (h3 (0.0f, -1)), knob = db (h3 (0.4f, -1));
+            const double vel = db (h3 (0.0f, (int) ModSource::Velocity)), lfo = db (h3 (0.0f, (int) ModSource::LFO1));
+            std::cout << "        engine C4 sine, H3/H1: DRIVE 0 " << plain << " dB, knob 0.4 " << knob << " dB, Velocity -> DRIVE "
+                      << vel << " dB, LFO 1 -> DRIVE " << lfo << " dB" << std::endl;
+            expect (knob > plain + 20.0, "engine: the DRIVE knob saturates (H3 up by more than 20 dB)");
+            expect (std::abs (vel - knob) < 1.0, "engine: Velocity -> FILTER . DRIVE (0.8 x 0.5) sounds like the knob at 0.4");
+            expect (lfo > plain + 20.0, "engine: LFO 1 -> FILTER . DRIVE moves the drive");
+        }
+
+        {   // Preset: SLOPE and DRIVE come back; a file without them loads as SLOPE 12, DRIVE 0.
+            Rig built;
+            setParam (*built.p, ID::filterSlope, 1.0f);
+            setParam (*built.p, ID::filterDrive, 0.6f);
+            const auto v = PresetIO::toVar (built.p->getAPVTS(), "slope");
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), v);
+            auto raw = [&fresh] (const juce::String& id) { return fresh.p->getAPVTS().getRawParameterValue (id)->load(); };
+            const bool back = raw (ID::filterSlope) == 1.0f && std::abs (raw (ID::filterDrive) - 0.6f) < 1.0e-4f;
+            if (auto* filt = v.getProperty ("LayerA", {}).getProperty ("Filter", {}).getDynamicObject())   // the patch lives in LayerA (FormatVersion 11+)
+            {
+                filt->removeProperty ("Slope");
+                filt->removeProperty ("Drive");
+            }
+            PresetIO::applyVar (fresh.p->getAPVTS(), v);
+            std::cout << "        save -> load: SLOPE " << (back ? "and DRIVE back" : "or DRIVE LOST") << std::endl;
+            expect (back && raw (ID::filterSlope) == 0.0f && raw (ID::filterDrive) == 0.0f,
+                    "preset save -> load: SLOPE 24 and DRIVE 0.6 come back; without the keys (old file): SLOPE 12, DRIVE 0");
+        }
+
+        {   // CPU (AC 6, a note, no assert): 16 voices (A+B, 8 keys), Stereo-Pan, 5 s.
+            auto timeIt = [] (bool heavy)
+            {
+                Rig r;
+                setParam (*r.p, ID::layerFocus, 2.0f);
+                setParam (*r.p, ID::outputMode, 2.0f);   // Stereo-Pan
+                for (const juce::String pre : { juce::String(), juce::String (Modules::kLayerBPrefix) })
+                {
+                    setParam (*r.p, pre + ID::filterOn, 1.0f);
+                    setParam (*r.p, pre + ID::filterSlope, heavy ? 1.0f : 0.0f);
+                    setParam (*r.p, pre + ID::filterDrive, heavy ? 0.5f : 0.0f);
+                    setParam (*r.p, pre + ID::filterReso, 3.0f);
+                    setParam (*r.p, pre + ID::sustain, 1.0f);
+                }
+                juce::MidiBuffer m;
+                for (int k = 0; k < 8; ++k) m.addEvent (juce::MidiMessage::noteOn (1, 48 + 3 * k, 0.8f), 0);
+                r.buf.clear(); r.p->processBlock (r.buf, m);
+                const double t0 = juce::Time::getMillisecondCounterHiRes();
+                r.run (5.0);
+                return juce::Time::getMillisecondCounterHiRes() - t0;
+            };
+            const double light = timeIt (false), heavy = timeIt (true);
+            std::cout << "        CPU, 16 voices (A+B), Stereo-Pan, 5 s: SLOPE 12 / DRIVE 0 " << light << " ms, SLOPE 24 / DRIVE 0.5 "
+                      << heavy << " ms (" << (100.0 * heavy / 5000.0) << " % of real time)" << std::endl;
+        }
+    }
+
     // OSC wave view (Story 21.12): the pure render helper and the modulation mapping the picture is
     // drawn with. ROUND visibly rounds a saw, the result is normalised to +-1 (AMP plays no part),
     // a SuperSaw renders the same samples twice (no flicker from random phases), and a fed offset
@@ -2962,13 +3329,19 @@ namespace
             auto allExist = [&] (const juce::StringArray& list) { bool ok = ! list.isEmpty(); for (const auto& id : list) ok = ok && exists (id); return ok; };
 
             // Without bodyOrder: the params in registration order, the enable bool is the header's.
+            // (FILTER served here until it got a bodyOrder in 21.1; DISTORTION has none.)
+            const auto distDesc = makeModuleDescriptor (Modules::distortion());
+            const auto distIds = rack::countableParamIds (distDesc);
+            expect (distIds.joinIntoString (",") == "distortionType,distortionDrive,distortionMix" && allExist (distIds),
+                    "DISTORTION (no bodyOrder): TYPE, DRIVE, MIX in registration order, the enable switch not counted");
             const auto filterDesc = makeModuleDescriptor (Modules::filter());
             const auto filterIds = rack::countableParamIds (filterDesc);
-            expect (filterIds.joinIntoString (",") == "filterType,filterCutoff,filterReso,filterTrack" && allExist (filterIds),
-                    "FILTER (no bodyOrder): TYPE, CUTOFF, RESO, TRACK in display order, the enable switch not counted");
+            expect (filterIds.joinIntoString (",") == "filterType,filterSlope,filterCutoff,filterReso,filterDrive,filterTrack" && allExist (filterIds),
+                    "FILTER (bodyOrder, 21.1): TYPE, SLOPE, CUTOFF, RESO, DRIVE, TRACK in display order, the enable switch not counted");
             const auto filterControls = rack::countableControls (filterDesc);
-            expect (filterControls.size() == 4 && filterControls[0].kind == CC::Kind::Combo && filterControls[0].items == 2
-                    && filterControls[1].kind == CC::Kind::Knob,
+            expect (filterControls.size() == 6 && filterControls[0].kind == CC::Kind::Combo && filterControls[0].items == 2
+                    && filterControls[1].kind == CC::Kind::Combo && filterControls[1].items == 2
+                    && filterControls[2].kind == CC::Kind::Knob,
                     "FILTER: a combo carries its item count, a knob is a knob");
 
             // With bodyOrder: display order, pattern cells ("step:n") and spacers skipped.
@@ -2983,7 +3356,7 @@ namespace
             // Layer B: the frame's own ids.
             const auto filterB = rack::countableParamIds (makeModuleDescriptor (layerB (Modules::filter())));
             const auto seqB = rack::countableParamIds (makeModuleDescriptor (layerB (Modules::stepSeq())));
-            expect (filterB.joinIntoString (",") == "bfilterType,bfilterCutoff,bfilterReso,bfilterTrack" && allExist (filterB)
+            expect (filterB.joinIntoString (",") == "bfilterType,bfilterSlope,bfilterCutoff,bfilterReso,bfilterDrive,bfilterTrack" && allExist (filterB)
                     && seqB.joinIntoString (",") == "bseqSync,bseqRate,bseqLength,bseqGate,bseqAccent" && allExist (seqB),
                     "layer B descriptors: the b ids, with and without bodyOrder");
 
@@ -4784,6 +5157,7 @@ int main (int argc, char* argv[])
         presetChecks();
         superSawChecks();
         roundChecks();
+        filterChecks();
         waveViewChecks();
         controllerChecks();
         percChecks();

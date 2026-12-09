@@ -96,6 +96,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     wavetable.reset();
     for (auto& b : binaural) b.reset();   // 10.3: clear ITD tails so a new note doesn't click
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
+    for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
     if (pluckEnabled)
         pluckKarplus();   // pluck at the transposed pitch (skipped for the drone)
 
@@ -210,6 +211,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     baseCutoff = filter.getCutoff();
     // Base values for the additional LFO targets (captured once; the LFO modulates around them).
     const double baseReso  = filter.getResonance();
+    const double baseFilterDrive = filter.getDrive();   // 21.1
     const double basePos   = wavetable.getPosition();
     const double baseVowel = formant.vowel;
     const double baseFold  = wavefolder.drive;
@@ -390,6 +392,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             s.formant.vowel = std::clamp(baseVowel + modOffset[(size_t) LFOTarget::FormantVowel] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::FilterResonance])
             s.filter.setResonance(std::clamp(baseReso * std::pow(2.0, modOffset[(size_t) LFOTarget::FilterResonance] * 1.5), 0.1, 10.0));
+        if (tActive[(size_t) LFOTarget::FilterDrive])   // 21.1
+            s.filter.setDrive(std::clamp(baseFilterDrive + modOffset[(size_t) LFOTarget::FilterDrive] * 0.5, 0.0, 1.0));
         if (tActive[(size_t) LFOTarget::WavefolderDrive])
             s.wavefolder.drive = std::clamp(baseFold + modOffset[(size_t) LFOTarget::WavefolderDrive] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::DelayTime])
@@ -767,6 +771,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     grain.setPitchCenter(0.0);
     filter.setCutoff(baseCutoff);
     filter.setResonance(baseReso);
+    filter.setDrive(baseFilterDrive);   // 21.1
     formant.vowel = baseVowel;
     wavefolder.drive = baseFold;
     delay.time = baseDelayTime;

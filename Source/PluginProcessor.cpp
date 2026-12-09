@@ -1000,6 +1000,10 @@ void SynthyProcessor::randomizeLayerA()
     const bool highpass = *apvts.getRawParameterValue(ID::filterType) > 0.5f;   // 0=Lowpass, 1=Highpass
     set(ID::filterCutoff, highpass ? 20.0f   + rng.nextFloat() * 130.0f          // 20..150 Hz => lows pass
                                    : 1500.0f + rng.nextFloat() * 13000.0f);      // 1.5..14.5 kHz => tone passes
+    // 21.1: DRIVE tasteful, and no self-oscillating whistle from SLOPE 24 (it starts near RESO 8.8).
+    set(ID::filterDrive, rng.nextFloat() * 0.5f);                         // 0..0.5
+    if (*apvts.getRawParameterValue(ID::filterSlope) > 0.5f && *apvts.getRawParameterValue(ID::filterReso) > 6.0f)
+        set(ID::filterReso, 6.0f);
 
     // Restore the whole MASTER BUS zone + the performance/input surfaces the dice roll overwrote.
     for (int i = 0; i < numMasterBus; ++i)
