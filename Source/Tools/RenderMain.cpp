@@ -4551,6 +4551,13 @@ namespace
             expect (errHas (cmd ("module.enable", R"({"id":"perc","on":true,"layer":"B"})"), "no layer B"), "module.enable perc with layer B -> error");
             expect (okOf (cmd ("module.enable", R"({"id":"filter","on":true,"layer":"B"})")) && raw (bOn) > 0.5f, "module.enable filter layer B -> B's switch");
             expect (errHas (cmd ("module.enable", R"({"id":"filter","on":0.5})"), "\"on\""), "module.enable on 0.5 -> error");
+            {
+                const auto l1 = cmd ("module.enable", R"({"id":"lfo1","on":true})");
+                const auto l0 = cmd ("module.enable", R"({"id":"lfo","on":false})");
+                expect (okOf (l1) && l1["result"]["param"].toString() == juce::String (ID::lfoOn (1))
+                            && okOf (l0) && l0["result"]["param"].toString() == juce::String (ID::lfoOn (1)) && raw (juce::String (ID::lfoOn (1))) < 0.5f,
+                        "module.enable lfo1 and lfo -> both LFO 1's switch");
+            }
         }
 
         // ---- pattern.set / get ----

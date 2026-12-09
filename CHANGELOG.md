@@ -17,6 +17,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   had no type in the tool schema, and the client passed decimals that do not survive a number
   round trip as text. The schema now names the types, and the bridge turns decimal text into a
   number - a bare "8" stays text, because a choice may be called that.
+- **`module.enable` knows `lfo1`.** LFO 1 keeps the layout id `lfo` while LFO 2-4 are `lfo2` to
+  `lfo4`, so the obvious `lfo1` was an unknown module (second sound-from-words session,
+  2026-12-09); it now switches LFO 1 like `lfo` and `lfo1On`.
 - **The DISTORTION help warns about the level.** DRIVE amplifies up to 20× before the clipper, so
   a quiet patch comes out near full scale - in the same session a bass jumped from -3 to +2 dBFS
   with nothing in the help to say why. The page now says so and names the way out (MIX or the

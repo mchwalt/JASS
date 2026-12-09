@@ -258,8 +258,11 @@ namespace Modules
 
     juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered)
     {
+        // LFO 1 keeps the layout id "lfo" (LfoSpecs.h) while LFO 2..4 are "lfo2".."lfo4" and every
+        // switch is "lfoNOn": "lfo1" is the name a caller guesses, so it means LFO 1 too.
+        const juce::String id = moduleId == "lfo1" ? juce::String ("lfo") : moduleId;
         for (const auto& m : all())
-            if (m.id == moduleId)
+            if (m.id == id)
             {
                 if (layered != nullptr) *layered = m.layered;
                 return m.enableParamId;
