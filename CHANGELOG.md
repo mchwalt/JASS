@@ -80,6 +80,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Three demo presets from words, two trial wavetables.** `Warm Bite Bass`, `Glass Wave Pad` and
+  `Bite Saw Lead` came out of the first sound-from-words sessions (Story 19.2, 2026-12-09): each
+  was designed through the control channel from a description, measured against the word table
+  and accepted by ear, so they now ship as demos. `ppg4` and `virus3` - renders of the pad and the
+  lead - sit in the wavetable folder as a trial: whether a recorded chord makes a usable table is
+  for the ear to decide.
 - **FILTER SLOPE 24 dB and DRIVE (Story 21.1): dark and full, and bite when pushed.** The FILTER
   was one 12 dB/oct biquad. It could not be dark and full and still bite: in the Virus-lead ear
   test (2026-12-09) a fast filter sweep gave the bite but darkened the sustain, and the listening
