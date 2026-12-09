@@ -37,7 +37,7 @@
     },
     "Perc": {
       "Enabled": false,
-      "Kit": 0.0,
+      "Kit": 1.0,
       "Amp": 0.5,
       "SyncDiv": "1/16",
       "Rate": 8.0,
@@ -123,7 +123,9 @@
       "Type": "Lowpass",
       "Cutoff": 2700.0,
       "Resonance": 1.8,
-      "Track": 50.0
+      "Track": 50.0,
+      "Slope": "24",
+      "Drive": 0.5
     },
     "Sub": {
       "Enabled": false,
@@ -216,7 +218,7 @@
       "UnisonVoices": 1.0,
       "UnisonDetune": 0.45000002,
       "Feedback": 0.0,
-      "Amplitude": 0.5,
+      "Amplitude": 0.7,
       "Pan": 0.0,
       "SuperSawMix": 0.75000006,
       "Round": 0.0
@@ -528,19 +530,19 @@
       },
       {
         "id": "osc2",
-        "vis": true,
+        "vis": false,
         "visB": false,
         "alignR": false
       },
       {
         "id": "osc3",
-        "vis": true,
+        "vis": false,
         "visB": false,
         "alignR": false
       },
       {
         "id": "sub",
-        "vis": true,
+        "vis": false,
         "visB": false,
         "alignR": false
       },
@@ -590,7 +592,7 @@
       },
       {
         "id": "lfo2",
-        "vis": false,
+        "vis": true,
         "visB": false,
         "alignR": false
       },
@@ -668,7 +670,7 @@
       },
       {
         "id": "distortion",
-        "vis": true,
+        "vis": false,
         "visB": false,
         "alignR": false
       },
