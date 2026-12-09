@@ -18,6 +18,7 @@ Standard library only; stdout carries only protocol messages, the log goes to st
 """
 import json
 import os
+import re
 import select
 import socket
 import sys
@@ -31,9 +32,25 @@ import jass_ctl        # noqa: E402  - port rules, line protocol, timeouts: one 
 import jass_measure    # noqa: E402
 
 SERVER_NAME = "jass"
-SERVER_VERSION = "19.2.0"
+SERVER_VERSION = "19.2.1"
 REFUSAL_WAIT_S = 0.15   # JASS refuses a second client within ~100 ms (ControlChannel::refuseWaitingClients)
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+
+
+_DECIMAL = re.compile(r"[+-]?(\d+\.\d*|\.\d+|\d+(\.\d*)?[eE][+-]?\d+)")
+
+
+def _coerce_decimal_value(args):
+    """param_set's value as a number when it arrives as decimal text ("1.0", "4.0", "2e3").
+
+    An MCP client may pass a value without a numeric round trip as a string (live session
+    2026-12-09: 1.0 and 4.0 were refused, 0.99 went through). Only text with a decimal point or an
+    exponent is turned into a number - a bare "8" can be a choice's text and stays a string.
+    """
+    value = args.get("value") if isinstance(args, dict) else None
+    if isinstance(value, str) and _DECIMAL.fullmatch(value.strip()):
+        return {**args, "value": float(value)}
+    return args
 
 
 def log(msg):
@@ -61,7 +78,7 @@ COMMANDS = [
      {"prefix": {"type": "string", "description": "only ids starting with this"}}, []),
     ("param.get", "One parameter by id.", {"id": {"type": "string"}}, ["id"]),
     ("param.set", "A knob move in plain units (choice: index or choice text; switch: true/false). Out of range is clamped and reported." + _SESSION,
-     {"id": {"type": "string"}, "value": {"description": "number, choice text, or switch value"}}, ["id", "value"]),
+     {"id": {"type": "string"}, "value": {"type": ["number", "string", "boolean"], "description": "number, choice text, or switch value"}}, ["id", "value"]),
     ("module.enable", "Switch a module on/off: module id (filter, osc1, bfilter = layer B) or its switch id (filterOn). On also shows it in the rack." + _SESSION,
      {"id": {"type": "string"}, "on": _SWITCH, "layer": {"type": "string", "enum": ["A", "B"]}}, ["id", "on"]),
     ("preset.list", "Preset names in the Presets folder.", {}, []),
@@ -344,6 +361,8 @@ class Bridge:
             except ToolError as e:
                 return _result(str(e), True)
         cmd = TOOL_TO_CMD[name]
+        if cmd == "param.set":
+            args = _coerce_decimal_value(args)
         try:
             reply, note = self.call(cmd, args)
         except ToolError as e:

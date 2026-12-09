@@ -12,6 +12,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **The MCP bridge takes 1.0 as a number.** In the first live sound-from-words session
+  (2026-12-09) `param_set` refused 1.0 and 4.0 for float knobs while 0.99 went through: the value
+  had no type in the tool schema, and the client passed decimals that do not survive a number
+  round trip as text. The schema now names the types, and the bridge turns decimal text into a
+  number - a bare "8" stays text, because a choice may be called that.
+- **The DISTORTION help warns about the level.** DRIVE amplifies up to 20× before the clipper, so
+  a quiet patch comes out near full scale - in the same session a bass jumped from -3 to +2 dBFS
+  with nothing in the help to say why. The page now says so and names the way out (MIX or the
+  oscillator AMPs).
 - **Loading a preset releases PERC's STOP.** A STOP set for the previous patch stayed on, so the
   loaded pattern stood silent until STOP was pressed again (maintainer at the MiniLab). STOP is a
   hand on the transport of the patch you were editing, like the STEP SEQ write cursor, which a

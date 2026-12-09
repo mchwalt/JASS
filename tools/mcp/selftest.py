@@ -230,6 +230,12 @@ def bridge_checks():
         check([q["cmd"] for q in fake.requests] == ["app.info", "app.info", "param.set", "note.on", "note.off"],
               "commands spelled with dots (first connect checks app.info's command list)")
         check("warning" not in b"".join(c.stderr).decode(errors="replace"), "tool table matches the command list")
+        # Live session 2026-12-09: a client passed 1.0 / 4.0 as text; decimal text becomes a number,
+        # bare integers and choice texts stay strings (a choice's text may be "8").
+        for sent, want in (("1.0", 1.0), (" 4.0 ", 4.0), ("2e3", 2000.0), ("8", "8"), ("-1 Oct", "-1 Oct"), (True, True)):
+            c.tool("param_set", {"id": "filterReso", "value": sent})
+            got = fake.requests[-1].get("args", {}).get("value")
+            check(got == want and type(got) is type(want), f"param_set: value {sent!r} reaches JASS as {want!r} (got {got!r})")
 
         c.tool("rack_reset")   # the fake drops the connection after this reply
         time.sleep(0.3)        # let the close arrive: the probe before the next call must see it
