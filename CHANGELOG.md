@@ -22,6 +22,22 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   had no type in the tool schema, and the client passed decimals that do not survive a number
   round trip as text. The schema now names the types, and the bridge turns decimal text into a
   number - a bare "8" stays text, because a choice may be called that.
+- **MOD MATRIX PARAM no longer shows '-' on a live routing.** After a reset followed quickly by a
+  preset load (maintainer 2026-12-10, Bite Saw Lead after several MCP sessions), the PARAM list
+  could stay the one of the module picked in between - '-' on a slot that routed FILTER > CUTOFF
+  and sounded right. The list was re-filled only when the timer saw MOD change, and a MOD that
+  went away and came back between two ticks looked unchanged. The rack now notes which module a
+  list was filled for and re-fills it whenever that is not the one MOD shows.
+- **The MCP bridge sets a choice by the number it shows.** FILTER SLOPE lists "12" and "24", and
+  `param_set filterSlope 24` was read as index 24 and refused (live session 2026-12-09): a number
+  that is one of a choice's texts now means that choice, a number no choice spells is still an
+  index - also as text ("1").
+- **The first `render` after a preset load holds only its own notes.** A load arms the
+  standalone's auto-play drone, so the first render began on a sounding C4 and its first note
+  landed on the drone's fade - about 5 dB above every later render, which then were bit-identical
+  (live session 2026-12-10, first read as an overshoot of the new FILTER SLOPE / DRIVE). The
+  drone now steps aside as for a keypress and fades unrecorded before the first sample; the reply
+  reports it as `droneFadedS`. The drone itself is unchanged: loading a preset still plays C4.
 - **`module.enable` knows `lfo1`.** LFO 1 keeps the layout id `lfo` while LFO 2-4 are `lfo2` to
   `lfo4`, so the obvious `lfo1` was an unknown module (second sound-from-words session,
   2026-12-09); it now switches LFO 1 like `lfo` and `lfo1On`.

@@ -126,14 +126,28 @@ namespace
         double plain = 0.0;   // the asked-for value, in double: 1e300 must not become inf
         if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (p))
         {
+            // One rule for text and number: a choice's text first, then a whole-number index.
+            // FILTER SLOPE lists "12" / "24": 24 - as JSON number or as text - is "24", never
+            // index 24 (refused), and 12 is never index 12. Only what no choice spells is an index.
             int index = -1;
-            if (value.isString())
+            const bool numeric = isNumber (value) && ! value.isBool();
+            const auto text = value.toString().trim();
+            for (int i = 0; i < c->choices.size() && index < 0; ++i)
             {
-                for (int i = 0; i < c->choices.size(); ++i)
-                    if (c->choices[i].equalsIgnoreCase (value.toString().trim())) { index = i; break; }
+                const auto choice = c->choices[i].trim();
+                if (value.isString() && choice.equalsIgnoreCase (text))
+                    index = i;
+                else if (numeric && choice.containsOnly ("+-0123456789.eE") && choice.containsAnyOf ("0123456789")
+                         && choice.getDoubleValue() == (double) value)
+                    index = i;
             }
-            else if (! intArg (value, 0, c->choices.size() - 1, index))
+            if (index < 0 && numeric && ! intArg (value, 0, c->choices.size() - 1, index))
                 index = -1;
+            if (index < 0 && value.isString() && text.isNotEmpty() && text.length() <= 6 && text.containsOnly ("0123456789"))
+            {
+                const auto n = text.getLargeIntValue();
+                if (n < c->choices.size()) index = (int) n;   // "1" from a client that sends text
+            }
             if (! juce::isPositiveAndBelow (index, c->choices.size()))
                 return fail ("'" + value.toString() + "' is not a choice of " + p->paramID + " - choices (text or index 0.."
                              + juce::String (c->choices.size() - 1) + "): " + c->choices.joinIntoString (" | "));
@@ -630,8 +644,47 @@ namespace
         juce::int64 nonFinite = 0;   // NaN / inf samples: written as they are, left out of peak / RMS
         const double t0 = juce::Time::getMillisecondCounterHiRes();
         juce::Array<juce::var> released;
+        double droneFadeS = 0.0;   // see below: the drone's unrecorded fade
         {
             Suspension guard (unchanged, p, held, block, midi, bs);
+
+            // A render plays its events and nothing else. A preset load (or a generator switched
+            // on) arms the standalone's auto-play drone, and the first render after it began on a
+            // sounding C4: its first note landed on the drone's fade and peaked ~5 dB above every
+            // later render (Warm Bite Bass, 2026-12-10 - read as a SLOPE / DRIVE overshoot). The
+            // drone steps aside as for a keypress, and its fade runs unrecorded until no voice
+            // plays (capped at 10 s); the reply says so.
+            {
+                bool drone = false;
+                {
+                    const juce::ScopedLock sl (p.getCallbackLock());
+                    drone = p.isDroneSounding();
+                }
+                if (drone)
+                {
+                    p.stepDroneAside();
+                    juce::int64 done = 0;
+                    const auto cap = (juce::int64) (10.0 * sr);
+                    for (int blocks = 0; done < cap; ++blocks)
+                    {
+                        if (ctx.shouldExit())
+                            return fail ("JASS is shutting down - render aborted, nothing written");
+                        midi.clear();
+                        block.setSize (numCh, bs, false, false, true);
+                        block.clear();
+                        const juce::ScopedLock sl (p.getCallbackLock());
+                        if (! unchanged (bs))
+                            return fail ("the audio device changed during the render - aborted, nothing written");
+                        // two blocks first: the drone's note-off reaches the voice one block later
+                        if (blocks >= 2 && ! p.anyVoiceSounding())
+                            break;
+                        p.processBlock (block, midi);
+                        done += bs;
+                    }
+                    droneFadeS = (double) done / sr;
+                }
+            }
+
             size_t next = 0;
             for (juce::int64 pos = 0; pos < total; pos += bs)
             {
@@ -706,6 +759,8 @@ namespace
         put (o, "nonFinite",  nonFinite);
         put (o, "renderMs",   renderMs);
         put (o, "released",   released);
+        if (droneFadeS > 0.0)
+            put (o, "droneFadedS", droneFadeS);   // the auto-play drone was let fade before t = 0
         return ok (o);
     }
 

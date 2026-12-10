@@ -4899,6 +4899,18 @@ namespace
         }
         else expect (false, "a choice parameter with 3+ choices exists");
         {
+            // A choice whose texts are numbers (FILTER SLOPE "12" | "24"): the number is the text,
+            // as JSON number or as text; a number no choice spells is still an index, also as text.
+            const auto slopeIs = [&] (const char* json, float want)
+            { return okOf (cmd ("param.set", json)) && raw (ID::filterSlope) == want; };
+            expect (slopeIs (R"({"id":"filterSlope","value":24})", 1.0f),   "param.set SLOPE 24 (number) -> the choice '24'");
+            expect (slopeIs (R"({"id":"filterSlope","value":12})", 0.0f),   "param.set SLOPE 12 (number) -> the choice '12', not index 12");
+            expect (slopeIs (R"({"id":"filterSlope","value":"24"})", 1.0f), "param.set SLOPE '24' (text) -> the choice '24'");
+            expect (slopeIs (R"({"id":"filterSlope","value":0})", 0.0f),    "param.set SLOPE 0 -> index 0");
+            expect (slopeIs (R"({"id":"filterSlope","value":"1"})", 1.0f),  "param.set SLOPE '1' (text) -> index 1");
+            expect (errHas (cmd ("param.set", R"({"id":"filterSlope","value":36})"), "choices"), "param.set SLOPE 36 -> error listing the choices");
+        }
+        {
             expect (okOf (cmd ("param.set", R"({"id":"filterOn","value":"off"})")) && raw (ID::filterOn) < 0.5f
                         && okOf (cmd ("param.set", R"({"id":"filterOn","value":"on"})")) && raw (ID::filterOn) > 0.5f,
                     "param.set switch with \"on\" / \"off\"");

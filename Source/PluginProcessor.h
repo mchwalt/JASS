@@ -216,6 +216,12 @@ public:
     // loaded, so the patch plays itself the moment it arrives instead of waiting to be touched. It
     // also ends the auto-play drone: the instrument IS playing now, and hearing a held C4 under a
     // bass figure is exactly the confusion this is meant to remove.
+    // 19.1 render: the auto-play drone sounds (audio thread / under the callback lock), it steps
+    // aside as for a keypress, and whether any voice of either layer still plays (a note or a tail).
+    bool isDroneSounding() const noexcept   { return autoNoteOn; }
+    void stepDroneAside() noexcept          { autoPlayEnabled.store (false); }
+    bool anyVoiceSounding() const           { return engineA.isSounding() || engineB.isSounding(); }
+
     void startSeqLatch (int lane, int midiNote)
     {
         lanes[(size_t) lane].latchedRoot.store (juce::jlimit (0, 127, midiNote));

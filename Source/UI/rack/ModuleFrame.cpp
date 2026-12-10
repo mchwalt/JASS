@@ -192,6 +192,7 @@ namespace rack
         for (size_t i = 0; i < desc.comboDeps.size(); ++i)
             if (auto* raw = apvts.getRawParameterValue (desc.comboDeps[i].watchParamId))
                 lastWatched[i] = (int) raw->load();
+        listBuiltFor = lastWatched;   // buildBody (above) filled the lists from these values
 
         // Apply the mode-dependent knob states NOW (not on the first tick 50 ms later), so an
         // irrelevant knob never flashes up live before greying out.
@@ -1860,10 +1861,14 @@ namespace rack
             auto* raw = apvts.getRawParameterValue (dep.watchParamId);
             if (raw == nullptr) continue;
             const int now = (int) raw->load();
-            if (now == lastWatched[i]) continue;
-            lastWatched[i] = now;
-            if (dep.onWatchChanged) dep.onWatchChanged (now);   // e.g. clamp the PARAM param
-            refreshCombo (dep.refreshParamId);                  // re-list the dependent combo
+            if (now != lastWatched[i])
+            {
+                lastWatched[i] = now;
+                if (dep.onWatchChanged) dep.onWatchChanged (now);   // e.g. clamp the PARAM param
+                refreshCombo (dep.refreshParamId);                  // re-list the dependent combo
+            }
+            else if (now != listBuiltFor[i])
+                refreshCombo (dep.refreshParamId);   // filled in between for another value (see header)
         }
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
@@ -2104,6 +2109,12 @@ namespace rack
                 dc.box->setSelectedId (comboPositionFor (paramId, (int) raw->load()) + 1,
                                        juce::dontSendNotification);
         }
+
+        // Note which watched value a dependent list now reflects (the provider read it just now).
+        for (size_t i = 0; i < desc.comboDeps.size() && i < listBuiltFor.size(); ++i)
+            if (desc.comboDeps[i].refreshParamId == paramId)
+                if (auto* raw = apvts.getRawParameterValue (desc.comboDeps[i].watchParamId))
+                    listBuiltFor[i] = (int) raw->load();
     }
 
     void ModuleFrame::clickFirstAction()

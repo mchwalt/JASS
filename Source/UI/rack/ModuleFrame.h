@@ -304,6 +304,12 @@ namespace rack
         // Dependent combos (MOD MATRIX): desc.comboDeps links a watched param to a combo to re-list.
         // lastWatched caches each watched value so the timer only reacts to real changes.
         std::vector<int> lastWatched;
+        // listBuiltFor: the watched value each dependent list was last filled for. refreshCombo runs
+        // outside the timer too (a module reset re-lists every dynamic combo at once); when the watched
+        // param goes back to its old value before the next tick (app reset, then a preset load), the
+        // timer sees no change and the list stayed the one for the in-between value - PARAM showed '-'
+        // on a FILTER > CUTOFF routing (maintainer 2026-12-10). The timer re-lists on this mismatch too.
+        std::vector<int> listBuiltFor;
 
         // indexIsValue combos have NO ComboBoxAttachment, so nothing resyncs them when their param
         // changes without a MODULE change (preset load / host automation). The timer polls these and
