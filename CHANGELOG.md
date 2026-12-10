@@ -728,14 +728,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a layer switch can no longer start it at all. Standalone only: in a DAW the switch is not
   shown. The MiniLab's own Hold button needs nothing from JASS - it holds the played keys in the
   device.
-- **HOLD holds the note you played (Story 22.15).** In 22.14 HOLD always held a C4 and a played
-  key switched it off - but a hold on a synth (the MiniLab's included) holds what you play, and
-  a C4 was not the note the maintainer was listening for (2026-12-10). Now a key played with
-  HOLD on sounds on past its release, the next key takes over (one note), and switching HOLD on
-  without a key plays the last key played - C4 only before any. A layer switch hands the held
-  note to the newly edited layer. Chords are not held yet: the last key of a chord stays. An
-  agent's notes are never held (its note_off still silences them), and a render neither keeps its
-  own keys nor changes the note HOLD comes back with.
+- **HOLD holds the notes you played (Stories 22.15, 22.16).** In 22.14 HOLD always held a C4
+  and a played key switched it off - but a hold on a synth (the MiniLab's included) holds what
+  you play, chords too, and a C4 was not the note the maintainer was listening for (2026-12-10).
+  Now keys played with HOLD on sound on past their release: keys down together are held as one
+  chord, the next key after all were let go replaces it, and switching HOLD on without a key
+  plays the last chord or key played - C4 only before any. A layer switch hands the held notes
+  to the newly edited layer. An agent's notes are never held (its note_off still silences them),
+  and a render neither keeps its own keys nor changes what HOLD comes back with.
 - **Presets are grouped by layer (FormatVersion 11).** A file now reads as three parts:
   `Instrument` (master bus, sequencers, PERC, LAYERS), `LayerA` and `LayerB` - the same
   module objects as before, only no longer mixed on one level with layer A on the root and B as an

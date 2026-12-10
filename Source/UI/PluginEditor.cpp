@@ -3711,7 +3711,7 @@ void SynthyEditor::buildRack()
         d.onReset = [] { };
         if (! processor.isHostedByDaw())
             d.headerActions.push_back({ "HOLD",
-                                        "Hold the last played note (C4 before any) on the edited layer's sound, to hear the patch without playing; a new key takes over",
+                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it",
                                         {}, [this](bool on) { processor.setHold(on); },
                                         [this] { return processor.isHoldOn(); } });
         addRackModule(std::move(d));

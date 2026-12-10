@@ -148,9 +148,7 @@ public:
         auto& bits = n < 64 ? agentNotesLo : agentNotesHi;
         if (down) bits.fetch_or (1ULL << (n & 63)); else bits.fetch_and (~(1ULL << (n & 63)));
     }
-    // The render keeps the player's HOLD note: its own keys must not become it (22.15 review).
-    int  getHoldNote() const noexcept     { return holdNote.load(); }
-    void setHoldNote (int n) noexcept     { holdNote.store (juce::jlimit (0, 127, n)); }
+
     bool isHoldOn() const noexcept  { return holdOn.load(); }
     // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
     // standalone-type processor would read and write the player's AppData). Lifts the gate.
@@ -260,7 +258,7 @@ public:
     // 19.1 render: HOLD sounds (the drone or a held key; audio thread / under the callback lock),
     // stepping it aside switches HOLD off for the render (it comes back when the render ends),
     // and whether any voice of either layer still plays.
-    bool isDroneSounding() const noexcept   { return autoNoteOn || latchedKey >= 0; }
+    bool isDroneSounding() const noexcept   { return autoNoteOn || ! latched.empty(); }
     void stepDroneAside() noexcept          { holdOn.store (false); }
     bool anyVoiceSounding() const           { return engineA.isSounding() || engineB.isSounding(); }
 
@@ -694,12 +692,35 @@ private:
     // (kDroneChannel is declared public above — the editor has to recognise it too).
     static constexpr int kDroneNote = 60;        // C4 → transpose ratio 1.0
     std::atomic<bool> holdOn { false };
-    std::atomic<int>  holdNote { kDroneNote };   // 22.15: the last key played on channel 1 - the drone's note
-    int  droneNote = kDroneNote;                 // the note the sounding drone was started on (audio thread)
-    int  latchedKey = -1;                        // 22.15: the key HOLD keeps past its release, -1 = none (audio thread)
-    bool latchedFocusB = false;                  // the edited layer when that key was played
-    int  pendingLatchRelease = -1;               // a latched key whose voice a preset load may have spared (B): note-off next block
-    std::atomic<int> latchedKeyShown { -1 };     // latchedKey for the FREQ display (handleNoteOff)
+public:
+    // 22.16: a set of MIDI notes in two words (no allocation, copyable, audio-thread safe).
+    struct NoteSet
+    {
+        std::uint64_t lo = 0, hi = 0;
+        bool empty() const noexcept            { return (lo | hi) == 0; }
+        bool has (int n) const noexcept        { return n >= 0 && n < 128 && (((n < 64 ? lo : hi) >> (n & 63)) & 1u) != 0; }
+        void add (int n) noexcept              { if (n >= 0 && n < 128) (n < 64 ? lo : hi) |= (1ULL << (n & 63)); }
+        void remove (int n) noexcept           { if (n >= 0 && n < 128) (n < 64 ? lo : hi) &= ~(1ULL << (n & 63)); }
+        int  count() const noexcept            { int c = 0; for (int n = 0; n < 128; ++n) c += has (n) ? 1 : 0; return c; }
+        template <typename F> void forEach (F&& f) const { for (int n = 0; n < 128; ++n) if (has (n)) f (n); }
+    };
+    // The chord HOLD comes back with (the render keeps the player's; 22.16).
+    NoteSet getHoldChord() const noexcept { return { holdChordLo.load(), holdChordHi.load() }; }
+    void    setHoldChord (NoteSet s) noexcept { holdChordLo.store (s.lo); holdChordHi.store (s.hi); }
+private:
+    // 22.16: the last chord played on channel 1 (the keys that were down together; one key is a
+    // chord of one) - the drone's notes. C4 before anything was played. Written by the audio
+    // thread (latchHeldKey) only; the render's guard reads / restores it while processing is
+    // suspended.
+    std::atomic<std::uint64_t> holdChordLo { 1ULL << kDroneNote }, holdChordHi { 0 };
+    NoteSet droneNotes;                          // the notes the sounding drone was started on (audio thread)
+    NoteSet latched;                             // 22.15/16: the keys HOLD keeps past their release (audio thread)
+    NoteSet playerDown;                          // the player's channel-1 keys physically down (audio thread; no agent notes)
+    NoteSet chordBuild;                          // the chord being played - published as holdChordLo/Hi
+    static constexpr int kMaxHoldNotes = 8;      // a layer's voices: more notes would steal each other
+    bool latchedFocusB = false;                  // the edited layer when they were played
+    NoteSet pendingLatchRelease;                 // latched keys whose voices a preset load may have spared (B): note-offs next block
+    std::atomic<int> latchedKeyShown { -1 };     // the last latched key, for the FREQ display (handleNoteOff)
     std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
     juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
     void latchHeldKey (juce::MidiBuffer& midi, bool hold);

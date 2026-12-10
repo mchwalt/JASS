@@ -175,7 +175,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
-| `holdOn` | KEYBOARD's HOLD (Story 22.14): written from the message thread (switch, PLUCK, preset latch, hidden KEYBOARD), the control thread (render) and the MIDI path on the audio thread (a step preview, KEYBOARD off); read once per block by the audio thread. Not atomic, audio thread only: `droneFocusB` (the layer the sounding drone started on), `autoNoteOn`, `droneNote`, `latchedKey` / `latchedFocusB` (22.15: the key HOLD keeps and its layer); `holdNote` (atomic: the last key on channel 1, written by the MIDI path); `droneForTest` is the selftest's standalone gate, set before any block runs |
+| `holdOn` | KEYBOARD's HOLD (Story 22.14): written from the message thread (switch, PLUCK, preset latch, hidden KEYBOARD), the control thread (render) and the MIDI path on the audio thread (a step preview, KEYBOARD off); read once per block by the audio thread. Not atomic, audio thread only: `droneFocusB` (the layer the sounding drone started on), `autoNoteOn`, `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchedFocusB` / `pendingLatchRelease` (22.15/16: the keys HOLD keeps, the player's channel-1 keys down, the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdChordLo/Hi` (atomic: the last chord, written by the audio thread, restored by the render while processing is suspended); `latchedKeyShown` (atomic: the last latched key, for the FREQ display); `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
 | `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
 | `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
@@ -507,10 +507,11 @@ flag and does nothing ([DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) §7.4).
   `transposeRatio = f(note)/f(60)`.
 - **[HOLD drone](Glossary.md#drone)** (Story 22.14): while KEYBOARD's **HOLD** switch is on
   (standalone only, UI state in the processor: `holdOn`, off at start, never saved) and a
-  generator of the edited layer is on, a held note plays (Story 22.15): a key played on channel 1
-  with HOLD on sounds and is kept past its release - `latchHeldKey` drops its note-off, the next
-  key releases it, a layer switch hands it to the drone - and otherwise the drone note, the last
-  key played (C4 before any), on **MIDI channel 16** (`kDroneChannel`) so it never collides
+  generator of the edited layer is on, held notes play (Stories 22.15/22.16): keys played on
+  channel 1 with HOLD on sound and are kept past their release - `latchHeldKey` drops their
+  note-offs; keys down together are one chord, the next key after all were let go replaces it; a
+  layer switch hands them to the drone - and otherwise the drone, the last chord or key played
+  (C4 before any), on **MIDI channel 16** (`kDroneChannel`) so it never collides
   with played notes. A step preview, a started STEP SEQ latch (also the one a preset load starts) or KEYBOARD switched off
   or hidden switches HOLD off; a render steps the drone aside and puts HOLD back when it ends.
   PLUCK with STRING on, nothing held and no latched figure switches it on. Nothing else starts

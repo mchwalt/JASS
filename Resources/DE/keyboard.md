@@ -2,7 +2,7 @@ Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur.
 
 **88 Tasten, A0–C8** — der volle Klavierumfang, gleiches Schema wie ein Flügel oder ein 88er-Digitalpiano. MIDI-Eingang ist davon nicht begrenzt: Noten außerhalb des sichtbaren Bereichs klingen trotzdem.
 
-- **HOLD** (Schalter in der Titelzeile, Standalone) — hält den zuletzt gespielten Ton (vorher C4) mit dem Klang des bearbeiteten Layers, solange dort ein Generator an ist; immer ein Ton, eine neue Taste löst ihn ab; die Leertaste (mit STRING an) schaltet es ein; eine Step-Vorschau oder eine startende STEP-SEQ-Figur schaltet es aus
+- **HOLD** (Schalter in der Titelzeile, Standalone) — hält den zuletzt gespielten Ton oder Akkord (vorher C4) mit dem Klang des bearbeiteten Layers, solange dort ein Generator an ist; Tasten, die dazukommen, solange eine gedrückt ist, gehören zum Akkord (bis 8), eine Taste nach dem Loslassen aller beginnt einen neuen; die Leertaste (mit STRING an) schaltet es ein; eine Step-Vorschau oder eine startende STEP-SEQ-Figur schaltet es aus
 
 Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Panel), wenn du über eine externe MIDI-Tastatur spielst — Ausblenden behält alle Einstellungen, auch BEND A / BEND B, nur lassen sich die beiden dann nicht drehen.
 

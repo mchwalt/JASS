@@ -614,7 +614,7 @@ namespace
             int bs;
             juce::Array<juce::var> released;
             bool restoreHold = false;   // 22.14: the player's HOLD comes back after the render
-            int  restoreHoldNote = -1;  // 22.15: ...on the player's note, not the render's last key
+            SynthyProcessor::NoteSet restoreHoldChord;   // 22.15/16: ...on the player's chord, not the render's keys
             explicit Suspension (std::function<bool (int)> same, SynthyProcessor& pr, std::set<int>& h, juce::AudioBuffer<float>& b, juce::MidiBuffer& m, int blockSize)
                 : unchanged (std::move (same)), proc (pr), held (h), scratch (b), midi (m), bs (blockSize) { proc.suspendProcessing (true); }
             // One more block, unrecorded, carrying the note-offs: the release takes the very path
@@ -644,7 +644,7 @@ namespace
             ~Suspension()
             {
                 releaseHeld();
-                if (restoreHoldNote >= 0) proc.setHoldNote (restoreHoldNote);
+                proc.setHoldChord (restoreHoldChord);
                 if (restoreHold) proc.setHold (true);
                 proc.suspendProcessing (false);
             }
@@ -658,7 +658,7 @@ namespace
         {
             Suspension guard (unchanged, p, held, block, midi, bs);
             guard.restoreHold = p.isHoldOn();
-            guard.restoreHoldNote = p.getHoldNote();
+            guard.restoreHoldChord = p.getHoldChord();
 
             // A render plays its events and nothing else. With KEYBOARD's HOLD on (22.14; before
             // it, every preset load armed the drone) a render began on a sounding C4: its first

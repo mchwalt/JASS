@@ -2,7 +2,7 @@ The on-screen keyboard for playing notes with the mouse or the computer keyboard
 
 **88 keys, A0–C8** — the full piano range, the same layout as a grand or an 88-key digital piano. MIDI input is not limited by it: notes outside the visible range still sound.
 
-- **HOLD** (title-bar switch, standalone) — holds the last played note (C4 before any) on the edited layer's sound while a generator is on there; one note at a time, a new key takes over; Space (with STRING on) switches it on; a step preview or a starting STEP SEQ figure switches it off
+- **HOLD** (title-bar switch, standalone) — holds the last played note or chord (C4 before any) on the edited layer's sound while a generator is on there; keys pressed while another is still down join the chord (up to 8), a key after letting go of all starts a new one; Space (with STRING on) switches it on; a step preview or a starting STEP SEQ figure switches it off
 
 Hide this module (via the **MODULES** menu or the customization panel) when you play through an external MIDI keyboard — hiding keeps every setting, including BEND A / BEND B, but those two can only be turned while the module is shown.
 
