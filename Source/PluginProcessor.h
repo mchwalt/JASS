@@ -171,10 +171,11 @@ public:
     // read missing => default). RESET applies it, Shift+reset and zone resets go back to it.
     static const std::vector<std::pair<juce::String, float>>& initPatchOverrides();
 
-    // Pitch ratio of the note currently being played (relative to C4 = note 60);
-    // 1.0 when only the HOLD drone or nothing sounds. Used by the editor so the OSC
-    // FREQ knobs can display the actually-played frequency.
-    float getCurrentNoteRatio() const { return currentNoteRatio.load(); }
+    // Pitch ratio of the note a layer is playing (relative to C4 = note 60); 1.0 when nothing
+    // sounds there. Used by the editor so the OSC FREQ knobs show the actually-played frequency.
+    // Per layer (2026-12-10): with SPLIT a key on B's side moved A's FREQ knobs too, and A's OSCs
+    // looked as if they were playing.
+    float getNoteRatio (bool layerB) const { return noteRatio[layerB ? 1 : 0].load(); }
 
     // Which step PERC is on, for the grid's playhead (Story 16.1). Plain atomic read.
     int getPercStep() const { return percStepDisplay.load(); }
@@ -741,6 +742,7 @@ private:
         bool droneOn = false;                    // the drone sounds
         bool droneB  = false;                    // ...on layer B
         bool latchB  = false;                    // the latched keys were played into layer B
+        int  latchLayers = 0;                    // ...the layers they sound on (A+B: both; FREQ display)
     };
     std::array<HoldSide, 2> holdSides;
     NoteSet holdDroneBThisBlock;                 // B drone notes started this block (the router's note-on target)
@@ -748,7 +750,43 @@ private:
     int  holdSplitNote = 48;
     int  holdSideOf (int note) const noexcept    { return holdSplit && note < holdSplitNote ? kHoldLeft : kHoldMain; }
     static constexpr int kMaxHoldNotes = 8;      // a layer's voices: more notes would steal each other
-    std::atomic<int> latchedKeyShown { -1 };     // the last latched key, for the FREQ display (handleNoteOff)
+    // The FREQ display per layer (2026-12-10). Each live key remembers the layers it reached and
+    // each layer counts its keys down, so a release settles only those layers; a layer with no key
+    // down shows its kept (HOLD) key, else its drone, else base (1.0). Any thread that runs the
+    // keyboard state's listeners (audio, message) - hence atomics.
+    std::atomic<int>   latchedShown[2] { -1, -1 };   // per layer (A, B): the last key HOLD keeps there, -1 = none
+    std::atomic<float> droneShown[2] { 0.0f, 0.0f }; // per layer: the drone's ratio (its highest note), 0 = no drone
+    std::atomic<int>   keysOnLayer[2] { 0, 0 };      // per layer: live keys down that reached it
+    std::atomic<std::uint8_t> keyLayersOf[128] {};   // per note: the layers its key-down reached (bit 0 A, bit 1 B)
+    std::atomic<int>   liveBlockLayers { 0 };        // layers whose figure takes the live keys (router's liveBlock), per block
+    static float ratioToC4 (int note) { return (float) (juce::MidiMessage::getMidiNoteInHertz (note) / juce::MidiMessage::getMidiNoteInHertz (60)); }
+    // The layers a live key reaches - the router's rule (SPLIT: its side; else the selection),
+    // without the layers whose running figure takes the keys instead.
+    int keyLayers (int note) const
+    {
+        int layers;
+        if (isSplitOn()) layers = note < (int) *apvts.getRawParameterValue (Parameters::ID::splitNote) ? 2 : 1;
+        else { const int f = getLayerFocus(); layers = f == 0 ? 1 : f == 1 ? 2 : 3; }
+        return layers & ~liveBlockLayers.load();
+    }
+    // A layer with no key down: back to its kept key, its drone or base.
+    void settleNoteRatio (int l) noexcept
+    {
+        if (keysOnLayer[l].load() > 0) return;
+        const int kept = latchedShown[l].load();
+        const float drone = droneShown[l].load();
+        noteRatio[l].store (kept >= 0 ? ratioToC4 (kept) : drone > 0.0f ? drone : 1.0f);
+    }
+    // The drone starts / ends on a layer (audio thread).
+    void showDrone (bool layerB, const NoteSet& notes) noexcept
+    {
+        int top = -1;
+        notes.forEach ([&top] (int n) { top = n; });
+        const int l = layerB ? 1 : 0;
+        droneShown[l].store (top >= 0 ? ratioToC4 (top) : 0.0f);
+        settleNoteRatio (l);
+    }
+    void endDroneShown (bool layerB) noexcept { droneShown[layerB ? 1 : 0].store (0.0f); settleNoteRatio (layerB ? 1 : 0); }
     std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
     juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
     void latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2]);
@@ -757,7 +795,7 @@ private:
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
-    std::atomic<float> currentNoteRatio { 1.0f };           // played note vs C4 (FREQ display); 1.0 = base
+    std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base
     std::atomic<std::uint64_t> heldNotesLo { 0 }, heldNotesHi { 0 };  // bitset of held user notes
 
     void handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;

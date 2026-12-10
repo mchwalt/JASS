@@ -4193,7 +4193,7 @@ namespace
             expect (! r.p->isDroneSounding() && r.p->layerKeysDown (false) == 0, "HOLD off: the held key is released");
             r.p->setHold (true);
             r.run (0.05);
-            expect (r.p->isDroneSounding() && r.p->layerKeysDown (false) == 1 && r.p->getCurrentNoteRatio() > 1.4f,
+            expect (r.p->isDroneSounding() && r.p->layerKeysDown (false) == 1 && r.p->getNoteRatio (false) > 1.4f,
                     "HOLD on again: the drone plays the last key (G4, not C4)");
             r.block ({ { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
             r.block ({ { 0, juce::MidiMessage::noteOff (1, 64) } });
@@ -4270,8 +4270,43 @@ namespace
             r.p->setHold (false);
             r.run (0.05);
 
+            {   // FREQ display per layer without SPLIT: B edited moves B only, A+B moves both
+                r.set (ID::layerFocus, 1.0f); r.run (0.02);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 72, 0.8f) } });
+                const float a1 = r.p->getNoteRatio (false), b1 = r.p->getNoteRatio (true);
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 72) } });
+                r.set (ID::layerFocus, 2.0f); r.run (0.02);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 72, 0.8f) } });
+                const float a2 = r.p->getNoteRatio (false), b2 = r.p->getNoteRatio (true);
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 72) } });
+                r.set (ID::layerFocus, 0.0f); r.run (0.05);
+                expect (std::abs (a1 - 1.0f) < 1.0e-4f && std::abs (b1 - 2.0f) < 1.0e-3f
+                            && std::abs (a2 - 2.0f) < 1.0e-3f && std::abs (b2 - 2.0f) < 1.0e-3f
+                            && std::abs (r.p->getNoteRatio (false) - 1.0f) < 1.0e-4f && std::abs (r.p->getNoteRatio (true) - 1.0f) < 1.0e-4f,
+                        "FREQ display: B edited - a key shows on B only; A+B - on both; released - both at base");
+            }
             // 22.18: with SPLIT on, HOLD has a side each - left (below the split) on B, right on A.
             r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f); r.run (0.05);
+            {   // FREQ display per layer: a key on B's side moves B's FREQ knobs, not A's (2026-12-10)
+                const float ra0 = r.p->getNoteRatio (false);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+                const float ra = r.p->getNoteRatio (false), rb = r.p->getNoteRatio (true);
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) } });
+                r.run (0.05);
+                expect (std::abs (ra0 - 1.0f) < 1.0e-4f, "HOLD off after a kept key: the FREQ display is back at base");
+                expect (std::abs (ra - 1.0f) < 1.0e-4f && std::abs (rb - 0.5f) < 1.0e-3f,
+                        "SPLIT: a key left of the split shows on B's FREQ only (B 0.5, A stays 1.0)");
+                expect (std::abs (r.p->getNoteRatio (true) - 1.0f) < 1.0e-4f, "...and B's display is back at base after its release");
+                // A key held on A's side does not freeze B's display: B's release settles B alone.
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 72, 0.8f) } });
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) } });
+                const float rbA = r.p->getNoteRatio (true), raA = r.p->getNoteRatio (false);
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 72) } });
+                r.run (0.05);
+                expect (std::abs (rbA - 1.0f) < 1.0e-4f && std::abs (raA - 2.0f) < 1.0e-3f,
+                        "SPLIT: B's key released while A's is held - B back at base, A still shows its key");
+            }
             r.p->setHoldLeft (true);
             r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) } });
             r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) }, { 0, juce::MidiMessage::noteOff (1, 52) } });
@@ -4298,6 +4333,18 @@ namespace
             r.p->setHoldLeft (true);
             r.run (0.05);
             expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 1, "left HOLD on again: its drone plays the last left key on B");
+            {   // the drone shows on its own layer; a key on the other side leaves it alone
+                const float ra45 = std::pow (2.0f, -15.0f / 12.0f);   // A2 (45) vs C4
+                expect (std::abs (r.p->getNoteRatio (true) - ra45) < 1.0e-3f, "HOLD B's drone (A2) shows on B's FREQ display");
+                r.p->setHold (false); r.run (0.05);   // A's kept key goes; A's display back at base
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 76, 0.8f) } });
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 76) } });
+                r.run (0.05);
+                expect (std::abs (r.p->getNoteRatio (true) - ra45) < 1.0e-3f && std::abs (r.p->getNoteRatio (false) - 1.0f) < 1.0e-4f,
+                        "a key tapped on A's side leaves B's drone display alone; A back at base");
+                r.p->setHold (true);   // as the following checks expect (A's side held: none now)
+                r.run (0.05);
+            }
             r.set (ID::layerMode, 0.0f); r.run (0.05);
             expect (! r.p->isHoldLeftOn() && r.p->layerKeysDown (true) == 0, "SPLIT off ends the left HOLD");
             r.p->setHoldLeft (true);

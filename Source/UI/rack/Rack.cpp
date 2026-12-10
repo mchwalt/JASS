@@ -1296,7 +1296,7 @@ namespace rack
         layout (getWidth(), /*apply*/ true);
     }
 
-    void Rack::updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatio)
+    void Rack::updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatioA, double playedRatioB)
     {
         // A+B: a module switched on or off in one layer changes which frame the view shows
         // (viewFrameIsB) — re-pack when it does. Same footprint, so only the frames swap.
@@ -1313,10 +1313,12 @@ namespace rack
         // 21.6: the hidden layer's frames (and hidden modules) skip the 20 Hz fan-out.
         for (const auto& p : placed)
             if (p.frame != nullptr && p.frame->isVisible())
-                p.frame->updateLiveFeed (hasLayerB (p.id) ? feedA : both, playedRatio);
+                p.frame->updateLiveFeed (hasLayerB (p.id) ? feedA : both, playedRatioA);
+        // Each layer's frames show the note THAT layer plays (2026-12-10: with SPLIT a B key moved
+        // A's FREQ knobs, and A's OSCs looked as if they were playing).
         for (const auto& p : placedB)
             if (p.frame != nullptr && p.frame->isVisible())
-                p.frame->updateLiveFeed (feedB, playedRatio);
+                p.frame->updateLiveFeed (feedB, playedRatioB);
 
         // Individual module enable toggles change the params behind our back; refresh the
         // zone-header group toggles from the live values on the same (editor) tick.

@@ -1203,7 +1203,7 @@ void SynthyEditor::timerCallback()
             if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale)
                 refitHeight();
 
-    double ratio = processor.getCurrentNoteRatio();
+    const double ratioA = processor.getNoteRatio (false), ratioB = processor.getNoteRatio (true);
 
     // Live modulation rings (Story 8.1): build the amount currently applied to each
     // ModTarget by PERIODIC (LFO) sources = the display LFO value × the summed LFO-sourced
@@ -1389,7 +1389,7 @@ void SynthyEditor::timerCallback()
 
     // The live feed drives the rack (AD-8): ONE timer, rack fans out to its frames.
     if (rackBody)
-        rackBody->updateLiveFeed(feedA, feedB, processor.isFocusB(), ratio);
+        rackBody->updateLiveFeed(feedA, feedB, processor.isFocusB(), ratioA, ratioB);
 
     // Keep the header label in sync: it reacts both to the (async-restored)
     // preset name and to live edits flipping the "modified" flag.

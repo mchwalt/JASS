@@ -12,6 +12,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency
+  being played, but from one value for both layers: with SPLIT on and layer A on screen, a key
+  on B's side turned A's FREQ knobs too, and A's oscillators looked as if they were playing
+  (maintainer 2026-12-10, playing B's bass). Each layer now shows its own note - a key shows
+  on the layers it reaches (SPLIT: its side; A+B: both; not a layer whose running figure takes
+  the keys), and a release settles only those layers, so a key held on one side no longer
+  freezes the other side's knobs. The HOLD drone shows on the layer it plays (in A+B that is
+  A). A key HOLD kept no longer leaves the FREQ knobs on its note after HOLD releases it.
 - **No more minute of low rumble after a preset load or an agent session.** A PERC hit still
   ringing when the kit changed went on in the new kit's sample at the hit's rate: after a
   session end put the player's sound back (kit `bass`) under a running DAF beat (kit SamsSonor),

@@ -72,7 +72,7 @@ namespace rack
         // AD-16: one feed per layer; a layer's frames take its own (in A+B a frame showing B's
         // values rings with B's modulation), instrument modules both summed (the master bus sums
         // both matrices). `focusB` is unused since 2026-11-24.
-        void updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatio);
+        void updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatioA, double playedRatioB);
 
         // Find a module frame by its descriptor id (nullptr if none). Lets the editor reach a
         // specific module — e.g. so the spacebar can trigger STRING-KARPLUS' PLUCK button.

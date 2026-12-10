@@ -368,10 +368,7 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
 {
     if (midiChannel == kDroneChannel)
     {
-        // The HOLD drone (22.15/16: the last played chord or key, C4 before any) → FREQ shows its
-        // frequency (for a chord: the last note started, the highest).
-        currentNoteRatio.store((float) (juce::MidiMessage::getMidiNoteInHertz(midiNote)
-                                      / juce::MidiMessage::getMidiNoteInHertz(60)));
+        // The HOLD drone: its layer's FREQ display is set where it starts (showDrone).
         return;
     }
     if (midiChannel == kAuditionChannel || midiChannel == kAuditionChannelB)
@@ -394,30 +391,38 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
     // frequency (it reverts to base on release, or to a key HOLD still keeps).
     if (midiNote >= 0 && midiNote < 128)
         (midiNote < 64 ? heldNotesLo : heldNotesHi).fetch_or(1ULL << (midiNote & 63));
-    currentNoteRatio.store((float) (juce::MidiMessage::getMidiNoteInHertz(midiNote)
-                                  / juce::MidiMessage::getMidiNoteInHertz(60)));
+    // The FREQ display moves on the layers the key plays only (SPLIT: its side; 2026-12-10).
+    if (midiNote >= 0 && midiNote < 128)
+    {
+        const int layers = keyLayers (midiNote);
+        const int before = keyLayersOf[midiNote].fetch_or ((std::uint8_t) layers);
+        for (int l = 0; l < 2; ++l)
+            if ((layers >> l) & 1)
+            {
+                if (((before >> l) & 1) == 0) keysOnLayer[l].fetch_add (1);
+                noteRatio[l].store (ratioToC4 (midiNote));
+            }
+    }
 }
 
 void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, int midiNote, float)
 {
     if (midiChannel == kDroneChannel)
-    {
-        // The HOLD drone ends: the FREQ display goes back to base unless a key still sounds.
-        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0 && latchedKeyShown.load() < 0)
-            currentNoteRatio.store(1.0f);
-        return;
-    }
+        return;   // the drone's FREQ display goes back to base where it ends (droneOff / the kill)
     if (midiChannel == kAuditionChannel || midiChannel == kAuditionChannelB)
         return;                          // neither one ever entered the held-note set
     if (midiNote >= 0 && midiNote < 128)
         (midiNote < 64 ? heldNotesLo : heldNotesHi).fetch_and(~(1ULL << (midiNote & 63)));
-    if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0)
+    // Its layers settle: back to a kept key, a drone or base once no key is down there.
+    if (midiNote >= 0 && midiNote < 128)
     {
-        // Nothing held → FREQ knobs back to base - or to the key HOLD keeps sounding (22.15).
-        const int kept = latchedKeyShown.load();
-        currentNoteRatio.store(kept >= 0 ? (float) (juce::MidiMessage::getMidiNoteInHertz(kept)
-                                                    / juce::MidiMessage::getMidiNoteInHertz(60))
-                                         : 1.0f);
+        const int layers = keyLayersOf[midiNote].exchange (0);
+        for (int l = 0; l < 2; ++l)
+            if ((layers >> l) & 1)
+            {
+                if (keysOnLayer[l].fetch_sub (1) <= 0) keysOnLayer[l].store (0);
+                settleNoteRatio (l);
+            }
     }
 }
 
@@ -491,7 +496,9 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
                     kept.addEvent (juce::MidiMessage::noteOff (1, n), meta.samplePosition);   // restart on one voice
                 h.latched.add (n);
                 h.latchB = side == kHoldLeft || (! holdSplit && isFocusB());
-                latchedKeyShown.store (n);
+                h.latchLayers = holdSplit ? (side == kHoldLeft ? 2 : 1) : (getLayerFocus() == 2 ? 3 : h.latchB ? 2 : 1);
+                for (int l = 0; l < 2; ++l)
+                    if ((h.latchLayers >> l) & 1) latchedShown[l].store (n);
                 changed = true;
             }
         }
@@ -515,8 +522,15 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
     }
     if (changed)
         midi.swapWith (kept);
-    if (holdSides[0].latched.empty() && holdSides[1].latched.empty())
-        latchedKeyShown.store (-1);
+    for (int l = 0; l < 2; ++l)   // a layer no side keeps a key on shows none
+    {
+        bool any = false;
+        for (const auto& h : holdSides)
+            any = any || (! h.latched.empty() && ((h.latchLayers >> l) & 1));
+        // A kept key let go (HOLD off, a new chord, a panic): its FREQ display must not stay on it.
+        if (! any && latchedShown[l].exchange (-1) >= 0)
+            settleNoteRatio (l);
+    }
 }
 
 void SynthyProcessor::timerCallback()
@@ -1390,6 +1404,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         {
             h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
             h.droneNotes = {};
+            if (h.droneOn) endDroneShown (h.droneB);
             h.droneOn = false;
             // 22.15: the latched keys' voices died too (or, kill 2, survive on B: released next
             // block). With HOLD still on (a load without a STEP SEQ latch) the drone takes over.
@@ -1440,6 +1455,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
         h.droneNotes = {};
         h.droneOn = false;
+        endDroneShown (h.droneB);
     };
     bool holdHere[2] {};
     bool droneJustTriggered = false;
@@ -1480,6 +1496,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 h.droneNotes.forEach ([this] (int n) { keyboardState.noteOn (kDroneChannel, n, 0.8f); });
                 h.droneOn = true;
                 h.droneB  = layerB;
+                showDrone (layerB, h.droneNotes);   // its layer's FREQ display
                 if (layerB) { holdDroneBThisBlock.lo |= h.droneNotes.lo; holdDroneBThisBlock.hi |= h.droneNotes.hi; }
                 droneJustTriggered = true;
             }
@@ -1622,6 +1639,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
             h.droneNotes = {};
             h.droneOn = false;
+            endDroneShown (h.droneB);
         }
 
     // Tempo-Sync (Feature): resolve the effective LFO rate + delay time ONCE per block.
@@ -1723,6 +1741,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         l.snapshot();                      // one read of the switches for the whole block (review)
         if (l.blockActive()) activeLanes |= (std::uint8_t) (1u << l.index);
+    liveBlockLayers.store (activeLanes & 3);   // the FREQ display follows the router's liveBlock (lane 0 = A, 1 = B)
     }
     const bool layerAOn = playing.a || engineA.isSounding() || (activeLanes & 1u) != 0;
     bool previewB = false;   // 21.8: a step of B's STEP SEQ being previewed makes B sound
