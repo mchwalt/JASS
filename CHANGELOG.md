@@ -728,6 +728,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a layer switch can no longer start it at all. Standalone only: in a DAW the switch is not
   shown. The MiniLab's own Hold button needs nothing from JASS - it holds the played keys in the
   device.
+- **HOLD per side of a split keyboard (Story 22.18).** With SPLIT on, one HOLD held keys on both
+  sides alike, and on the edited layer - a chord could not stay held on the left while the right
+  hand played freely (maintainer 2026-12-10 asked for a HOLD switch at each end of the keys). Now SPLIT shows HOLD B at the left end of the keys and HOLD A at the right end:
+  each holds the keys of its side on its layer (B left, A right) with its own chord and its own
+  drone (before anything was played there: HOLD B an octave below the split, HOLD A C4). The
+  title-bar HOLD is HOLD A, so with SPLIT it no longer holds the left hand. Enter switches HOLD B
+  and Shift+Enter HOLD A - the left hand gets the bare key because holding a chord left and
+  playing right is the case this is for. SPLIT off ends HOLD B; without SPLIT HOLD works as
+  before. Neither side sounds under its layer's running STEP SEQ figure.
 - **Enter switches HOLD (Story 22.17).** HOLD only had its title-bar switch, so holding a chord
   meant reaching for the mouse between playing (maintainer 2026-12-10). Enter now switches it on
   and off - standalone, while KEYBOARD is shown and on; holding Enter does not flicker it. Not a

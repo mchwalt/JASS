@@ -182,6 +182,38 @@ public:
         resized();
     }
 
+    // Story 22.18: with SPLIT on, HOLD has a switch on each side of the keys - left for the keys
+    // below the split (layer B), right for the keys from it up (layer A). Standalone only (the
+    // editor adds them there); shown only while SPLIT is on.
+    void addHoldButtons (std::function<void()> onLeft, std::function<void()> onRight)
+    {
+        int i = 0;
+        for (auto* b : { &holdLeftButton, &holdRightButton })
+        {
+            const bool left = i++ == 0;
+            b->setClickingTogglesState (false);
+            b->setWantsKeyboardFocus (false);
+            b->setMouseClickGrabsKeyboardFocus (false);   // the keys keep playing
+            b->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff334155));
+            b->setColour (juce::TextButton::buttonOnColourId, left ? rack::kLayerBColour : rack::kLayerAColour.darker (0.35f));
+            b->setColour (juce::TextButton::textColourOffId,  juce::Colours::white.withAlpha (0.75f));
+            b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
+            b->setTooltip (left ? "HOLD for the keys left of the split (layer B) - Enter"
+                                : "HOLD for the keys right of the split (layer A) - Shift+Enter");
+            b->onClick = left ? std::move (onLeft) : std::move (onRight);
+            addChildComponent (*b);
+        }
+        resized();
+    }
+
+    void setHoldState (bool split, bool leftOn, bool rightOn)
+    {
+        holdLeftButton.setVisible (split);
+        holdRightButton.setVisible (split);
+        holdLeftButton.setToggleState (leftOn, juce::dontSendNotification);
+        holdRightButton.setToggleState (rightOn, juce::dontSendNotification);
+    }
+
     void setSplitState (bool on, bool learning)
     {
         splitButton.setToggleState (on || learning, juce::dontSendNotification);
@@ -194,9 +226,12 @@ private:
     void placeSplitButton()
     {
         splitButton.setBounds (4, 3, 64, 22);
+        holdLeftButton.setBounds (4, 28, 64, 22);   // under SPLIT, at the left end of the keys
+        holdRightButton.setBounds (getWidth() - 68, 28, 64, 22);   // under the hover readout, at the right end
     }
 
     juce::TextButton splitButton { "SPLIT" };
+    juce::TextButton holdLeftButton { "HOLD B" }, holdRightButton { "HOLD A" };
     int patternNotes[2] { -1, -1 };   // 21.8: A's and B's running STEP SEQ note
     int hoverNote = -1;
     int splitNote = -1;

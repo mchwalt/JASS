@@ -794,6 +794,9 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                                            // docs/help everywhere ("FREQ knobs = sound at C4", SAMPLER
                                            // ROOT default 60 = C4); JUCE's default label was C3.
     keyboard->addSplitButton([this] { pressSplitButton(); });
+    if (! processor.isHostedByDaw())   // 22.18: HOLD per side of a split keyboard
+        keyboard->addHoldButtons ([this] { processor.setHoldLeft (! processor.isHoldLeftOn()); syncSplitButton(); },
+                                  [this] { processor.setHold (! processor.isHoldOn()); syncSplitButton(); });
     // Pitch and mod wheel left of the keys (22.2 addendum): they show the hardware strips and can
     // be dragged; never take keyboard focus (the computer keys keep playing).
     wheels = std::make_unique<PitchModWheels>(processor);
@@ -1281,9 +1284,9 @@ void SynthyEditor::timerCallback()
         }
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
         // (KEYBOARD switched off ends HOLD in the processor.)
-        if (processor.isHoldOn())
+        if (processor.isHoldOn() || processor.isHoldLeftOn())   // 22.18: both sides
             if (auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr; f != nullptr && ! f->isVisible())
-                processor.setHold (false);
+                processor.endHold();
 
         // Safety sweep for the computer-key notes: a key released while JASS is NOT the foreground
         // app sends us no event, so its note would hang. Releases only — starting a note still
@@ -2258,8 +2261,9 @@ void SynthyEditor::pressSplitButton()
 void SynthyEditor::syncSplitButton()
 {
     if (keyboard == nullptr) return;
-    const bool splitOn = juce::roundToInt (processor.getAPVTS().getRawParameterValue (Parameters::ID::layerMode)->load()) == 2;
+    const bool splitOn = processor.isSplitOn();
     keyboard->setSplitState (splitOn, processor.isSplitLearnArmed());
+    keyboard->setHoldState (splitOn && ! processor.isHostedByDaw(), processor.isHoldLeftOn(), processor.isHoldOn());
 }
 
 bool SynthyEditor::keyPressed(const juce::KeyPress& key)
@@ -2285,14 +2289,25 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
     // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
     // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
-    if (key.getKeyCode() == juce::KeyPress::returnKey && ! key.getModifiers().isAnyModifierKeyDown()
+    // 22.18: with SPLIT on, Enter is the left side's HOLD (B) and Shift+Enter the right side's (A).
+    const auto mods = key.getModifiers();
+    if (key.getKeyCode() == juce::KeyPress::returnKey
+        && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
         && ! processor.isHostedByDaw())
     {
         auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr;
         const bool kbOn = processor.getAPVTS().getRawParameterValue (Parameters::ID::keyboardOn)->load() > 0.5f;
         if (f != nullptr && f->isVisible() && kbOn)
         {
-            if (! holdKeyDown) { holdKeyDown = true; processor.setHold (! processor.isHoldOn()); }
+            if (! holdKeyDown)
+            {
+                holdKeyDown = true;
+                if (processor.isSplitOn() && ! mods.isShiftDown())
+                    processor.setHoldLeft (! processor.isHoldLeftOn());
+                else
+                    processor.setHold (! processor.isHoldOn());
+                syncSplitButton();
+            }
             return true;
         }
     }
@@ -3728,7 +3743,7 @@ void SynthyEditor::buildRack()
         d.onReset = [] { };
         if (! processor.isHostedByDaw())
             d.headerActions.push_back({ "HOLD",
-                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it (Enter)",
+                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it (Enter). With SPLIT this is HOLD A, the right side's on layer A (Shift+Enter)",
                                         {}, [this](bool on) { processor.setHold(on); },
                                         [this] { return processor.isHoldOn(); } });
         addRackModule(std::move(d));

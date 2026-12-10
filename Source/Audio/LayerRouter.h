@@ -10,7 +10,8 @@
 //
 // A note-off goes where ITS note-on went — the router remembers, per channel and note, which
 // layers a note-on reached. Moving the split point or switching LAYER/SPLIT while keys are held
-// therefore never hangs a voice. The drone and the step preview go to the focused layer. Each
+// therefore never hangs a voice. The step preview goes to the focused layer, the HOLD drone's notes
+// to the layer of their HOLD side (22.18; without SPLIT the focused one). Each
 // layer's ARP / STEP SEQ plays on its own channel (Story 21.7; one per layer since 21.8), routed to
 // that layer, not by pitch — an arpeggio crossing the split note stays in its layer. The keys on
 // channel 1 are the live hand; a layer whose pattern is running takes none of them (liveBlock), so a
@@ -29,11 +30,12 @@ public:
         bool playB         = false;   // both), and both in a Split
         bool split         = false;   // with both: false = every key to both (A+B)
         int  splitNote     = 48;
-        bool focusB        = false;   // drone + step preview go to the edited layer
+        bool focusB        = false;   // the step preview goes to the edited layer (the drone: droneBLo/Hi)
         int  patternChannelA = 14;    // layer A's ARP / STEP SEQ (21.8: one channel per layer)
         int  patternChannelB = 13;    // layer B's
         std::uint8_t liveBlock = kNone;   // layers whose pattern runs: they take no live notes (21.8)
         int  droneChannel  = 16;
+        std::uint64_t droneBLo = 0, droneBHi = 0;   // 22.18: the drone notes for B (HOLD's sides); the rest to A
         int  auditionChannel = 15;
         int  auditionChannelB = 12;   // 21.8: layer B's STEP SEQ preview — always to B
     };
@@ -91,7 +93,12 @@ private:
     std::uint8_t destForNoteOn (const juce::MidiMessage& m, const Settings& s) const
     {
         const int ch = m.getChannel();
-        if (ch == s.droneChannel || ch == s.auditionChannel)
+        if (ch == s.droneChannel)
+        {
+            const int n = m.getNoteNumber();
+            return (((n < 64 ? s.droneBLo : s.droneBHi) >> (n & 63)) & 1u) != 0 ? kB : kA;
+        }
+        if (ch == s.auditionChannel)
             return s.focusB ? kB : kA;
         if (ch == s.auditionChannelB)
             return kB;

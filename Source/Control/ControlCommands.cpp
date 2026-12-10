@@ -613,8 +613,8 @@ namespace
             juce::MidiBuffer& midi;
             int bs;
             juce::Array<juce::var> released;
-            bool restoreHold = false;   // 22.14: the player's HOLD comes back after the render
-            SynthyProcessor::NoteSet restoreHoldChord;   // 22.15/16: ...on the player's chord, not the render's keys
+            bool restoreHold = false, restoreHoldLeft = false;   // 22.14/18: the player's HOLD comes back after the render
+            SynthyProcessor::NoteSet restoreHoldChord, restoreHoldChordLeft;   // 22.15/16: ...on the player's chords, not the render's keys
             explicit Suspension (std::function<bool (int)> same, SynthyProcessor& pr, std::set<int>& h, juce::AudioBuffer<float>& b, juce::MidiBuffer& m, int blockSize)
                 : unchanged (std::move (same)), proc (pr), held (h), scratch (b), midi (m), bs (blockSize) { proc.suspendProcessing (true); }
             // One more block, unrecorded, carrying the note-offs: the release takes the very path
@@ -644,8 +644,10 @@ namespace
             ~Suspension()
             {
                 releaseHeld();
-                proc.setHoldChord (restoreHoldChord);
+                proc.setHoldChord (restoreHoldChord, SynthyProcessor::kHoldMain);
+                proc.setHoldChord (restoreHoldChordLeft, SynthyProcessor::kHoldLeft);
                 if (restoreHold) proc.setHold (true);
+                if (restoreHoldLeft) proc.setHoldLeft (true);
                 proc.suspendProcessing (false);
             }
         };
@@ -658,7 +660,9 @@ namespace
         {
             Suspension guard (unchanged, p, held, block, midi, bs);
             guard.restoreHold = p.isHoldOn();
-            guard.restoreHoldChord = p.getHoldChord();
+            guard.restoreHoldLeft = p.isHoldLeftOn();
+            guard.restoreHoldChord = p.getHoldChord (SynthyProcessor::kHoldMain);
+            guard.restoreHoldChordLeft = p.getHoldChord (SynthyProcessor::kHoldLeft);
 
             // A render plays its events and nothing else. With KEYBOARD's HOLD on (22.14; before
             // it, every preset load armed the drone) a render began on a sounding C4: its first
@@ -673,7 +677,7 @@ namespace
                     const juce::ScopedLock sl (p.getCallbackLock());
                     drone = p.isDroneSounding();
                 }
-                if (p.isHoldOn())
+                if (p.isHoldOn() || p.isHoldLeftOn())
                     p.stepDroneAside();   // 22.15: always - else HOLD keeps the render's own keys
                 if (drone)
                 {

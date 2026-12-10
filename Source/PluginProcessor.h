@@ -82,7 +82,7 @@ public:
     // and 12 always to B, so a step of B's figure is heard through B whatever the selection.
     static constexpr int kAuditionChannelB = 12;
     static constexpr int auditionChannelOf (int lane) { return lane == 0 ? kAuditionChannel : kAuditionChannelB; }
-    // The HOLD drone's own channel (see holdOn). Public because the editor has to
+    // The HOLD drone's own channel (see holdSides). Public because the editor has to
     // recognise it: a drone note is not a played key, so it must not be written into a STEP SEQ
     // step while a figure is being recorded (Story 15.4).
     static constexpr int kDroneChannel = 16;
@@ -130,7 +130,7 @@ public:
         if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0
             && *focusedEngine().params().karplusOn > 0.5f
             && ! isSeqLatched() && (! isHostedByDaw() || droneForTest))
-            holdOn.store (true);
+            holdSides[isSplitOn() && isFocusB() ? kHoldLeft : kHoldMain].on.store (true);   // 22.18: the edited layer's side
     }
 
     // Story 22.14 / 22.15 - KEYBOARD's HOLD switch: while on, the standalone holds a note on the
@@ -139,7 +139,13 @@ public:
     // start, never saved, not a DAW parameter; nothing turns it on but the switch and PLUCK. A
     // step preview or a started STEP SEQ figure ends it (the instrument is playing then). Any
     // thread; the audio thread reads it once per block.
-    void setHold (bool on) noexcept { holdOn.store (on); }
+    void setHold (bool on) noexcept { holdSides[kHoldMain].on.store (on); }
+    // Story 22.18 - with SPLIT on, HOLD has a side each: setHold / isHoldOn is the one HOLD and,
+    // with SPLIT, the right side's (layer A); the left side's (layer B) exists only with SPLIT on.
+    void setHoldLeft (bool on) noexcept { holdSides[kHoldLeft].on.store (on && isSplitOn()); }
+    bool isHoldLeftOn() const noexcept  { return holdSides[kHoldLeft].on.load(); }
+    bool isSplitOn() const              { return juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::layerMode)->load()) == 2; }
+    void endHold() noexcept             { for (auto& h : holdSides) h.on.store (false); }
     // 22.15: a control-channel note (agent / MCP note.on) - HOLD never keeps it and it never becomes
     // HOLD's note, so note.off / notes.off / a dropped connection still silence it.
     void setAgentNote (int n, bool down) noexcept
@@ -149,7 +155,7 @@ public:
         if (down) bits.fetch_or (1ULL << (n & 63)); else bits.fetch_and (~(1ULL << (n & 63)));
     }
 
-    bool isHoldOn() const noexcept  { return holdOn.load(); }
+    bool isHoldOn() const noexcept  { return holdSides[kHoldMain].on.load(); }
     // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
     // standalone-type processor would read and write the player's AppData). Lifts the gate.
     void allowDroneForTest() noexcept { droneForTest = true; }
@@ -220,8 +226,10 @@ public:
         o->setProperty ("b", engineB.describeVoices());
         o->setProperty ("latchA", lanes[0].latchedRoot.load());
         o->setProperty ("latchB", lanes[1].latchedRoot.load());
-        o->setProperty ("hold", holdOn.load());
-        o->setProperty ("drone", autoNoteOn);
+        o->setProperty ("hold", holdSides[kHoldMain].on.load());
+        o->setProperty ("holdLeft", holdSides[kHoldLeft].on.load());
+        o->setProperty ("drone", holdSides[0].droneOn || holdSides[1].droneOn);
+        o->setProperty ("droneLeft", holdSides[kHoldLeft].droneOn);
         o->setProperty ("heldKeys", (heldNotesLo.load() | heldNotesHi.load()) != 0);
         return juce::var (o);
     }
@@ -258,14 +266,19 @@ public:
     // 19.1 render: HOLD sounds (the drone or a held key; audio thread / under the callback lock),
     // stepping it aside switches HOLD off for the render (it comes back when the render ends),
     // and whether any voice of either layer still plays.
-    bool isDroneSounding() const noexcept   { return autoNoteOn || ! latched.empty(); }
-    void stepDroneAside() noexcept          { holdOn.store (false); }
+    bool isDroneSounding() const noexcept
+    {
+        for (const auto& h : holdSides)
+            if (h.droneOn || ! h.latched.empty()) return true;
+        return false;
+    }
+    void stepDroneAside() noexcept          { endHold(); }
     bool anyVoiceSounding() const           { return engineA.isSounding() || engineB.isSounding(); }
 
     void startSeqLatch (int lane, int midiNote)
     {
         lanes[(size_t) lane].latchedRoot.store (juce::jlimit (0, 127, midiNote));
-        holdOn.store (false);
+        endHold();
     }
 
     // Sound one PERC lane once — the grid plays a step as it is placed. Message thread → audio
@@ -683,7 +696,6 @@ private:
     std::atomic<int> prepareGeneration { 0 };   // 19.1 stage 2, see getPrepareGeneration
     juce::MidiBuffer arpKeptScratch;       // RT-safety (11.1): reused per block instead of a fresh
                                            // MidiBuffer (the chord filter); glide's lives in the engine
-    bool autoNoteOn = false;
     std::atomic<bool> pluckRequested { false };   // set by pluckString(), consumed in processBlock
 
     // The drone plays only while KEYBOARD's HOLD is on (Story 22.14; it used to start by itself
@@ -691,7 +703,6 @@ private:
     // The drone lives on its own MIDI channel so it never collides with played notes
     // (kDroneChannel is declared public above — the editor has to recognise it too).
     static constexpr int kDroneNote = 60;        // C4 → transpose ratio 1.0
-    std::atomic<bool> holdOn { false };
 public:
     // 22.16: a set of MIDI notes in two words (no allocation, copyable, audio-thread safe).
     struct NoteSet
@@ -704,30 +715,46 @@ public:
         int  count() const noexcept            { int c = 0; for (int n = 0; n < 128; ++n) c += has (n) ? 1 : 0; return c; }
         template <typename F> void forEach (F&& f) const { for (int n = 0; n < 128; ++n) if (has (n)) f (n); }
     };
-    // The chord HOLD comes back with (the render keeps the player's; 22.16).
-    NoteSet getHoldChord() const noexcept { return { holdChordLo.load(), holdChordHi.load() }; }
-    void    setHoldChord (NoteSet s) noexcept { holdChordLo.store (s.lo); holdChordHi.store (s.hi); }
+    // HOLD's sides (22.18): the one HOLD / with SPLIT the right side (A), and the left side (B).
+    static constexpr int kHoldMain = 0, kHoldLeft = 1;
+    // The chord a side's HOLD comes back with (the render keeps the player's; 22.16).
+    NoteSet getHoldChord (int side = kHoldMain) const noexcept
+    { const auto& h = holdSides[(size_t) side]; return { h.chordLo.load(), h.chordHi.load() }; }
+    void setHoldChord (NoteSet s, int side = kHoldMain) noexcept
+    { auto& h = holdSides[(size_t) side]; h.chordLo.store (s.lo); h.chordHi.store (s.hi); }
 private:
-    // 22.16: the last chord played on channel 1 (the keys that were down together; one key is a
-    // chord of one) - the drone's notes. C4 before anything was played. Written by the audio
-    // thread (latchHeldKey) only; the render's guard reads / restores it while processing is
-    // suspended.
-    std::atomic<std::uint64_t> holdChordLo { 1ULL << kDroneNote }, holdChordHi { 0 };
-    NoteSet droneNotes;                          // the notes the sounding drone was started on (audio thread)
-    NoteSet latched;                             // 22.15/16: the keys HOLD keeps past their release (audio thread)
-    NoteSet playerDown;                          // the player's channel-1 keys physically down (audio thread; no agent notes)
-    NoteSet chordBuild;                          // the chord being played - published as holdChordLo/Hi
+    // One side of HOLD (Stories 22.14-22.18). Without SPLIT only the main side plays, on the edited
+    // layer; with SPLIT on the main side holds the keys from the split note up (layer A) and the
+    // left side the keys below it (layer B), each on its own and on its own layer.
+    struct HoldSide
+    {
+        std::atomic<bool> on { false };          // the switch (any thread)
+        // The last chord played on this side (the keys down together; one key is a chord of one) -
+        // the drone's notes. Written by the audio thread (latchHeldKey); the render's guard
+        // reads / restores it while processing is suspended. Main side: C4 before any.
+        std::atomic<std::uint64_t> chordLo { 0 }, chordHi { 0 };
+        NoteSet droneNotes;                      // the notes the sounding drone was started on (audio thread)
+        NoteSet latched;                         // the keys HOLD keeps past their release (audio thread)
+        NoteSet playerDown;                      // the player's channel-1 keys of this side physically down
+        NoteSet chordBuild;                      // the chord being played - published as chordLo/Hi
+        NoteSet pendingRelease;                  // latched keys a preset load may have spared (B): note-offs next block
+        bool droneOn = false;                    // the drone sounds
+        bool droneB  = false;                    // ...on layer B
+        bool latchB  = false;                    // the latched keys were played into layer B
+    };
+    std::array<HoldSide, 2> holdSides;
+    NoteSet holdDroneBThisBlock;                 // B drone notes started this block (the router's note-on target)
+    bool holdSplit = false;                      // this block's SPLIT and split note, for latchHeldKey and the router (audio thread)
+    int  holdSplitNote = 48;
+    int  holdSideOf (int note) const noexcept    { return holdSplit && note < holdSplitNote ? kHoldLeft : kHoldMain; }
     static constexpr int kMaxHoldNotes = 8;      // a layer's voices: more notes would steal each other
-    bool latchedFocusB = false;                  // the edited layer when they were played
-    NoteSet pendingLatchRelease;                 // latched keys whose voices a preset load may have spared (B): note-offs next block
     std::atomic<int> latchedKeyShown { -1 };     // the last latched key, for the FREQ display (handleNoteOff)
     std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
     juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
-    void latchHeldKey (juce::MidiBuffer& midi, bool hold);
+    void latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2]);
     bool isAgentNote (int n) const noexcept
     { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
-    bool droneFocusB = false;                    // the layer the sounding drone was started on (B or A)
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> currentNoteRatio { 1.0f };           // played note vs C4 (FREQ display); 1.0 = base

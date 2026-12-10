@@ -119,6 +119,7 @@ SynthyProcessor::SynthyProcessor()
     // Listen for keypresses: a played key ends HOLD (22.14).
     keyboardState.addListener(this);
     keyboardOnParam = apvts.getRawParameterValue (Parameters::ID::keyboardOn);
+    holdSides[kHoldMain].chordLo.store (1ULL << kDroneNote);   // HOLD before any key: C4
 
     crossModIdTable();   // build the CROSS MOD id table here, on the message thread, never on the audio thread (review)
 
@@ -379,7 +380,7 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
         // set (the sequencer would take it as its root) and it must not move the FREQ display.
         // It does end HOLD, though (22.14) — auditioning against a droning C4 is
         // exactly what one does not want to hear.
-        holdOn.store(false);
+        endHold();
         return;
     }
 
@@ -420,32 +421,36 @@ void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, i
     }
 }
 
-// Stories 22.15 / 22.16 - HOLD holds the played keys. Always: the player's channel-1 keys (no
-// agent notes) are tracked, and the keys down together are recorded as the chord HOLD comes back
-// with. While `hold`: those keys sound and are kept past their release (their note-offs are
-// dropped); a key while none is down starts a new chord and releases the old one. HOLD off -
-// switch, step preview, a started figure, KEYBOARD off, a render - or a layer switch releases
-// the kept keys. Audio thread, once per block, after the keyboard state merged the on-screen keys.
-void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, bool hold)
+// Stories 22.15 - 22.18 - HOLD holds the played keys. Always: the player's channel-1 keys (no
+// agent notes) are tracked per HOLD side (with SPLIT on: below the split note the left side, from
+// it up the main side), and the keys of a side down together are recorded as the chord that side
+// comes back with. While a side's `hold`: its keys sound and are kept past their release (their
+// note-offs are dropped); a key while none of the side is down starts a new chord and releases
+// the old one. HOLD off - switch, step preview, a started figure, KEYBOARD off, a render, SPLIT
+// off for the left side - or the side's layer changing releases the kept keys. Audio thread,
+// once per block, after the keyboard state merged the on-screen keys.
+void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2])
 {
     auto& kept = latchScratch;   // RT: reused, sized in prepareToPlay
     kept.clear();
     bool changed = false;
-    auto releaseAll = [&kept, &changed, this] (int pos, bool skipDown)
+    auto releaseSide = [&kept, &changed] (HoldSide& h, int pos, bool skipDown)
     {
-        latched.forEach ([&] (int n) { if (! (skipDown && playerDown.has (n))) kept.addEvent (juce::MidiMessage::noteOff (1, n), pos); });
-        latched = {};
+        h.latched.forEach ([&] (int n) { if (! (skipDown && h.playerDown.has (n))) kept.addEvent (juce::MidiMessage::noteOff (1, n), pos); });
+        h.latched = {};
         changed = true;
     };
-    if (! pendingLatchRelease.empty())   // a preset load dropped the latch; voices may have survived (B kept)
-    {
-        pendingLatchRelease.forEach ([&kept] (int n) { kept.addEvent (juce::MidiMessage::noteOff (1, n), 0); });
-        pendingLatchRelease = {};
-        changed = true;
-    }
+    for (auto& h : holdSides)
+        if (! h.pendingRelease.empty())   // a preset load dropped the latch; voices may have survived (B kept)
+        {
+            h.pendingRelease.forEach ([&kept] (int n) { kept.addEvent (juce::MidiMessage::noteOff (1, n), 0); });
+            h.pendingRelease = {};
+            changed = true;
+        }
     // HOLD off: keys still pressed end with their own note-offs, released ones need ours.
-    if (! hold && ! latched.empty())
-        releaseAll (0, true);
+    for (int s = 0; s < 2; ++s)
+        if (! hold[s] && ! holdSides[(size_t) s].latched.empty())
+            releaseSide (holdSides[(size_t) s], 0, true);
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
@@ -453,36 +458,54 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, bool hold)
         const bool playerKey = m.getChannel() == 1 && (m.isNoteOn() || m.isNoteOff()) && ! isAgentNote (n);
         if (m.getChannel() == 1 && (m.isAllNotesOff() || m.isAllSoundOff()))
         {
-            playerDown = {};
-            if (! latched.empty())
-                releaseAll (meta.samplePosition, false);   // a panic ends the held keys too, explicitly
+            for (auto& h : holdSides)
+            {
+                h.playerDown = {};
+                if (! h.latched.empty())
+                    releaseSide (h, meta.samplePosition, false);   // a panic ends the held keys too, explicitly
+            }
         }
         else if (playerKey && m.isNoteOn())
         {
             // 22.16: ONE rule for the held chord and the chord HOLD comes back with - the player's
-            // channel-1 keys (no agent notes) down together. A key while none is down starts a new
-            // chord; a key while others are down joins it.
-            const bool newChord = playerDown.empty();
-            playerDown.add (n);
-            if (newChord) chordBuild = {};
-            if (chordBuild.count() < kMaxHoldNotes) chordBuild.add (n);   // a layer has 8 voices
-            holdChordLo.store (chordBuild.lo); holdChordHi.store (chordBuild.hi);
-            if (hold)
+            // channel-1 keys (no agent notes) of this side down together. A key while none of the
+            // side is down starts a new chord; a key while others are down joins it.
+            const int side = holdSideOf (n);
+            auto& h = holdSides[(size_t) side];
+            if (auto& o = holdSides[(size_t) (1 - side)]; o.latched.has (n))   // the split moved: one note, one side
             {
-                if (newChord && ! latched.empty())
-                    releaseAll (meta.samplePosition, false);   // the old chord goes, the new one starts
-                else if (latched.has (n))
+                kept.addEvent (juce::MidiMessage::noteOff (1, n), meta.samplePosition);
+                o.latched.remove (n);
+                changed = true;
+            }
+            const bool newChord = h.playerDown.empty();
+            h.playerDown.add (n);
+            if (newChord) h.chordBuild = {};
+            if (h.chordBuild.count() < kMaxHoldNotes) h.chordBuild.add (n);   // a layer has 8 voices
+            h.chordLo.store (h.chordBuild.lo); h.chordHi.store (h.chordBuild.hi);
+            if (hold[side])
+            {
+                if (newChord && ! h.latched.empty())
+                    releaseSide (h, meta.samplePosition, false);   // the old chord goes, the new one starts
+                else if (h.latched.has (n))
                     kept.addEvent (juce::MidiMessage::noteOff (1, n), meta.samplePosition);   // restart on one voice
-                latched.add (n);
-                latchedFocusB = isFocusB();
+                h.latched.add (n);
+                h.latchB = side == kHoldLeft || (! holdSplit && isFocusB());
                 latchedKeyShown.store (n);
                 changed = true;
             }
         }
         else if (playerKey && m.isNoteOff())
         {
-            playerDown.remove (n);
-            if (hold && latched.has (n))
+            bool keptByHold = false;
+            for (int s = 0; s < 2; ++s)   // both sides: the split may have moved since the key went down
+            {
+                auto& h = holdSides[(size_t) s];
+                const bool wasDown = h.playerDown.has (n);   // the side the key went down on
+                h.playerDown.remove (n);
+                keptByHold = keptByHold || (wasDown && hold[s] && h.latched.has (n));
+            }
+            if (keptByHold)
             {
                 changed = true;
                 continue;   // a held key: its release is HOLD's to give
@@ -492,7 +515,7 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, bool hold)
     }
     if (changed)
         midi.swapWith (kept);
-    if (latched.empty())
+    if (holdSides[0].latched.empty() && holdSides[1].latched.empty())
         latchedKeyShown.store (-1);
 }
 
@@ -1360,72 +1383,110 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (kill == 1)   // 2: a single-layer load keeps layer B playing (its figure runs on)
             engineB.killAllVoices();
         // The drone's voice just died with the rest — reset its bookkeeping too, or a patch that
-        // WANTS the drone (no latch, nothing held) would stay silent: autoNoteOn would still say
+        // WANTS the drone (no latch, nothing held) would stay silent: droneOn would still say
         // "sounding" and nothing would ever re-trigger it. The noteOff clears the keyboard state;
         // the drone logic below then re-triggers it within this very block if it is wanted.
-        if (autoNoteOn)
+        for (auto& h : holdSides)
         {
-            droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
-            droneNotes = {};
-            autoNoteOn = false;
+            h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
+            h.droneNotes = {};
+            h.droneOn = false;
+            // 22.15: the latched keys' voices died too (or, kill 2, survive on B: released next
+            // block). With HOLD still on (a load without a STEP SEQ latch) the drone takes over.
+            h.latched.forEach ([&h] (int n) { h.pendingRelease.add (n); });
+            h.latched = {};
         }
-        // 22.15: the latched keys' voices died too (or, kill 2, survive on B: released next block).
-        // With HOLD still on (a load without a STEP SEQ latch) the drone takes over on that chord.
-        latched.forEach ([this] (int n) { pendingLatchRelease.add (n); });
-        latched = {};
     }
 
-    // Which sound generators are currently enabled (one bit each).
-    unsigned mask = 0;
-    for (int i = 1; i <= 3; ++i)
-        if (*focusedEngine().params().oscOn[(size_t) i - 1] > 0.5f) mask |= (1u << i);
-    if (*focusedEngine().params().karplusOn   > 0.5f) mask |= (1u << 4);   // AD-16: the drone plays
-    if (*focusedEngine().params().noiseOn     > 0.5f) mask |= (1u << 5);   // the layer being edited
-    if (*focusedEngine().params().wavetableOn > 0.5f) mask |= (1u << 6);
-    if (*focusedEngine().params().subOn       > 0.5f) mask |= (1u << 7);
+    // Which sound generators a layer has on (one bit each) - the drone needs one to sound.
+    auto generatorMask = [] (PatchEngine& e)
+    {
+        unsigned mask = 0;
+        for (int i = 1; i <= 3; ++i)
+            if (*e.params().oscOn[(size_t) i - 1] > 0.5f) mask |= (1u << i);
+        if (*e.params().karplusOn   > 0.5f) mask |= (1u << 4);
+        if (*e.params().noiseOn     > 0.5f) mask |= (1u << 5);
+        if (*e.params().wavetableOn > 0.5f) mask |= (1u << 6);
+        if (*e.params().subOn       > 0.5f) mask |= (1u << 7);
+        return mask;
+    };
 
-    // Story 22.14: the drone (C4 on its own channel, the edited layer's sound) sounds while
-    // KEYBOARD's HOLD is on and a generator is on — nothing else starts it. Until 22.14 it started
-    // by itself on every preset load, RESET and generator switch-on, and its edge cases kept
-    // producing bugs (a C4 hung under a beat 2026-08-24, the layer-switch drone 2026-12-10).
+    // Story 22.14: the drone (its own channel, the edited layer's sound) sounds while KEYBOARD's
+    // HOLD is on and a generator is on — nothing else starts it. Until 22.14 it started by itself
+    // on every preset load, RESET and generator switch-on, and its edge cases kept producing bugs
+    // (a C4 hung under a beat 2026-08-24, the layer-switch drone 2026-12-10).
     // 22.15/16: the drone plays the last played chord or key (C4 before any), and only while no
     // key is latched - keys played with HOLD on sound themselves and are kept past their release
     // (latchHeldKey below), so the drone steps aside for them.
+    // 22.18: with SPLIT on, HOLD has two sides, each on its own layer - the main side holds the
+    // keys from the split note up on A, the left side the keys below it on B (maintainer
+    // 2026-12-10: a chord held left, played freely right). Without SPLIT the main side follows
+    // the edited layer, as before; the left side is off.
     // NEVER in a DAW (AD-13, 2026-10-11): an instrument on a track sounds when the track sends
     // notes, not by itself — and the drone kept one voice with its whole per-voice effect chain
     // rendering in every idle instance (maintainer in Waveform: "ein laufender JASS beansprucht
     // 100% CPU"). The editor shows HOLD only standalone.
     // KEYBOARD switched off takes HOLD's switch with it - nothing visible could end the drone.
     if (keyboardOnParam != nullptr && keyboardOnParam->load() < 0.5f)
-        holdOn.store (false);
-    const bool holdHere = (! isHostedByDaw() || droneForTest) && holdOn.load();
-    bool wantDrone = holdHere && (mask != 0) && latched.empty()
-                     && heldNotesLo.load() == 0 && heldNotesHi.load() == 0;   // a key down sounds itself
-    // HOLD stays on across a layer switch, and the drone follows the edited layer: released on
-    // the layer it started on (the router sends its note-off there) and started again below on
-    // the new one, in this very block.
-    auto droneOff = [this]
+        endHold();
+    holdSplit     = isSplitOn();
+    holdSplitNote = (int) *apvts.getRawParameterValue (Parameters::ID::splitNote);
+    if (! holdSplit)
+        holdSides[kHoldLeft].on.store (false);
+    const bool holdAllowed = ! isHostedByDaw() || droneForTest;
+    const NoteSet keysDown { heldNotesLo.load(), heldNotesHi.load() };
+    auto droneOff = [this] (HoldSide& h)
     {
-        droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
-        droneNotes = {};
-        autoNoteOn = false;
+        h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
+        h.droneNotes = {};
+        h.droneOn = false;
     };
-    if (const bool focusB = isFocusB(); autoNoteOn && focusB != droneFocusB)
-        droneOff();
-    // Latched keys stay on the layer they were played into; the drone takes over on the new one.
-    const bool latchLayerSwitched = ! latched.empty() && isFocusB() != latchedFocusB;
+    bool holdHere[2] {};
     bool droneJustTriggered = false;
-    if (wantDrone && !autoNoteOn)
+    holdDroneBThisBlock = {};   // B drone notes started here: routed to B even if keys end them in this block
+    for (int s = 0; s < 2; ++s)
     {
-        droneNotes = getHoldChord();
-        if (droneNotes.empty()) droneNotes.add (kDroneNote);
-        droneNotes.forEach ([this] (int n) { keyboardState.noteOn (kDroneChannel, n, 0.8f); });
-        autoNoteOn = true;
-        droneFocusB = isFocusB();
-        droneJustTriggered = true;
+        auto& h = holdSides[(size_t) s];
+        auto& other = holdSides[(size_t) (1 - s)];
+        const bool layerB = s == kHoldLeft || (! holdSplit && isFocusB());
+        // Never under this layer's running figure (the 2026-08-24 bug class: a C4 under a beat) -
+        // a figure starting ends HOLD; switching HOLD on over one does nothing (22.18 review).
+        if (h.on.load() && lanes[layerB ? 1u : 0u].latchedRoot.load() >= 0)
+            h.on.store (false);
+        bool keyOnSide = false;   // a key down on this side sounds itself
+        keysDown.forEach ([&] (int n) { keyOnSide = keyOnSide || holdSideOf (n) == s; });
+        // Keys latched into another layer than this side's now (a layer switch, SPLIT on or off)
+        // stay where they were played: released, the drone takes over on the new layer.
+        holdHere[s] = holdAllowed && h.on.load() && ! (! h.latched.empty() && h.latchB != layerB);
+        const bool wantDrone = holdAllowed && h.on.load() && generatorMask (layerB ? engineB : engineA) != 0
+                            && (h.latched.empty() || h.latchB != layerB) && ! keyOnSide;
+        // HOLD stays on across a layer switch, and the drone follows: released on the layer it
+        // started on (the router sends its note-off there) and started again below on the new one,
+        // in this very block.
+        if (h.droneOn && h.droneB != layerB)
+            droneOff (h);
+        if (wantDrone && ! h.droneOn)
+        {
+            h.droneNotes = getHoldChord (s);
+            if (h.droneNotes.empty())   // nothing played on this side yet: C4, or an octave below the split
+            {
+                int n = s == kHoldMain ? kDroneNote : juce::jlimit (0, 127, holdSplitNote - 12);
+                if (other.droneNotes.has (n) && n >= 12) n -= 12;
+                h.droneNotes.add (n);
+            }
+            other.droneNotes.forEach ([&h] (int n) { h.droneNotes.remove (n); });   // one channel: never one note twice
+            if (! h.droneNotes.empty())   // all taken by the other side: try again when it ends (review)
+            {
+                h.droneNotes.forEach ([this] (int n) { keyboardState.noteOn (kDroneChannel, n, 0.8f); });
+                h.droneOn = true;
+                h.droneB  = layerB;
+                if (layerB) { holdDroneBThisBlock.lo |= h.droneNotes.lo; holdDroneBThisBlock.hi |= h.droneNotes.hi; }
+                droneJustTriggered = true;
+            }
+        }
+        else if (! wantDrone && h.droneOn)
+            droneOff (h);
     }
-    else if (!wantDrone && autoNoteOn)
-        droneOff();
 
     // Story 22.1: hardware knobs / faders — the standalone only records them here; the message
     // thread maps and applies them (pollControllers).
@@ -1553,14 +1614,15 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 
     keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
-    latchHeldKey (midiMessages, holdHere && ! latchLayerSwitched);
-    if (! latched.empty() && autoNoteOn)   // keys just took over: the drone ends in this block, not the next
-    {
-        droneNotes.forEach ([&midiMessages] (int n) { midiMessages.addEvent (juce::MidiMessage::noteOff (kDroneChannel, n), 0); });
-        droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
-        droneNotes = {};
-        autoNoteOn = false;
-    }
+    latchHeldKey (midiMessages, holdHere);
+    for (auto& h : holdSides)
+        if (! h.latched.empty() && h.droneOn)   // keys just took over: the drone ends in this block, not the next
+        {
+            h.droneNotes.forEach ([&midiMessages] (int n) { midiMessages.addEvent (juce::MidiMessage::noteOff (kDroneChannel, n), 0); });
+            h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
+            h.droneNotes = {};
+            h.droneOn = false;
+        }
 
     // Tempo-Sync (Feature): resolve the effective LFO rate + delay time ONCE per block.
     // BPM = the host's tempo when hosted (VST3/DAW), else the internal Sync Tempo knob
@@ -1924,13 +1986,16 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         LayerRouter::Settings rs;
         rs.playA           = playing.a;
         rs.playB           = playing.b;
-        rs.split           = juce::roundToInt (apvts.getRawParameterValue(Parameters::ID::layerMode)->load()) == 2;
-        rs.splitNote       = (int) *apvts.getRawParameterValue(Parameters::ID::splitNote);
+        rs.split           = holdSplit;       // read once per block: HOLD's sides and the router agree (22.18)
+        rs.splitNote       = holdSplitNote;
         rs.focusB          = isFocusB();   // A+B edits through A: drone and preview stay on A
         rs.patternChannelA = kPatternChannel;    // 21.8: each lane's channel goes to its layer
         rs.patternChannelB = kPatternChannelB;
         rs.liveBlock       = activeLanes;        // ...and a busy lane's layer takes no live keys
         rs.droneChannel    = kDroneChannel;
+        rs.droneBLo = holdDroneBThisBlock.lo; rs.droneBHi = holdDroneBThisBlock.hi;
+        for (const auto& h : holdSides)   // 22.18: each HOLD side's drone to its own layer
+            if (h.droneOn && h.droneB) { rs.droneBLo |= h.droneNotes.lo; rs.droneBHi |= h.droneNotes.hi; }
         rs.auditionChannel = kAuditionChannel;
         rs.auditionChannelB = kAuditionChannelB;   // 21.8: B's STEP SEQ preview
         layerRouter.route(midiMessages, layerMidiA, layerMidiB, rs);
@@ -2235,7 +2300,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     // A figure starting (rising edge, also from a played key) ends HOLD - the instrument plays
     // now; before 22.15 the key itself did that (22.15 review).
     if (playRoot >= 0 && ! lane.seqKeyWasHeld && seq.enabled)
-        holdOn.store(false);
+        endHold();
     lane.seqKeyWasHeld = (playRoot >= 0);
 }
 

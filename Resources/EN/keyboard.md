@@ -3,6 +3,7 @@ The on-screen keyboard for playing notes with the mouse or the computer keyboard
 **88 keys, A0–C8** — the full piano range, the same layout as a grand or an 88-key digital piano. MIDI input is not limited by it: notes outside the visible range still sound.
 
 - **HOLD** (title-bar switch, standalone) — holds the last played note or chord (C4 before any) on the edited layer's sound while a generator is on there; keys pressed while another is still down join the chord (up to 8), a key after letting go of all starts a new one; **Enter** switches it on and off, Space (with STRING on) switches it on; a step preview or a starting STEP SEQ figure switches it off
+- **HOLD B / HOLD A** (on the keys, with SPLIT on) — one HOLD per side: **HOLD B** (left, **Enter**) holds the keys below the split on layer B, **HOLD A** (right, **Shift+Enter**, the same as the title-bar HOLD) the keys from the split up on layer A; each side holds its own chord (before any: HOLD B an octave below the split, HOLD A C4), so a chord can stay held on the left while you play freely on the right; SPLIT off ends HOLD B
 
 Hide this module (via the **MODULES** menu or the customization panel) when you play through an external MIDI keyboard — hiding keeps every setting, including BEND A / BEND B, but those two can only be turned while the module is shown.
 
@@ -12,7 +13,7 @@ Play across the full width of the letter keys: the **home row** (`a s d f g h j 
 
 - **↑ / ↓ arrow** — shift the whole range one octave up / down
 - **Space** — re-pluck the Karplus string
-- **Enter** — HOLD on / off
+- **Enter** — HOLD on / off (with SPLIT: HOLD B, left); **Shift+Enter** — with SPLIT: HOLD A (right)
 
 The keyboard must have focus for the letter keys to sound (it grabs focus on launch; click it once if the keys stop responding).
 

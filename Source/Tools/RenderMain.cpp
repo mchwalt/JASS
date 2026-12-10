@@ -4270,6 +4270,75 @@ namespace
             r.p->setHold (false);
             r.run (0.05);
 
+            // 22.18: with SPLIT on, HOLD has a side each - left (below the split) on B, right on A.
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f); r.run (0.05);
+            r.p->setHoldLeft (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) }, { 0, juce::MidiMessage::noteOff (1, 52) } });
+            r.run (0.05);
+            expect (r.p->isHoldLeftOn() && ! r.p->isHoldOn() && r.p->layerKeysDown (true) == 2 && r.p->layerKeysDown (false) == 0,
+                    "22.18: SPLIT, left HOLD: a chord left of the split is held on B, nothing on A");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 67, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 67) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 2 && r.p->layerKeysDown (false) == 0,
+                    "a key right of the split does not touch the left chord, and is not held (right HOLD off)");
+            r.p->setHold (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 72, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 72) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 2 && r.p->layerKeysDown (false) == 1, "right HOLD: the key right of the split is held on A, the left chord stays");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 45) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 1, "a new key left replaces only the left chord");
+            r.p->setHoldLeft (false);
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 0 && r.p->layerKeysDown (false) == 1, "left HOLD off releases the left side only");
+            r.p->setHoldLeft (true);
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 1, "left HOLD on again: its drone plays the last left key on B");
+            r.set (ID::layerMode, 0.0f); r.run (0.05);
+            expect (! r.p->isHoldLeftOn() && r.p->layerKeysDown (true) == 0, "SPLIT off ends the left HOLD");
+            r.p->setHoldLeft (true);
+            expect (! r.p->isHoldLeftOn(), "...and without SPLIT there is no left HOLD to switch on");
+            r.p->setHold (false);
+            r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 0, "both HOLDs off: nothing sounds");
+
+            // 22.18 review: HOLD A stays on A while B is edited; a step preview and a panic reach
+            // HOLD B; a key released after the split moved still belongs to its side.
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f); r.run (0.05);
+            r.p->setHold (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 72, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 72) } });
+            r.set (ID::layerFocus, 1.0f); r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 1 && r.p->layerKeysDown (true) == 0, "SPLIT: HOLD A's key stays on A while B is edited");
+            r.p->setHold (false); r.run (0.05);
+            r.p->setHold (true); r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 1 && r.p->layerKeysDown (true) == 0, "...and HOLD A's drone plays on A, not on the edited B");
+            r.set (ID::layerFocus, 0.0f); r.p->setHold (false); r.run (0.05);
+            r.p->setHoldLeft (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) }, { 0, juce::MidiMessage::noteOff (1, 52) } });
+            r.block ({ { 0, juce::MidiMessage::allNotesOff (1) } });
+            r.run (0.05);
+            expect (r.p->isHoldLeftOn() && r.p->layerKeysDown (true) == 2, "a panic ends HOLD B's held chord; its drone takes over with it");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 50, 0.8f) } });
+            r.set (ID::splitNote, 40.0f); r.run (0.02);
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 50) } });
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 36, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 36) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 0,
+                    "split moved while a left key was down: its release still frees the side, the next left key starts a new chord");
+            r.set (ID::splitNote, 60.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (SynthyProcessor::kAuditionChannel, 62, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (SynthyProcessor::kAuditionChannel, 62) } });
+            r.run (0.05);
+            expect (! r.p->isHoldLeftOn() && r.p->layerKeysDown (true) == 0, "a step preview ends HOLD B too");
+            r.set (ID::layerMode, 0.0f); r.run (0.05);
+
             // 22.15 review: a figure started by a played key ends HOLD (the key no longer does).
             r.set (ID::seqOn, 1.0f);
             r.p->setHold (true);
@@ -5443,6 +5512,25 @@ namespace
                         "22.15: render with HOLD on and no generator: its note-off still reaches the engine, nothing hangs");
                 setParam (*r.p, ID::oscOn (1), 1.0f);
                 r.p->setHold (false);
+                r.run (0.05);
+
+                // 22.18: a render keeps HOLD B (SPLIT) and its chord too.
+                setParam (*r.p, ID::layerMode, 2.0f); setParam (*r.p, ID::splitNote, 60.0f);
+                setParam (*r.p, juce::String (Modules::kLayerBPrefix) + ID::oscOn (1), 1.0f);
+                r.run (0.05);
+                r.p->setHoldLeft (true);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) } });
+                r.run (0.05);
+                const auto leftBefore = r.p->getHoldChord (SynthyProcessor::kHoldLeft);
+                const auto lw = dir.getChildFile ("hold-left.wav").getFullPathName().replaceCharacter ('\\', '/');
+                const auto vl = cmd ("render", "{\"seconds\":0.2,\"path\":\"" + lw + "\",\"events\":[{\"at\":0,\"note\":45}]}");
+                r.run (0.05);
+                expect (okOf (vl) && r.p->isHoldLeftOn() && sameChord (r.p->getHoldChord (SynthyProcessor::kHoldLeft), leftBefore)
+                            && r.p->layerKeysDown (true) == 1,
+                        "22.18: a render with HOLD B on: HOLD B and its chord come back, its drone plays on B");
+                r.p->setHoldLeft (false);
+                setParam (*r.p, ID::layerMode, 0.0f);
                 r.run (0.05);
             }
             expect (errHas (cmd ("window.capture", "{\"path\":\"" + dir.getChildFile ("w.png").getFullPathName().replaceCharacter ('\\', '/') + "\"}"), "no editor"),
