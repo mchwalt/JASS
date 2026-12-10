@@ -565,6 +565,7 @@ private:
     bool layerKeyDown[2] {};                       // keys 1 / 2 held: auto-repeat is no double press
     void syncSplitButton();                        // its lit state and label from layerMode + the learn wait
     bool splitKeyDown = false;                     // key 3 edge detection (keyPressed auto-repeats)
+    bool holdKeyDown = false;                      // Enter edge detection (22.17: Enter switches HOLD)
 
     // Without a TooltipWindow instance JUCE shows NO tooltips at all — every setTooltip in the
     // rack (module reset/info buttons, the full-text knob read-outs) was silent until this line.

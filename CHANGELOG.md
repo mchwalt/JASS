@@ -728,6 +728,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a layer switch can no longer start it at all. Standalone only: in a DAW the switch is not
   shown. The MiniLab's own Hold button needs nothing from JASS - it holds the played keys in the
   device.
+- **Enter switches HOLD (Story 22.17).** HOLD only had its title-bar switch, so holding a chord
+  meant reaching for the mouse between playing (maintainer 2026-12-10). Enter now switches it on
+  and off - standalone, while KEYBOARD is shown and on; holding Enter does not flicker it. Not a
+  MiniLab pad: the MiniLab has its own Hold.
 - **HOLD holds the notes you played (Stories 22.15, 22.16).** In 22.14 HOLD always held a C4
   and a played key switched it off - but a hold on a synth (the MiniLab's included) holds what
   you play, chords too, and a C4 was not the note the maintainer was listening for (2026-12-10).

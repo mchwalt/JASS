@@ -1171,6 +1171,8 @@ void SynthyEditor::timerCallback()
         syncSplitButton();
         if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3'))
             splitKeyDown = false;
+        if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey))
+            holdKeyDown = false;
         for (int i = 0; i < 2; ++i)
             if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
                 layerKeyDown[i] = false;
@@ -1441,6 +1443,7 @@ bool SynthyEditor::keyStateChanged (bool /*isKeyDown*/)
     // Keys 1 / 2 / 3 released: re-armed at once, so a quick tap-tap counts as a double press (the
     // 30 Hz timer alone could miss a short gap). The timer stays as the fallback.
     if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3')) splitKeyDown = false;
+    if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey)) holdKeyDown = false;
     for (int i = 0; i < 2; ++i)
         if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
             layerKeyDown[i] = false;
@@ -2276,6 +2279,20 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         if (c == '3')
         {
             if (! splitKeyDown) { splitKeyDown = true; pressSplitButton(); }
+            return true;
+        }
+    }
+    // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
+    // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
+    // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
+    if (key.getKeyCode() == juce::KeyPress::returnKey && ! key.getModifiers().isAnyModifierKeyDown()
+        && ! processor.isHostedByDaw())
+    {
+        auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr;
+        const bool kbOn = processor.getAPVTS().getRawParameterValue (Parameters::ID::keyboardOn)->load() > 0.5f;
+        if (f != nullptr && f->isVisible() && kbOn)
+        {
+            if (! holdKeyDown) { holdKeyDown = true; processor.setHold (! processor.isHoldOn()); }
             return true;
         }
     }
@@ -3711,7 +3728,7 @@ void SynthyEditor::buildRack()
         d.onReset = [] { };
         if (! processor.isHostedByDaw())
             d.headerActions.push_back({ "HOLD",
-                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it",
+                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it (Enter)",
                                         {}, [this](bool on) { processor.setHold(on); },
                                         [this] { return processor.isHoldOn(); } });
         addRackModule(std::move(d));
