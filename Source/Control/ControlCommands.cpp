@@ -845,6 +845,10 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         return ok (o);
     });
 
+    // Diagnosis: the voices that render now (layer, note, channel, key down), the latches, HOLD.
+    // No session needed - it changes nothing.
+    ch.addCommand ("voices", [&p] (const juce::var&) { return ok (p.describeVoices()); });
+
     // ---- app -----------------------------------------------------------------------------------
     ch.addCommand ("app.info", [&p, &ch] (const juce::var&)
     {

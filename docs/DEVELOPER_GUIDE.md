@@ -442,6 +442,7 @@ below, let Claude Code do all of it and measure the WAV. Code:
 | `pattern.set` | `lane`, `attrs` | replaces it from that form (an attribute not given reads empty). Rows (`on`, `accent`, `laneN`) take only `X` and `.`; `velN` two hex digits per step; `pitch` (-24..24) / `gate` (5..102) whole numbers, as a space-separated string or an array - anything else is an error |
 | `note.on` / `note.off` | `note`, `velocity?` (1..127, 100) | the on-screen keyboard's path, channel 1: latch, root and quantised entry as for a played key. Every integer argument must be a whole number in range |
 | `notes.off` | – | releases the notes this client turned on (`released`); the player's keys stay down |
+| `voices` | – | diagnosis: the voices that render now per layer (`note`, MIDI `channel`, `keyDown`), the STEP SEQ latch roots (`latchA` / `latchB`, -1 = none), `hold`, `drone`, `heldKeys`. Changes nothing, no session |
 | `state.get` / `state.set` | – / `base64` | the host-state blob (`getStateInformation`, standard base64). `state.set` keeps `setStateInformation`'s semantics: the restored state is the clean baseline, the preset name is unchanged |
 | `render` | `seconds` (0 < s <= 600), `path`, `events?`, `overwrite?` | an offline render of the running engine to a 32-bit float stereo WAV. `events`: `{"at": s, "note": n, "velocity"?: v}` / `{"at": s, "note": n, "off": true}` with 0 <= at < seconds, note 0..127, velocity 1..127 (100); sorted by time here; a bad one is an error naming `events[i]`. Reply: `path`, `seconds`, `sampleRate`, `frames`, `blockSize`, `peakDb` / `rmsDb` (dBFS, -200 for silence), `nonFinite`, `renderMs`, `released` (notes let go after it), `droneFadedS` when the standalone's HOLD drone was sounding (KEYBOARD's HOLD switch): it steps aside as for a keypress (HOLD goes off) and fades unrecorded before t = 0, so a render holds only its own events. At most 10000 events; shorter than one sample is an error. No session needed (events move latch / root like `note.on`) |
 | `window.capture` | `path`, `scale?` (1/2), `overwrite?` | a PNG of the editor as it is drawn now (no title bar, popups or tooltips; scale 1 = logical pixels); `bytes` in the reply; `no editor` while the window is closed. No session needed |
@@ -518,7 +519,7 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   `session_end`, `session_status`, `app_info`, `app_reset`, `rack_reset`,
   `param_list`, `param_get`, `param_set`, `module_enable`, `preset_list`,
   `preset_load`, `preset_save`, `sampler_wait`, `pattern_get`, `pattern_set`,
-  `note_on`, `note_off`, `notes_off`, `state_get`, `state_set`, `render`,
+  `note_on`, `note_off`, `notes_off`, `state_get`, `state_set`, `voices`, `render`,
   `window_capture` - with the arguments of the table above, passed through
   unchanged (the channel checks them). The reply's `result` is the tool's
   text (JSON); a channel error is a tool error (`isError`) with the channel's

@@ -202,6 +202,19 @@ public:
         return false;
     }
     bool isSeqLatched (int lane) const { return lanes[(size_t) lane].latchedRoot.load() >= 0; }
+    // Control 'voices' (diagnosis): what renders now, per layer, and what could be playing it.
+    juce::var describeVoices() const
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("a", engineA.describeVoices());
+        o->setProperty ("b", engineB.describeVoices());
+        o->setProperty ("latchA", lanes[0].latchedRoot.load());
+        o->setProperty ("latchB", lanes[1].latchedRoot.load());
+        o->setProperty ("hold", holdOn.load());
+        o->setProperty ("drone", autoNoteOn);
+        o->setProperty ("heldKeys", (heldNotesLo.load() | heldNotesHi.load()) != 0);
+        return juce::var (o);
+    }
 
     // True when a DAW hosts us (VST3). The host then owns mute, level and tempo, and the MASTER
     // module is shown locked + dimmed in the rack (AD-13, Story 18.1): masterOn/masterVol are

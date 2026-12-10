@@ -12,6 +12,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **No more minute of low rumble after a preset load or an agent session.** A PERC hit still
+  ringing when the kit changed went on in the new kit's sample at the hit's rate: after a
+  session end put the player's sound back (kit `bass`) under a running DAF beat (kit SamsSonor),
+  the kick played the bass sample two octaves down - about a minute of slow, uneven tones at
+  10-40 Hz, peaks above 0 dBFS, the same sequence every time (maintainer 2026-12-10, heard after
+  every session; captured with `render` right after `session.end`, no voice of either layer was
+  sounding). A kit change now stops the ringing hits first. The SAMPLER keeps its behaviour: a
+  held note there still moves into a newly picked set. The control channel also gained `voices`,
+  which lists what renders now - the check that ruled the synth voices out.
+
 - **The controller knob numbers no longer hide the control names.** The number badge sat on the
   caption line and covered the start of the name wherever a cell is narrow - FILTER since its
   SLOPE and DRIVE, the OSCs since ROUND, SUB and the LFO (maintainer at the MiniLab, 2026-12-09).

@@ -3733,6 +3733,38 @@ namespace
         }
         expect (allFire, "every lane 1..8 fires its step");
 
+        // A kit change stops a ringing hit (2026-12-10): it must not go on in the new kit's sample.
+        // Before the fix the kick ran on in a long set at the kick's rate - a minute of slowed bass
+        // after a session end switched SamsSonor to the default set.
+        {
+            std::vector<SampleZone> lz;
+            SampleZone z;
+            z.data[0].assign ((size_t) (10.0 * kSampleRate), 0.5f);   // ten seconds, every key
+            z.rootKey = 60; z.loKey = 0; z.hiKey = 127;
+            lz.push_back (std::move (z));
+            const SampleSet longSet ("SelftestLong", std::move (lz), true);
+            auto seq = std::make_unique<PercSequencer>();
+            seq->prepare (kSampleRate);
+            seq->setSource (&kit);
+            seq->enabled = true;
+            seq->length = 16;
+            seq->on[0][0] = 127;
+            juce::AudioBuffer<float> buf (2, kBlock);
+            buf.clear();
+            seq->processBlock (buf, kBlock);
+            const bool hit = buf.getMagnitude (0, kBlock) > 1.0e-4f;
+            seq->enabled = false;
+            seq->setSource (&longSet);
+            float after = 0.0f;
+            for (int i = 0; i < 20; ++i)
+            {
+                buf.clear();
+                seq->processBlock (buf, kBlock);
+                if (i >= 2) after = std::max (after, buf.getMagnitude (0, kBlock));
+            }
+            expect (hit && after < 1.0e-4f, "a kit change stops a ringing PERC hit (it does not go on in the new kit)");
+        }
+
         Rig r;
         bool ids = true;
         const float defaults[] = { 36, 38, 42, 46, 39, 37, 45, 49 };

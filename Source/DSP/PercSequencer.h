@@ -183,6 +183,17 @@ public:
     // the background loader) simply takes effect — SamplePlayer::setSource is a no-op when unchanged.
     void setSource (const SampleSet* s)
     {
+        // A ringing hit must not go on in another kit. SamplePlayer::setSource keeps an active
+        // voice playing in the new set (right for the SAMPLER's set combo); here a kick went on
+        // in the new kit's sample at the kick's rate - after a session end or a preset load that
+        // switched SamsSonor to the default 'bass' set, a minute of bass two octaves down
+        // (maintainer 2026-12-10). A kit change stops the lanes first.
+        if (s != currentSet)
+        {
+            for (auto& p : lanes)
+                p.reset();
+            currentSet = s;
+        }
         for (auto& p : lanes)
             p.setSource (s);
         haveSet = (s != nullptr);
@@ -474,4 +485,5 @@ private:
     int    stepIndex = 0;
     int    litStep = -1;   // step sounding right now (playhead); stepIndex is already the next one
     bool   haveSet = false;
+    const SampleSet* currentSet = nullptr;   // the kit handed in last (setSource: a change stops the lanes)
 };

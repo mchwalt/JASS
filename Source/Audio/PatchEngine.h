@@ -58,6 +58,26 @@ public:
             if (v->isVoiceActive() && v->isKeyDown()) ++n;
         return n;
     }
+    // Control 'voices' (diagnosis): every voice that renders now - its note, the MIDI channel it
+    // plays on (0 = none found) and whether its key is still down. Message thread, racy read: a
+    // snapshot for a person, not for logic.
+    juce::Array<juce::var> describeVoices() const
+    {
+        juce::Array<juce::var> out;
+        for (auto* v : voiceRoster)
+        {
+            if (! v->isVoiceActive()) continue;
+            int channel = 0;
+            for (int c = 1; c <= 16 && channel == 0; ++c)
+                if (v->isPlayingChannel (c)) channel = c;
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("note", v->getCurrentlyPlayingNote());
+            o->setProperty ("channel", channel);
+            o->setProperty ("keyDown", v->isKeyDown());
+            out.add (juce::var (o));
+        }
+        return out;
+    }
     // A voice still plays (a held note or a release tail) — a layer that stopped taking notes
     // (SINGLE switched to the other one) keeps rendering until this is false.
     bool isSounding() const
