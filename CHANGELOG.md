@@ -709,9 +709,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   full-CPU voice in a DAW (2026-10-11), a louder first render that read as a filter overshoot and
   the drone on a layer switch (both 2026-12-10). With the MiniLab and the on-screen keyboard there
   is always a key at hand, so the drone is now a visible choice: **HOLD** in the KEYBOARD title
-  bar holds the C4 on the edited layer's sound while it is on (maintainer 2026-12-10). It is off
-  at every start and not saved in presets; a played key or a step preview ends it, as a keypress
-  ended the drone, and so does a starting STEP SEQ figure - also a preset whose STEP SEQ latches
+  bar holds a note on the edited layer's sound while it is on (22.15: the one you played) (maintainer 2026-12-10). It is off
+  at every start and not saved in presets; a step preview ends it, and so does a starting STEP
+  SEQ figure - also a preset whose STEP SEQ latches
   a figure on load, which plays the patch already (no C4 under the figure). Switching KEYBOARD
   off or hiding it ends HOLD too, since its switch goes with it. SPACE / PLUCK with STRING on,
   nothing held and no figure running switches it on so the pluck is heard. Any other preset load,
@@ -720,6 +720,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a layer switch can no longer start it at all. Standalone only: in a DAW the switch is not
   shown. The MiniLab's own Hold button needs nothing from JASS - it holds the played keys in the
   device.
+- **HOLD holds the note you played (Story 22.15).** In 22.14 HOLD always held a C4 and a played
+  key switched it off - but a hold on a synth (the MiniLab's included) holds what you play, and
+  a C4 was not the note the maintainer was listening for (2026-12-10). Now a key played with
+  HOLD on sounds on past its release, the next key takes over (one note), and switching HOLD on
+  without a key plays the last key played - C4 only before any. A layer switch hands the held
+  note to the newly edited layer. Chords are not held yet: the last key of a chord stays. An
+  agent's notes are never held (its note_off still silences them), and a render neither keeps its
+  own keys nor changes the note HOLD comes back with.
 - **Presets are grouped by layer (FormatVersion 11).** A file now reads as three parts:
   `Instrument` (master bus, sequencers, PERC, LAYERS), `LayerA` and `LayerB` - the same
   module objects as before, only no longer mixed on one level with layer A on the root and B as an

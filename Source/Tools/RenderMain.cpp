@@ -4175,18 +4175,66 @@ namespace
             r.set (ID::layerFocus, 0.0f); r.run (0.05);
             expect (r.p->layerKeysDown (false) >= 1 && r.p->layerKeysDown (true) == 0, "switched back: on A only (released on B)");
 
+            // 22.15: HOLD holds the played key. A key with HOLD on keeps HOLD on, sounds, and stays
+            // past its release; the next key takes over; HOLD off releases it; the drone then
+            // plays the last key instead of C4.
             r.block ({ { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
-            expect (! r.p->isHoldOn(), "a played key ends HOLD (the switch goes off)");
-            r.block();
-            expect (! r.p->isDroneSounding(), "...and the drone is released");
+            expect (r.p->isHoldOn(), "a played key keeps HOLD on (22.15)");
             r.block ({ { 0, juce::MidiMessage::noteOff (1, 64) } });
             r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 1 && r.p->isDroneSounding(),
+                    "...the key sounds on past its release, the C4 drone stepped aside (one key down)");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 67, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 67) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 1, "the next key takes over: still one held note");
+            r.p->setHold (false);
+            r.run (0.05);
+            expect (! r.p->isDroneSounding() && r.p->layerKeysDown (false) == 0, "HOLD off: the held key is released");
+            r.p->setHold (true);
+            r.run (0.05);
+            expect (r.p->isDroneSounding() && r.p->layerKeysDown (false) == 1 && r.p->getCurrentNoteRatio() > 1.4f,
+                    "HOLD on again: the drone plays the last key (G4, not C4)");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 64) } });
+            r.set (ID::layerFocus, 1.0f); r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 1,
+                    "layer switch with a held key: released on A, the drone holds it on B");
+            r.set (ID::layerFocus, 0.0f); r.run (0.05);
+            r.p->setHold (false);
+            r.run (0.05);
+            expect (! r.p->isDroneSounding() && r.p->layerKeysDown (false) == 0 && r.p->layerKeysDown (true) == 0,
+                    "HOLD off: nothing held on either layer");
 
+            // 22.15 review: a panic on channel 1 ends the held key - the drone takes over again.
+            r.p->setHold (true);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 65, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 65) } });
+            r.block ({ { 0, juce::MidiMessage::allNotesOff (1) } });
+            r.run (0.05);
+            expect (r.p->isHoldOn() && r.p->layerKeysDown (false) == 1, "All-Notes-Off ends the held key; HOLD on, the drone holds F4 again");
+            // The same key again restarts on one voice, not two.
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 65, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 65) } });
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 65, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 65) } });
+            r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 1, "the held key played again: still one voice");
+            r.p->setHold (false);
+            r.run (0.05);
+            expect (r.p->layerKeysDown (false) == 0, "...and HOLD off releases it");
+
+            // 22.15 review: a figure started by a played key ends HOLD (the key no longer does).
+            r.set (ID::seqOn, 1.0f);
             r.p->setHold (true);
             r.block();
-            r.p->setHold (false);
-            r.block();
-            expect (! r.p->isDroneSounding(), "HOLD off: the drone is released");
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+            r.run (0.05);
+            expect (! r.p->isHoldOn(), "a STEP SEQ figure started by a key ends HOLD");
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 48) } });
+            r.p->stopSeqLatch();
+            r.set (ID::seqOn, 0.0f);
+            r.run (0.1);
 
             r.p->setHold (true);
             r.block();
@@ -4228,8 +4276,15 @@ namespace
             r.block();
             PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
             r.run (0.1);
-            expect (! r.p->isSeqLatched() && r.p->isHoldOn() && r.p->isDroneSounding(),
+            expect (! r.p->isSeqLatched() && r.p->isHoldOn() && r.p->isDroneSounding() && r.p->layerKeysDown (false) >= 1,
                     "preset load (no STEP SEQ latch) keeps HOLD on, the drone plays the new patch");
+            // 22.15 review: a held key through a load - its voice dies, the drone takes over on it.
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 67, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 67) } });
+            PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            r.run (0.1);
+            expect (r.p->isHoldOn() && r.p->layerKeysDown (false) == 1 && r.p->layerKeysDown (true) == 0,
+                    "a held key through a preset load: HOLD on, one voice (the drone on that key)");
             tmp.deleteFile();
 
             r.p->startSeqLatch (0, 48);
@@ -4240,7 +4295,7 @@ namespace
             r.p->stopSeqLatch();
             r.run (0.05);
 
-            // A preset whose STEP SEQ latches a figure on load ends HOLD, like a played key
+            // A preset whose STEP SEQ latches a figure on load ends HOLD (the figure plays the patch)
             // (maintainer 2026-12-10, spec 22.14 decision 4).
             const auto daf = juce::File::getCurrentWorkingDirectory().getChildFile ("DemoPresets/DAF Beat.jass");
             if (! daf.existsAsFile()) { expect (false, "DemoPresets/DAF Beat.jass found (run from the repo root)"); return; }
@@ -5299,13 +5354,33 @@ namespace
                 r.p->setHold (true);
                 r.block();
                 const bool before = r.p->isDroneSounding();
+                const int holdNoteBefore = r.p->getHoldNote();
                 const auto hw = dir.getChildFile ("hold.wav").getFullPathName().replaceCharacter ('\\', '/');
                 const auto vd = cmd ("render", "{\"seconds\":0.2,\"path\":\"" + hw + "\",\"events\":[{\"at\":0,\"note\":64}]}");
                 expect (before && okOf (vd) && (double) vd["result"]["droneFadedS"] > 0.0,
                         "render with HOLD on: the drone faded before t = 0 (droneFadedS > 0)");
                 expect (r.p->isHoldOn(), "render with HOLD on: HOLD is back after the render");
                 r.block();
-                expect (r.p->isDroneSounding(), "...and the drone plays on");
+                expect (r.p->isDroneSounding() && r.p->layerKeysDown (false) >= 1, "...and the drone plays on");
+                expect (r.p->getHoldNote() == holdNoteBefore, "22.15: the render's key (E4) did not become HOLD's note");
+
+                // 22.15: an agent's note is never held - note.off still silences it.
+                cmd ("note.on", R"({"note":62})");
+                r.run (0.05);
+                cmd ("note.off", R"({"note":62})");
+                r.run (0.1);
+                expect (r.p->isHoldOn() && r.p->layerKeysDown (false) == 1 && r.p->getHoldNote() == holdNoteBefore,
+                        "22.15: with HOLD on an agent's note.off releases its note (only the drone is left), HOLD's note unchanged");
+
+                // 22.15: a render with HOLD on and no drone (no generator on) still lets its keys go.
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.run (0.05);
+                const auto ew = dir.getChildFile ("hold-empty.wav").getFullPathName().replaceCharacter ('\\', '/');
+                const auto ve = cmd ("render", "{\"seconds\":0.3,\"path\":\"" + ew + "\",\"events\":[{\"at\":0,\"note\":60},{\"at\":0.1,\"note\":60,\"off\":true}]}");
+                r.run (0.5);
+                expect (okOf (ve) && r.p->isHoldOn() && r.p->layerKeysDown (false) == 0,
+                        "22.15: render with HOLD on and no generator: its note-off still reaches the engine, nothing hangs");
+                setParam (*r.p, ID::oscOn (1), 1.0f);
                 r.p->setHold (false);
                 r.run (0.05);
             }

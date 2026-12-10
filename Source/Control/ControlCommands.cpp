@@ -614,6 +614,7 @@ namespace
             int bs;
             juce::Array<juce::var> released;
             bool restoreHold = false;   // 22.14: the player's HOLD comes back after the render
+            int  restoreHoldNote = -1;  // 22.15: ...on the player's note, not the render's last key
             explicit Suspension (std::function<bool (int)> same, SynthyProcessor& pr, std::set<int>& h, juce::AudioBuffer<float>& b, juce::MidiBuffer& m, int blockSize)
                 : unchanged (std::move (same)), proc (pr), held (h), scratch (b), midi (m), bs (blockSize) { proc.suspendProcessing (true); }
             // One more block, unrecorded, carrying the note-offs: the release takes the very path
@@ -640,7 +641,13 @@ namespace
             }
             // HOLD is put back on every exit (also an aborted render): the render's own keys and
             // the drone's step-aside switch it off, and the drone resumes after it.
-            ~Suspension() { releaseHeld(); if (restoreHold) proc.setHold (true); proc.suspendProcessing (false); }
+            ~Suspension()
+            {
+                releaseHeld();
+                if (restoreHoldNote >= 0) proc.setHoldNote (restoreHoldNote);
+                if (restoreHold) proc.setHold (true);
+                proc.suspendProcessing (false);
+            }
         };
 
         double peak = 0.0, sumSq = 0.0;
@@ -651,22 +658,25 @@ namespace
         {
             Suspension guard (unchanged, p, held, block, midi, bs);
             guard.restoreHold = p.isHoldOn();
+            guard.restoreHoldNote = p.getHoldNote();
 
             // A render plays its events and nothing else. With KEYBOARD's HOLD on (22.14; before
             // it, every preset load armed the drone) a render began on a sounding C4: its first
             // note landed on the drone's fade and peaked ~5 dB above every later render (Warm Bite
-            // Bass, 2026-12-10 - read as a SLOPE / DRIVE overshoot). The drone steps aside as for a
-            // keypress, and its fade runs unrecorded until no voice plays (capped at 10 s); the
-            // reply says so. HOLD itself comes back when the render ends (Suspension).
+            // Bass, 2026-12-10 - read as a SLOPE / DRIVE overshoot). HOLD goes off for the render
+            // whenever it is on (22.15: else it would keep the render's own keys past their
+            // note-offs); a sounding drone or held key fades unrecorded until no voice plays
+            // (capped at 10 s); the reply says so. HOLD itself comes back when the render ends (Suspension).
             {
                 bool drone = false;
                 {
                     const juce::ScopedLock sl (p.getCallbackLock());
                     drone = p.isDroneSounding();
                 }
+                if (p.isHoldOn())
+                    p.stepDroneAside();   // 22.15: always - else HOLD keeps the render's own keys
                 if (drone)
                 {
-                    p.stepDroneAside();
                     juce::int64 done = 0;
                     const auto cap = (juce::int64) (10.0 * sr);
                     for (int blocks = 0; done < cap; ++blocks)
@@ -813,7 +823,10 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
     ch.onClientGone = [&p, held]
     {
         for (const int n : *held)
+        {
             p.getKeyboardState().noteOff (1, n, 0.0f);
+            p.setAgentNote (n, false);
+        }
         held->clear();
     };
 
@@ -1065,6 +1078,7 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         if (! intArg (args["note"], 0, 127, note)) return fail ("\"note\" is a MIDI note, a whole number 0..127");
         if (given (args["velocity"]) && ! intArg (args["velocity"], 1, 127, vel))
             return fail ("\"velocity\" is a whole number 1..127");
+        p.setAgentNote (note, true);   // 22.15: HOLD never keeps an agent's note
         p.getKeyboardState().noteOn (1, note, (float) vel / 127.0f);
         held->insert (note);
         auto o = object();
@@ -1078,6 +1092,7 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         int note = 0;
         if (! intArg (args["note"], 0, 127, note)) return fail ("\"note\" is a MIDI note, a whole number 0..127");
         p.getKeyboardState().noteOff (1, note, 0.0f);
+        p.setAgentNote (note, false);
         held->erase (note);
         return ok (true);
     });
@@ -1089,6 +1104,7 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         for (const int n : *held)
         {
             p.getKeyboardState().noteOff (1, n, 0.0f);
+            p.setAgentNote (n, false);
             released.add (n);
         }
         held->clear();

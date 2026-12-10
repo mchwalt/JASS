@@ -133,12 +133,24 @@ public:
             holdOn.store (true);
     }
 
-    // Story 22.14 - KEYBOARD's HOLD switch: while on, the standalone holds the drone (C4 on
-    // kDroneChannel) on the edited layer's sound. Off at every start, never saved, not a DAW
-    // parameter; nothing turns it on but the switch and PLUCK. A played key, a step preview or a
-    // started STEP SEQ figure ends it (the instrument is playing then), as a keypress ended the
-    // old automatic drone. Any thread; the audio thread reads it once per block.
+    // Story 22.14 / 22.15 - KEYBOARD's HOLD switch: while on, the standalone holds a note on the
+    // edited layer's sound - a key played with HOLD on (kept past its release, the next key takes
+    // over), else the drone on kDroneChannel at the last key played (C4 before any). Off at every
+    // start, never saved, not a DAW parameter; nothing turns it on but the switch and PLUCK. A
+    // step preview or a started STEP SEQ figure ends it (the instrument is playing then). Any
+    // thread; the audio thread reads it once per block.
     void setHold (bool on) noexcept { holdOn.store (on); }
+    // 22.15: a control-channel note (agent / MCP note.on) - HOLD never keeps it and it never becomes
+    // HOLD's note, so note.off / notes.off / a dropped connection still silence it.
+    void setAgentNote (int n, bool down) noexcept
+    {
+        if (n < 0 || n > 127) return;
+        auto& bits = n < 64 ? agentNotesLo : agentNotesHi;
+        if (down) bits.fetch_or (1ULL << (n & 63)); else bits.fetch_and (~(1ULL << (n & 63)));
+    }
+    // The render keeps the player's HOLD note: its own keys must not become it (22.15 review).
+    int  getHoldNote() const noexcept     { return holdNote.load(); }
+    void setHoldNote (int n) noexcept     { holdNote.store (juce::jlimit (0, 127, n)); }
     bool isHoldOn() const noexcept  { return holdOn.load(); }
     // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
     // standalone-type processor would read and write the player's AppData). Lifts the gate.
@@ -245,10 +257,10 @@ public:
     // loaded, so the patch plays itself the moment it arrives instead of waiting to be touched. It
     // also ends HOLD (22.14): the instrument IS playing now, and hearing a held C4 under a
     // bass figure is exactly the confusion this is meant to remove.
-    // 19.1 render: the HOLD drone sounds (audio thread / under the callback lock), it steps
-    // aside as for a keypress (HOLD goes off; the render puts it back when it ends), and whether
-    // any voice of either layer still plays.
-    bool isDroneSounding() const noexcept   { return autoNoteOn; }
+    // 19.1 render: HOLD sounds (the drone or a held key; audio thread / under the callback lock),
+    // stepping it aside switches HOLD off for the render (it comes back when the render ends),
+    // and whether any voice of either layer still plays.
+    bool isDroneSounding() const noexcept   { return autoNoteOn || latchedKey >= 0; }
     void stepDroneAside() noexcept          { holdOn.store (false); }
     bool anyVoiceSounding() const           { return engineA.isSounding() || engineB.isSounding(); }
 
@@ -682,6 +694,17 @@ private:
     // (kDroneChannel is declared public above — the editor has to recognise it too).
     static constexpr int kDroneNote = 60;        // C4 → transpose ratio 1.0
     std::atomic<bool> holdOn { false };
+    std::atomic<int>  holdNote { kDroneNote };   // 22.15: the last key played on channel 1 - the drone's note
+    int  droneNote = kDroneNote;                 // the note the sounding drone was started on (audio thread)
+    int  latchedKey = -1;                        // 22.15: the key HOLD keeps past its release, -1 = none (audio thread)
+    bool latchedFocusB = false;                  // the edited layer when that key was played
+    int  pendingLatchRelease = -1;               // a latched key whose voice a preset load may have spared (B): note-off next block
+    std::atomic<int> latchedKeyShown { -1 };     // latchedKey for the FREQ display (handleNoteOff)
+    std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
+    juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
+    void latchHeldKey (juce::MidiBuffer& midi, bool hold);
+    bool isAgentNote (int n) const noexcept
+    { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
     bool droneFocusB = false;                    // the layer the sounding drone was started on (B or A)
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
