@@ -173,9 +173,10 @@ encodes the parameter as a small int precisely to avoid constructing a
 |---|---|
 | `WaveformCapture::writePos` | scope ring index; audio writes release, GUI reads acquire |
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
-| `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[128]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers`, `heldNotesLo/Hi` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches |
+| `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[2][128]`, `keyChanB[128]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers`, `heldNotesLo/Hi`, `heldNotesBLo/Hi` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches. 22.19: B CH's keys are a kind of their own (`[1]`, `heldNotesB…`, `keyChanB` = the channel it went down on) |
+| `layerBChannel` | B CH (Story 22.19): written by the message thread (the header combo, the constructor), read by the audio thread once per block (`holdBChannel`), by the keyboard listeners and the matrix claims |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
-| `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT only: keys below the split, on B). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's channel-1 keys down, the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
+| `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or B CH only: keys below the split and B CH's keys, on B). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - 256-bit `KeySet`s, id = note on channel 1, note + 128 on B CH (22.19; `latchBChannel` = the channel those were played on, their note-offs go there) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
 | `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
 | `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
@@ -311,6 +312,14 @@ message-thread, checked by `JASS_Render --selftest`.
   step fires is not hit twice), else every step length from the roll's start.
   The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`
   (view state; standalone only, the poll does not run in a DAW).
+- **A second keyboard (B CH, Story 22.19).** `layerBChannel` (atomic, 0 = off,
+  else 2–9 or 11; `Settings.json` `LayerBChannel`, standalone only) names a
+  channel whose notes always play layer B (AD-16 item 6). The pads leave the
+  buffer first, so a `drumChannel` equal to it wins. Its knobs go through the
+  same CC path and profile (channel 0 = any); its pitch bend and CC 1 move
+  B's own `pitchBendB` / `modWheelB` only (the PatchEngine block context of B),
+  channel 1's move A and, while B plays from channel 1, B too. With it off B
+  takes A's values, bit-exact as before.
 - **Function pads and pad lights (Story 22.7).** A profile's top-level
   `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc`; a bad
   entry is skipped) makes those drum-channel notes function pads, and a profile
@@ -1195,8 +1204,15 @@ The formal architecture spine lives at
   6. **MIDI router in front of the engines.** Outside a Split a key goes to the selected
      layer(s) (A+B: both). SPLIT: below `splitNote` → B, from it up → A (bass/pad under the left
      hand, the classic split). The drone (ch 16) goes to the focused layer; the step previews
-     (ch 15 A, ch 12 B) and the pattern channels (14 A, 13 B) go to their own layer (item 7). A per-layer MIDI-channel mode (ch 1 → A, ch 2 → B, for the DAW) is a candidate for
-     later, not part of this decision.
+     (ch 15 A, ch 12 B) and the pattern channels (14 A, 13 B) go to their own layer (item 7).
+     **B CH (Story 22.19, standalone):** a second keyboard's channel (2–9 or 11, an installation
+     setting `LayerBChannel` in `Settings.json`, not a parameter) always plays B — ahead of the
+     selection and split rule, still minus `liveBlock`; channel 1 and every other channel keep
+     the rule above. B then always renders and claims its shared modules; B has its own bend and
+     wheel (the second keyboard's, plus channel 1's while B plays from it). HOLD's left side
+     takes B CH's keys too and exists without SPLIT; its keys are ids note + 128, so the same
+     note on both keyboards is two keys. Hosted it is always off; an A-channel mode is not
+     planned.
   7. **Sequencers are patch modules — the layer is the target** (Story 21.8, 2026-11-23; it
      replaced S3's "a target, not a copy"). STEP SEQ and ARP are `layered`: each layer has its own
      pair, playing that layer. At run time a pair is a `PatternLane` (`Source/Audio/PatternLane.h`:
@@ -1209,8 +1225,9 @@ The formal architecture spine lives at
      more lanes. PERC stays the one box (AD-15); the BASS box is gone (2026-11-23).
      **Reserved MIDI channels** (review 2026-11-24): 16 the HOLD drone, 15 A's step preview,
      14 A's pattern, 13 B's pattern, 12 B's step preview — each routed to its layer whatever is
-     selected. Live keys are channel 1; a host sending notes on 12–16 reaches those paths, not the
-     live-key routing (split, selection).
+     selected. Live keys are channel 1 (and B CH's, item 6); a host sending notes on 12–16 reaches
+     those paths, not the live-key routing (split, selection). A lane also takes B CH's keys when it
+     is B's (`PatternLane::KeyScope::bChannel`).
   8. **One rack, a focus switch.** As built (21.6, revised 2026-11-23): the LAYERS module's
      **A** / **B** buttons (keys 1 / 2; a press adds a layer, a quick double press keeps only it)
      and the keyboard's **SPLIT** button (key 3; double press = LEARN the split key). **A+B is the

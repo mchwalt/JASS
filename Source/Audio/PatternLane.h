@@ -109,6 +109,14 @@ struct PatternLane
     {
         bool playA = true, playB = false, split = false;
         int  splitNote = 48;
+        int  bChannel = 0;    // 22.19 B CH: that channel's keys reach layer B only (0 = off)
+        // A key on `channel`: the second keyboard's (B CH) reach B only, every other channel's
+        // follow the selection / split.
+        bool reaches (int laneIndex, int channel, int note) const noexcept
+        {
+            if (bChannel > 0 && channel == bChannel) return laneIndex == 1;
+            return reaches (laneIndex, note);
+        }
         bool reaches (int laneIndex, int note) const noexcept
         {
             const bool plays = laneIndex == 0 ? playA : playB;

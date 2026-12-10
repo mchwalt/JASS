@@ -59,6 +59,17 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 
+**Second keyboard (B CH)**
+
+- **B CH** — the combo beside the controller selector: notes on that MIDI channel always play layer B, like a second manual; Off = every channel follows A / B and SPLIT
+- **Set up** — set the second keyboard to that channel and enable both MIDI inputs (Options > Audio/MIDI Settings)
+- **Main keyboard** — channel 1 plays as before: A, B, A+B or SPLIT
+- **Channels** — 2–9 or 11; the pads keep their channel: a profile whose pads sit on B CH's channel wins, B gets nothing there
+- **Knobs** — the second keyboard's knobs work only where the profile's entry takes any channel; they move the layer you edit, not B
+- **B CH set** — layer B always runs; set Off when no second keyboard is connected
+- **Bend, mod** — the second keyboard's strips move layer B only
+- **HOLD B** — holds the second keyboard's keys (Enter), with or without SPLIT; see KEYBOARD's help
+
 **Other keyboards**
 
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus

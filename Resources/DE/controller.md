@@ -59,6 +59,17 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 
+**Zweites Keyboard (B CH)**
+
+- **B CH** — die Auswahl neben der Controller-Auswahl: Noten auf diesem MIDI-Kanal spielen immer Layer B, wie ein zweites Manual; Off = jeder Kanal folgt A / B und SPLIT
+- **Einrichten** — das zweite Keyboard auf diesen Kanal stellen und beide MIDI-Eingänge einschalten (Options > Audio/MIDI Settings)
+- **Hauptkeyboard** — Kanal 1 spielt wie bisher: A, B, A+B oder SPLIT
+- **Kanäle** — 2–9 oder 11; die Pads behalten ihren Kanal: liegen die Pads eines Profils auf dem B-CH-Kanal, gewinnen sie, B bekommt dort nichts
+- **Drehregler** — die Drehregler des zweiten Keyboards wirken nur, wo der Profileintrag jeden Kanal nimmt; sie bewegen den bearbeiteten Layer, nicht B
+- **B CH gesetzt** — Layer B läuft immer; auf Off stellen, wenn kein zweites Keyboard angeschlossen ist
+- **Bend, Mod** — die Strips des zweiten Keyboards bewegen nur Layer B
+- **HOLD B** — hält die Tasten des zweiten Keyboards (Enter), mit oder ohne SPLIT; siehe Hilfe von KEYBOARD
+
 **Andere Keyboards**
 
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus

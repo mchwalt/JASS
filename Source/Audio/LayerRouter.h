@@ -10,13 +10,14 @@
 //
 // A note-off goes where ITS note-on went — the router remembers, per channel and note, which
 // layers a note-on reached. Moving the split point or switching LAYER/SPLIT while keys are held
-// therefore never hangs a voice. The step preview goes to the focused layer, the HOLD drone's notes
-// to the layer of their HOLD side (22.18; without SPLIT the focused one). Each
-// layer's ARP / STEP SEQ plays on its own channel (Story 21.7; one per layer since 21.8), routed to
-// that layer, not by pitch — an arpeggio crossing the split note stays in its layer. The keys on
-// channel 1 are the live hand; a layer whose pattern is running takes none of them (liveBlock), so a
-// key plays a layer live OR feeds its pattern. Everything that is not a note (all-notes-off,
-// controllers) reaches both.
+// therefore never hangs a voice. The step preview goes to the focused layer, the HOLD drone's
+// notes to the layer of their HOLD side (22.18; without SPLIT the focused one). Each layer's ARP /
+// STEP SEQ plays on its own channel (Story 21.7; one per layer since 21.8), routed to that layer,
+// not by pitch — an arpeggio crossing the split note stays in its layer. The keys on channel 1 are
+// the live hand; a layer whose pattern is running takes none of them (liveBlock), so a key plays
+// a layer live OR feeds its pattern. 22.19: with B CH set, the keys on that channel (a second
+// keyboard) always play B - the selection and the split are channel 1's. Everything that is not
+// a note (all-notes-off, controllers) reaches both.
 //
 // Audio thread only. No allocation: the two output buffers are the caller's, pre-sized.
 class LayerRouter
@@ -38,6 +39,7 @@ public:
         std::uint64_t droneBLo = 0, droneBHi = 0;   // 22.18: the drone notes for B (HOLD's sides); the rest to A
         int  auditionChannel = 15;
         int  auditionChannelB = 12;   // 21.8: layer B's STEP SEQ preview — always to B
+        int  bChannel      = 0;       // 22.19 B CH: a second keyboard's channel always plays B (0 = off)
     };
 
     // B off: nothing is copied — the caller hands `in` to layer A untouched (bit-exact pre-AD-16
@@ -104,6 +106,10 @@ private:
             return kB;
         if (ch == s.patternChannelA) return kA;
         if (ch == s.patternChannelB) return kB;
+        // 22.19: the second keyboard plays B whatever the selection and the split - unless B's
+        // running figure takes its keys, as it takes channel 1's.
+        if (s.bChannel > 0 && ch == s.bChannel)
+            return (std::uint8_t) (kB & ~s.liveBlock);
         std::uint8_t d;
         if (s.playA && s.playB)
             d = ! s.split ? kBoth : (m.getNoteNumber() < s.splitNote ? kB : kA);

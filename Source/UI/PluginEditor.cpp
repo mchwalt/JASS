@@ -770,6 +770,29 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     if (! processor.isHostedByDaw())
         addAndMakeVisible(controllerHelpBtn);
 
+    // Story 22.19: B CH - the channel of a second keyboard that always plays layer B (two manuals).
+    // An installation setting like the profile (Settings.json). Standalone only.
+    layerBChannelBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
+    layerBChannelBox.addItem("B CH Off", 1);
+    for (int ch = 2; ch <= 11; ++ch)
+        if (SynthyProcessor::isValidLayerBChannel(ch))
+            layerBChannelBox.addItem("B CH " + juce::String(ch), ch);
+    layerBChannelBox.setTooltip("B CH: notes on this MIDI channel always play layer B - a second keyboard "
+                                "(set it to this channel). Off: every channel follows A / B and SPLIT.");
+    layerBChannelBox.setWantsKeyboardFocus(false);
+    layerBChannelBox.onChange = [this]
+    {
+        const int id = layerBChannelBox.getSelectedId();
+        processor.setLayerBChannel(id <= 1 ? 0 : id);
+        syncSplitButton();
+    };
+    {
+        const int bch = processor.getLayerBChannel();
+        layerBChannelBox.setSelectedId(bch > 0 ? bch : 1, juce::dontSendNotification);
+    }
+    if (! processor.isHostedByDaw())
+        addAndMakeVisible(layerBChannelBox);
+
     // Current-preset display
     presetNameLabel.setFont(juce::FontOptions(15.0f, juce::Font::bold));
     presetNameLabel.setColour(juce::Label::textColourId, juce::Colour(0xffaab3c0));
@@ -805,6 +828,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Highlight played (ch.1) notes and the STEP SEQ preview (15.3) — turning a step lights the key
     // it will play — but never the ch.16 HOLD drone, which nobody played.
     keyboard->setMidiChannelsToDisplay(1 | (1 << (SynthyProcessor::kAuditionChannel - 1)));
+    keyboardChannelsShown = -1;   // 22.19: syncSplitButton adds B CH's keys (the second keyboard)
     // Listen in on the same keyboard state (Story 15.4): while a STEP SEQ figure is being recorded,
     // every played note — computer keys, on-screen keyboard, or the MIDI keyboard, which is the
     // whole appeal — is written into the cursor's step instead of played.
@@ -1349,7 +1373,11 @@ void SynthyEditor::timerCallback()
                 if (seqOnLast[(size_t) l] != seqOnNow)
                     seqStopCursor();
                 else if (const int pending = seqPendingNote.exchange (-1); pending >= 0)
-                    seqWriteNote (pending);
+                {
+                    // 22.19: a key of the second keyboard (B CH) writes into B's figure only.
+                    if ((pending & kSeqPendingFromB) == 0 || seqCursorLane == 1)
+                        seqWriteNote (pending & 127);
+                }
             }
             seqOnLast[(size_t) l] = seqOnNow;
         }
@@ -2203,7 +2231,8 @@ void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int m
     if (midiChannel == SynthyProcessor::kAuditionChannel || midiChannel == SynthyProcessor::kAuditionChannelB
         || midiChannel == SynthyProcessor::kDroneChannel)
         return;
-    seqPendingNote.store(midiNote);
+    const int bch = processor.getLayerBChannel();   // 22.19: marked, the timer keeps it out of A's figure
+    seqPendingNote.store((midiNote & 127) | (bch > 0 && midiChannel == bch ? kSeqPendingFromB : 0));
 }
 
 void SynthyEditor::handleNoteOff(juce::MidiKeyboardState*, int, int, float) {}
@@ -2263,7 +2292,17 @@ void SynthyEditor::syncSplitButton()
     if (keyboard == nullptr) return;
     const bool splitOn = processor.isSplitOn();
     keyboard->setSplitState (splitOn, processor.isSplitLearnArmed());
-    keyboard->setHoldState (splitOn && ! processor.isHostedByDaw(), processor.isHoldLeftOn(), processor.isHoldOn());
+    // 22.19: HOLD has two sides with SPLIT or with B CH set (the second keyboard's keys are B's side).
+    keyboard->setHoldState (processor.hasTwoHoldSides() && ! processor.isHostedByDaw(), processor.isHoldLeftOn(), processor.isHoldOn());
+    // 22.19: the keys of the second keyboard light up too (they play B); the drone's never do.
+    const int bch = processor.getLayerBChannel();
+    if (bch != keyboardChannelsShown)
+    {
+        keyboardChannelsShown = bch;
+        keyboard->setMidiChannelsToDisplay (1 | (1 << (SynthyProcessor::kAuditionChannel - 1)) | (bch > 0 ? (1 << (bch - 1)) : 0));
+    }
+    if (const int id = bch > 0 ? bch : 1; layerBChannelBox.getSelectedId() != id)
+        layerBChannelBox.setSelectedId (id, juce::dontSendNotification);
 }
 
 bool SynthyEditor::keyPressed(const juce::KeyPress& key)
@@ -2290,6 +2329,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
     // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
     // 22.18: with SPLIT on, Enter is the left side's HOLD (B) and Shift+Enter the right side's (A).
+    // 22.19: so with B CH set too, with or without SPLIT.
     const auto mods = key.getModifiers();
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
@@ -2302,7 +2342,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
             if (! holdKeyDown)
             {
                 holdKeyDown = true;
-                if (processor.isSplitOn() && ! mods.isShiftDown())
+                if (processor.hasTwoHoldSides() && ! mods.isShiftDown())
                     processor.setHoldLeft (! processor.isHoldLeftOn());
                 else
                     processor.setHold (! processor.isHoldOn());
@@ -3775,7 +3815,10 @@ void SynthyEditor::resized()
     modulesBtn.setBounds(headerRow.removeFromRight(120).reduced(8, 17));
     // Help-language selector sits just left of the MODULES button (Story 6.1).
     langBox.setBounds(headerRow.removeFromRight(66).reduced(4, 20));
-    // Controller profile (22.1) just left of the language box, its help "?" (22.11) between them.
+    // Right to left: B CH (22.19, standalone only - no room taken in a DAW, where it is hidden),
+    // the controller help "?" (22.11), the controller profile combo (22.1).
+    if (! processor.isHostedByDaw())
+        layerBChannelBox.setBounds(headerRow.removeFromRight(92).reduced(4, 20));
     controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
     controllerBox.setBounds(headerRow.removeFromRight(140).reduced(4, 20));
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the

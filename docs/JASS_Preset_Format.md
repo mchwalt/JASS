@@ -25,7 +25,7 @@ JASS stores patches as **JSON** files with the extension `.jass`. The format is
 | Loaded WAV wavetables | `%AppData%\Roaming\JASS\Wavetables\*.wav` |
 | Default rack layout | `%AppData%\Roaming\JASS\RackLayout.json` — grouped by zone, `{"GENERATORS": [{id, vis, alignR}, …], …}` in rack order, one module per line; the list order is the position. The same shape as a preset's `RackLayout` field (the flat `{id, zone, pos, vis, alignR}` list from before 2026-10-03 still loads); what "Reset layout" and the zone ↺ restore. Seeded on first run, rewritten by "Save as default", hand-editable. |
 | F-key bank | `%AppData%\Roaming\JASS\PresetBanks.json` — twelve preset names |
-| UI settings | `%AppData%\Roaming\JASS\Settings.json` — flat string map (e.g. the last folder per file chooser) |
+| UI settings | `%AppData%\Roaming\JASS\Settings.json` — flat string map (e.g. the last folder per file chooser, `ControllerProfile`, and `LayerBChannel` = B CH, Story 22.19: `"Off"` or `"2"`–`"9"` / `"11"`; anything else reads Off) |
 
 ### LiveState
 The standalone app **auto‑loads** `LiveState.jass` on startup and **auto‑saves**

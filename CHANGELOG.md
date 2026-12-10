@@ -132,6 +132,24 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **A second keyboard plays layer B: B CH (Story 22.19).** Two keyboards on JASS played the same
+  thing - every live key followed the A / B / A+B selection and SPLIT, whatever channel it came on;
+  the maintainer wanted one keyboard for B and one for A, like two manuals (2026-12-10). The new
+  header combo **B CH** (Off, 2-9, 11; standalone) names the second keyboard's MIDI channel: its
+  notes always play layer B, every other channel keeps the old rule, so the main keyboard still
+  plays A, B, A+B or SPLIT. Channel 1 is the main keyboard, 10 the pads, 12-16 are JASS's own -
+  those are not offered; a profile whose pads sit on the chosen channel keeps them (pads leave
+  the buffer first). B then always plays (renders and holds its shared-module claims). The second
+  keyboard's bend and mod strip move B only; channel 1's move A, and B too while the selection
+  or SPLIT has B playing from channel 1. HOLD B exists with B CH set even without SPLIT (Enter;
+  Shift+Enter = HOLD A) and holds the second keyboard's keys (with SPLIT also the keys below the
+  split; before any chord a C3 without SPLIT); a held key's note-off goes out on its own channel,
+  and the same note held on both keyboards stays two keys (HOLD, FREQ display). B's STEP SEQ root
+  and ARP chord take the second keyboard's keys; split LEARN ignores them, and STEP SEQ recording
+  writes them only into B's figure. It is an installation setting (`LayerBChannel` in
+  `Settings.json`), not a parameter: presets, the LiveState and a DAW project do not carry it,
+  RESET and RANDOM leave it alone. In a DAW it is always off - the host routes its tracks itself.
+  With B CH off nothing changes.
 - **Three demo presets from words.** `Warm Bite Bass`, `Glass Wave Pad` and
   `Bite Saw Lead` came out of the first sound-from-words sessions (Story 19.2, 2026-12-09): each
   was designed through the control channel from a description, measured against the word table

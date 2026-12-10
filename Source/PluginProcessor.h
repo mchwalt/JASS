@@ -127,10 +127,10 @@ public:
         // layer (SPACE in a patch without the string must not start a drone from nowhere), never
         // under a latched figure (a C4 under it, the 2026-08-24 bug class) and never in a DAW
         // (no switch there to end it).
-        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0
+        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0 && heldNotesBLo.load() == 0 && heldNotesBHi.load() == 0
             && *focusedEngine().params().karplusOn > 0.5f
             && ! isSeqLatched() && (! isHostedByDaw() || droneForTest))
-            holdSides[isSplitOn() && isFocusB() ? kHoldLeft : kHoldMain].on.store (true);   // 22.18: the edited layer's side
+            holdSides[hasTwoHoldSides() && isFocusB() ? kHoldLeft : kHoldMain].on.store (true);   // 22.18: the edited layer's side
     }
 
     // Story 22.14 / 22.15 - KEYBOARD's HOLD switch: while on, the standalone holds a note on the
@@ -141,10 +141,33 @@ public:
     // thread; the audio thread reads it once per block.
     void setHold (bool on) noexcept { holdSides[kHoldMain].on.store (on); }
     // Story 22.18 - with SPLIT on, HOLD has a side each: setHold / isHoldOn is the one HOLD and,
-    // with SPLIT, the right side's (layer A); the left side's (layer B) exists only with SPLIT on.
-    void setHoldLeft (bool on) noexcept { holdSides[kHoldLeft].on.store (on && isSplitOn()); }
+    // with SPLIT, the right side's (layer A); the left side's (layer B) exists only with SPLIT on -
+    // or, 22.19, with B CH set (the second keyboard's keys, plus the keys below a split).
+    void setHoldLeft (bool on) noexcept { holdSides[kHoldLeft].on.store (on && hasTwoHoldSides()); }
     bool isHoldLeftOn() const noexcept  { return holdSides[kHoldLeft].on.load(); }
     bool isSplitOn() const              { return juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::layerMode)->load()) == 2; }
+    bool hasTwoHoldSides() const        { return isSplitOn() || getLayerBChannel() != 0; }
+
+    // Story 22.19 - B CH: the MIDI channel of a second keyboard that always plays layer B (two
+    // manuals). 0 = off (every channel follows the selection / SPLIT, as before). Offered: 2..9 and
+    // 11 (1 is the main keyboard, 10 the pads, 12..16 JASS's own). Standalone only - an installation
+    // setting in Settings.json ("LayerBChannel"), not a parameter: no preset, LiveState or DAW
+    // state carries it, and RESET / RANDOM / a load leave it alone. Hosted it is always off.
+    static bool isValidLayerBChannel (int ch) noexcept { return (ch >= 2 && ch <= 9) || ch == 11; }
+    int  getLayerBChannel() const noexcept { return layerBChannel.load(); }
+    void setLayerBChannel (int ch);                 // message thread; standalone only; persists
+    void setLayerBChannelForTest (int ch) noexcept  // JASS_Render --selftest: no gate, not persisted
+    { layerBChannel.store (isValidLayerBChannel (ch) ? ch : 0); matrixEnablesDirty.store (true); }
+    // Settings.json's text -> B CH: missing, corrupt ("abc", "2x") or out of range ("12") = off.
+    static int parseLayerBChannel (const juce::String& text)
+    {
+        const auto v = text.trim();
+        const int ch = v.isNotEmpty() && v.length() <= 2 && v.containsOnly ("0123456789") ? v.getIntValue() : 0;
+        return isValidLayerBChannel (ch) ? ch : 0;
+    }
+    // JASS_Render --selftest: the bend / mod wheel a layer played the last block with (22.19).
+    float layerBendForTest (bool layerB) const noexcept  { return layerB ? pitchBendB : pitchBend; }
+    float layerWheelForTest (bool layerB) const noexcept { return layerB ? modWheelB : modWheel.load(); }
     void endHold() noexcept             { for (auto& h : holdSides) h.on.store (false); }
     // 22.15: a control-channel note (agent / MCP note.on) - HOLD never keeps it and it never becomes
     // HOLD's note, so note.off / notes.off / a dropped connection still silence it.
@@ -231,7 +254,8 @@ public:
         o->setProperty ("holdLeft", holdSides[kHoldLeft].on.load());
         o->setProperty ("drone", holdSides[0].droneOn || holdSides[1].droneOn);
         o->setProperty ("droneLeft", holdSides[kHoldLeft].droneOn);
-        o->setProperty ("heldKeys", (heldNotesLo.load() | heldNotesHi.load()) != 0);
+        o->setProperty ("heldKeys", (heldNotesLo.load() | heldNotesHi.load() | heldNotesBLo.load() | heldNotesBHi.load()) != 0);
+        o->setProperty ("bChannel", layerBChannel.load());   // 22.19: 0 = B CH off
         return juce::var (o);
     }
 
@@ -545,6 +569,7 @@ public:
     PatternLane::KeyScope keyScope (const LayersPlaying& playing) const
     {
         PatternLane::KeyScope k;
+        k.bChannel = holdBChannel;   // 22.19: this block's B CH (router, lanes and chord filter agree)
         k.playA = playing.a;
         k.playB = playing.b;
         k.split = juce::roundToInt (apvts.getRawParameterValue(Parameters::ID::layerMode)->load()) == 2;
@@ -589,6 +614,10 @@ private:
     float pitchBend = 0.0f;                  // -1..1, 0 = centre; audio thread only
     std::atomic<float> modWheel { 0.0f };    // CC 1, 0..1 — the ModWheel matrix source (voices, master bus, rings)
     float modWheelBus = 0.0f;                // its one-pole copy for the block-rate master-bus targets; audio thread only
+    // 22.19: with B CH set, layer B has its own bend and wheel - the second keyboard's, plus channel
+    // 1's while the selection / SPLIT has B playing from it. B CH off: B uses A's (as before).
+    float pitchBendB = 0.0f, modWheelB = 0.0f, modWheelBusB = 0.0f;   // audio thread only
+    float modWheelSeen = 0.0f;               // modWheel at the end of the last block (an on-screen move shows as a change)
     std::atomic<bool> recentreBend { false };   // message thread (controllerInputsChanged) → processBlock: bend back to centre
     // 22.2 addendum: the KEYBOARD module's on-screen wheels. The mouse writes the bend here and
     // processBlock takes it before the MIDI buffer; what the block ends with is published back
@@ -716,6 +745,16 @@ public:
         int  count() const noexcept            { int c = 0; for (int n = 0; n < 128; ++n) c += has (n) ? 1 : 0; return c; }
         template <typename F> void forEach (F&& f) const { for (int n = 0; n < 128; ++n) if (has (n)) f (n); }
     };
+    // 22.19: a set of HOLD's keys - id 0..127 the note on channel 1, 128..255 the note on B CH.
+    struct KeySet
+    {
+        std::uint64_t w[4] {};
+        bool empty() const noexcept            { return (w[0] | w[1] | w[2] | w[3]) == 0; }
+        bool has (int k) const noexcept        { return k >= 0 && k < 256 && ((w[k >> 6] >> (k & 63)) & 1u) != 0; }
+        void add (int k) noexcept              { if (k >= 0 && k < 256) w[k >> 6] |= (1ULL << (k & 63)); }
+        void remove (int k) noexcept           { if (k >= 0 && k < 256) w[k >> 6] &= ~(1ULL << (k & 63)); }
+        template <typename F> void forEach (F&& f) const { for (int k = 0; k < 256; ++k) if (has (k)) f (k); }
+    };
     // HOLD's sides (22.18): the one HOLD / with SPLIT the right side (A), and the left side (B).
     static constexpr int kHoldMain = 0, kHoldLeft = 1;
     // The chord a side's HOLD comes back with (the render keeps the player's; 22.16).
@@ -735,10 +774,12 @@ private:
         // reads / restores it while processing is suspended. Main side: C4 before any.
         std::atomic<std::uint64_t> chordLo { 0 }, chordHi { 0 };
         NoteSet droneNotes;                      // the notes the sounding drone was started on (audio thread)
-        NoteSet latched;                         // the keys HOLD keeps past their release (audio thread)
-        NoteSet playerDown;                      // the player's channel-1 keys of this side physically down
-        NoteSet chordBuild;                      // the chord being played - published as chordLo/Hi
-        NoteSet pendingRelease;                  // latched keys a preset load may have spared (B): note-offs next block
+        // 22.19: keys, not notes - id = note (channel 1) or note + 128 (B CH): the same note held on
+        // both keyboards is two keys.
+        KeySet latched;                          // the keys HOLD keeps past their release (audio thread)
+        KeySet playerDown;                       // the player's keys of this side physically down
+        NoteSet chordBuild;                      // the chord being played (notes) - published as chordLo/Hi
+        KeySet pendingRelease;                   // latched keys a preset load may have spared (B): note-offs next block
         bool droneOn = false;                    // the drone sounds
         bool droneB  = false;                    // ...on layer B
         bool latchB  = false;                    // the latched keys were played into layer B
@@ -748,7 +789,14 @@ private:
     NoteSet holdDroneBThisBlock;                 // B drone notes started this block (the router's note-on target)
     bool holdSplit = false;                      // this block's SPLIT and split note, for latchHeldKey and the router (audio thread)
     int  holdSplitNote = 48;
-    int  holdSideOf (int note) const noexcept    { return holdSplit && note < holdSplitNote ? kHoldLeft : kHoldMain; }
+    int  holdBChannel = 0;                       // this block's B CH (audio thread)
+    int  latchBChannel = 0;                      // the B CH the held keys 128..255 were played on (their note-offs go there)
+    // The side a key belongs to: B CH's keys the left side, channel 1's below a split too.
+    int  holdSideOf (int channel, int note) const noexcept
+    {
+        if (holdBChannel > 0 && channel == holdBChannel) return kHoldLeft;
+        return holdSplit && note < holdSplitNote ? kHoldLeft : kHoldMain;
+    }
     static constexpr int kMaxHoldNotes = 8;      // a layer's voices: more notes would steal each other
     // The FREQ display per layer (2026-12-10). Each live key remembers the layers it reached and
     // each layer counts its keys down, so a release settles only those layers; a layer with no key
@@ -757,15 +805,20 @@ private:
     std::atomic<int>   latchedShown[2] { -1, -1 };   // per layer (A, B): the last key HOLD keeps there, -1 = none
     std::atomic<float> droneShown[2] { 0.0f, 0.0f }; // per layer: the drone's ratio (its highest note), 0 = no drone
     std::atomic<int>   keysOnLayer[2] { 0, 0 };      // per layer: live keys down that reached it
-    std::atomic<std::uint8_t> keyLayersOf[128] {};   // per note: the layers its key-down reached (bit 0 A, bit 1 B)
+    // Per key kind and note: the layers its key-down reached (bit 0 A, bit 1 B). Kind 1 = a B CH key
+    // (22.19; keyChanB: the channel it went down on, so a B CH change while held still finds it),
+    // kind 0 every other channel.
+    std::atomic<std::uint8_t> keyLayersOf[2][128] {};
+    std::atomic<std::uint8_t> keyChanB[128] {};
     std::atomic<int>   liveBlockLayers { 0 };        // layers whose figure takes the live keys (router's liveBlock), per block
     static float ratioToC4 (int note) { return (float) (juce::MidiMessage::getMidiNoteInHertz (note) / juce::MidiMessage::getMidiNoteInHertz (60)); }
-    // The layers a live key reaches - the router's rule (SPLIT: its side; else the selection),
-    // without the layers whose running figure takes the keys instead.
-    int keyLayers (int note) const
+    // The layers a live key reaches - the router's rule (B CH: B; SPLIT: its side; else the
+    // selection), without the layers whose running figure takes the keys instead.
+    int keyLayers (int channel, int note) const
     {
         int layers;
-        if (isSplitOn()) layers = note < (int) *apvts.getRawParameterValue (Parameters::ID::splitNote) ? 2 : 1;
+        if (const int bch = layerBChannel.load(); bch > 0 && channel == bch) layers = 2;
+        else if (isSplitOn()) layers = note < (int) *apvts.getRawParameterValue (Parameters::ID::splitNote) ? 2 : 1;
         else { const int f = getLayerFocus(); layers = f == 0 ? 1 : f == 1 ? 2 : 3; }
         return layers & ~liveBlockLayers.load();
     }
@@ -797,6 +850,8 @@ private:
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base
     std::atomic<std::uint64_t> heldNotesLo { 0 }, heldNotesHi { 0 };  // bitset of held user notes
+    std::atomic<std::uint64_t> heldNotesBLo { 0 }, heldNotesBHi { 0 };   // 22.19: ...of those on B CH (the second keyboard)
+    std::atomic<int> layerBChannel { 0 };        // 22.19 B CH, see getLayerBChannel
 
     void handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;
     void handleNoteOff(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;

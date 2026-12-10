@@ -169,6 +169,9 @@ SynthyProcessor::SynthyProcessor()
         // Story 22.1: controller profiles act here only (a DAW maps controllers itself). Own 30 Hz
         // timer: a knob must follow the hand, the LiveState period (1.5 s) is far too slow.
         controllerHandPick = PresetIO::getSetting ("ControllerProfile");
+        // Story 22.19: B CH, an installation setting like the profile. Missing, corrupt or out of
+        // range = off.
+        layerBChannel.store (parseLayerBChannel (PresetIO::getSetting ("LayerBChannel")));
         rescanControllers (true);
         // The standalone holder opens the MIDI inputs only after the processor exists (its own
         // 500 ms timer), so the rescan above sees none: the first periodic rescan comes after ~1 s
@@ -381,21 +384,28 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
         return;
     }
 
+    // 22.19: a key of the second keyboard (B CH) is a key of its own - the same note held on both
+    // keyboards is two keys (HOLD, FREQ display).
+    const int bch = layerBChannel.load();
+    const bool bKey = bch > 0 && midiChannel == bch;
+
     // 21.6 LAYERS · LEARN: the next played key becomes the split point. Runs on the audio thread
-    // for MIDI, so only the note is handed over; the editor's timer writes the parameter.
-    if (splitLearnArmed.exchange(false))
+    // for MIDI, so only the note is handed over; the editor's timer writes the parameter. The split
+    // is channel 1's: a B CH key never becomes it (22.19).
+    if (! bKey && splitLearnArmed.exchange(false))
         learnedSplitNote.store(midiNote);
 
     // A real keypress no longer ends HOLD (22.15): latchHeldKey keeps it sounding and records the
     // chord HOLD comes back with. While held it drives the FREQ-knob display to the played
     // frequency (it reverts to base on release, or to a key HOLD still keeps).
     if (midiNote >= 0 && midiNote < 128)
-        (midiNote < 64 ? heldNotesLo : heldNotesHi).fetch_or(1ULL << (midiNote & 63));
+        (midiNote < 64 ? (bKey ? heldNotesBLo : heldNotesLo) : (bKey ? heldNotesBHi : heldNotesHi)).fetch_or(1ULL << (midiNote & 63));
     // The FREQ display moves on the layers the key plays only (SPLIT: its side; 2026-12-10).
     if (midiNote >= 0 && midiNote < 128)
     {
-        const int layers = keyLayers (midiNote);
-        const int before = keyLayersOf[midiNote].fetch_or ((std::uint8_t) layers);
+        if (bKey) keyChanB[midiNote].store ((std::uint8_t) midiChannel);
+        const int layers = keyLayers (midiChannel, midiNote);
+        const int before = keyLayersOf[bKey ? 1 : 0][midiNote].fetch_or ((std::uint8_t) layers);
         for (int l = 0; l < 2; ++l)
             if ((layers >> l) & 1)
             {
@@ -411,12 +421,16 @@ void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, i
         return;   // the drone's FREQ display goes back to base where it ends (droneOff / the kill)
     if (midiChannel == kAuditionChannel || midiChannel == kAuditionChannelB)
         return;                          // neither one ever entered the held-note set
-    if (midiNote >= 0 && midiNote < 128)
-        (midiNote < 64 ? heldNotesLo : heldNotesHi).fetch_and(~(1ULL << (midiNote & 63)));
+    if (midiNote < 0 || midiNote > 127)
+        return;
+    // 22.19: a B CH key is found by the channel it went down on (B CH may have changed since).
+    const bool bKey = midiChannel != 1 && keyChanB[midiNote].load() == midiChannel
+                   && (((midiNote < 64 ? heldNotesBLo : heldNotesBHi).load() >> (midiNote & 63)) & 1u) != 0;
+    if (bKey) keyChanB[midiNote].store (0);
+    (midiNote < 64 ? (bKey ? heldNotesBLo : heldNotesLo) : (bKey ? heldNotesBHi : heldNotesHi)).fetch_and(~(1ULL << (midiNote & 63)));
     // Its layers settle: back to a kept key, a drone or base once no key is down there.
-    if (midiNote >= 0 && midiNote < 128)
     {
-        const int layers = keyLayersOf[midiNote].exchange (0);
+        const int layers = keyLayersOf[bKey ? 1 : 0][midiNote].exchange (0);
         for (int l = 0; l < 2; ++l)
             if ((layers >> l) & 1)
             {
@@ -426,77 +440,102 @@ void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, i
     }
 }
 
-// Stories 22.15 - 22.18 - HOLD holds the played keys. Always: the player's channel-1 keys (no
-// agent notes) are tracked per HOLD side (with SPLIT on: below the split note the left side, from
-// it up the main side), and the keys of a side down together are recorded as the chord that side
-// comes back with. While a side's `hold`: its keys sound and are kept past their release (their
-// note-offs are dropped); a key while none of the side is down starts a new chord and releases
-// the old one. HOLD off - switch, step preview, a started figure, KEYBOARD off, a render, SPLIT
-// off for the left side - or the side's layer changing releases the kept keys. Audio thread,
-// once per block, after the keyboard state merged the on-screen keys.
+// Stories 22.15 - 22.19 - HOLD holds the played keys. Always: the player's channel-1 keys (no
+// agent notes) and, 22.19, the second keyboard's (B CH) are tracked per HOLD side (with SPLIT on:
+// below the split note the left side, from it up the main side; B CH's keys always the left side),
+// and the keys of a side down together are recorded as the chord that side comes back with. While
+// a side's `hold`: its keys sound and are kept past their release (their note-offs are dropped); a
+// key while none of the side is down starts a new chord and releases the old one. HOLD off -
+// switch, step preview, a started figure, KEYBOARD off, a render, SPLIT / B CH off for the left
+// side - or the side's layer changing releases the kept keys. Audio thread, once per block, after
+// the keyboard state merged the on-screen keys. Keys are KeySet ids: note (channel 1) or note + 128
+// (B CH); a held key's note-off goes out on its own channel.
 void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2])
 {
     auto& kept = latchScratch;   // RT: reused, sized in prepareToPlay
     kept.clear();
     bool changed = false;
-    auto releaseSide = [&kept, &changed] (HoldSide& h, int pos, bool skipDown)
+    auto offFor = [this] (int k) { return juce::MidiMessage::noteOff (k >= 128 ? juce::jmax (1, latchBChannel) : 1, k & 127); };
+    // kind: 0 every key, 1 channel 1's only, 2 B CH's only.
+    auto inKind = [] (int k, int kind) { return kind == 0 || (kind == 1) == (k < 128); };
+    auto releaseKeys = [&] (HoldSide& h, int pos, bool skipDown, int kind)
     {
-        h.latched.forEach ([&] (int n) { if (! (skipDown && h.playerDown.has (n))) kept.addEvent (juce::MidiMessage::noteOff (1, n), pos); });
-        h.latched = {};
+        h.latched.forEach ([&] (int k)
+        {
+            if (! inKind (k, kind)) return;
+            if (! (skipDown && h.playerDown.has (k))) kept.addEvent (offFor (k), pos);
+            h.latched.remove (k);
+        });
         changed = true;
     };
     for (auto& h : holdSides)
         if (! h.pendingRelease.empty())   // a preset load dropped the latch; voices may have survived (B kept)
         {
-            h.pendingRelease.forEach ([&kept] (int n) { kept.addEvent (juce::MidiMessage::noteOff (1, n), 0); });
+            h.pendingRelease.forEach ([&] (int k) { kept.addEvent (offFor (k), 0); });
             h.pendingRelease = {};
             changed = true;
         }
+    // 22.19: B CH changed - the keys held from the old channel go (on that channel); keys still
+    // pressed there end with their own note-offs, which the router still routes by channel.
+    if (holdBChannel != latchBChannel)
+    {
+        for (auto& h : holdSides)
+        {
+            releaseKeys (h, 0, true, 2);
+            for (int k = 128; k < 256; ++k) h.playerDown.remove (k);
+        }
+        latchBChannel = holdBChannel;
+    }
     // HOLD off: keys still pressed end with their own note-offs, released ones need ours.
     for (int s = 0; s < 2; ++s)
         if (! hold[s] && ! holdSides[(size_t) s].latched.empty())
-            releaseSide (holdSides[(size_t) s], 0, true);
+            releaseKeys (holdSides[(size_t) s], 0, true, 0);
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         const int n = m.getNoteNumber();
-        const bool playerKey = m.getChannel() == 1 && (m.isNoteOn() || m.isNoteOff()) && ! isAgentNote (n);
-        if (m.getChannel() == 1 && (m.isAllNotesOff() || m.isAllSoundOff()))
+        const int ch = m.getChannel();
+        const bool bKey = holdBChannel > 0 && ch == holdBChannel;
+        const bool playerKey = (m.isNoteOn() || m.isNoteOff()) && ((ch == 1 && ! isAgentNote (n)) || bKey);
+        const int key = bKey ? n + 128 : n;
+        if ((ch == 1 || bKey) && (m.isAllNotesOff() || m.isAllSoundOff()))
         {
+            const int kind = bKey ? 2 : 0;   // a channel-1 panic ends every held key (as before 22.19), B CH's only its own
             for (auto& h : holdSides)
             {
-                h.playerDown = {};
+                for (int k = 0; k < 256; ++k)
+                    if (inKind (k, kind)) h.playerDown.remove (k);
                 if (! h.latched.empty())
-                    releaseSide (h, meta.samplePosition, false);   // a panic ends the held keys too, explicitly
+                    releaseKeys (h, meta.samplePosition, false, kind);   // a panic ends the held keys too, explicitly
             }
         }
         else if (playerKey && m.isNoteOn())
         {
             // 22.16: ONE rule for the held chord and the chord HOLD comes back with - the player's
-            // channel-1 keys (no agent notes) of this side down together. A key while none of the
-            // side is down starts a new chord; a key while others are down joins it.
-            const int side = holdSideOf (n);
+            // keys (no agent notes) of this side down together. A key while none of the side is
+            // down starts a new chord; a key while others are down joins it.
+            const int side = holdSideOf (ch, n);
             auto& h = holdSides[(size_t) side];
-            if (auto& o = holdSides[(size_t) (1 - side)]; o.latched.has (n))   // the split moved: one note, one side
+            if (auto& o = holdSides[(size_t) (1 - side)]; o.latched.has (key))   // the split moved: one key, one side
             {
-                kept.addEvent (juce::MidiMessage::noteOff (1, n), meta.samplePosition);
-                o.latched.remove (n);
+                kept.addEvent (offFor (key), meta.samplePosition);
+                o.latched.remove (key);
                 changed = true;
             }
             const bool newChord = h.playerDown.empty();
-            h.playerDown.add (n);
+            h.playerDown.add (key);
             if (newChord) h.chordBuild = {};
             if (h.chordBuild.count() < kMaxHoldNotes) h.chordBuild.add (n);   // a layer has 8 voices
             h.chordLo.store (h.chordBuild.lo); h.chordHi.store (h.chordBuild.hi);
             if (hold[side])
             {
                 if (newChord && ! h.latched.empty())
-                    releaseSide (h, meta.samplePosition, false);   // the old chord goes, the new one starts
-                else if (h.latched.has (n))
-                    kept.addEvent (juce::MidiMessage::noteOff (1, n), meta.samplePosition);   // restart on one voice
-                h.latched.add (n);
+                    releaseKeys (h, meta.samplePosition, false, 0);   // the old chord goes, the new one starts
+                else if (h.latched.has (key))
+                    kept.addEvent (offFor (key), meta.samplePosition);   // restart on one voice
+                h.latched.add (key);
                 h.latchB = side == kHoldLeft || (! holdSplit && isFocusB());
-                h.latchLayers = holdSplit ? (side == kHoldLeft ? 2 : 1) : (getLayerFocus() == 2 ? 3 : h.latchB ? 2 : 1);
+                h.latchLayers = side == kHoldLeft ? 2 : holdSplit ? 1 : (getLayerFocus() == 2 ? 3 : h.latchB ? 2 : 1);
                 for (int l = 0; l < 2; ++l)
                     if ((h.latchLayers >> l) & 1) latchedShown[l].store (n);
                 changed = true;
@@ -508,9 +547,9 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
             for (int s = 0; s < 2; ++s)   // both sides: the split may have moved since the key went down
             {
                 auto& h = holdSides[(size_t) s];
-                const bool wasDown = h.playerDown.has (n);   // the side the key went down on
-                h.playerDown.remove (n);
-                keptByHold = keptByHold || (wasDown && hold[s] && h.latched.has (n));
+                const bool wasDown = h.playerDown.has (key);   // the side the key went down on
+                h.playerDown.remove (key);
+                keptByHold = keptByHold || (wasDown && hold[s] && h.latched.has (key));
             }
             if (keptByHold)
             {
@@ -689,7 +728,8 @@ void SynthyProcessor::updateMatrixModuleEnables()
     // 2026-11-18). An instrument module (COMPRESSOR, STEREO, MASTER, CHAOS) is shared: B's claim on
     // it counts while B sounds (live keys or a pattern aimed at it); a claim from either keeps it on.
     const auto playingNow = layersPlaying();
-    const bool bOn = playingNow.b || lanes[1].sounding();   // 21.8: B's own running figure makes it sound
+    const bool bOn = playingNow.b || lanes[1].sounding()    // 21.8: B's own running figure makes it sound
+                  || layerBChannel.load() != 0;             // 22.19: ...and B CH (a second keyboard plays it)
     std::set<juce::String> claimed;
     for (const juce::String pre : { juce::String(), juce::String(Modules::kLayerBPrefix) })
     {
@@ -1446,10 +1486,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         endHold();
     holdSplit     = isSplitOn();
     holdSplitNote = (int) *apvts.getRawParameterValue (Parameters::ID::splitNote);
-    if (! holdSplit)
+    holdBChannel  = layerBChannel.load();   // 22.19: B CH - its keys are the left side's, with or without SPLIT
+    if (! holdSplit && holdBChannel == 0)
         holdSides[kHoldLeft].on.store (false);
     const bool holdAllowed = ! isHostedByDaw() || droneForTest;
     const NoteSet keysDown { heldNotesLo.load(), heldNotesHi.load() };
+    const bool keysDownB = holdBChannel > 0 && (heldNotesBLo.load() | heldNotesBHi.load()) != 0;   // B CH keys: the left side
     auto droneOff = [this] (HoldSide& h)
     {
         h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
@@ -1469,8 +1511,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // a figure starting ends HOLD; switching HOLD on over one does nothing (22.18 review).
         if (h.on.load() && lanes[layerB ? 1u : 0u].latchedRoot.load() >= 0)
             h.on.store (false);
-        bool keyOnSide = false;   // a key down on this side sounds itself
-        keysDown.forEach ([&] (int n) { keyOnSide = keyOnSide || holdSideOf (n) == s; });
+        bool keyOnSide = s == kHoldLeft && keysDownB;   // a key down on this side sounds itself
+        keysDown.forEach ([&] (int n) { keyOnSide = keyOnSide || holdSideOf (1, n) == s; });
         // Keys latched into another layer than this side's now (a layer switch, SPLIT on or off)
         // stay where they were played: released, the drone takes over on the new layer.
         holdHere[s] = holdAllowed && h.on.load() && ! (! h.latched.empty() && h.latchB != layerB);
@@ -1484,9 +1526,9 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (wantDrone && ! h.droneOn)
         {
             h.droneNotes = getHoldChord (s);
-            if (h.droneNotes.empty())   // nothing played on this side yet: C4, or an octave below the split
+            if (h.droneNotes.empty())   // nothing played on this side yet: C4, an octave below the split, or C3 (B CH alone)
             {
-                int n = s == kHoldMain ? kDroneNote : juce::jlimit (0, 127, holdSplitNote - 12);
+                int n = s == kHoldMain ? kDroneNote : holdSplit ? juce::jlimit (0, 127, holdSplitNote - 12) : kDroneNote - 12;
                 if (other.droneNotes.has (n) && n >= 12) n -= 12;
                 h.droneNotes.add (n);
             }
@@ -1522,33 +1564,58 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // What clears a standing value without the hardware: CC 121 (Reset All Controllers) recentres
     // the bend and zeroes the wheel; a change of the enabled MIDI inputs (a device unplugged
     // mid-bend never sends its 8192) recentres the bend — controllerInputsChanged sets the flag.
+    // 22.19: with B CH set, the second keyboard's bend and wheel move B only; every other channel's
+    // (and the on-screen wheels) move A, and B too while the selection / SPLIT has B playing from
+    // channel 1. B CH off: B takes A's values, exactly as before.
+    const auto playing = layersPlaying();
+    const int bendBch = holdBChannel;      // this block's B CH (read above)
+    const bool bFollowsA = bendBch == 0 || playing.b;
+    const float wheelNow = modWheel.load();   // read once: an on-screen move between two reads would be lost to B
+    if (bendBch > 0 && playing.b && wheelNow != modWheelSeen)
+        modWheelB = wheelNow;              // the on-screen mod wheel moved (message thread)
+    float wheelSeen = wheelNow;            // what A's wheel is after this block's own MIDI (not a screen move)
     if (recentreBend.exchange (false))
-        pitchBend = 0.0f;
+        pitchBend = pitchBendB = 0.0f;
     // The KEYBOARD module's on-screen wheels (22.2 addendum): a mouse move is no MIDI, so it works
     // in a DAW as well. It lands before the buffer is read: hardware in the same block wins, and
     // otherwise the last mover wins either way (the wheel is a position, not an offset).
     if (screenBendPending.exchange (false))
+    {
         pitchBend = screenBend.load();
+        if (bFollowsA) pitchBendB = pitchBend;
+    }
     for (const auto meta : midiMessages)
     {
         if (meta.numBytes < 3) continue;
         const int status = meta.data[0] & 0xF0;
         if ((meta.data[0] & 0x0F) >= kCcChannels) continue;
+        const bool toB = bendBch > 0 && (meta.data[0] & 0x0F) == bendBch - 1;   // the second keyboard: B only
+        const bool toA = ! toB;
+        const bool alsoB = toB || bFollowsA;
         if (status == 0xB0 && (meta.data[1] & 0x7F) == 121)
         {
-            pitchBend = 0.0f;
-            modWheel.store (0.0f);
+            if (toA)   { pitchBend = 0.0f; modWheel.store (0.0f); wheelSeen = 0.0f; }
+            if (alsoB) { pitchBendB = 0.0f; modWheelB = 0.0f; }
             continue;
         }
         if (status == 0xE0)
         {
             const int v = (meta.data[1] & 0x7F) | ((meta.data[2] & 0x7F) << 7);   // 0..16383, centre 8192
             // Full up is exactly +1 and full down exactly -1 (the two halves differ by one step).
-            pitchBend = v >= 8192 ? (float) (v - 8192) / 8191.0f : (float) (v - 8192) / 8192.0f;
+            const float b = v >= 8192 ? (float) (v - 8192) / 8191.0f : (float) (v - 8192) / 8192.0f;
+            if (toA)   pitchBend = b;
+            if (alsoB) pitchBendB = b;
         }
         else if (status == 0xB0 && (meta.data[1] & 0x7F) == 1)
-            modWheel.store ((float) (meta.data[2] & 0x7F) / 127.0f);
+        {
+            const float w = (float) (meta.data[2] & 0x7F) / 127.0f;
+            if (toA)   { modWheel.store (w); wheelSeen = w; }
+            if (alsoB) modWheelB = w;
+        }
     }
+    if (bendBch == 0)   // B CH off: one bend for both layers, as before (the wheel: where it is read below)
+        pitchBendB = pitchBend;
+    modWheelSeen = wheelSeen;              // a screen move after the read above still differs next block
     pitchBendShown.store (pitchBend);   // the on-screen pitch wheel follows the hardware strip
 
     // Story 22.3: the pads play PERC. Notes (on, off, poly pressure) on the drum channel leave the
@@ -1734,7 +1801,6 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // single global value), which matches the editor's ring feed exactly, so ring == audio.
     // Which layers SOUND this block (21.6/21.7): live keys, a pattern aimed at them, or a release
     // tail still fading. One predicate for the render and the master-bus modulation (review).
-    const auto playing = layersPlaying();
     const auto keys = keyScope(playing);   // 21.8: which keys reach which layer (and its lane)
     std::uint8_t activeLanes = 0;          // bit i = lane i's STEP SEQ or ARP replaces its keys
     for (auto& l : lanes)
@@ -1749,7 +1815,9 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (const auto m = meta.getMessage(); m.isNoteOn() && m.getChannel() == kAuditionChannelB) { previewB = true; break; }
     // A figure of B's that can play (switched on AND latched) — a switch alone renders nothing (review).
     const bool bFigure  = lanes[1].blockSeq && lanes[1].latchedRoot.load() >= 0;
-    const bool layerBOn = playing.b || engineB.isSounding() || bFigure || previewB;
+    // 22.19: with B CH set, B is a manual of its own - it plays (renders, claims its shared modules)
+    // whatever the selection.
+    const bool layerBOn = playing.b || holdBChannel > 0 || engineB.isSounding() || bFigure || previewB;
     if (bFigure != laneBSoundingLast)      // B's shared-module claims follow its figure (message thread)
     {
         laneBSoundingLast = bFigure;
@@ -1760,10 +1828,16 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // steps within a block would step these block-rate targets. Stays exactly 0 while the wheel
     // is and has been at 0 (0 + c·0), and lands exactly on the wheel once it is close.
     {
-        const float w = modWheel.load();
         const float c = 1.0f - std::exp (-(float) buffer.getNumSamples() / (0.02f * (float) juce::jmax (1.0, getSampleRate())));
-        modWheelBus += c * (w - modWheelBus);
-        if (std::abs (w - modWheelBus) < 1.0e-4f) modWheelBus = w;
+        auto follow = [c] (float& bus, float w)
+        {
+            bus += c * (w - bus);
+            if (std::abs (w - bus) < 1.0e-4f) bus = w;
+        };
+        const float wA = modWheel.load();
+        if (holdBChannel == 0) modWheelB = wA;   // B CH off: one wheel for both layers, as before
+        follow (modWheelBus, wA);
+        follow (modWheelBusB, modWheelB);   // 22.19: B's own (= A's with B CH off)
     }
     std::array<double, ModMatrixConfig::kNumTargets> gMod {};
     {
@@ -1789,7 +1863,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     for (int i = 0; i < kNumLFOs; ++i) if (src == kLfoSrc[i]) sv = layer->getLfoDisplayValue(i);
                     if (src == (int) ModSource::ChaosX) sv = chaosDisplay[0].load();   // global attractor —
                     if (src == (int) ModSource::ChaosY) sv = chaosDisplay[1].load();   // same values the voices get
-                    if (src == (int) ModSource::ModWheel) sv = modWheelBus;            // 22.2: global too (smoothed above)
+                    if (src == (int) ModSource::ModWheel) sv = layer == &engineB ? modWheelBusB : modWheelBus;   // 22.2: global too (smoothed above)
                     const int tgt = (int) ModDest::targetOf(mod, par);
                     if (tgt > 0 && tgt < (int) gMod.size()) gMod[(size_t) tgt] += (double) amt * sv;
                 }
@@ -1825,6 +1899,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         PatchEngine::BlockContext ctxB = patchCtx;
         ctxB.accentDepth = lanes[1].seqAccent->load();
+        ctxB.bend        = pitchBendB;           // 22.19: B's own bend and wheel (A's with B CH off)
+        ctxB.modWheel    = holdBChannel == 0 ? patchCtx.modWheel : modWheelB;   // off: the very value A got
         engineB.beginBlock(ctxB);
     }
 
@@ -1901,26 +1977,29 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (activeLanes != 0)
         {
             auto& kept = arpKeptScratch; kept.clear();
-            std::bitset<128> liveThisBlock;   // live note-ons let through in THIS block (review)
+            std::bitset<256> liveThisBlock;   // live note-ons let through in THIS block (review); 22.19: + 128 = B CH
             for (const auto meta : midiMessages)
             {
                 auto m = meta.getMessage();
-                if (m.getChannel() == 1)
+                const int ch = m.getChannel();
+                const bool bKey = keys.bChannel > 0 && ch == keys.bChannel;   // 22.19: the second keyboard
+                if (ch == 1 || bKey)
                 {
                     // A key reaching only busy layers is the pattern's; one reaching an idle layer
                     // plays live there. A note-off follows its note-on — also when both land in this
                     // block (a tap, a short DAW clip note): the router learns of this block's
                     // note-ons only later, so they are remembered here.
                     const int nn = m.getNoteNumber() & 127;
+                    const size_t id = (size_t) nn + (bKey ? 128u : 0u);
                     if (m.isNoteOn())
                     {
                         std::uint8_t reach = 0;
                         for (const auto& l : lanes)
-                            if (keys.reaches(l.index, nn)) reach |= (std::uint8_t) (1u << l.index);
+                            if (keys.reaches(l.index, ch, nn)) reach |= (std::uint8_t) (1u << l.index);
                         if (reach != 0 && (reach & ~activeLanes) == 0) continue;
-                        liveThisBlock.set((size_t) nn);
+                        liveThisBlock.set(id);
                     }
-                    if (m.isNoteOff() && ! layerRouter.isRouted(1, nn) && ! liveThisBlock[(size_t) nn])
+                    if (m.isNoteOff() && ! layerRouter.isRouted(ch, nn) && ! liveThisBlock[id])
                         continue;
                 }
                 kept.addEvent(m, meta.samplePosition);
@@ -2017,6 +2096,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             if (h.droneOn && h.droneB) { rs.droneBLo |= h.droneNotes.lo; rs.droneBHi |= h.droneNotes.hi; }
         rs.auditionChannel = kAuditionChannel;
         rs.auditionChannelB = kAuditionChannelB;   // 21.8: B's STEP SEQ preview
+        rs.bChannel        = holdBChannel;         // 22.19: B CH's keys to B
         layerRouter.route(midiMessages, layerMidiA, layerMidiB, rs);
 
         engineA.processGlide(layerMidiA, kDroneChannel);
@@ -2187,7 +2267,8 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     if (! lane.blockSeq)
         return;
     auto& seq = lane.seq;
-    auto feeds = [&] (int n) { return keys.reaches (lane.index, n); };
+    auto feeds = [&] (int ch, int n) { return keys.reaches (lane.index, ch, n); };
+    const int bch = keys.bChannel;   // 22.19: the second keyboard's keys feed B's lane
 
     seq.enabled = true;
     seq.length  = (int) lane.seqLength->load();
@@ -2222,14 +2303,16 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     if (! lane.recordArmed.load())
     {
         for (int n = 0; n < 128 && root < 0; ++n)
-            if (keyboardState.isNoteOn(1, n) && feeds(n)) root = n;
+            if ((keyboardState.isNoteOn(1, n) && feeds(1, n)) || (bch > 0 && keyboardState.isNoteOn(bch, n) && feeds(bch, n)))
+                root = n;
         // A note whose note-off lands in the SAME block is already up by now and the search above
         // never sees it — a short clip note in a DAW, or a tapped key. It still latches: take the
         // lowest channel-1 note-on of this block (maintainer 2026-10-19, Bitwig: the figure started
         // "nur manchmal" — a block-alignment lottery).
         if (root < 0)
             for (const auto meta : rawMidi)
-                if (const auto m = meta.getMessage(); m.isNoteOn() && m.getChannel() == 1 && feeds(m.getNoteNumber()))
+                if (const auto m = meta.getMessage(); m.isNoteOn() && (m.getChannel() == 1 || (bch > 0 && m.getChannel() == bch))
+                                                      && feeds(m.getChannel(), m.getNoteNumber()))
                     if (root < 0 || m.getNoteNumber() < root)
                         root = m.getNoteNumber();
     }
@@ -2259,8 +2342,8 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
                 lane.hostKeysDown.reset ((size_t) m.getNoteNumber());
                 continue;
             }
-            if (m.isNoteOn() && ! feeds(m.getNoteNumber()))
-                continue;   // a key of another layer does not anchor this figure
+            if (m.isNoteOn() && ! feeds(1, m.getNoteNumber()))
+                continue;   // a key of another layer does not anchor this figure (hosted: no B CH, 22.19)
             if (m.isNoteOn())
             {
                 // A note-off at this very sample that the buffer orders AFTER the note-on still
@@ -2412,7 +2495,9 @@ void SynthyProcessor::laneOutput (PatternLane& lane, juce::MidiBuffer& midi, con
         // just updated). The drone lives on channel 16, so it's excluded.
         lane.arpHeld.clear();
         for (int n = 0; n < 128; ++n)
-            if (keyboardState.isNoteOn(1, n) && keys.reaches(lane.index, n)) lane.arpHeld.push_back(n);
+            if ((keyboardState.isNoteOn(1, n) && keys.reaches(lane.index, 1, n))
+                || (keys.bChannel > 0 && keyboardState.isNoteOn(keys.bChannel, n) && keys.reaches(lane.index, keys.bChannel, n)))
+                lane.arpHeld.push_back(n);   // 22.19: B CH's keys join B's chord
         arp.setHeldNotes(lane.arpHeld);
         arp.processBlock(numSamples, midi, lane.channel);
     }
@@ -3709,6 +3794,18 @@ juce::String SynthyProcessor::getActiveControllerProfile() const
 {
     const auto* profile = activeControllerProfile();
     return profile != nullptr ? profile->name : juce::String();
+}
+
+// Story 22.19 - B CH (message thread). Standalone only: hosted it stays off.
+void SynthyProcessor::setLayerBChannel (int ch)
+{
+    if (isHostedByDaw())
+        return;
+    if (! isValidLayerBChannel (ch)) ch = 0;
+    if (layerBChannel.exchange (ch) == ch)
+        return;
+    PresetIO::setSetting ("LayerBChannel", ch == 0 ? juce::String ("Off") : juce::String (ch));
+    matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
 }
 
 void SynthyProcessor::setControllerProfileChoice (const juce::String& name)

@@ -184,7 +184,8 @@ public:
 
     // Story 22.18: with SPLIT on, HOLD has a switch on each side of the keys - left for the keys
     // below the split (layer B), right for the keys from it up (layer A). Standalone only (the
-    // editor adds them there); shown only while SPLIT is on.
+    // editor adds them there); shown only while SPLIT is on - or, 22.19, B CH is set (left = the
+    // second keyboard's keys).
     void addHoldButtons (std::function<void()> onLeft, std::function<void()> onRight)
     {
         int i = 0;
@@ -198,8 +199,8 @@ public:
             b->setColour (juce::TextButton::buttonOnColourId, left ? rack::kLayerBColour : rack::kLayerAColour.darker (0.35f));
             b->setColour (juce::TextButton::textColourOffId,  juce::Colours::white.withAlpha (0.75f));
             b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
-            b->setTooltip (left ? "HOLD for the keys left of the split (layer B) - Enter"
-                                : "HOLD for the keys right of the split (layer A) - Shift+Enter");
+            b->setTooltip (left ? "HOLD B: the keys left of the split / of the B CH keyboard (layer B) - Enter"
+                                : "The main keyboard's HOLD (with SPLIT: layer A, keys right of the split) - Shift+Enter");
             b->onClick = left ? std::move (onLeft) : std::move (onRight);
             addChildComponent (*b);
         }
@@ -668,6 +669,7 @@ private:
     // processBlock), so it only parks the note here; the 30 Hz timer picks it up on the message
     // thread and does the parameter write. -1 = nothing pending.
     std::atomic<int> seqPendingNote { -1 };
+    static constexpr int kSeqPendingFromB = 256;   // 22.19: the parked note came from B CH (B's figure only)
     std::array<bool, SynthyProcessor::kNumLanes> seqOnLast { false, false };   // edge: "STEP SEQ was switched off" (ends a recording)
     void handleNoteOn  (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
@@ -711,6 +713,9 @@ private:
     // Story 22.11: a small "?" beside the controller combo opens the controller help page
     // (Resources/<LANG>/controller.md) in the shared HelpPanel. Shown wherever the combo is.
     juce::TextButton controllerHelpBtn { "?" };
+    // Story 22.19: B CH - a second keyboard's MIDI channel always plays layer B. Standalone only.
+    juce::ComboBox layerBChannelBox;
+    int keyboardChannelsShown = -1;   // the B CH the keyboard display was last set for
     void showControllerHelp();
     int controllerBoxRevision = -1;
     void refreshControllerBox();

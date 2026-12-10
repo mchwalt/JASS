@@ -307,6 +307,31 @@ namespace
         one (juce::MidiMessage::noteOn (SynthyProcessor::kAuditionChannelB, 60, 0.8f));
         expect (b.getNumEvents() == 1 && a.getNumEvents() == 0, "selection A: B's step preview (ch 12) -> B only");
         one (juce::MidiMessage::noteOff (SynthyProcessor::kAuditionChannelB, 60));
+        // 22.19 B CH: the second keyboard's channel plays B, ahead of the selection and the split.
+        s.playA = true; s.playB = false; s.split = false; s.liveBlock = LayerRouter::kNone; s.bChannel = 2;
+        one (juce::MidiMessage::noteOn (2, 50, 0.8f));  expect (b.getNumEvents() == 1 && a.getNumEvents() == 0, "22.19 B CH 2, selection A: a ch 2 key -> B only");
+        one (juce::MidiMessage::noteOn (1, 50, 0.8f));  expect (a.getNumEvents() == 1 && b.getNumEvents() == 0, "...the same note on ch 1 -> A only");
+        one (juce::MidiMessage::noteOff (1, 50));       expect (a.getNumEvents() == 1 && b.getNumEvents() == 0, "...ch 1's note-off -> A, ch 2's key stays");
+        s.bChannel = 3;   // B CH changes while the ch 2 key is held: its note-off follows its note-on
+        one (juce::MidiMessage::noteOff (2, 50));       expect (b.getNumEvents() == 1 && a.getNumEvents() == 0, "B CH changed while held: ch 2's note-off still -> B");
+        s.bChannel = 2; s.playB = true;   // A+B
+        one (juce::MidiMessage::noteOn (1, 60, 0.8f));  expect (a.getNumEvents() == 1 && b.getNumEvents() == 1, "B CH 2, A+B: a ch 1 key -> both");
+        one (juce::MidiMessage::noteOff (1, 60));
+        s.split = true;   // SPLIT 60: B CH's key above the split is still B's
+        one (juce::MidiMessage::noteOn (2, 72, 0.8f));  expect (b.getNumEvents() == 1 && a.getNumEvents() == 0, "B CH 2, SPLIT: a ch 2 key above the split -> B only");
+        one (juce::MidiMessage::noteOff (2, 72));
+        s.liveBlock = LayerRouter::kB;   // B's figure runs: it takes the second keyboard's keys
+        one (juce::MidiMessage::noteOn (2, 40, 0.8f));  expect (a.getNumEvents() == 0 && b.getNumEvents() == 0, "B CH 2, B's figure running: a ch 2 key plays no layer live");
+        one (juce::MidiMessage::noteOff (2, 40));
+        s.split = false; s.playB = false; s.liveBlock = LayerRouter::kNone; s.bChannel = 0;
+        one (juce::MidiMessage::noteOn (2, 50, 0.8f));  expect (a.getNumEvents() == 1 && b.getNumEvents() == 0, "B CH off, selection A: a ch 2 key -> A (as before)");
+        one (juce::MidiMessage::noteOff (2, 50));
+        expect (SynthyProcessor::parseLayerBChannel ("") == 0 && SynthyProcessor::parseLayerBChannel ("12") == 0
+                    && SynthyProcessor::parseLayerBChannel ("abc") == 0 && SynthyProcessor::parseLayerBChannel ("10") == 0
+                    && SynthyProcessor::parseLayerBChannel ("1") == 0 && SynthyProcessor::parseLayerBChannel ("2x") == 0
+                    && SynthyProcessor::parseLayerBChannel ("Off") == 0 && SynthyProcessor::parseLayerBChannel ("2") == 2
+                    && SynthyProcessor::parseLayerBChannel ("11") == 11 && SynthyProcessor::parseLayerBChannel (" 9 ") == 9,
+                "22.19 Settings LayerBChannel: missing / 12 / abc / 10 / 1 / 2x / Off -> off; 2, 11, 9 kept");
     }
 
     struct Rig
@@ -5612,6 +5637,258 @@ namespace
     }
 }
 
+namespace
+{
+    // Story 22.19 - B CH: a second keyboard's channel always plays layer B (the processor path).
+    void bChannelChecks()
+    {
+        using namespace Parameters;
+        std::cout << "B CH (22.19): a second keyboard plays layer B" << std::endl;
+        auto on  = [] (int ch, int n) { return juce::MidiMessage::noteOn (ch, n, 0.8f); };
+        auto off = [] (int ch, int n) { return juce::MidiMessage::noteOff (ch, n); };
+        const juce::String b (Modules::kLayerBPrefix);
+        Rig r;
+        r.p->allowDroneForTest();
+        // Voices of a layer whose key is down on a channel (the 'voices' diagnosis).
+        auto downOn = [&r] (bool layerB, int ch)
+        {
+            int n = 0;
+            const auto all = r.p->describeVoices();   // keep it alive: the array lives inside it
+            if (auto* arr = all[layerB ? "b" : "a"].getArray())
+                for (const auto& v : *arr)
+                    if ((int) v["channel"] == ch && (bool) v["keyDown"]) ++n;
+            return n;
+        };
+        r.run (0.05);
+        {   // hosted (the rig is the DAW path): the editor's setter does nothing
+            r.p->setLayerBChannel (2);
+            expect (r.p->getLayerBChannel() == 0, "hosted: B CH stays off");
+        }
+        r.p->setLayerBChannelForTest (10);
+        expect (r.p->getLayerBChannel() == 0, "B CH 10 (the pads) is not offered");
+        r.p->setLayerBChannelForTest (2);
+        r.run (0.05);
+
+        // Second manual: selection A, ch 2 plays B only, ch 1 A only.
+        r.block ({ { 0, on (2, 48) } });
+        const int b1 = r.p->layerKeysDown (true), a1 = r.p->layerKeysDown (false);
+        r.block ({ { 0, on (1, 72) } });
+        const int b2 = r.p->layerKeysDown (true), a2 = r.p->layerKeysDown (false);
+        r.block ({ { 0, off (2, 48) }, { 0, off (1, 72) } });
+        r.run (0.05);
+        expect (b1 == 1 && a1 == 0 && b2 == 1 && a2 == 1, "B CH 2, selection A: a ch 2 key sounds on B only, a ch 1 key on A only");
+        expect (r.p->layerKeysDown (true) == 0 && r.p->layerKeysDown (false) == 0, "...both released: nothing left down");
+
+        // A+B: ch 1 plays both, ch 2 B only.
+        r.set (ID::layerFocus, 2.0f); r.run (0.02);
+        r.block ({ { 0, on (1, 60) } });
+        const int ab1b = r.p->layerKeysDown (true), ab1a = r.p->layerKeysDown (false);
+        r.block ({ { 0, on (2, 40) } });
+        const int ab2b = r.p->layerKeysDown (true), ab2a = r.p->layerKeysDown (false);
+        r.block ({ { 0, off (1, 60) }, { 0, off (2, 40) } });
+        r.set (ID::layerFocus, 0.0f); r.run (0.05);
+        expect (ab1b == 1 && ab1a == 1 && ab2b == 2 && ab2a == 1, "B CH 2, A+B: a ch 1 key on both, a ch 2 key on B only");
+
+        // Same note on both keyboards: two keys - ch 1's release leaves B's key and FREQ alone.
+        r.block ({ { 0, on (1, 48) } });
+        r.block ({ { 0, on (2, 48) } });
+        r.block ({ { 0, off (1, 48) } });
+        r.run (0.02);
+        expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 0
+                    && std::abs (r.p->getNoteRatio (true) - 0.5f) < 1.0e-3f && std::abs (r.p->getNoteRatio (false) - 1.0f) < 1.0e-4f,
+                "same note on ch 1 and ch 2, ch 1 released: B's C3 sounds on and shows on B's FREQ, A back at base");
+        r.block ({ { 0, off (2, 48) } });
+        r.run (0.05);
+        expect (std::abs (r.p->getNoteRatio (true) - 1.0f) < 1.0e-4f && r.p->layerKeysDown (true) == 0, "...ch 2 released: B at base, nothing down");
+
+        // Bend / mod wheel: ch 2's move B only, ch 1's A only (selection A).
+        r.block ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) } });
+        const float bendB = r.p->layerBendForTest (true), bendA = r.p->layerBendForTest (false);
+        const float wheelB = r.p->layerWheelForTest (true), wheelA = r.p->layerWheelForTest (false);
+        r.block ({ { 0, juce::MidiMessage::pitchWheel (1, 0) } });
+        const float bendB2 = r.p->layerBendForTest (true), bendA2 = r.p->layerBendForTest (false);
+        r.set (ID::layerFocus, 2.0f);
+        r.block ({ { 0, juce::MidiMessage::pitchWheel (1, 8192) } });
+        const float bendB3 = r.p->layerBendForTest (true);
+        r.set (ID::layerFocus, 0.0f);
+        r.block ({ { 0, juce::MidiMessage::pitchWheel (2, 8192) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 0) },
+                   { 0, juce::MidiMessage::controllerEvent (1, 1, 0) } });
+        expect (std::abs (bendB - 1.0f) < 1.0e-6f && std::abs (bendA) < 1.0e-6f && std::abs (wheelB - 1.0f) < 1.0e-6f && wheelA < 1.0e-6f,
+                "ch 2's bend and mod wheel move B only");
+        expect (std::abs (bendA2 + 1.0f) < 1.0e-6f && std::abs (bendB2 - 1.0f) < 1.0e-6f, "ch 1's bend moves A only (selection A)");
+        expect (std::abs (bendB3) < 1.0e-6f, "...and B too while B plays from ch 1 (A+B)");
+        r.block ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) },
+                   { 0, juce::MidiMessage::pitchWheel (1, 0) }, { 0, juce::MidiMessage::controllerEvent (1, 1, 127) } });
+        r.block ({ { 0, juce::MidiMessage::controllerEvent (2, 121, 0) } });
+        expect (std::abs (r.p->layerBendForTest (true)) < 1.0e-6f && r.p->layerWheelForTest (true) < 1.0e-6f
+                    && std::abs (r.p->layerBendForTest (false) + 1.0f) < 1.0e-6f && std::abs (r.p->layerWheelForTest (false) - 1.0f) < 1.0e-6f,
+                "CC 121 on ch 2 recentres B's bend and zeroes B's wheel; A's stay");
+        r.block ({ { 0, juce::MidiMessage::controllerEvent (1, 121, 0) } });
+
+        // HOLD B without SPLIT: holds ch 2's chord on B; off releases it on ch 2.
+        expect (! r.p->isSplitOn() && r.p->hasTwoHoldSides(), "B CH set: HOLD has two sides without SPLIT");
+        r.p->setHoldChord ({}, SynthyProcessor::kHoldLeft);   // no chord played on the left side yet
+        r.p->setHoldLeft (true);
+        expect (r.p->isHoldLeftOn(), "...HOLD B switches on without SPLIT");
+        r.run (0.05);
+        expect (r.p->layerKeysDown (true) == 1 && r.p->layerKeysDown (false) == 0 && downOn (true, SynthyProcessor::kDroneChannel) == 1
+                    && std::abs (r.p->getNoteRatio (true) - 0.5f) < 1.0e-3f,
+                "HOLD B before any chord, no SPLIT: its drone is C3, on B");
+        r.block ({ { 0, on (2, 48) }, { 0, on (2, 52) } });
+        r.block ({ { 0, off (2, 48) }, { 0, off (2, 52) } });
+        r.run (0.05);
+        expect (r.p->layerKeysDown (true) == 2 && r.p->layerKeysDown (false) == 0, "HOLD B: a ch 2 chord is held on B past its release");
+        r.block ({ { 0, on (1, 72) } });
+        r.block ({ { 0, off (1, 72) } });
+        r.run (0.05);
+        expect (r.p->layerKeysDown (true) == 2 && r.p->layerKeysDown (false) == 0, "a ch 1 key (HOLD A off) leaves HOLD B's chord alone and is not held");
+        r.p->setHoldLeft (false);
+        r.run (0.05);
+        expect (r.p->layerKeysDown (true) == 0, "HOLD B off releases the chord (its note-offs on ch 2)");
+        for (const int panicCh : { 2, 1 })   // a panic on B CH, and one on ch 1, end HOLD B's held keys
+        {
+            r.p->setHoldLeft (true);
+            r.block ({ { 0, on (2, 48) }, { 0, on (2, 52) } });
+            r.block ({ { 0, off (2, 48) }, { 0, off (2, 52) } });
+            r.run (0.05);
+            const int heldCh2 = downOn (true, 2);
+            r.block ({ { 0, juce::MidiMessage::allNotesOff (panicCh) } });
+            r.run (0.05);
+            expect (heldCh2 == 2 && downOn (true, 2) == 0 && r.p->isHoldLeftOn(),
+                    panicCh == 2 ? "All-Notes-Off on ch 2 ends HOLD B's ch 2 chord (HOLD B stays on, its drone takes over)"
+                                 : "All-Notes-Off on ch 1 ends HOLD B's ch 2 chord too");
+            r.p->setHoldLeft (false);
+            r.run (0.05);
+        }
+        expect (r.p->layerKeysDown (true) == 0, "...HOLD B off: nothing on B");
+
+        // B CH changes while HOLD B holds a ch 2 key: released on ch 2, no hanging voice.
+        r.p->setHoldLeft (true);
+        r.block ({ { 0, on (2, 50) } });
+        r.block ({ { 0, off (2, 50) } });
+        r.run (0.05);
+        const int heldBefore = downOn (true, 2);
+        r.p->setLayerBChannelForTest (3);
+        r.run (0.05);
+        const int ch2After = downOn (true, 2), droneAfter = downOn (true, SynthyProcessor::kDroneChannel);
+        r.p->setHoldLeft (false);
+        r.run (0.05);
+        expect (heldBefore == 1 && ch2After == 0 && droneAfter == 1 && r.p->layerKeysDown (true) == 0,
+                "B CH 2 -> 3 with a held ch 2 key: released on ch 2 (the drone takes over), HOLD B off - nothing hangs");
+        r.p->setLayerBChannelForTest (2);
+        r.run (0.02);
+
+        // LEARN ignores ch 2.
+        r.p->armSplitLearn (true);
+        r.block ({ { 0, on (2, 55) } });
+        r.block ({ { 0, off (2, 55) } });
+        const bool stillArmed = r.p->isSplitLearnArmed() && r.p->takeLearnedSplitNote() < 0;
+        r.block ({ { 0, on (1, 57) } });
+        r.block ({ { 0, off (1, 57) } });
+        expect (stillArmed && r.p->takeLearnedSplitNote() == 57, "split LEARN ignores a ch 2 key and takes the next ch 1 key");
+        r.p->armSplitLearn (false);
+
+        // B's STEP SEQ takes ch 2's key as its root; A's does not.
+        auto& fb = r.p->getPatterns().steps[1];
+        fb.setOn (0, true); fb.setPitch (0, 0);
+        auto& fa = r.p->getPatterns().steps[0];
+        fa.setOn (0, true); fa.setPitch (0, 0);
+        r.set (ID::seqOn, 1.0f);
+        setParam (*r.p, b + ID::seqOn, 1.0f);
+        r.run (0.02);
+        r.block ({ { 0, on (2, 43) } });
+        r.block ({ { 0, off (2, 43) } });
+        const int rootB = r.p->getSeqLatchRoot (1), rootA = r.p->getSeqLatchRoot (0);
+        r.run (0.1);
+        r.block ({ { 0, on (2, 45) } });   // B's figure runs: a ch 2 key moves its root, plays nothing live
+        const int liveB = downOn (true, 2);
+        r.block ({ { 0, off (2, 45) } });
+        expect (rootB == 43 && rootA < 0, "B CH: a ch 2 key latches B's STEP SEQ, not A's");
+        expect (r.p->getSeqLatchRoot (1) == 45 && liveB == 0, "...a second ch 2 key moves B's root and plays nothing live (the figure takes it)");
+        r.p->stopSeqLatch();
+        r.set (ID::seqOn, 0.0f);
+        setParam (*r.p, b + ID::seqOn, 0.0f);
+        r.run (0.1);
+        expect (r.p->layerKeysDown (true) == 0 && r.p->layerKeysDown (false) == 0, "figures stopped: nothing left down");
+
+        // B's ARP takes the second keyboard's chord; A gets nothing.
+        setParam (*r.p, b + ID::arpOn, 1.0f);
+        r.run (0.02);
+        r.block ({ { 0, on (2, 48) }, { 0, on (2, 52) }, { 0, on (2, 55) } });
+        int arpB = 0, arpA = 0, liveArp = 0;
+        for (int i = 0; i < (int) (0.5 * kSampleRate / kBlock); ++i)
+        {
+            r.block();
+            arpB = juce::jmax (arpB, downOn (true, SynthyProcessor::kPatternChannelB));
+            arpA = juce::jmax (arpA, r.p->layerKeysDown (false));
+            liveArp = juce::jmax (liveArp, downOn (true, 2));
+        }
+        r.block ({ { 0, off (2, 48) }, { 0, off (2, 52) }, { 0, off (2, 55) } });
+        setParam (*r.p, b + ID::arpOn, 0.0f);
+        r.run (0.1);
+        expect (arpB >= 1 && arpA == 0 && liveArp == 0 && r.p->layerKeysDown (true) == 0,
+                "B's ARP on: a ch 2 chord arpeggiates on B (ch 13), A gets nothing; released - nothing down");
+
+        // A's figure latched by a ch 1 key: a ch 2 key plays B live and its release leaves nothing down.
+        r.set (ID::seqOn, 1.0f);
+        r.run (0.02);
+        r.block ({ { 0, on (1, 48) } });
+        r.block ({ { 0, off (1, 48) } });
+        r.run (0.05);
+        r.block ({ { 0, on (2, 60) } });
+        const int liveDuring = downOn (true, 2);
+        r.block ({ { 0, off (2, 60) } });
+        r.run (0.05);
+        expect (r.p->getSeqLatchRoot (0) == 48 && liveDuring == 1 && r.p->layerKeysDown (true) == 0,
+                "A's figure running: a ch 2 key plays B live, its release leaves no note hanging on B");
+        r.p->stopSeqLatch();
+        r.set (ID::seqOn, 0.0f);
+        r.run (0.1);
+
+        // B's matrix claim on a shared module (CHAOS) counts with B CH set, selection A.
+        {
+            auto rawOf = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            r.p->setLayerBChannelForTest (0);
+            r.p->reconcileParamCouplingsIfDirty();
+            setParam (*r.p, ID::chaosOn, 0.0f);
+            setParam (*r.p, b + ID::modSlotSource (1), (float) (int) ModSource::ChaosX);
+            setParam (*r.p, b + ID::modSlotModule (1), 1.0f);
+            r.p->reconcileParamCouplingsIfDirty();
+            const float without = rawOf (ID::chaosOn);
+            r.p->setLayerBChannelForTest (2);
+            r.p->reconcileParamCouplingsIfDirty();
+            const float with = rawOf (ID::chaosOn);
+            setParam (*r.p, b + ID::modSlotModule (1), 0.0f);
+            r.p->reconcileParamCouplingsIfDirty();
+            expect (without < 0.5f && with > 0.5f, "selection A: B's matrix claims CHAOS only with B CH set");
+        }
+
+        // Pads win: a profile whose pads sit on ch 9 with B CH 9 - B gets nothing.
+        {
+            ControllerProfiles::Profile pads;
+            pads.name = "pads9"; pads.drumChannel = 9;
+            r.p->runControllersForTest ({ pads }, {});
+            r.p->setLayerBChannelForTest (9);
+            r.run (0.02);
+            r.block ({ { 0, on (9, 36) } });
+            const int padB = r.p->layerKeysDown (true), padA = r.p->layerKeysDown (false);
+            r.block ({ { 0, off (9, 36) } });
+            expect (r.p->getDrumChannel() == 9 && padB == 0 && padA == 0, "drum channel 9 and B CH 9: the pads keep ch 9, B gets nothing");
+            r.p->runControllersForTest ({}, {});
+        }
+
+        // B CH off again: ch 2 follows the selection, as before.
+        r.p->setLayerBChannelForTest (0);
+        r.run (0.05);
+        expect (! r.p->hasTwoHoldSides(), "B CH off: one HOLD again (no SPLIT)");
+        r.block ({ { 0, on (2, 50) } });
+        const int offB = r.p->layerKeysDown (true), offA = r.p->layerKeysDown (false);
+        r.block ({ { 0, off (2, 50) } });
+        r.run (0.05);
+        expect (offA == 1 && offB == 0 && r.p->layerKeysDown (false) == 0, "B CH off, selection A: a ch 2 key plays A (as before)");
+    }
+}
+
 int main (int argc, char* argv[])
 {
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
@@ -5621,6 +5898,7 @@ int main (int argc, char* argv[])
         processorChecks();
         bendChecks();
         holdChecks();
+        bChannelChecks();
         presetChecks();
         superSawChecks();
         roundChecks();

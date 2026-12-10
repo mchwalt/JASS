@@ -1125,6 +1125,7 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         auto o = object();
         put (o, "base64", juce::Base64::toBase64 (mb.getData(), mb.getSize()));
         put (o, "bytes", (int) mb.getSize());
+        put (o, "bChannel", p.getLayerBChannel());   // 22.19: B CH, read-only (Settings.json, not in the blob); 0 = off
         return ok (o);
     });
 
