@@ -171,6 +171,7 @@ DSP with your own FFT/cmath):
 | `Samples/generate_samples.py` | regenerate the example samples |
 | `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
 | `tools/control/jass_play.py` | play notes, chords and short phrases on a running standalone (§7.4) |
+| `tools/patterns/jass_pattern.py` | write STEP SEQ figures and PERC beats in the `pattern.set` text form from readable steps, check them against a key and the ±24 latch window, build variations (`--selftest`) (§7.4) |
 | `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` and `help` (§7.4) |
 | `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0, timbre (centroid, HF / low ratio, L/R correlation, decay) (also on its own) |
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
@@ -576,6 +577,54 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   against the word targets, reports, and saves with `preset_save` only under a
   name the maintainer approves (AppData). The ear decides; JASS itself has no
   AI code, no API key, no network access.
+- **Patterns from a description (Story 19.3)** use the same skill (section
+  "Patterns") and the helper `tools/patterns/jass_pattern.py` (stdlib, CLI and
+  importable). The agent composes; the helper converts and checks, and its
+  errors are reported, never guessed around:
+  - `figure --root G2 [--key G --mode minor] [--gate N] "G2 . G2 Bb2~ C3/ . . D3>"`
+    - readable steps (note names, `.` rest, `>` accent, `~` TIE, `/` SLIDE,
+    `@60` gate %, `|` bar line, also between steps without spaces) into
+    `on` / `accent` / `pitch` / `gate`, every pitch an offset from the root
+    (the note played with `note_on`, which sets the latch root); an offset
+    outside -24..+24 is an error naming the step, since JASS would clamp it to
+    a different note. With `--key` (and `--mode`; `--mode` alone is an error)
+    the result carries the key check, naming the key and mode used;
+  - `check --root G2 --key G [--mode minor] [--in file.json]` (pattern JSON on
+    stdin or `--in`) - every on-step outside the key (major, minor, harmonic
+    minor, dorian, phrygian, mixolydian, lydian, locrian, pentatonic minor /
+    major, blues) and every offset outside the window, with step number and
+    note name; exit 1 when it finds any. Figures only - a beat is an error;
+  - `beat --lanes 36,38,42,46,39,37,45,49 kick=X...X...X...X... ohh=..X...X...X...X. snare=....X..2....X...`
+    - rows (all the same length) keyed by instrument (GM names as the NOTE
+    knob reads them, short words, `laneN`, a note number) onto the kit's
+    lanes; digits 1..9 are velocities (heard with PERC VEL on). For a loaded
+    kit read `percNote1..8` (`param_list percNote`) and pass them as `--lanes`
+    (exactly eight notes); without it the GM default kit is assumed and the
+    result says `"kit": "default"`. An instrument no lane plays is an error
+    listing the kit's lanes;
+  - `vary --how copy|'transpose N'|thin|fill [--every N] [--bars N] [--bar-steps 16] [--steps-per-beat 4] [--lanes ...] [--fill-with snare] [--length N] [--in file.json]`
+    - repeats a bar with a variation on every N-th bar (calls chain; `every`
+    beyond the bars is an error); at most 768 steps. `thin` (drop the odd
+    steps) and `fill` (last beat) assume a 1/16 grid unless `--bar-steps` /
+    `--steps-per-beat` say otherwise; a beat's kit comes from `--lanes`, else
+    from the beat's own `laneNotes`;
+  - `show [--root G2] [--key G --mode minor] [--lanes ...] [--bar-steps 16] [--length N] [--in file.json]`
+    - a pattern (also a `pattern_get` reply) back as readable steps; a
+    figure needs `--root`.
+
+  A `pattern_get` reply is trimmed to its last used step, so give `vary` /
+  `show` the LEN value as `--length` when it ends in rests. Exit codes: 0 ok,
+  1 the key check found problems, 2 any error. Run
+  `python -I tools/patterns/jass_pattern.py --selftest` after changing the
+  helper (and once before a session).
+
+  The output `attrs` is exactly what `pattern_set` takes and what `pattern_get`
+  returns after `preset_save` / `preset_load` (rows trimmed to the last used
+  step, as JASS writes them); `length` goes into LEN (`seqLength`,
+  `bseqLength`, `percLength`), which also counts trailing rests. Tempo is
+  `syncTempo`; the grid is `seqSync` / `percSync` (a 16-step bar wants 1/16 -
+  some presets run 1/8). Patterns are written live only; JASS writes the
+  preset file.
 - **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
   against a fake channel (initialize, tools/list, a call, a channel error, one
   connection, reconnect, a stalled command sent once, busy, JASS down,

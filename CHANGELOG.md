@@ -146,6 +146,19 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sound-design document that drifts. The recipe and its word table live in a Claude Code skill
   outside the repo. JASS itself gains no AI code, no API key and no network access (maintainer
   decision 2026-12-04) and no C++ changed.
+- **Patterns from a description: STEP SEQ figures and PERC beats (Story 19.3).** A figure or a
+  beat was typed step by step or extracted from a song; there was no way to say 'a DAF-style bass
+  figure in G minor, 2 bars' or 'four on the floor with an off-beat open hat' and get something to
+  start from. An agent now writes them live through the control channel, renders and measures
+  them, and saves on the maintainer's OK. The new helper `tools/patterns/jass_pattern.py` does the
+  part a language model gets wrong: it turns readable steps (`G2 . Bb2~ C3/ D3>`) into the text
+  form JASS already loads, checks every note against the key and every offset against the ±24
+  window around the latch root - the Roboter medley once played D where C was written because an
+  offset of -26 was clamped without a sound of complaint - maps a beat's instruments onto the
+  loaded kit's lanes and names the lanes when the kit lacks one, and builds variations (bar copies,
+  transposed or thinned bars, fills every n bars). Its output is exactly what JASS stores, so a
+  saved and reloaded pattern reads back identical. Patterns are content: no C++ changed, the
+  format is untouched, and the recipe lives in the same skill as sound from words.
 - **SuperSaw on OSC 1-3 (Story 21.10).** The trance lead / pad of the Roland JP-8000 was out of
   reach: UNISON stacks evenly spread copies, which beat in a regular pattern instead of the
   JP-8000's shimmer. WAVE now offers **SuperSaw** - a centre saw and three detuned pairs at the
