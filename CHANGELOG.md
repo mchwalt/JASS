@@ -22,6 +22,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   had no type in the tool schema, and the client passed decimals that do not survive a number
   round trip as text. The schema now names the types, and the bridge turns decimal text into a
   number - a bare "8" stays text, because a choice may be called that.
+- **Switching between layer A and B no longer starts the drone.** The auto-play C4 starts when a
+  generator is switched on, judged on the layer being edited. A switch to the other layer swapped
+  that view for the other layer's generators, and one that was on in B but off in A counted as
+  switched on - the drone sounded on a plain A / B click (maintainer 2026-12-10). A layer switch
+  is now no switch of a generator; switching one on in either layer still starts the drone.
+- **The title strip says when an agent is connected.** `· session` appeared only while an agent
+  session ran, but notes and renders need no session - an agent could play on the speakers with
+  nothing on screen to say so (maintainer 2026-12-10, after a background test run sounded for
+  minutes). The strip now reads `· agent` while a client is connected to the control channel, and
+  `· agent · session` while it has taken over the sound.
 - **MOD MATRIX PARAM no longer shows '-' on a live routing.** After a reset followed quickly by a
   preset load (maintainer 2026-12-10, Bite Saw Lead after several MCP sessions), the PARAM list
   could stay the one of the module picked in between - '-' on a slot that routed FILTER > CUTOFF

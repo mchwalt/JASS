@@ -437,7 +437,10 @@ void SynthyProcessor::startControlChannel()
 juce::String SynthyProcessor::controlTitleSuffix() const
 {
     if (const int port = getControlPort(); port > 0)
+        // "agent": a client is connected - it can play notes and render without a session, so
+        // "session" alone did not say that an agent was at the instrument (maintainer 2026-12-10).
         return " [control :" + juce::String (port) + "]"
+               + (controlChannel != nullptr && controlChannel->hasClient() ? juce::String::fromUTF8 (" \xc2\xb7 agent") : juce::String())
                + (controlSession ? juce::String::fromUTF8 (" \xc2\xb7 session") : juce::String());
     if (controlPortWanted > 0)
         return " [control :" + juce::String (controlPortWanted) + " failed]";   // the port is taken
@@ -1291,6 +1294,14 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // racing this code over several blocks — so the edge re-armed the drone AFTER startSeqLatch
     // (or a held key) had just said no: a saw C4 hung under the beat until the next keypress
     // chased it away (maintainer 2026-08-24, holding a key while switching DAF Beat ⇄ Los Ninos).
+    // Switching the edited layer swaps the mask for the other layer's generators: that is no
+    // generator switched on. Without this, A -> B with an OSC on in B that A has off started the
+    // drone (maintainer 2026-12-10). The new layer's mask becomes the baseline instead.
+    if (const bool focusB = isFocusB(); focusB != prevSourcesFocusB)
+    {
+        prevSourcesFocusB = focusB;
+        prevSourcesMask = mask;
+    }
     if ((mask & ~prevSourcesMask) != 0
         && ! isSeqLatched()
         && heldNotesLo.load() == 0 && heldNotesHi.load() == 0)

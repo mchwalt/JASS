@@ -326,7 +326,8 @@ below, let Claude Code do all of it and measure the WAV. Code:
 - **Off by default.** Only when `%AppData%\JASS\control.json` exists with a
   valid port: `{"port": 7788}` (a whole number 1..65535; a UTF-8 BOM is fine).
   No file, no socket, no thread. The title strip then reads
-  `JUCE [control :7788]` (`· session` while a session runs, `:7788 failed]`
+  `JUCE [control :7788]` (`· agent` while a client is connected - it can play
+  notes and render without a session -, `· session` while a session runs, `:7788 failed]`
   when the port is taken, `[control.json invalid]` when the file is rejected).
   It opens after the startup LiveState reload. Never in a DAW, never in
   `JASS_Render`.

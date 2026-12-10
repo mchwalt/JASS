@@ -653,6 +653,7 @@ private:
     static constexpr int kDroneNote = 60;        // C4 → transpose ratio 1.0
     std::atomic<bool> autoPlayEnabled { true };
     unsigned prevSourcesMask = 0;                // for rising-edge "generator enabled" detection
+    bool prevSourcesFocusB = false;              // the layer prevSourcesMask was read from (B or A)
 
     std::atomic<float> currentNoteRatio { 1.0f };           // played note vs C4 (FREQ display); 1.0 = base
     std::atomic<std::uint64_t> heldNotesLo { 0 }, heldNotesHi { 0 };  // bitset of held user notes
