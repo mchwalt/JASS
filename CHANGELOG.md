@@ -21,6 +21,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sounding). A kit change now stops the ringing hits first. The SAMPLER keeps its behaviour: a
   held note there still moves into a newly picked set. The control channel also gained `voices`,
   which lists what renders now - the check that ruled the synth voices out.
+- **Title-bar switches show when they are on.** HOLD in KEYBOARD, and STOP / REC in PERC, looked
+  the same on and off (maintainer 2026-12-10, testing HOLD): a switched-on latch is now lit in
+  the colour SPLIT and the layer buttons use.
 - **JUCE 9.0.5 → 9.0.7.** Mostly hardening: protection against malformed FLAC, MP3, Vorbis, Opus
   and CAF files (the SAMPLER's LOAD and FOLDER sets read them), malformed GIF / SVG images and
   invalid input from VST3 hosts (JASS in a DAW), plus overflow fixes for very large strings and

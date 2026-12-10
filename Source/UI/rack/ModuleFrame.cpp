@@ -435,6 +435,10 @@ namespace rack
             if (act.onToggle)   // a latch, like the row toggle — the callback gets the state
             {
                 b->setClickingTogglesState (true);
+                // On has to show (maintainer 2026-12-10: HOLD on / off could not be told apart):
+                // the lit colour SPLIT and the layer buttons use.
+                b->setColour (juce::TextButton::buttonOnColourId, kLayerBColour);
+                b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
                 b->onClick = [b, cb = act.onToggle] { cb (b->getToggleState()); };
                 if (act.isOn)
                     b->setToggleState (act.isOn(), juce::dontSendNotification);
