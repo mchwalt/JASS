@@ -10,8 +10,8 @@ quick-access bank on **F1–F6** (in the order listed below).
 
 - **Matrix Demo.jass** (F1) — shows the modulation matrix (Story 8.1): the LFO, the
   Envelope and Velocity all drive the filter Cutoff at once (stacking). Play the
-  keyboard with varying strength to hear Velocity and the filter envelope; the drone
-  shows the LFO wah.
+  keyboard with varying strength to hear Velocity and the filter envelope; a held
+  note (or KEYBOARD's HOLD) shows the LFO wah.
 - **Matrix Demo 2.jass** (F2) — a multi-LFO evolving pad: LFO 1 → Cutoff (slow wah),
   LFO 2 → Resonance (very slow breathing peak) and LFO 3 → Pitch (fast, subtle
   vibrato) all run at once, plus Envelope → Cutoff for a per-note filter attack.

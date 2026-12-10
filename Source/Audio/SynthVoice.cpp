@@ -54,7 +54,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     noteVelocity = velocity;   // Velocity mod source (Story 8.1): 0..1, constant across the note.
 
     // All generators transpose relative to C4 (note 60); the FREQ knobs define
-    // the sound AT C4. Note 60 (the auto-play drone) gives ratio 1.0 = no shift.
+    // the sound AT C4. Note 60 (the HOLD drone) gives ratio 1.0 = no shift.
     transposeRatio = juce::MidiMessage::getMidiNoteInHertz(midiNoteNumber)
                    / juce::MidiMessage::getMidiNoteInHertz(60);
 

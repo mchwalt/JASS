@@ -98,7 +98,7 @@ COMMANDS = [
     ("state.get", "The host-state blob (getStateInformation) as base64.", {}, []),
     ("state.set", "Restore a host-state blob (base64). The restored state becomes the clean baseline; the preset name stays." + _SESSION,
      {"base64": {"type": "string"}}, ["base64"]),
-    ("render", "Render the running engine offline into a 32-bit float stereo WAV (speakers silent meanwhile; the engine plays on from the rendered state). Events: {at, note, velocity?} / {at, note, off: true}, 0 <= at < seconds. Reply: path, sampleRate, frames, peakDb, rmsDb, renderMs, released (+ droneFadedS: the auto-play drone a preset load starts was let fade before t = 0). Analyse the file with measure. Keep renders short (seconds to a minute): the bridge waits for the whole render, and the MCP client may give up first.",
+    ("render", "Render the running engine offline into a 32-bit float stereo WAV (speakers silent meanwhile; the engine plays on from the rendered state). Events: {at, note, velocity?} / {at, note, off: true}, 0 <= at < seconds. Reply: path, sampleRate, frames, peakDb, rmsDb, renderMs, released (+ droneFadedS: the drone of KEYBOARD's HOLD switch was let fade before t = 0; HOLD goes off). Analyse the file with measure. Keep renders short (seconds to a minute): the bridge waits for the whole render, and the MCP client may give up first.",
      {"seconds": {"type": "number", "description": "0 < s <= 600"}, "path": {"type": "string", "description": "absolute path ending .wav"},
       "events": {"type": "array", "items": {"type": "object"}, "description": "timed notes, at most 10000"}, "overwrite": _OVERWRITE}, ["seconds", "path"]),
     ("window.capture", "PNG of the editor as drawn now (no title bar, popups, tooltips); needs the window open.",

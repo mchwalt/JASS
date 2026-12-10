@@ -22,11 +22,6 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   had no type in the tool schema, and the client passed decimals that do not survive a number
   round trip as text. The schema now names the types, and the bridge turns decimal text into a
   number - a bare "8" stays text, because a choice may be called that.
-- **Switching between layer A and B no longer starts the drone.** The auto-play C4 starts when a
-  generator is switched on, judged on the layer being edited. A switch to the other layer swapped
-  that view for the other layer's generators, and one that was on in B but off in A counted as
-  switched on - the drone sounded on a plain A / B click (maintainer 2026-12-10). A layer switch
-  is now no switch of a generator; switching one on in either layer still starts the drone.
 - **The title strip says when an agent is connected.** `· session` appeared only while an agent
   session ran, but notes and renders need no session - an agent could play on the speakers with
   nothing on screen to say so (maintainer 2026-12-10, after a background test run sounded for
@@ -42,12 +37,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   `param_set filterSlope 24` was read as index 24 and refused (live session 2026-12-09): a number
   that is one of a choice's texts now means that choice, a number no choice spells is still an
   index - also as text ("1").
-- **The first `render` after a preset load holds only its own notes.** A load arms the
-  standalone's auto-play drone, so the first render began on a sounding C4 and its first note
-  landed on the drone's fade - about 5 dB above every later render, which then were bit-identical
-  (live session 2026-12-10, first read as an overshoot of the new FILTER SLOPE / DRIVE). The
-  drone now steps aside as for a keypress and fades unrecorded before the first sample; the reply
-  reports it as `droneFadedS`. The drone itself is unchanged: loading a preset still plays C4.
+- **A `render` holds only its own notes.** A render that began on a sounding drone C4 landed its
+  first note on the drone's fade - about 5 dB above every later render, which then were
+  bit-identical (live session 2026-12-10, first read as an overshoot of the new FILTER SLOPE /
+  DRIVE). With KEYBOARD's HOLD on, the drone now steps aside as for a keypress and fades
+  unrecorded before the first sample; the reply reports it as `droneFadedS`, and HOLD comes back
+  when the render ends, so the drone plays on.
 - **`module.enable` knows `lfo1`.** LFO 1 keeps the layout id `lfo` while LFO 2-4 are `lfo2` to
   `lfo4`, so the obvious `lfo1` was an unknown module (second sound-from-words session,
   2026-12-09); it now switches LFO 1 like `lfo` and `lfo1On`.
@@ -451,7 +446,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     player routes it to what the patch needs. It is global like Chaos, needs no module switched
     on, and also drives the master-bus targets (a source that worked on some targets only would
     need explaining). A preset load leaves it where the strip stands.
-  - **Not bent:** PERC, the auto-play drone and the step preview (they audition the patch as it
+  - **Not bent:** PERC, the HOLD drone and the step preview (they audition the patch as it
     is), and KARPLUS, whose pitch is fixed the moment the string is plucked.
   - **RANDOM** never picks Mod Wheel as a source - a random patch must not depend on where the
     strip happens to be - and keeps each layer's BEND range, which is how you play, not sound
@@ -698,6 +693,23 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   unaffected.
 
 ### Changed
+- **HOLD replaces the auto-play drone (Story 22.14).** The standalone no longer plays a C4 by
+  itself after a preset load, RESET or a generator switched on. To the player it was sound from
+  nowhere, and its edge cases kept producing bugs: a C4 hung under a beat (2026-08-24), a
+  full-CPU voice in a DAW (2026-10-11), a louder first render that read as a filter overshoot and
+  the drone on a layer switch (both 2026-12-10). With the MiniLab and the on-screen keyboard there
+  is always a key at hand, so the drone is now a visible choice: **HOLD** in the KEYBOARD title
+  bar holds the C4 on the edited layer's sound while it is on (maintainer 2026-12-10). It is off
+  at every start and not saved in presets; a played key or a step preview ends it, as a keypress
+  ended the drone, and so does a starting STEP SEQ figure - also a preset whose STEP SEQ latches
+  a figure on load, which plays the patch already (no C4 under the figure). Switching KEYBOARD
+  off or hiding it ends HOLD too, since its switch goes with it. SPACE / PLUCK with STRING on,
+  nothing held and no figure running switches it on so the pluck is heard. Any other preset load,
+  RESET, RANDOM and a layer switch leave it as it is - a held C4 moves to the newly edited layer.
+  This also replaces the earlier fix of the drone that a plain A / B click started (2026-12-10):
+  a layer switch can no longer start it at all. Standalone only: in a DAW the switch is not
+  shown. The MiniLab's own Hold button needs nothing from JASS - it holds the played keys in the
+  device.
 - **Presets are grouped by layer (FormatVersion 11).** A file now reads as three parts:
   `Instrument` (master bus, sequencers, PERC, LAYERS), `LayerA` and `LayerB` - the same
   module objects as before, only no longer mixed on one level with layer A on the root and B as an

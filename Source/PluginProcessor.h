@@ -76,13 +76,13 @@ public:
     // Channel the editor previews a STEP SEQ step on (Story 15.3). It cannot be channel 1: while
     // the sequencer (or the ARP) runs, every channel-1 note in the buffer is dropped so that only
     // the pattern sounds — which is exactly when the preview is wanted. 15 passes through
-    // untouched, the same trick the auto-play drone plays on 16.
+    // untouched, the same trick the HOLD drone plays on 16.
     static constexpr int kAuditionChannel = 15;
     // ...and layer B's STEP SEQ previews on 12 (Story 21.8): the router sends 15 to the edited layer
     // and 12 always to B, so a step of B's figure is heard through B whatever the selection.
     static constexpr int kAuditionChannelB = 12;
     static constexpr int auditionChannelOf (int lane) { return lane == 0 ? kAuditionChannel : kAuditionChannelB; }
-    // The auto-play drone's own channel (see autoPlayEnabled). Public because the editor has to
+    // The HOLD drone's own channel (see holdOn). Public because the editor has to
     // recognise it: a drone note is not a played key, so it must not be written into a STEP SEQ
     // step while a figure is being recorded (Story 15.4).
     static constexpr int kDroneChannel = 16;
@@ -121,12 +121,28 @@ public:
     void pluckString()
     {
         pluckRequested = true;
-        // A pluck only re-excites ACTIVE voices; after the keyboard was played the auto-play
-        // drone is off and no voice renders, so the pluck would be silent. If nothing is held,
-        // re-arm the drone so a voice is active and the pluck is actually heard.
-        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0)
-            autoPlayEnabled = true;
+        // A pluck only re-excites ACTIVE voices; with no key held and HOLD off no voice renders,
+        // so the pluck would be silent. If nothing is held, switch HOLD on so the drone gives the
+        // pluck a voice (Story 22.14 - the switch shows it). Only with STRING on in the edited
+        // layer (SPACE in a patch without the string must not start a drone from nowhere), never
+        // under a latched figure (a C4 under it, the 2026-08-24 bug class) and never in a DAW
+        // (no switch there to end it).
+        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0
+            && *focusedEngine().params().karplusOn > 0.5f
+            && ! isSeqLatched() && (! isHostedByDaw() || droneForTest))
+            holdOn.store (true);
     }
+
+    // Story 22.14 - KEYBOARD's HOLD switch: while on, the standalone holds the drone (C4 on
+    // kDroneChannel) on the edited layer's sound. Off at every start, never saved, not a DAW
+    // parameter; nothing turns it on but the switch and PLUCK. A played key, a step preview or a
+    // started STEP SEQ figure ends it (the instrument is playing then), as a keypress ended the
+    // old automatic drone. Any thread; the audio thread reads it once per block.
+    void setHold (bool on) noexcept { holdOn.store (on); }
+    bool isHoldOn() const noexcept  { return holdOn.load(); }
+    // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
+    // standalone-type processor would read and write the player's AppData). Lifts the gate.
+    void allowDroneForTest() noexcept { droneForTest = true; }
 
     // Randomize all parameters (with guards so the result stays audible).
     void randomize();
@@ -140,7 +156,7 @@ public:
     static const std::vector<std::pair<juce::String, float>>& initPatchOverrides();
 
     // Pitch ratio of the note currently being played (relative to C4 = note 60);
-    // 1.0 when only the drone or nothing sounds. Used by the editor so the OSC
+    // 1.0 when only the HOLD drone or nothing sounds. Used by the editor so the OSC
     // FREQ knobs can display the actually-played frequency.
     float getCurrentNoteRatio() const { return currentNoteRatio.load(); }
 
@@ -214,18 +230,19 @@ public:
     bool isSeqRecordArmed (int lane) const { return lanes[(size_t) lane].recordArmed.load(); }  // 15.4 cursor in this lane
     // Start a lane's latched figure without a key — used when a preset whose STEP SEQ is ON is
     // loaded, so the patch plays itself the moment it arrives instead of waiting to be touched. It
-    // also ends the auto-play drone: the instrument IS playing now, and hearing a held C4 under a
+    // also ends HOLD (22.14): the instrument IS playing now, and hearing a held C4 under a
     // bass figure is exactly the confusion this is meant to remove.
-    // 19.1 render: the auto-play drone sounds (audio thread / under the callback lock), it steps
-    // aside as for a keypress, and whether any voice of either layer still plays (a note or a tail).
+    // 19.1 render: the HOLD drone sounds (audio thread / under the callback lock), it steps
+    // aside as for a keypress (HOLD goes off; the render puts it back when it ends), and whether
+    // any voice of either layer still plays.
     bool isDroneSounding() const noexcept   { return autoNoteOn; }
-    void stepDroneAside() noexcept          { autoPlayEnabled.store (false); }
+    void stepDroneAside() noexcept          { holdOn.store (false); }
     bool anyVoiceSounding() const           { return engineA.isSounding() || engineB.isSounding(); }
 
     void startSeqLatch (int lane, int midiNote)
     {
         lanes[(size_t) lane].latchedRoot.store (juce::jlimit (0, 127, midiNote));
-        autoPlayEnabled.store (false);
+        holdOn.store (false);
     }
 
     // Sound one PERC lane once — the grid plays a step as it is placed. Message thread → audio
@@ -646,14 +663,15 @@ private:
     bool autoNoteOn = false;
     std::atomic<bool> pluckRequested { false };   // set by pluckString(), consumed in processBlock
 
-    // Auto-play drone is automatic now: ON until the user plays a key, back ON
-    // when a sound generator is (re)activated. No user-facing parameter. The drone
-    // lives on its own MIDI channel so it never collides with played notes
+    // The drone plays only while KEYBOARD's HOLD is on (Story 22.14; it used to start by itself
+    // on every preset load, RESET and generator switch-on). UI state, off at start, never saved.
+    // The drone lives on its own MIDI channel so it never collides with played notes
     // (kDroneChannel is declared public above — the editor has to recognise it too).
     static constexpr int kDroneNote = 60;        // C4 → transpose ratio 1.0
-    std::atomic<bool> autoPlayEnabled { true };
-    unsigned prevSourcesMask = 0;                // for rising-edge "generator enabled" detection
-    bool prevSourcesFocusB = false;              // the layer prevSourcesMask was read from (B or A)
+    std::atomic<bool> holdOn { false };
+    bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
+    bool droneFocusB = false;                    // the layer the sounding drone was started on (B or A)
+    std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> currentNoteRatio { 1.0f };           // played note vs C4 (FREQ display); 1.0 = base
     std::atomic<std::uint64_t> heldNotesLo { 0 }, heldNotesHi { 0 };  // bitset of held user notes
@@ -710,8 +728,8 @@ public:
         // whose note-off may never arrive (the chord filter drops channel 1 while a sequencer
         // runs) — a held voice through new parameters was the "something dirty runs along"
         // report (2026-08-24). On exit: anything that started DURING the load — audio blocks run
-        // concurrently with the ~700 parameter writes, and a half-applied state can rising-edge
-        // the auto-play drone into a fresh voice. A latched figure is safe either way: its first
+        // concurrently with the ~700 parameter writes (a HOLD drone restarts on the new patch in
+        // the next block, see processBlock). A latched figure is safe either way: its first
         // note enters quantised to the drums' next bar, after this flag is consumed.
         // 1 = every voice; 2 = every voice but layer B's (a single-layer LOAD keeps B and its running
         // figure, review 2026-11-24). A pending "all" is never weakened to "all but B".

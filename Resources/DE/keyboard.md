@@ -2,6 +2,8 @@ Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur.
 
 **88 Tasten, A0–C8** — der volle Klavierumfang, gleiches Schema wie ein Flügel oder ein 88er-Digitalpiano. MIDI-Eingang ist davon nicht begrenzt: Noten außerhalb des sichtbaren Bereichs klingen trotzdem.
 
+- **HOLD** (Schalter in der Titelzeile, Standalone) — hält ein C4 mit dem Klang des bearbeiteten Layers, solange dort ein Generator an ist; die Leertaste (mit STRING an) schaltet es ein; eine Taste, eine Step-Vorschau oder eine startende STEP-SEQ-Figur schaltet es aus
+
 Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Panel), wenn du über eine externe MIDI-Tastatur spielst — Ausblenden behält alle Einstellungen, auch BEND A / BEND B, nur lassen sich die beiden dann nicht drehen.
 
 **Computer-Tastatur**
@@ -24,7 +26,7 @@ Die zwei Räder links der Tasten zeigen, wo Pitch- und Mod-Strip (oder -Rad) ein
 - **PITCH** — nach oben / unten ziehen biegt; springt beim Loslassen zur Mitte zurück; biegt gehaltene und sequenzierte Noten (ARP, STEP SEQ) gleichermaßen
 - **MOD** — ziehen setzt das Mod Wheel; es bleibt, wo du es lässt
 - **BEND A / BEND B** — Bend-Bereich je Layer in Halbtönen, nach oben wie nach unten: 0–24, Standard 2; 0 = kein Bend; jeder Regler bewegt nur seinen Layer, auch bei A+B
-- **Nicht gebogen** — PERC, KARPLUS (die Tonhöhe steht mit dem Anzupfen fest), der Auto-Play-Drone und die Step-Vorschau
+- **Nicht gebogen** — PERC, KARPLUS (die Tonhöhe steht mit dem Anzupfen fest), der HOLD-Ton und die Step-Vorschau
 - **Mod-Strip** — die MOD-MATRIX-Quelle **Mod Wheel**: dorthin routen, wo der Patch sie braucht, z. B. Mod Wheel → FILTER · CUTOFF
 
 **MIDI-Controller** — Drehregler, Fader und Pads eines MIDI-Controllers (MiniLab 3) haben eine eigene Hilfe: das **?** neben der Controller-Auswahl in der Kopfzeile (Standalone).

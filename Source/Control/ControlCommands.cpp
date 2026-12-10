@@ -613,6 +613,7 @@ namespace
             juce::MidiBuffer& midi;
             int bs;
             juce::Array<juce::var> released;
+            bool restoreHold = false;   // 22.14: the player's HOLD comes back after the render
             explicit Suspension (std::function<bool (int)> same, SynthyProcessor& pr, std::set<int>& h, juce::AudioBuffer<float>& b, juce::MidiBuffer& m, int blockSize)
                 : unchanged (std::move (same)), proc (pr), held (h), scratch (b), midi (m), bs (blockSize) { proc.suspendProcessing (true); }
             // One more block, unrecorded, carrying the note-offs: the release takes the very path
@@ -637,7 +638,9 @@ namespace
                 for (const int note : held) released.add (note);
                 held.clear();
             }
-            ~Suspension() { releaseHeld(); proc.suspendProcessing (false); }
+            // HOLD is put back on every exit (also an aborted render): the render's own keys and
+            // the drone's step-aside switch it off, and the drone resumes after it.
+            ~Suspension() { releaseHeld(); if (restoreHold) proc.setHold (true); proc.suspendProcessing (false); }
         };
 
         double peak = 0.0, sumSq = 0.0;
@@ -647,13 +650,14 @@ namespace
         double droneFadeS = 0.0;   // see below: the drone's unrecorded fade
         {
             Suspension guard (unchanged, p, held, block, midi, bs);
+            guard.restoreHold = p.isHoldOn();
 
-            // A render plays its events and nothing else. A preset load (or a generator switched
-            // on) arms the standalone's auto-play drone, and the first render after it began on a
-            // sounding C4: its first note landed on the drone's fade and peaked ~5 dB above every
-            // later render (Warm Bite Bass, 2026-12-10 - read as a SLOPE / DRIVE overshoot). The
-            // drone steps aside as for a keypress, and its fade runs unrecorded until no voice
-            // plays (capped at 10 s); the reply says so.
+            // A render plays its events and nothing else. With KEYBOARD's HOLD on (22.14; before
+            // it, every preset load armed the drone) a render began on a sounding C4: its first
+            // note landed on the drone's fade and peaked ~5 dB above every later render (Warm Bite
+            // Bass, 2026-12-10 - read as a SLOPE / DRIVE overshoot). The drone steps aside as for a
+            // keypress, and its fade runs unrecorded until no voice plays (capped at 10 s); the
+            // reply says so. HOLD itself comes back when the render ends (Suspension).
             {
                 bool drone = false;
                 {
@@ -760,7 +764,7 @@ namespace
         put (o, "renderMs",   renderMs);
         put (o, "released",   released);
         if (droneFadeS > 0.0)
-            put (o, "droneFadedS", droneFadeS);   // the auto-play drone was let fade before t = 0
+            put (o, "droneFadedS", droneFadeS);   // the HOLD drone was let fade before t = 0
         return ok (o);
     }
 

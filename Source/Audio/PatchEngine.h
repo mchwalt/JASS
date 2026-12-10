@@ -127,7 +127,7 @@ private:
 
     // Poly-glide (portamento): each newly-started note gets a predecessor pitch to glide FROM
     // (pitch-sorted against the previous chord), shared with all voices via glideInfo. Held-note
-    // tracking excludes the auto-play drone.
+    // tracking excludes the HOLD drone.
     GlideInfo glideInfo;
     std::vector<int> glideHeld;        // notes currently held down
     std::vector<int> glideLastChord;   // last non-empty held set (glide source after a gap)

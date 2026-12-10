@@ -175,7 +175,8 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
 | `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
-| `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
+| `holdOn` | KEYBOARD's HOLD (Story 22.14): written from the message thread (switch, PLUCK, preset latch, hidden KEYBOARD), the control thread (render) and the MIDI path on the audio thread (a played key, a step preview, KEYBOARD off); read once per block by the audio thread. Not atomic, audio thread only: `droneFocusB` (the layer the sounding drone started on) and `autoNoteOn`; `droneForTest` is the selftest's standalone gate, set before any block runs |
+| `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
 | `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
 | `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
@@ -504,11 +505,17 @@ flag and does nothing ([DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) §7.4).
 - **Pitch model**: all FREQ knobs describe the sound at **C4 (MIDI 60)**; the
   played note transposes every generator via
   `transposeRatio = f(note)/f(60)`.
-- **[Auto-play drone](Glossary.md#drone)**: while any generator is enabled and no key is held, a
-  drone note (C4) plays on **MIDI channel 16** (`kDroneChannel`) so it never
-  collides with played notes (channel 1). The first real key press silences it;
-  a rising generator-enable edge re-arms it. The drone deliberately does not
-  pluck the Karplus string.
+- **[HOLD drone](Glossary.md#drone)** (Story 22.14): while KEYBOARD's **HOLD** switch is on
+  (standalone only, UI state in the processor: `holdOn`, off at start, never saved) and a
+  generator of the edited layer is on, a drone note (C4) plays on **MIDI channel 16**
+  (`kDroneChannel`) so it never collides with played notes (channel 1). A played key, a step
+  preview, a started STEP SEQ latch (also the one a preset load starts) or KEYBOARD switched off
+  or hidden switches HOLD off; a render steps the drone aside and puts HOLD back when it ends.
+  PLUCK with STRING on, nothing held and no latched figure switches it on. Nothing else starts
+  it: a preset load without a latch, RESET, RANDOM, generator switch-on and layer switch leave
+  HOLD as it is (until 22.14 the drone started by itself on each of them; the latch exception
+  is the maintainer's rule of 2026-12-10). A layer switch restarts a sounding drone on the new layer. The drone
+  deliberately does not pluck the Karplus string.
 - The **[arpeggiator](Glossary.md#arp)** works by *MIDI rewriting* in `processBlock`: raw channel-1
   note on/offs are filtered out of the block's MIDI buffer and replaced by the
   arp's sample-accurate step sequence (the drone on channel 16 passes through).
@@ -603,7 +610,7 @@ compile against channel 0. Delay and reverb are **per voice**, not bus sends.
 
 ### 4.3 Bus processing (`SynthyProcessor::processBlock`)
 
-Stage order after the housekeeping (auto-play/drone, tempo resolve from host
+Stage order after the housekeeping (HOLD drone, tempo resolve from host
 BPM or the MASTER TEMPO knob, arp MIDI rewrite, glide):
 
 1. `synth.renderNextBlock(...)` — all voices mix into the buffer. Then the **box**
@@ -1197,7 +1204,7 @@ The formal architecture spine lives at
      (`LayerRouter::Settings::liveBlock`). The figures live in `PatternStore::steps[lane]`; presets
      carry them inside their layer object (FormatVersion 12). More STEP SEQs per layer would be
      more lanes. PERC stays the one box (AD-15); the BASS box is gone (2026-11-23).
-     **Reserved MIDI channels** (review 2026-11-24): 16 the auto-play drone, 15 A's step preview,
+     **Reserved MIDI channels** (review 2026-11-24): 16 the HOLD drone, 15 A's step preview,
      14 A's pattern, 13 B's pattern, 12 B's step preview — each routed to its layer whatever is
      selected. Live keys are channel 1; a host sending notes on 12–16 reaches those paths, not the
      live-key routing (split, selection).

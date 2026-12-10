@@ -541,7 +541,7 @@ private:
     bool          fKeyDown[12]       { };   // last observed physical state (press/release edge detect)
     juce::uint32  fKeyLastPressMs[12]{ };   // time of the previous press (double-press detection)
 
-    // On-screen keyboard (auto-play drone is handled automatically by the processor)
+    // On-screen keyboard (the HOLD drone lives in the processor, Story 22.14)
     // Computer-key playing is OURS, not JUCE's (its mappings are cleared): MidiKeyboardComponent
     // keys its internal state by NOTE NUMBER, so shifting the octave under a held key desynchronises
     // it — the note-off would land on the new octave. We remember the note each PHYSICAL key started,

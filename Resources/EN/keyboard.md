@@ -2,6 +2,8 @@ The on-screen keyboard for playing notes with the mouse or the computer keyboard
 
 **88 keys, A0–C8** — the full piano range, the same layout as a grand or an 88-key digital piano. MIDI input is not limited by it: notes outside the visible range still sound.
 
+- **HOLD** (title-bar switch, standalone) — holds a C4 on the edited layer's sound while a generator is on there; Space (with STRING on) switches it on; a key, a step preview or a starting STEP SEQ figure switches it off
+
 Hide this module (via the **MODULES** menu or the customization panel) when you play through an external MIDI keyboard — hiding keeps every setting, including BEND A / BEND B, but those two can only be turned while the module is shown.
 
 **Computer keyboard**
@@ -24,7 +26,7 @@ The two wheels left of the keys show where the pitch and mod strips (or wheels) 
 - **PITCH** — drag up / down to bend; springs back to the centre on release; bends the held and the sequenced notes (ARP, STEP SEQ) alike
 - **MOD** — drag to set the Mod Wheel; it stays where you leave it
 - **BEND A / BEND B** — each layer's bend range in semitones, up and down alike: 0–24, default 2; 0 = no bend; each knob moves only its own layer, also in A+B
-- **Not bent** — PERC, KARPLUS (its pitch is set when the string is plucked), the auto-play drone and the step preview
+- **Not bent** — PERC, KARPLUS (its pitch is set when the string is plucked), the HOLD note and the step preview
 - **Mod strip** — the MOD MATRIX source **Mod Wheel**: route it to what the patch needs, e.g. Mod Wheel → FILTER · CUTOFF
 
 **MIDI controller** — knobs, faders and pads of a MIDI controller (MiniLab 3) have their own help: the **?** beside the controller selector in the header (standalone).

@@ -75,8 +75,8 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
         // is held (sustain pedal counts) — release TAILS no longer hold the round open, so the
         // first note after letting go always hits the sample's attack without waiting for the
         // previous tone to fully fade. Notes added while a key is still held keep joining the
-        // running round (beat-lock preserved). The auto-play drone holds its key permanently,
-        // so with auto-play on the clock free-runs as before.
+        // running round (beat-lock preserved). The HOLD drone holds its key permanently,
+        // so while KEYBOARD's HOLD is on the clock free-runs.
         bool anyVoiceSounding = false;
         for (int vi = 0; vi < synth.getNumVoices() && ! anyVoiceSounding; ++vi)
             if (auto* v = synth.getVoice(vi))
@@ -211,7 +211,7 @@ void PatchEngine::processGlide (juce::MidiBuffer& midiMessages, int droneChannel
     {
         const auto m = meta.getMessage();
         if (m.isNoteOn()) noteOnThisBlock = true;   // the rings' per-voice One-Shot restarts too (endBlock)
-        if (m.getChannel() == droneChannel) continue;   // never glide the auto-play drone
+        if (m.getChannel() == droneChannel) continue;   // never glide the HOLD drone
         if (m.isNoteOn())       glideNewNotes.push_back(m.getNoteNumber());
         else if (m.isNoteOff()) glideOffNotes.push_back(m.getNoteNumber());
     }

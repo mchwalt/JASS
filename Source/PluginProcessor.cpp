@@ -65,7 +65,7 @@ SynthyProcessor::SynthyProcessor()
     // STEP SEQ latch (15.5): saving a patch stores the note a running figure is latched to, loading
     // one puts it back — so a sequencer patch plays itself the moment it is loaded. -1 on load means
     // "no latch" and stops whatever the previous patch left running. Starting the latch also ends
-    // the auto-play drone, since the instrument is now playing.
+    // HOLD (22.14), since the instrument is now playing.
     // A preset is a post-coupling snapshot: while one is applied, the parameter couplings stay
     // silent and their auto-enable memories are dropped (see setPresetLoading in the header).
     PresetIO::hooks(apvts).setPresetLoading  = [this] (bool loading) { setPresetLoading (loading); };
@@ -116,8 +116,9 @@ SynthyProcessor::SynthyProcessor()
         return -1.0f;
     };
 
-    // Listen for keypresses so the auto-play drone can step aside when played.
+    // Listen for keypresses: a played key ends HOLD (22.14).
     keyboardState.addListener(this);
+    keyboardOnParam = apvts.getRawParameterValue (Parameters::ID::keyboardOn);
 
     crossModIdTable();   // build the CROSS MOD id table here, on the message thread, never on the audio thread (review)
 
@@ -373,9 +374,9 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
     {
         // A previewed STEP SEQ step (15.3) is not a played key: it must not enter the held-note
         // set (the sequencer would take it as its root) and it must not move the FREQ display.
-        // It does step on the auto-play drone, though — auditioning against a droning C4 is
+        // It does end HOLD, though (22.14) — auditioning against a droning C4 is
         // exactly what one does not want to hear.
-        autoPlayEnabled.store(false);
+        holdOn.store(false);
         return;
     }
 
@@ -384,9 +385,9 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
     if (splitLearnArmed.exchange(false))
         learnedSplitNote.store(midiNote);
 
-    // A real keypress silences the auto-play drone and, while held, drives the
-    // FREQ-knob display to the played frequency (it reverts to base on release).
-    autoPlayEnabled.store(false);
+    // A real keypress ends HOLD (22.14: the switch goes off, the drone is released) and, while
+    // held, drives the FREQ-knob display to the played frequency (it reverts to base on release).
+    holdOn.store(false);
     if (midiNote >= 0 && midiNote < 128)
         (midiNote < 64 ? heldNotesLo : heldNotesHi).fetch_or(1ULL << (midiNote & 63));
     currentNoteRatio.store((float) (juce::MidiMessage::getMidiNoteInHertz(midiNote)
@@ -1139,8 +1140,8 @@ const std::vector<std::pair<juce::String, float>>& SynthyProcessor::initPatchOve
 void SynthyProcessor::resetToDefault()
 {
     // Reset every parameter to its default, then enable all three oscillators
-    // so the octave-stack default tuning (C3/C4/C5) sounds full immediately —
-    // the auto-play drone now drives the whole stack.
+    // so the octave-stack default tuning (C3/C4/C5) sounds full immediately.
+    // HOLD stays as it is (22.14): RESET never starts the drone.
     for (auto* p : getParameters())
         p->setValueNotifyingHost(p->getDefaultValue());
     patterns.perc.clear();   // AD-14: the patterns are no parameters, so the loop above cannot reach them
@@ -1150,7 +1151,6 @@ void SynthyProcessor::resetToDefault()
         if (auto* p = apvts.getParameter(id))
             p->setValueNotifyingHost(p->convertTo0to1(plain));
 
-    autoPlayEnabled.store(true);
     currentPresetName = "Init";
     markPresetClean();
 }
@@ -1286,40 +1286,33 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     if (*focusedEngine().params().wavetableOn > 0.5f) mask |= (1u << 6);
     if (*focusedEngine().params().subOn       > 0.5f) mask |= (1u << 7);
 
-    // A newly enabled generator re-arms the auto-play drone (rising edge) — but only while the
-    // instrument is otherwise silent: never under a LATCHED figure (a held C4 under a running
-    // bass line is the very confusion the latch removed, 15.5), and never while keys are held
-    // (the keys already sound the patch). This matters because EVERY preset load fires this edge
-    // — the factory reset drops the generator mask to zero and the file's enables raise it again,
-    // racing this code over several blocks — so the edge re-armed the drone AFTER startSeqLatch
-    // (or a held key) had just said no: a saw C4 hung under the beat until the next keypress
-    // chased it away (maintainer 2026-08-24, holding a key while switching DAF Beat ⇄ Los Ninos).
-    // Switching the edited layer swaps the mask for the other layer's generators: that is no
-    // generator switched on. Without this, A -> B with an OSC on in B that A has off started the
-    // drone (maintainer 2026-12-10). The new layer's mask becomes the baseline instead.
-    if (const bool focusB = isFocusB(); focusB != prevSourcesFocusB)
-    {
-        prevSourcesFocusB = focusB;
-        prevSourcesMask = mask;
-    }
-    if ((mask & ~prevSourcesMask) != 0
-        && ! isSeqLatched()
-        && heldNotesLo.load() == 0 && heldNotesHi.load() == 0)
-        autoPlayEnabled.store(true);
-    prevSourcesMask = mask;
-
-    // Drone note 60 (C4) while auto-play is armed and a source is on. The user
-    // playing a key clears autoPlayEnabled (see handleNoteOn) → drone steps aside.
+    // Story 22.14: the drone (C4 on its own channel, the edited layer's sound) sounds while
+    // KEYBOARD's HOLD is on and a generator is on — nothing else starts it. Until 22.14 it started
+    // by itself on every preset load, RESET and generator switch-on, and its edge cases kept
+    // producing bugs (a C4 hung under a beat 2026-08-24, the layer-switch drone 2026-12-10).
+    // A played key clears holdOn (see handleNoteOn) → the drone steps aside.
     // NEVER in a DAW (AD-13, 2026-10-11): an instrument on a track sounds when the track sends
     // notes, not by itself — and the drone kept one voice with its whole per-voice effect chain
     // rendering in every idle instance (maintainer in Waveform: "ein laufender JASS beansprucht
-    // 100% CPU"). The standalone keeps it: there the drone is how a patch is auditioned.
-    bool wantDrone = ! isHostedByDaw() && autoPlayEnabled.load() && (mask != 0);
+    // 100% CPU"). The editor shows HOLD only standalone.
+    // KEYBOARD switched off takes HOLD's switch with it - nothing visible could end the drone.
+    if (keyboardOnParam != nullptr && keyboardOnParam->load() < 0.5f)
+        holdOn.store (false);
+    bool wantDrone = (! isHostedByDaw() || droneForTest) && holdOn.load() && (mask != 0);
+    // HOLD stays on across a layer switch, and the drone follows the edited layer: released on
+    // the layer it started on (the router sends its note-off there) and started again below on
+    // the new one, in this very block.
+    if (const bool focusB = isFocusB(); autoNoteOn && focusB != droneFocusB)
+    {
+        keyboardState.noteOff (kDroneChannel, kDroneNote, 0.0f);
+        autoNoteOn = false;
+    }
     bool droneJustTriggered = false;
     if (wantDrone && !autoNoteOn)
     {
         keyboardState.noteOn(kDroneChannel, kDroneNote, 0.8f);
         autoNoteOn = true;
+        droneFocusB = isFocusB();
         droneJustTriggered = true;
     }
     else if (!wantDrone && autoNoteOn)
@@ -1773,7 +1766,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 #endif
     }
 
-    // Don't let the auto-play drone pluck the Karplus string (it's played via
+    // Don't let the HOLD drone pluck the Karplus string (it's played via
     // the keyboard). Suppress the pluck only for the drone's own note-on.
     if (droneJustTriggered)
     {
@@ -2023,7 +2016,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     }
 
     // The LOWEST held channel-1 note that reaches this layer is the root the step offsets are added
-    // to; the ch.16 auto-play drone is excluded, exactly as for the arp. While the editor is
+    // to; the ch.16 HOLD drone is excluded, exactly as for the arp. While the editor is
     // RECORDING this lane's figure (15.4) the search is skipped outright: those keys are being
     // written into the steps, and taking one as the root would restart and transpose the pattern on
     // every note entered.

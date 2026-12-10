@@ -143,7 +143,7 @@ public:
     // Re-pluck the Karplus string at the voice's current (transposed) pitch.
     void pluckKarplus();
 
-    // When false, startNote does NOT pluck the string (used so the auto-play
+    // When false, startNote does NOT pluck the string (used so the HOLD
     // drone doesn't auto-pluck STRING — it's played via the keyboard).
     void setPluckEnabled(bool b) { pluckEnabled = b; }
 

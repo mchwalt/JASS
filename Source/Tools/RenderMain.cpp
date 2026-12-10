@@ -4113,6 +4113,138 @@ namespace
     // channel leaves the synth and fires lanes through the processor (hit, held, off, bank B, two
     // hits in a block, an old profile, LANE follows); velocity and rolls on PercSequencer itself,
     // where levels and onsets can be measured exactly.
+    // Story 22.14: HOLD replaces the auto-play drone. The drone is standalone-only and the rig is
+    // no standalone (that would touch the player's AppData), so the gate is lifted by the seam.
+    void holdChecks()
+    {
+        using namespace Parameters;
+        std::cout << "HOLD (22.14): nothing but the switch starts the drone" << std::endl;
+        {
+            Rig r;
+            r.p->allowDroneForTest();
+            r.run (0.1);
+            expect (! r.p->isHoldOn() && ! r.p->isDroneSounding(), "after RESET: HOLD off, no drone");
+            setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.run (0.05);
+            setParam (*r.p, ID::oscOn (1), 1.0f);
+            r.run (0.05);
+            expect (! r.p->isHoldOn() && ! r.p->isDroneSounding(), "a generator switched on starts no drone");
+            r.set (ID::layerFocus, 1.0f); r.run (0.05);
+            r.set (ID::layerFocus, 0.0f); r.run (0.05);
+            expect (! r.p->isDroneSounding(), "a layer switch starts no drone");
+
+            r.p->setHold (true);
+            r.block();
+            expect (r.p->isDroneSounding(), "HOLD on: the drone sounds");
+            expect (r.p->layerKeysDown (false) >= 1 && r.p->layerKeysDown (true) == 0, "...on A, the edited layer");
+            r.set (ID::layerFocus, 1.0f); r.run (0.05);
+            expect (r.p->isHoldOn() && r.p->isDroneSounding(), "layer switch with HOLD on: HOLD stays, the drone sounds");
+            expect (r.p->layerKeysDown (true) >= 1 && r.p->layerKeysDown (false) == 0, "...now on B only (released on A)");
+            r.set (ID::layerFocus, 0.0f); r.run (0.05);
+            expect (r.p->layerKeysDown (false) >= 1 && r.p->layerKeysDown (true) == 0, "switched back: on A only (released on B)");
+
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
+            expect (! r.p->isHoldOn(), "a played key ends HOLD (the switch goes off)");
+            r.block();
+            expect (! r.p->isDroneSounding(), "...and the drone is released");
+            r.block ({ { 0, juce::MidiMessage::noteOff (1, 64) } });
+            r.run (0.05);
+
+            r.p->setHold (true);
+            r.block();
+            r.p->setHold (false);
+            r.block();
+            expect (! r.p->isDroneSounding(), "HOLD off: the drone is released");
+
+            r.p->setHold (true);
+            r.block();
+            r.block ({ { 0, juce::MidiMessage::noteOn (SynthyProcessor::kAuditionChannel, 62, 0.8f) } });
+            expect (! r.p->isHoldOn(), "a step preview ends HOLD");
+            r.block ({ { 0, juce::MidiMessage::noteOff (SynthyProcessor::kAuditionChannel, 62) } });
+            expect (! r.p->isDroneSounding(), "...and the drone is released");
+            r.run (0.05);
+
+            r.p->setHold (true);
+            r.block();
+            r.set (ID::keyboardOn, 0.0f);
+            r.block();
+            expect (! r.p->isHoldOn(), "KEYBOARD switched off ends HOLD");
+            r.block();
+            expect (! r.p->isDroneSounding(), "...and the drone is released");
+            r.set (ID::keyboardOn, 1.0f);
+            r.run (0.05);
+
+            r.p->setHold (true);
+            r.p->resetToDefault();
+            r.run (0.05);
+            expect (r.p->isHoldOn() && r.p->isDroneSounding(), "RESET keeps HOLD on (and the drone)");
+            r.p->randomize();
+            r.run (0.05);
+            expect (r.p->isHoldOn(), "RANDOM keeps HOLD on");
+            r.p->setHold (false);
+            r.p->resetToDefault();
+            r.run (0.05);
+
+            const auto demo = juce::File::getCurrentWorkingDirectory().getChildFile ("DemoPresets/Matrix Demo.jass");
+            if (! demo.existsAsFile()) { expect (false, "DemoPresets/Matrix Demo.jass found (run from the repo root)"); return; }
+            const auto tmp = juce::File::createTempFile (".jass");
+            demo.copyFileTo (tmp);
+            PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            r.run (0.1);
+            expect (! r.p->isHoldOn() && ! r.p->isDroneSounding(), "preset load with HOLD off: no drone");
+            r.p->setHold (true);
+            r.block();
+            PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            r.run (0.1);
+            expect (! r.p->isSeqLatched() && r.p->isHoldOn() && r.p->isDroneSounding(),
+                    "preset load (no STEP SEQ latch) keeps HOLD on, the drone plays the new patch");
+            tmp.deleteFile();
+
+            r.p->startSeqLatch (0, 48);
+            expect (! r.p->isHoldOn(), "a started STEP SEQ figure ends HOLD");
+            r.set (ID::karplusOn, 1.0f);
+            r.p->pluckString();
+            expect (! r.p->isHoldOn(), "PLUCK under a latched figure: HOLD stays off (no C4 under the figure)");
+            r.p->stopSeqLatch();
+            r.run (0.05);
+
+            // A preset whose STEP SEQ latches a figure on load ends HOLD, like a played key
+            // (maintainer 2026-12-10, spec 22.14 decision 4).
+            const auto daf = juce::File::getCurrentWorkingDirectory().getChildFile ("DemoPresets/DAF Beat.jass");
+            if (! daf.existsAsFile()) { expect (false, "DemoPresets/DAF Beat.jass found (run from the repo root)"); return; }
+            const auto tmpDaf = juce::File::createTempFile (".jass");
+            daf.copyFileTo (tmpDaf);
+            r.p->setHold (true);
+            r.block();
+            PresetIO::loadPreset (r.p->getAPVTS(), tmpDaf, PresetIO::LoadScope::Whole);
+            r.run (0.1);
+            expect (r.p->isSeqLatched() && ! r.p->isHoldOn() && ! r.p->isDroneSounding(),
+                    "preset load with a STEP SEQ latch: HOLD goes off, no C4 under the figure");
+            tmpDaf.deleteFile();
+            r.p->stopSeqLatch();
+            r.p->resetToDefault();
+            r.run (0.05);
+
+            r.set (ID::karplusOn, 0.0f);
+            r.p->pluckString();
+            expect (! r.p->isHoldOn(), "PLUCK (SPACE) with STRING off: HOLD stays off");
+            r.set (ID::karplusOn, 1.0f);
+            r.p->pluckString();
+            r.block();
+            expect (r.p->isHoldOn() && r.p->isDroneSounding(), "PLUCK with nothing held and STRING on: HOLD on, a voice for the pluck");
+        }
+        {
+            Rig r;   // no seam: the host path
+            r.p->setHold (true);
+            r.run (0.05);
+            expect (! r.p->isDroneSounding(), "not standalone: HOLD never sounds a drone");
+            r.p->setHold (false);
+            r.set (ID::karplusOn, 1.0f);
+            r.p->pluckString();
+            expect (! r.p->isHoldOn(), "not standalone: PLUCK sets no hidden HOLD");
+        }
+    }
+
     void padChecks()
     {
         using namespace Parameters;
@@ -5126,6 +5258,25 @@ namespace
                         "render events reach the engine: the last 0.3 s after an off at 0.1 s are far quieter than a held note");
             }
 
+            {
+                // 22.14: a render with HOLD on starts silent (the drone fades unrecorded), and HOLD
+                // comes back afterwards, so the drone plays on - although the render's key ended it.
+                r.p->allowDroneForTest();
+                setParam (*r.p, ID::keyboardOn, 1.0f);
+                setParam (*r.p, ID::oscOn (1), 1.0f);
+                r.p->setHold (true);
+                r.block();
+                const bool before = r.p->isDroneSounding();
+                const auto hw = dir.getChildFile ("hold.wav").getFullPathName().replaceCharacter ('\\', '/');
+                const auto vd = cmd ("render", "{\"seconds\":0.2,\"path\":\"" + hw + "\",\"events\":[{\"at\":0,\"note\":64}]}");
+                expect (before && okOf (vd) && (double) vd["result"]["droneFadedS"] > 0.0,
+                        "render with HOLD on: the drone faded before t = 0 (droneFadedS > 0)");
+                expect (r.p->isHoldOn(), "render with HOLD on: HOLD is back after the render");
+                r.block();
+                expect (r.p->isDroneSounding(), "...and the drone plays on");
+                r.p->setHold (false);
+                r.run (0.05);
+            }
             expect (errHas (cmd ("window.capture", "{\"path\":\"" + dir.getChildFile ("w.png").getFullPathName().replaceCharacter ('\\', '/') + "\"}"), "no editor"),
                     "window.capture without an editor -> no editor");
             expect (errHas (cmd ("window.capture", R"({"path":"w.png"})"), "absolute"), "window.capture to a relative path -> error");
@@ -5166,6 +5317,7 @@ int main (int argc, char* argv[])
         routerChecks();
         processorChecks();
         bendChecks();
+        holdChecks();
         presetChecks();
         superSawChecks();
         roundChecks();

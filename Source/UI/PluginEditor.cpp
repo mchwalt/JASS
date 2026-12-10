@@ -800,7 +800,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     keyboard->clearKeyMappings();   // computer keys are handled by US (see buildComputerKeyMap)
     buildComputerKeyMap();
     // Highlight played (ch.1) notes and the STEP SEQ preview (15.3) — turning a step lights the key
-    // it will play — but never the ch.16 auto-play drone, which nobody played.
+    // it will play — but never the ch.16 HOLD drone, which nobody played.
     keyboard->setMidiChannelsToDisplay(1 | (1 << (SynthyProcessor::kAuditionChannel - 1)));
     // Listen in on the same keyboard state (Story 15.4): while a STEP SEQ figure is being recorded,
     // every played note — computer keys, on-screen keyboard, or the MIDI keyboard, which is the
@@ -1277,6 +1277,11 @@ void SynthyEditor::timerCallback()
                     keyboard->giveAwayKeyboardFocus();
             }
         }
+        // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
+        // (KEYBOARD switched off ends HOLD in the processor.)
+        if (processor.isHoldOn())
+            if (auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr; f != nullptr && ! f->isVisible())
+                processor.setHold (false);
 
         // Safety sweep for the computer-key notes: a key released while JASS is NOT the foreground
         // app sends us no event, so its note would hang. Releases only — starting a note still
@@ -2184,7 +2189,7 @@ void SynthyEditor::seqAdvanceCursor()
 
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from
 // processBlock), so nothing is written here — the note is parked and the 30 Hz timer picks it up on
-// the message thread. Our own preview channel and the auto-play drone are not played notes.
+// the message thread. Our own preview channel and the HOLD drone are not played notes.
 void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float)
 {
     if (seqCursor < 0)
@@ -2198,7 +2203,7 @@ void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int m
 void SynthyEditor::handleNoteOff(juce::MidiKeyboardState*, int, int, float) {}
 
 // Note-off everything we started (KEYBOARD module switched off, focus lost, …). Only our own
-// notes — external MIDI hardware and the ch.16 auto-play drone are untouched.
+// notes — external MIDI hardware and the ch.16 HOLD drone are untouched.
 void SynthyEditor::releaseComputerKeys()
 {
     if (keyboard == nullptr)
@@ -3689,12 +3694,28 @@ void SynthyEditor::buildRack()
     // 22.2 addendum: pitch wheel and mod wheel left of the keys, then each layer's bend range.
     // BEND A / BEND B are GLIDE's layered bendRange / "b"bendRange (persisted there, hidden from
     // GLIDE's body) — fixed ids like LAYERS' knobs, so each moves only its own layer.
-    add(Rack::Zone::Input, SizeClass::W30H1, ModuleType::Generator, "KEYBOARD", P::keyboardOn,
-        { Display{ wheels.get(), 2 },
-          K(P::bendRange, "BEND A"),
-          K(juce::String(Modules::kLayerBPrefix) + P::bendRange, "BEND B"),
-          Display{ keyboard.get(), 24 } },
-        [] { });
+    // Story 22.14: HOLD — a latch in the title bar that plays the drone (C4, the edited layer's
+    // sound) while it is on. It replaced the drone that started by itself. UI state in the
+    // processor, polled by the frame: a played key, PLUCK or a started figure moves it too.
+    // Standalone only — in a DAW the drone never sounds, so the switch is not shown.
+    {
+        ModuleDescriptor d;
+        d.sizeClass = SizeClass::W30H1; d.type = ModuleType::Generator;
+        d.id = "keyboard"; d.title = "KEYBOARD";
+        d.defaultZone = Rack::Zone::Input;
+        d.enableParam = P::keyboardOn;
+        d.body = { Display{ wheels.get(), 2 },
+                   K(P::bendRange, "BEND A"),
+                   K(juce::String(Modules::kLayerBPrefix) + P::bendRange, "BEND B"),
+                   Display{ keyboard.get(), 24 } };
+        d.onReset = [] { };
+        if (! processor.isHostedByDaw())
+            d.headerActions.push_back({ "HOLD",
+                                        "Hold a C4 on the edited layer's sound, to hear the patch without playing; a key ends it",
+                                        {}, [this](bool on) { processor.setHold(on); },
+                                        [this] { return processor.isHoldOn(); } });
+        addRackModule(std::move(d));
+    }
 
     // AD-16 (21.6): layer B's frames — every patch builder once more, with B's ids.
     pre = Modules::kLayerBPrefix;
