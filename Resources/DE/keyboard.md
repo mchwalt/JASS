@@ -16,7 +16,7 @@ Gespielt wird über die volle Breite der Buchstabentasten: die **Grundreihe** (`
 
 - **↑ / ↓ Pfeiltaste** — verschiebt den gesamten Bereich eine Oktave hoch / runter
 - **Leertaste** — Karplus-String erneut anzupfen
-- **Enter** — HOLD ein / aus (bei zwei HOLD-Seiten: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts)
+- **Enter** — HOLD ein / aus (bei zwei HOLD-Seiten: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts); solange der STEP-SEQ-Ring zu sehen ist: Enter / Shift+Enter schalten den Schritt ein (ohne / mit Akzent), seine Vorschau beendet HOLD
 
 Die Klaviatur muss den Fokus haben, damit die Buchstabentasten klingen (holt ihn beim Start automatisch; einmal draufklicken, falls die Tasten nicht mehr reagieren).
 

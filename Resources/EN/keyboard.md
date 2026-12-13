@@ -16,7 +16,7 @@ Play across the full width of the letter keys: the **home row** (`a s d f g h j 
 
 - **↑ / ↓ arrow** — shift the whole range one octave up / down
 - **Space** — re-pluck the Karplus string
-- **Enter** — HOLD on / off (with two HOLD sides: HOLD B, left); **Shift+Enter** — then HOLD A (right)
+- **Enter** — HOLD on / off (with two HOLD sides: HOLD B, left); **Shift+Enter** — then HOLD A (right); while the STEP SEQ ring shows: Enter / Shift+Enter switch the step on (plain / accented) and its preview ends HOLD
 
 The keyboard must have focus for the letter keys to sound (it grabs focus on launch; click it once if the keys stop responding).
 

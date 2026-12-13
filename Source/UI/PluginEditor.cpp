@@ -2175,6 +2175,23 @@ void SynthyEditor::seqSkipStep()
     seqAdvanceCursor();
 }
 
+// ENTER / Shift+ENTER (15.9): SPACE's counterpart - this step plays, with the note it keeps, and
+// the cursor moves on. ENTER makes it plain (an accented step loses its accent - no other key
+// removes one), Shift+ENTER accented. Pitch and GATE stay as they are. The accent is written
+// before the switch, as the corner switch does, so the audio thread never plays a stale accent.
+// The preview is the gated one: a fresh attack at the step's own length, so two neighbouring
+// steps on the same pitch sound as two notes, not one long one.
+void SynthyEditor::seqKeepStep(bool accent)
+{
+    if (seqCursor < 0 || seqCursor >= StepSequencer::kMaxSteps)
+        return;
+    auto& fig = processor.getPatterns().steps[(size_t) seqCursorLane];
+    fig.setAccent(seqCursor, accent);
+    fig.setOn(seqCursor, true);
+    auditionStepGated(seqCursorLane, fig.pitch(seqCursor), accent, fig.gate(seqCursor));
+    seqAdvanceCursor();
+}
+
 // Next step — or stop, once the step after LEN would be reached (AC6).
 void SynthyEditor::seqAdvanceCursor()
 {
@@ -2292,12 +2309,26 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
             return true;
         }
     }
+    const auto mods = key.getModifiers();
+    // 15.9: while a figure is being written, ENTER belongs to the writing - it switches the
+    // cursor's step on (Shift: accented) and moves on, SPACE's counterpart. Ranked before HOLD and
+    // without HOLD's gates, so it works in a DAW and with KEYBOARD hidden, like SPACE's rest.
+    // Matched on the key code (a KeyPress compare includes the modifiers and would miss Shift).
+    // holdKeyDown is set on every ENTER taken here: holding ENTER past the figure's end stops
+    // the writing, and the next auto-repeat must not then toggle HOLD.
+    if (key.getKeyCode() == juce::KeyPress::returnKey
+        && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
+        && seqCursor >= 0)
+    {
+        holdKeyDown = true;
+        seqKeepStep(mods.isShiftDown());
+        return true;
+    }
     // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
     // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
     // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
     // 22.18: with SPLIT on, Enter is the left side's HOLD (B) and Shift+Enter the right side's (A).
     // 22.20: so too while a keyboard is pinned to a layer, with or without SPLIT.
-    const auto mods = key.getModifiers();
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
         && ! processor.isHostedByDaw())

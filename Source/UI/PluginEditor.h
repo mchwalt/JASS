@@ -669,6 +669,7 @@ private:
     void seqWriteNote (int midiNote);        // write the cursor's step from a played note, advance
     void seqAdvanceCursor();                 // next step, or stop past LEN
     void seqSkipStep();                      // SPACE: switch this step OFF (a rest) and move on
+    void seqKeepStep (bool accent);          // ENTER / Shift+ENTER: switch this step ON (plain / accented) and move on (15.9)
     // handleNoteOn runs on the AUDIO thread for hardware MIDI (MidiKeyboardState is pumped in
     // processBlock), so it only parks the note here; the 30 Hz timer picks it up on the message
     // thread and does the parameter write. -1 = nothing pending.

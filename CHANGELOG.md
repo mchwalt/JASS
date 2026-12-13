@@ -164,6 +164,17 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **ENTER switches a step on while writing a STEP SEQ figure (Story 15.9).** While the ring
+  shows, SPACE and BACKSPACE could switch a step off from the keyboard, but the only way back on
+  was to play the note again, which overwrote the pitch the rest had kept; keeping that pitch, or
+  setting an accent, took the mouse (maintainer 2026-12-14: "das wieder einschalten ohne Maus haben wir
+  vergessen"). **ENTER** is SPACE's counterpart: the step plays again with its stored note,
+  plain, and the ring moves on; **Shift + ENTER** does the same with the accent. Pitch and GATE
+  are left alone, and the step sounds at its own length (accented ones hot), so a figure can be
+  edited from the keyboard alone: ← / → to a step, then ENTER, Shift + ENTER, SPACE or a played
+  note. While the ring shows, writing wins over HOLD - ENTER does not toggle HOLD then, also not
+  when held past the figure's end; like every step preview, the sounding step ends a running
+  HOLD. Works for both layers' figures and in a DAW, like SPACE's rest.
 - **Sound matching hears the attack and the motion (Story 19.4, stage 2).** The first live runs
   (2026-12-13) showed that the metric found what is averaged over a clip - base tone, note
   length, envelope, stereo width - and missed what happens in a short time or as slow movement.
