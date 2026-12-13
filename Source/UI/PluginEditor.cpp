@@ -538,7 +538,7 @@ namespace
             g.fillAll (getCurrentColourScheme().getUIColour (ColourScheme::widgetBackground));
             g.setColour (juce::Colours::white.withAlpha (window.isActiveWindow() ? 0.75f : 0.4f));
             g.setFont (juce::FontOptions ((float) h * 0.6f, juce::Font::bold));
-            const int textX = juce::jmax (titleSpaceX, 76);                 // clear of the Options button
+            const int textX = juce::jmax (titleSpaceX, 136);                // clear of Options and KEYS (22.20)
             const int textW = juce::jmax (0, (titleSpaceX + titleSpaceW) - textX);
             g.drawText (window.getName(), textX, 0, textW, h, juce::Justification::centredLeft, true);
         }
@@ -755,8 +755,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     keysBtn.setTooltip("Keyboards: per MIDI input its controller profile and its layer (follows A / B / SPLIT, or always A, always B)");
     keysBtn.setWantsKeyboardFocus(false);
     keysBtn.onClick = [this] { showKeysDialog(); };
-    if (! processor.isHostedByDaw())
-        addAndMakeVisible(keysBtn);
+    // It sits in the JUCE standalone's title bar, right of Options (set up once, like the audio /
+    // MIDI settings beside it - maintainer 2026-12-13); added to the window below, not the header.
 
     // Story 22.11: the controller's own help page, opened beside the button it belongs to.
     controllerHelpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
@@ -943,6 +943,11 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 self->standaloneTitleLnF = std::make_unique<StandaloneTitleLnF>();
                 dw->setLookAndFeel (self->standaloneTitleLnF.get());
                 self->standaloneWin = dw;
+                if (! self->processor.isHostedByDaw())
+                {
+                    dw->juce::Component::addAndMakeVisible (self->keysBtn);   // 22.20: beside Options (x 8, w 60)
+                    self->keysBtn.setBounds (76, 6, 52, juce::jmax (12, dw->getTitleBarHeight() - 8));
+                }
                 self->updateStandaloneTitle();
                 dw->repaint();
             }
@@ -3923,12 +3928,11 @@ void SynthyEditor::resized()
     modulesBtn.setBounds(headerRow.removeFromRight(120).reduced(8, 17));
     // Help-language selector sits just left of the MODULES button (Story 6.1).
     langBox.setBounds(headerRow.removeFromRight(66).reduced(4, 20));
-    // Right to left: the controller help "?" (22.11) and KEYS (22.20) - standalone only, no room
-    // taken in a DAW, where both are hidden.
+    // The controller help "?" (22.11) - standalone only, no room taken in a DAW, where it is hidden.
+    // KEYS (22.20) lives in the standalone title bar, beside Options.
     if (! processor.isHostedByDaw())
     {
         controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
-        keysBtn.setBounds(headerRow.removeFromRight(64).reduced(4, 20));
     }
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the
     // current-preset name belong together (the preset name is about what was loaded/saved).

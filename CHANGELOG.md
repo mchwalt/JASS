@@ -17,7 +17,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   the MIDI channel: one controller profile for all inputs, and the B CH keyboard had to be
   re-channelled by hand. Most keyboards send on channel 1 out of the box, so the maintainer wanted
   them recognised by the device itself (2026-12-13). The header's profile combo and B CH combo
-  are gone; a small **KEYS** button (standalone) opens one row per MIDI input: its controller
+  are gone; a small **KEYS** button in the standalone title bar, beside Options (set up once, like the audio / MIDI settings next to it), opens one row per MIDI input: its controller
   profile (or none) and its layer - follows A / B / SPLIT, always A or always B. Changes apply at
   once (the keyboard's keys are released first) and are kept in `Settings.json` (`Keyboards`);
   `LayerBChannel` and `ControllerProfile` are no longer read and leave the file on the next write -

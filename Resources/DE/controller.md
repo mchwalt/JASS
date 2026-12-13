@@ -4,7 +4,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Profil**
 
-- **KEYS** (Header) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
+- **KEYS** (Titelleiste, neben Options) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
 - **Layer** — die Regler eines folgenden Keyboards bewegen den Layer, den du bearbeitest: A, B oder beide bei A+B; ein Keyboard auf Always A / B bewegt seinen eigenen Layer
 - **Display** — im DAW-Programm, nur Standalone: das markierte Modul (und seine Bank); beim Drehen eines Reglers oder Faders dessen Name und Wert, bei Drehregler und Fader mit Balken (eine Liste oder ein Schalter zeigt ihren Text); 1,5 s danach wieder das Modul
 
@@ -61,7 +61,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Mehrere Keyboards (KEYS)**
 
-- **Einmal einrichten** — KEYS im Header: pro Eingang ein Profil (oder No profile) und ein Layer; Änderungen wirken sofort und bleiben gespeichert
+- **Einmal einrichten** — KEYS in der Titelleiste: pro Eingang ein Profil (oder No profile) und ein Layer; Änderungen wirken sofort und bleiben gespeichert
 - **Nur den Haupt-Port einschalten** — in Options > Audio/MIDI Settings den Haupt-MIDI-Port jedes Keyboards einschalten (MPK mini: 'MIDI Port'), nicht seine DAW- oder Plug-in-Ports
 - **Follows A / B / SPLIT** — das Keyboard spielt wie das Hauptkeyboard
 - **Always A / Always B** — seine Tasten spielen diesen Layer an jeder Stelle, mit und ohne SPLIT, wie ein zweites Manual; dieser Layer läuft dann immer

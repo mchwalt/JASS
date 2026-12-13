@@ -511,7 +511,10 @@ public:
             co->dismiss();
         delete keysDialog.getComponent();   // 22.20: the KEYS dialog holds the processor - it goes with us
         if (auto* dw = standaloneWin.getComponent())   // detach our title-bar look before it dies
+        {
+            dw->removeChildComponent(&keysBtn);       // 22.20: KEYS lives in the title bar
             dw->setLookAndFeel(nullptr);
+        }
         setLookAndFeel(nullptr);
     }
 
