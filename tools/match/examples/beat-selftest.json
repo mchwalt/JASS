@@ -1,0 +1,39 @@
+{
+  "comment": "Self-test, motion: two in-phase saws, OSC 2 searched around OSC 1's 262 Hz; the target 265 Hz beats at 3 Hz. The space starts at 262, so the mirror solution 259 Hz lies outside it. Run once with --make-ref, then with the defaults and once with weights motion 0 / timbreAttack 0 as the control.",
+  "mode": "note",
+  "start": {
+    "reset": true,
+    "modules": {
+      "osc2": true,
+      "filter": false,
+      "stereo": true
+    },
+    "params": {
+      "outputMode": "Mono",
+      "osc1Wave": "Sawtooth",
+      "osc2Wave": "Sawtooth",
+      "osc1Freq": 262,
+      "osc1UniVoices": 1,
+      "osc2UniVoices": 1,
+      "osc1Amp": 0.5,
+      "osc2Amp": 0.5
+    }
+  },
+  "stimulus": {
+    "note": "C4",
+    "velocity": 100,
+    "length": 4.5,
+    "seconds": 5.0
+  },
+  "space": {
+    "osc2Freq": [
+      262,
+      270
+    ]
+  },
+  "target": {
+    "osc2Freq": 265
+  },
+  "seed": 1,
+  "budget": 300
+}

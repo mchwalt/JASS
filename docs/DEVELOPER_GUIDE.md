@@ -181,7 +181,7 @@ framework.
 | `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0, timbre (centroid, HF / low ratio, L/R correlation, decay) (also on its own) |
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
 | `tools/match/jass_match.py` | **numpy + cma** - sound matching: move a small set of parameters until a render matches a reference clip (CMA-ES over the control channel, report per run) (§7.4, `tools/match/README.md`) |
-| `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width |
+| `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width; stage 2: attack brightness (spectral centroid in semitones, 0-150 ms), motion (RMS swing per half-octave band of the held part), width motion; spectral centroids for the report |
 | `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) |
 
 ---
@@ -648,7 +648,17 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   the render's rate and the same loudness (RMS-normalised): log-mel spectrum
   mean and frame sequence, RMS envelope (attack weighted), and in figure mode
   per-note segments at the reference's onsets (jass_measure's detector) with
-  an articulation (gate) term; L/R correlation for a stereo reference. CMA-ES
+  an articulation (gate) term; L/R correlation for a stereo reference. Stage 2
+  adds what averages miss: attack brightness (the spectral centroid in 0-30 /
+  30-100 / 100-150 ms after each note start, distance in semitones), motion (the RMS
+  swing in dB of the held part per half-octave band 0.6-19.2 Hz - beating,
+  tremolo; skipped below 1 s held) and width motion (how much the L/R
+  correlation moves). Note windows run from each note start to the stimulus'
+  note-off (run.json `hold` overrides); the report shows the stage-1 subtotal
+  next to the total, attack centroids and the strongest motion band. After a
+  `start.preset` load the run pins `layerALevel` 1 and `layerMode` Single
+  (a single-layer preset keeps the live LAYERS) unless run.json fixes or
+  searches the id. CMA-ES
   searches continuous and integer coordinates together (IPOP restarts after a
   plateau); a choices-only space tries every combination when it fits the
   budget. It stops at `--budget` renders, a plateau or Ctrl+C and writes

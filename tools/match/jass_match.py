@@ -84,7 +84,11 @@ MAX_SECONDS = 600         # render's own limit
 DENIED_SUFFIXES = ("UniVoices",)
 DENIED_IDS = ("glideMode",)
 SPEC_KEYS = {"mode", "space", "start", "stimulus", "weights", "segments", "align", "plateau",
-             "sigma", "popsize", "seed", "budget", "target", "comment", "restarts"}
+             "sigma", "popsize", "seed", "budget", "target", "comment", "restarts", "hold"}
+# A preset load keeps the live LAYERS settings (a single-layer preset; maintainer decision
+# 2026-11-18): after start.preset these are pinned unless run.json fixes or searches the id.
+LAYER_PINS = (("layerALevel", 1.0), ("layerMode", "Single"))
+NOTE_MATCH_S = 0.050      # a stimulus note-on this close to a note window's start is that note
 
 
 class UsageError(ValueError):
@@ -265,21 +269,28 @@ def load_spec(path_or_dict):
     target = spec.get("target")
     if target is not None and not isinstance(target, dict):
         raise UsageError("target: {param id: value}")
+    hold = spec.get("hold")
+    if hold is not None and not (isinstance(hold, list) and len(hold) == 2 and all(_num(t) for t in hold)
+                                 and 0 <= hold[0] < hold[1]):
+        raise UsageError("hold: [start, end] in seconds, 0 <= start < end (note mode)")
     stimulus_events(spec.get("stimulus", {}), 1.0, check_only=True)
-    check_mode_stimulus(mode, spec.get("stimulus", {}))
+    check_mode_stimulus(mode, spec.get("stimulus", {}), hold)
     extra = sorted(set(target or {}) - set(space))
     return {"target_extra": extra, "raw": spec, "coords": coords, "mode": mode, "weights": weights, "start": start,
             "sigma": float(sigma), "align": align, "segments": segments, "target": target,
             "plateau": spec.get("plateau", DEFAULT_PLATEAU), "popsize": spec.get("popsize"),
             "restarts": spec.get("restarts", DEFAULT_RESTARTS),
             "seed": spec.get("seed", 1), "budget": spec.get("budget"),
-            "stimulus": spec.get("stimulus", {})}
+            "stimulus": spec.get("stimulus", {}), "hold": hold}
 
 
-def check_mode_stimulus(mode, stim):
-    """Note mode matches one played note: the stimulus must play it."""
+def check_mode_stimulus(mode, stim, hold=None):
+    """Note mode matches one played note: the stimulus must play it. hold is note mode only."""
     if mode == "note" and isinstance(stim, dict) and not any(k in stim for k in ("note", "notes", "events")):
         raise UsageError("note mode needs stimulus.note (or notes / events): the note to match")
+    if mode != "note" and hold is not None:
+        raise UsageError("hold is for note mode (figure mode takes the hold ends from the stimulus' "
+                         "note-offs, else the next segment)")
 
 
 def apply_mode(run, mode):
@@ -287,7 +298,7 @@ def apply_mode(run, mode):
     run["mode"] = mode
     if "align" not in run["raw"]:
         run["align"] = "circular" if mode == "figure" else "none"
-    check_mode_stimulus(mode, run["stimulus"])
+    check_mode_stimulus(mode, run["stimulus"], run.get("hold"))
 
 
 def _note(v, where):
@@ -357,6 +368,42 @@ def note_times(stim, seconds):
     return sorted({e["at"] for e in stimulus_events(stim, seconds) if isinstance(e, dict) and not e.get("off")})
 
 
+def stimulus_notes(stim, seconds):
+    """[(on, off or None)] of the stimulus: each note-on paired with its note's next note-off."""
+    out, sounding = [], {}
+    for e in stimulus_events(stim, seconds):
+        if not isinstance(e, dict) or not _num(e.get("at")) or not isinstance(e.get("note"), int):
+            continue
+        if e.get("off"):
+            if sounding.get(e["note"]):
+                i = sounding[e["note"]].pop(0)
+                out[i] = (out[i][0], float(e["at"]))
+        else:
+            sounding.setdefault(e["note"], []).append(len(out))
+            out.append((float(e["at"]), None))
+    return out
+
+
+def stimulus_note_windows(starts, stim, seconds, hold=None):
+    """The note windows [(start, hold end)] for the stage-2 parts, identical for reference and
+    candidate: run.json "hold" (note mode) wins; else each start's hold end is the stimulus'
+    note-off of the note(s) starting there (within NOTE_MATCH_S), else the next start, else the clip
+    end - never past the next start."""
+    if hold is not None:
+        if hold[0] >= seconds:
+            raise UsageError(f"hold starts at {hold[0]} s, after the clip's end ({seconds:.3f} s)")
+        return [(float(hold[0]), float(min(hold[1], seconds)))]
+    notes = stimulus_notes(stim, seconds)
+    starts = sorted(set(float(t) for t in starts if 0 <= t < seconds)) or [0.0]
+    out = []
+    for i, t0 in enumerate(starts):
+        nxt = starts[i + 1] if i + 1 < len(starts) else float(seconds)
+        offs = [off for on, off in notes if abs(on - t0) <= NOTE_MATCH_S and (off is None or off > t0)]
+        t1 = max((nxt if off is None else off) for off in offs) if offs else nxt
+        out.append((t0, float(min(t1, nxt))))
+    return out
+
+
 # ---- the channel ---------------------------------------------------------------------------
 
 class Engine:
@@ -408,14 +455,46 @@ def begin_session(eng, owner):
     eng.call("session.begin")
 
 
-def apply_start(eng, run):
+def presets_dir():
+    return os.path.join(os.environ.get("APPDATA", ""), "JASS", "Presets")
+
+
+def preset_has_layer_b(name):
+    """True when the preset file (JSON) carries a "LayerB" object (a two-layer preset), False when
+    it does not, None when the file cannot be read."""
+    try:
+        with open(os.path.join(presets_dir(), name + ".jass"), encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return isinstance(data, dict) and isinstance(data.get("LayerB"), dict)
+
+
+def apply_start(eng, run, notes=None):
+    """The start: reset, preset (+ LAYERS pin), modules, fixed params, patterns. Returns the ids
+    pinned after the preset load; reasons go to notes."""
     start, stim = run["start"], run["stimulus"]
+    pinned = []
     if start.get("reset", True):
         eng.call("app.reset")
     if start.get("preset"):
         res = eng.call("preset.load", {"name": start["preset"]})
         if res and res.get("pending"):
             eng.call("sampler.wait", {"timeout_ms": 60000})
+        # a single-layer preset load keeps the live LAYERS (an A LVL fader at 0 made a baseline
+        # silent): pin them before render 1 unless run.json fixes or searches the id. A two-layer
+        # preset brings its own LAYERS: never pinned.
+        two_layer = preset_has_layer_b(start["preset"])
+        if two_layer is None and notes is not None:
+            notes.append(f"start.preset: the file of '{start['preset']}' could not be read in {presets_dir()} - "
+                         "LAYERS pinned as for a single-layer preset")
+        if two_layer and notes is not None:
+            notes.append(f"start.preset: '{start['preset']}' is a two-layer preset - LAYERS loaded as saved, not pinned")
+        taken = set(start.get("params") or {}) | {c.id for c in run.get("coords", [])}
+        for pid, v in LAYER_PINS:
+            if not two_layer and pid not in taken:
+                eng.call("param.set", {"id": pid, "value": v})
+                pinned.append(pid)
     for mod, on in (start.get("modules") or {}).items():
         eng.call("module.enable", {"id": mod, "on": on})
     params = dict(start.get("params") or {})
@@ -426,6 +505,7 @@ def apply_start(eng, run):
     pats = start.get("pattern")
     for pat in ([pats] if isinstance(pats, dict) else (pats or [])):
         eng.call("pattern.set", pat)
+    return pinned
 
 
 # ---- the loop ------------------------------------------------------------------------------
@@ -447,6 +527,8 @@ class Run:
         self.notes = ["target names parameters outside the space (fixed by --make-ref only): "
                       + ", ".join(run["target_extra"])] if run.get("target_extra") else []
         self.lag = 0
+        self.best_signal = None
+        self.best_info = {}
         self.best_as_loaded = False
         self.outside = False
 
@@ -475,13 +557,17 @@ class Run:
         if self.run["align"] == "circular":
             lag = features.circular_lag(self.ref, cand)
             cand = cand.shifted(lag)
-        score, parts = features.compare(self.ref, cand, self.mode, self.run["weights"], self.segments)
+        info = {}
+        score, parts = features.compare(self.ref, cand, self.mode, self.run["weights"], self.segments,
+                                        notes=self.windows, info=info)
         row = {"render": self.renders, "score": score, "parts": parts, "values": values,
                "renderMs": res.get("renderMs"), "wallS": time.time() - t, "lagS": lag / self.sr}
         self.history.append(row)
         if self.best is None or score < self.best[0]:
             self.best = (score, list(x)[:len(self.coords)], values, parts)
             self.best_as_loaded = as_loaded
+            self.best_signal = cand
+            self.best_info = info
             self.lag = lag
             shutil.copyfile(path, os.path.join(self.out, "best.wav"))
             if self.run["align"] == "circular":   # what was scored: the render rotated onto the reference
@@ -514,12 +600,17 @@ class Run:
             features.write_wav(os.path.join(self.out, "reference-clip.wav"), self.sr, self.ref.x / self.ref.gain)
             self.events = stimulus_events(self.run["stimulus"], self.seconds)
             self.segments = self._segments()
+            self.windows = self._note_windows()
             if self.save:   # a taken name would fail only after the whole run
                 taken = {str(n).lower() for n in eng.call("preset.list").get("presets", [])}
                 if self.save.strip().lower() in taken:
                     raise UsageError(f"preset '{self.save}' exists - --save never overwrites; pick another name")
             begin_session(eng, self)
-            apply_start(eng, self.run)
+            pinned = apply_start(eng, self.run, self.notes)
+            if pinned:
+                self.notes.append("start.preset: LAYERS pinned after the load (" + ", ".join(
+                    f"{pid} {_fmt(v)}" for pid, v in LAYER_PINS if pid in pinned)
+                    + ") - a preset load keeps the live LAYERS settings; fix or search the id in run.json to keep it")
             focus = eng.call("app.info").get("layerFocus", 0)
             if focus not in (0, None):
                 note = (f"layer focus is {'B' if focus == 1 else 'A+B'}, not A: changes to layer A's knobs may be "
@@ -559,6 +650,15 @@ class Run:
         if code is not None:
             return code
         return 1 if (self.stop_reason or "").startswith("error") else 0
+
+    def _note_windows(self):
+        """Note windows for the stage-2 parts: note mode starts at 0 (or run.json segments), figure
+        mode at each segment; hold ends from the stimulus (or run.json hold)."""
+        if self.mode == "note":
+            starts = list(self.run["segments"]) if self.run["segments"] else [0.0]
+        else:
+            starts = list(self.segments)
+        return stimulus_note_windows(starts, self.run["stimulus"], self.seconds, self.run.get("hold"))
 
     def _segments(self):
         if self.mode != "figure":   # note mode: where the envelope weighs the attack
@@ -748,7 +848,9 @@ def write_report(r):
                     f"{'' if c['sigma'] is None else format(c['sigma'], '.4g')},{c['elapsedS']:.2f}\n")
     best = None
     if r.best is not None:
-        best = {"score": r.best[0], "parts": r.best[3], "values": r.best[2],
+        best = {"score": r.best[0], "stage1": None if r.best[3].get("silent") else
+                features.stage1_score(r.best[3], r.mode, r.run["weights"]),
+                "parts": r.best[3], "values": r.best[2],
                 "coordinates": [float(v) for v in r.best[1]]}
     with open(os.path.join(r.out, "best.json"), "w", encoding="utf-8") as f:
         json.dump({"reference": r.ref_path, "window": r.window, "mode": r.mode,
@@ -772,6 +874,8 @@ def write_report(r):
              + (f", fixed {json.dumps(st['params'])}" if st.get("params") else "")
              + (", pattern set" if st.get("pattern") else ""))
     L.append(f"- **Search:** {getattr(r, 'method', '-')}, budget {r.budget} renders, seed {r.seed}")
+    L.append("- **Metric:** stage 2 (stage-1 parts plus " + ", ".join(features.STAGE2_PARTS)
+             + "; the stage-1 subtotal keeps totals comparable with runs before stage 2)")
     L.append(f"- **Stopped by:** {r.stop_reason or 'finished'}")
     L.append(f"- **Renders:** {r.renders}; wall time {wall:.1f} s")
     timed = [h for h in r.history if _num(h.get("renderMs"))]
@@ -802,17 +906,22 @@ def write_report(r):
     L.append("## Score (lower is better)")
     L.append("")
     if r.start_row and r.best:
-        L.append(f"Start {r.start_row['score']:.3f} -> best {r.best[0]:.3f}"
+        s1 = lambda parts: "-" if parts.get("silent") else format(   # noqa: E731
+            features.stage1_score(parts, r.mode, r.run["weights"]), ".3f")
+        L.append(f"Start {r.start_row['score']:.3f} (stage 1: {s1(r.start_row['parts'])}) -> best "
+                 f"{r.best[0]:.3f} (stage 1: {s1(r.best[3])})"
                  + (f" (render {_best_render(r)})" if _best_render(r) else ""))
         L.append("")
         keys = [k for k in r.best[3] if k not in ("segments", "silent")]
+        keys += [k for k in r.start_row["parts"] if k not in keys and k not in ("segments", "silent")]
         L.append("| Part | Weight | Start | Best |")
         L.append("|---|---|---|---|")
         w = dict(features.DEFAULT_WEIGHTS[r.mode])
         w.update(r.run["weights"])
         for k in keys:
-            sv = r.start_row["parts"].get(k)
-            L.append(f"| {k} | {w.get(k, 0):g} | {'-' if sv is None else format(sv, '.3f')} | {r.best[3][k]:.3f} |")
+            sv, bv = r.start_row["parts"].get(k), r.best[3].get(k)
+            L.append(f"| {k} | {w.get(k, 0):g} | {'-' if sv is None else format(sv, '.3f')} | "
+                     f"{'-' if bv is None else format(bv, '.3f')} |")
         if r.run["align"] == "circular":
             L.append("")
             L.append(f"The best render was rotated by {r.lag / getattr(r, 'sr', 1):.3f} s to line up with the "
@@ -820,6 +929,7 @@ def write_report(r):
     else:
         L.append("No candidate was scored.")
     L.append("")
+    L.extend(_attack_motion_section(r))
     L.append("## Curve (per generation)")
     L.append("")
     L.append("| Generation | Renders | Generation best | Best so far |")
@@ -844,6 +954,41 @@ def write_report(r):
     L.append("")
     with open(os.path.join(r.out, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(L))
+
+
+def _attack_motion_section(r):
+    """Report: centroids after the first note start, the strongest motion band of each signal,
+    what the stage-2 parts skipped."""
+    if getattr(r, "ref", None) is None or not getattr(r, "windows", None):
+        return []
+    L = ["## Attack and motion", ""]
+    try:
+        d = features.describe(r.ref, r.best_signal, r.windows, r.mode)
+    except Exception as e:   # noqa: BLE001 - the report must be written whatever the analysis does
+        return L + [f"Not available: {e}", ""]
+    L.append(f"Note windows (start .. hold end, s): "
+             + ", ".join(f"{a:.3f} .. {b:.3f}" for a, b in r.windows[:8]) + (" ..." if len(r.windows) > 8 else "")
+             + (" (run.json hold)" if r.run.get("hold") else ""))
+    L.append("")
+    L.append(f"Spectral centroid after the first note start ({d['start']:.3f} s), Hz:")
+    L.append("")
+    L.append("| Window | Reference | Best |")
+    L.append("|---|---|---|")
+    for a, b, cr, cb in d["centroids"]:
+        L.append(f"| {a * 1000:.0f}-{b * 1000:.0f} ms | {'-' if cr is None else format(cr, '.0f')} | "
+                 f"{'-' if cb is None else format(cb, '.0f')} |")
+    L.append("")
+    fmt = lambda m: "none above {:g} dB".format(features.MOTION_REPORT_MIN_DB) if m is None else f"{m[0]}, {m[1]:.1f} dB"   # noqa: E731
+    if d["motion"]:
+        L.append(f"- **Strongest motion band** (held part of the note at {d['motion']['start']:.2f} s, RMS swing): "
+                 f"reference {fmt(d['motion']['ref'])}; best {fmt(d['motion']['cand'])}")
+    else:
+        L.append("- **Strongest motion band:** not measured (see skipped)")
+    skipped = list(dict.fromkeys((r.best_info or {}).get("skipped", []) + d["skipped"]))
+    for line in skipped:
+        L.append(f"- **Skipped:** {line}")
+    L.append("")
+    return L
 
 
 def _best_render(r):
@@ -964,6 +1109,13 @@ def parse_cli(argv):
     return opts
 
 
+def weights_help():
+    lines = ["Score parts and default weights (run.json \"weights\" overrides; features.py explains them):"]
+    for mode in features.MODES if features else ():
+        lines.append(f"  {mode:7s}" + ", ".join(f"{k} {v:g}" for k, v in features.DEFAULT_WEIGHTS[mode].items()))
+    return "\n".join(lines)
+
+
 def main(argv, connect=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -1005,6 +1157,7 @@ def main(argv, connect=None):
     except UsageError as e:
         if str(e) == "help":
             print(__doc__)
+            print(weights_help())
             return 2
         print(f"jass_match: {e}", file=sys.stderr)
         return 2

@@ -1,0 +1,24 @@
+{
+  "comment": "Reference for wbb-match-env.json: the saved preset Warm Bite Bass, one C2 note as saved (target = its own cutoff). Run with --make-ref %APPDATA%\\JASS\\Match\\wbb-C2.wav; a preset start pins LAYERS (A LVL 1, mode Single).",
+  "mode": "note",
+  "start": {
+    "reset": false,
+    "preset": "Warm Bite Bass"
+  },
+  "stimulus": {
+    "note": "C2",
+    "velocity": 100,
+    "length": 0.8,
+    "seconds": 1.5
+  },
+  "space": {
+    "filterCutoff": [
+      20,
+      20000,
+      "log"
+    ]
+  },
+  "target": {
+    "filterCutoff": 260
+  }
+}

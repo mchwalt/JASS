@@ -164,6 +164,28 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Sound matching hears the attack and the motion (Story 19.4, stage 2).** The first live runs
+  (2026-12-13) showed that the metric found what is averaged over a clip - base tone, note
+  length, envelope, stereo width - and missed what happens in a short time or as slow movement.
+  On Warm Bite Bass (a JASS preset as the reference) the envelope came out almost exactly, but
+  the filter slope and resonance did not: the attack was "completely off", the original "rings
+  brighter at the start" (spectral centroid in the first 30 ms: 99 Hz in the match against
+  190 Hz in the reference); only a hand-raised timbre weight found the bright attack ("clearly
+  closer"). On the Light in transit chord the base tone matched, yet the result was "far too
+  dull - you cannot hear the oscillators swinging at all": the beating of two detuned saws is
+  invisible to an averaged spectrum. The score therefore gets three new parts - `timbreAttack`
+  (how bright the first 150 ms of each note are: the spectral centroid, compared in semitones),
+  `motion` (how much the held part swings, per half-octave band from 0.6 to 19 Hz, in dB) and
+  `widthMotion` (whether the stereo image moves) - and the report a stage-1 subtotal (old totals
+  stay comparable; the old parts are computed exactly as before), the attack's spectral centroid
+  against the reference's and the strongest motion band of both. A new run.json key `hold`
+  (`[start, end]` in seconds, note mode) sets the note window these parts use when the
+  reference's note is released at another time than the stimulus'; `--help` lists every score
+  part with its default weight. Runs that start from a single-layer preset now pin LAYERS (A LVL
+  1, mode Single) before the first render, unless run.json fixes or searches them: such a load
+  keeps the live LAYERS, and an A LVL fader at 0 had made a baseline silent. A two-layer preset
+  is loaded as saved. Old run.json files run unchanged apart from that pin; their totals change
+  with the new parts.
 - **Sound matching: from a reference clip to a preset (Story 19.4).** Rebuilding a sound from a
   record (Light in transit, Der Mussolini, Los Niños) meant measuring it with audio-measure and
   then turning knobs by hand until it came close - the measuring was automated, the matching was

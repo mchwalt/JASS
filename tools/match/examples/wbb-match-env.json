@@ -1,0 +1,78 @@
+{
+  "comment": "Warm Bite Bass from INIT (the attack check): the reference is made by wbb-ref.json (preset Warm Bite Bass, C2, velocity 100, held 0.8 s, 1.5 s rendered). ENV->FILTER CUTOFF is fixed in MOD MATRIX slot 1, its amount searched. OSC 2 / 3 and DISTORTION are outside this space, so the bite cannot be reached completely.",
+  "mode": "note",
+  "start": {
+    "reset": true,
+    "modules": {
+      "filter": true,
+      "sub": true
+    },
+    "params": {
+      "osc1UniVoices": 1,
+      "modMatrixOn": true,
+      "modSlot1Source": "Envelope",
+      "modSlot1Module": "FILTER",
+      "modSlot1Param": 0
+    }
+  },
+  "stimulus": {
+    "note": "C2",
+    "velocity": 100,
+    "length": 0.8,
+    "seconds": 1.5
+  },
+  "space": {
+    "osc1Wave": [
+      "Sawtooth",
+      "Square",
+      "Triangle",
+      "SuperSaw"
+    ],
+    "filterSlope": {
+      "choices": [
+        12,
+        24
+      ]
+    },
+    "filterCutoff": [
+      40,
+      8000,
+      "log"
+    ],
+    "filterReso": [
+      0.3,
+      4.0
+    ],
+    "filterDrive": [
+      0.0,
+      1.0
+    ],
+    "subLevel": [
+      0.0,
+      1.0
+    ],
+    "attack": [
+      0.001,
+      0.5,
+      "log"
+    ],
+    "decay": [
+      0.01,
+      2.0,
+      "log"
+    ],
+    "sustain": [
+      0.0,
+      1.0
+    ],
+    "release": [
+      0.01,
+      2.0,
+      "log"
+    ],
+    "modSlot1Amount": [
+      0.0,
+      1.0
+    ]
+  }
+}

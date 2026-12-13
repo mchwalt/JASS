@@ -60,6 +60,8 @@ PARAMS = {   # id: (kind, lo, hi, default, choices)
     "seqOn":         ("bool", 0, 1, 0, None),
     "noiseAmp":      ("float", 0.0, 1.0, 0.5, None),   # does nothing in the fake: the plateau test
     "osc1UniVoices": ("int", 1, 7, 1, None),
+    "layerALevel":   ("float", 0.0, 1.0, 1.0, None),
+    "layerMode":     ("choice", 0, 2, 0, ["Single", "Dual", "Split"]),
 }
 
 
@@ -111,6 +113,7 @@ class FakeJass:
         self.session = False
         self.renders = 0
         self.calls = []
+        self.sets = []        # (param id, renders before the set)
         self.pattern = None
         self.interrupt_at = interrupt_at
         self.sr = sr
@@ -149,8 +152,10 @@ class FakeJass:
                 return self.reply(error="missing name")
             if not self.session:
                 return self.reply(error="needs a session")
+            live = {k: self.values[k] for k in ("layerALevel", "layerMode")}
             self.values = {k: v[3] for k, v in PARAMS.items()}
             self.values["filterCutoff"] = 3000.0
+            self.values.update(live)   # like JASS: a single-layer preset keeps the live LAYERS
             return self.reply({"preset": args["name"], "pending": ["samplerSet"]})
         if cmd == "session.end":
             if not self.session:
@@ -176,6 +181,7 @@ class FakeJass:
             pid, v = args.get("id"), args.get("value")
             if pid not in PARAMS:
                 return self.reply(error=f"unknown parameter '{pid}'")
+            self.sets.append((pid, self.renders))
             kind, lo, hi, _, choices = PARAMS[pid]
             if choices:
                 idx = next((i for i, c in enumerate(choices) if str(v).lower() == c.lower()), None)
@@ -245,7 +251,7 @@ class FakeJass:
             notes = seq
         for n, s, e in notes:
             out[s:] += voice(p, n, s, e, total, SRr)
-        return out
+        return out * p["layerALevel"]
 
 
 def connect_to(fake):
@@ -263,6 +269,65 @@ def tone(freq, seconds, kind="saw", sr=SR, attack=0.005, amp=0.3):
     x = np.sin(2 * np.pi * freq * t) if kind == "sine" else 2 * ((freq * t) % 1.0) - 1
     env = np.minimum(1.0, t / attack)
     return amp * x * env
+
+
+def _figure_signal(gate, shift=0):
+    """8 notes on the 1/8 grid of a 2 s figure (metric_checks and the golden pairs)."""
+    step = int(0.125 * SR)
+    x = np.zeros(step * 16)
+    for k in range(16):
+        if k % 2 == 0:
+            seg = tone(110 * (1 + (k % 4 == 0)), gate * 0.125)
+            x[k * step: k * step + len(seg)] += seg
+    return np.roll(x, shift)
+
+
+def golden_pairs():
+    """Every signal pair metric_checks compares: (name, ref, cand, mode, segments)."""
+    a = features.Signal(tone(220, 1.5), SR)
+    x44 = tone(220, 1.5, sr=44100)
+    r = features.Signal(features.resample(x44[:, None], 44100, SR), SR)
+    rng = np.random.default_rng(1)
+    n1, n2 = rng.standard_normal(SR), rng.standard_normal(SR)
+    fig = features.Signal(_figure_signal(0.5), SR)
+    on = features.ref_onsets(fig)
+    return [
+        ("identical", a, a, "note", None),
+        ("level", a, features.Signal(tone(220, 1.5) * 0.1, SR), "note", None),
+        ("saw-sine", a, features.Signal(tone(220, 1.5, "sine"), SR), "note", None),
+        ("slow-attack", a, features.Signal(tone(220, 1.5, attack=0.5), SR), "note", None),
+        ("near-attack", a, features.Signal(tone(220, 1.5, attack=0.05), SR), "note", None),
+        ("resampled", a, features.Signal(features.fit_audio(r.x / r.gain, len(a.x)), SR), "note", None),
+        ("width", features.Signal(np.stack([n1, n2], 1), SR), features.Signal(np.stack([n1, n1], 1), SR), "note", None),
+        ("mono-ref", features.Signal(tone(220, 1.0), SR), features.Signal(tone(220, 1.0), SR), "note", None),
+        ("figure-same", fig, features.Signal(_figure_signal(0.5), SR), "figure", on),
+        ("figure-long", fig, features.Signal(_figure_signal(0.9), SR), "figure", on),
+    ]
+
+
+# Stage-1 part values of golden_pairs(), captured at a9d73bb before stage 2 touched features.py:
+# the stage-1 parts must stay identical so old runs' numbers remain comparable.
+GOLDEN_STAGE1 = {
+    'identical': {'timbreMean': 0.0, 'timbreSeq': 0.0, 'envelope': 0.0},
+    'level': {'timbreMean': 6.661338147750939e-16, 'timbreSeq': 1.2735132996464517e-15, 'envelope': 5.327647155348668e-16},
+    'saw-sine': {'timbreMean': 50.10866138589998, 'timbreSeq': 50.29996995559244, 'envelope': 0.3783810643192015},
+    'slow-attack': {'timbreMean': 0.02951647835916746, 'timbreSeq': 2.935734161215937, 'envelope': 6.565985876631181},
+    'near-attack': {'timbreMean': 0.035343476561122744, 'timbreSeq': 0.17255045621616644, 'envelope': 0.8244689202111801},
+    'resampled': {'timbreMean': 0.2128676718459333, 'timbreSeq': 0.27164516100914177, 'envelope': 0.0008162863289570177},
+    'width': {'timbreMean': 0.2302356658279805, 'timbreSeq': 1.5197881426678819, 'envelope': 0.23810832309276875, 'width': 0.9997440264640036},
+    'mono-ref': {'timbreMean': 0.0, 'timbreSeq': 0.0, 'envelope': 0.0},
+    'figure-same': {'timbreMean': 0.0, 'segTimbre': 0.0, 'segEnvelope': 0.0, 'articulation': 0.0, 'segments': 8},
+    'figure-long': {'timbreMean': 0.11987075104019501, 'segTimbre': 0.5373063984646904, 'segEnvelope': 16.907800419763937, 'articulation': 0.19326923076923075, 'segments': 8},
+}
+
+
+def golden_checks():
+    """AC 1d: the stage-1 parts of every metric pair match the numbers captured at a9d73bb."""
+    for name, ref, cand, mode, seg in golden_pairs():
+        _, parts = features.compare(ref, cand, mode, segments=seg)
+        want = GOLDEN_STAGE1[name]
+        diff = max(abs(parts.get(k, math.inf) - v) for k, v in want.items())
+        check(f"golden stage-1 parts '{name}'", diff <= 1e-9, (diff, {k: parts.get(k) for k in want}))
 
 
 def metric_checks():
@@ -350,6 +415,131 @@ def metric_checks():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ---- stage 2: attack, motion, width motion (AC 1 a-c as ranking flips) ---------------------
+
+def swept_saw(f0, seconds, cutoff, sr=SR):
+    """A saw through a 2-pole low-pass whose cutoff (Hz, one value per sample) moves over time."""
+    t = np.arange(int(seconds * sr)) / sr
+    x = 2 * ((f0 * t) % 1.0) - 1
+    a = 1.0 - np.exp(-2 * np.pi * np.asarray(cutoff, dtype=float) / sr)
+    y1 = y2 = 0.0
+    out = np.empty_like(x)
+    for i in range(len(x)):
+        y1 += a[i] * (x[i] - y1)
+        y2 += a[i] * (y1 - y2)
+        out[i] = y2
+    return 0.3 * out * np.minimum(1.0, t / 0.002)
+
+
+def falling_cutoff(seconds, scale=1.0, sr=SR, hi=3000.0, lo=300.0, fall=0.040):
+    t = np.arange(int(seconds * sr)) / sr
+    return scale * np.where(t < fall, hi * (lo / hi) ** (t / fall), lo)
+
+
+def saws(freqs, amps, seconds, sr=SR):
+    t = np.arange(int(seconds * sr)) / sr
+    return 0.3 * sum(a * (2 * ((f * t) % 1.0) - 1) for f, a in zip(freqs, amps)) * np.minimum(1.0, t / 0.005)
+
+
+def _scores(ref, cand, notes, weights=None):
+    s, p = features.compare(ref, cand, "note", weights, [0.0], notes)
+    return s, features.stage1_score(p, "note", weights), p
+
+
+def stage2_checks():
+    # (a) attack brightness: a cutoff falling 3 kHz -> 300 Hz in 40 ms, a 2 s note
+    sec = 2.0
+    notes = [(0.0, sec)]
+    ref = features.Signal(swept_saw(110, sec, falling_cutoff(sec)), SR)
+    x = features.Signal(swept_saw(110, sec, falling_cutoff(sec, 0.9)), SR)
+    sx, s1x, px = _scores(ref, x, notes)
+    ys = []
+    for c in range(280, 420, 10):   # no sweep: the constant cutoff closest in mean spectrum
+        y = features.Signal(swept_saw(110, sec, np.full(int(sec * SR), float(c))), SR)
+        ys.append((_scores(ref, y, notes), c))
+    (sy, s1y, py), cy = min(ys, key=lambda v: v[0][2]["timbreMean"])
+    check("1a: Y's mean spectrum is closer than X's", py["timbreMean"] < px["timbreMean"], (cy, py["timbreMean"], px["timbreMean"]))
+    check("1a: stage 1 prefers Y (no sweep)", s1y < s1x, (s1y, s1x))
+    check("1a: stage 2 prefers X (the sweep, 10 % lower)", sx < sy, (sx, sy, px["timbreAttack"], py["timbreAttack"]))
+    sec = 3.0
+    notes = [(0.0, sec)]
+    # attack brightness units: an octave up reads 12 semitones; one silent side reads the cap
+    lo, hi = features.Signal(tone(220, 0.5, "sine"), SR), features.Signal(tone(440, 0.5, "sine"), SR)
+    check("timbreAttack: an octave reads ~12 semitones", abs(features.timbre_attack(lo, hi, [(0.0, 0.5)]) - 12) < 1.0,
+          features.timbre_attack(lo, hi, [(0.0, 0.5)]))
+    late = np.concatenate([np.zeros(int(0.2 * SR)), saws([220], [1.0], 0.3)])
+    check("timbreAttack: a silent candidate attack counts the cap",
+          abs(features.timbre_attack(lo, features.Signal(late, SR), [(0.0, 0.5)]) - features.ATTACK_CAP_ST) < 1e-9)
+    check("timbreAttack: silent in both is skipped", features.timbre_attack(features.Signal(late, SR), features.Signal(late, SR),
+                                                                           [(0.0, 0.5)]) is None)
+    # (b) motion: two saws beating, against the same beat 0.1 / 0.2 Hz off and an in-tune pair
+    for rate, xr in ((1.5, 1.6), (3.0, 3.2)):
+        ref = features.Signal(saws([220, 220 + rate], [0.5, 0.5], sec), SR)
+        x = features.Signal(saws([220, 220 + xr], [0.55, 0.45], sec), SR)
+        y = features.Signal(saws([220 + rate / 2], [1.0], sec), SR)
+        sx, s1x, px = _scores(ref, x, notes)
+        sy, s1y, py = _scores(ref, y, notes)
+        check(f"1b {rate} Hz: stage 1 prefers the in-tune pair (or ties within 1 %)", s1y <= 1.01 * s1x, (s1y, s1x))
+        check(f"1b {rate} Hz: stage 2 prefers the beating one", sx < sy, (sx, sy, px.get("motion"), py.get("motion")))
+        d = features.describe(ref, x, notes)
+        band = [b for b in features.MOTION_BANDS if b[0] <= rate < b[1]][0]
+        check(f"1b {rate} Hz: strongest motion band holds the beat rate", d["motion"]["ref"][0] == f"{band[0]:g}-{band[1]:g} Hz",
+              d["motion"])
+    # (c) width motion: hard-panned saws 1.5 Hz apart vs a static decorrelated pair of equal mean correlation
+    t = np.arange(int(sec * SR)) / SR
+    env = np.minimum(1.0, t / 0.005)
+    saw = lambda f, ph=0.0: 0.3 * (2 * ((f * t + ph) % 1.0) - 1) * env   # noqa: E731
+    ref = features.Signal(np.stack([saw(220), saw(221.5)], 1), SR)
+    x = features.Signal(np.stack([saw(220), saw(221.7)], 1), SR)
+    rng = np.random.default_rng(7)
+    n1, n2 = (rng.standard_normal(len(t)) * 0.02 * env for _ in range(2))
+    y = min((features.Signal(np.stack([saw(220) + n1, saw(220, ph) + n2], 1), SR) for ph in np.linspace(0.15, 0.3, 61)),
+            key=lambda s: abs(s.width - ref.width))   # a saw against itself 0.21 periods later: correlation ~0
+    check("1c: Y's mean correlation within 0.05 of the reference's", abs(y.width - ref.width) < 0.05, (y.width, ref.width))
+    sx, _, px = _scores(ref, x, notes)
+    sy, _, py = _scores(ref, y, notes)
+    check("1c: stage 1's width cannot tell X from Y (< 0.05)", abs(px["width"] - py["width"]) < 0.05, (px["width"], py["width"]))
+    check("1c: widthMotion prefers X", px["widthMotion"] < py["widthMotion"], (px["widthMotion"], py["widthMotion"]))
+    check("1c: stage 2 prefers X", sx < sy, (sx, sy))
+    # units and skip rules
+    am = saws([220], [1.0], sec) * 10 ** (3.0 * np.sin(2 * np.pi * 3.0 * t) / 20)   # 3 dB sine at 3 Hz
+    d = features.describe(features.Signal(am, SR), None, notes)
+    check("motion unit: a 3 dB sine reads ~3 / sqrt 2 dB at 2.4-3.4 Hz",
+          d["motion"]["ref"][0] == "2.4-3.4 Hz" and abs(d["motion"]["ref"][1] - 3 / math.sqrt(2)) < 0.5, d["motion"])
+    info = {}
+    _, p = features.compare(ref, ref, "note", None, [0.0], [(0.0, 1.0)], info=info)
+    check("motion skipped below 1 s held", "motion" not in p and any("motion: skipped" in m for m in info["skipped"]), info)
+    _, p = features.compare(ref, ref, "note", None, [0.0], notes, info=info)
+    check("motion: 0.6 Hz band skipped in 2.85 s held", any("0.6-0.85 Hz" in m for m in info["skipped"]), info)
+    long_ = features.Signal(saws([220, 221.5], [0.5, 0.5], 3.6), SR)   # 3.4 s held: no bin in 0.6-0.85 Hz
+    info = {}
+    features.compare(long_, long_, "note", None, [0.0], [(0.0, 3.55)], info=info)
+    check("motion: a band without a spectrum bin is skipped", any("no spectrum bin" in m and "0.6-0.85 Hz" in m
+                                                                   for m in info["skipped"]), info)
+    # figure mode, notes 100 ms apart: the next onset is not this note's attack
+    tt = np.arange(int(0.3 * SR)) / SR
+    first = np.where(tt < 0.1, np.sin(2 * np.pi * 220 * tt), 0.0)
+    ra = features.Signal(first + np.where(tt >= 0.1, np.sin(2 * np.pi * 1760 * tt), 0.0), SR)
+    ca = features.Signal(first + np.where(tt >= 0.1, np.sin(2 * np.pi * 440 * tt), 0.0), SR)
+    _, pf = features.compare(ra, ca, "figure", None, [0.0], [(0.0, 0.1)])
+    check("timbreAttack: windows end at the hold end (next onset 100 ms later ignored)", pf["timbreAttack"] < 1e-9, pf)
+    check("note windows: a note-off before the start is ignored",
+          jass_match.stimulus_note_windows([0.04], {"notes": [{"at": 0.0, "note": 48, "len": 0.02}]}, 1.0) == [(0.04, 1.0)],
+          jass_match.stimulus_note_windows([0.04], {"notes": [{"at": 0.0, "note": 48, "len": 0.02}]}, 1.0))
+    check("identical: stage-2 parts 0", p["timbreAttack"] < 1e-9 and p["motion"] < 1e-9 and p["widthMotion"] < 1e-9, p)
+    c = features.centroid(saws([1000], [1.0], 0.1) * 0 + np.sin(2 * np.pi * 1000 * np.arange(4800) / SR), SR, 0.0, 0.1)
+    check("centroid of a 1 kHz sine", abs(c - 1000) < 20, c)
+    # note windows from the stimulus
+    stim = {"notes": [{"at": 0.0, "note": 48, "len": 0.8}, {"at": 0.0, "note": 52, "len": 1.2}, {"at": 2.0, "note": 48, "len": 0.5}]}
+    check("note windows: chord off, next start, clip end",
+          jass_match.stimulus_note_windows([0.0, 2.0], stim, 3.0) == [(0.0, 1.2), (2.0, 2.5)], jass_match.stimulus_note_windows([0.0, 2.0], stim, 3.0))
+    check("note windows: never past the next start", jass_match.stimulus_note_windows([0.0, 0.5], stim, 3.0)[0] == (0.0, 0.5))
+    check("note windows: held to the end", jass_match.stimulus_note_windows([0.0], {"note": 48}, 2.0) == [(0.0, 2.0)])
+    check("note windows: no stimulus note -> next start", jass_match.stimulus_note_windows([0.0, 1.0], {"note": 48, "length": 0.3}, 2.0)
+          == [(0.0, 0.3), (1.0, 2.0)])
+    check("note windows: hold wins", jass_match.stimulus_note_windows([0.0], {"note": 48}, 2.0, [0.1, 5.0]) == [(0.1, 2.0)])
+
+
 # ---- run.json -----------------------------------------------------------------------------
 
 def spec_refused(name, spec, needle):
@@ -400,6 +590,15 @@ def spec_checks():
     spec_refused("params not an object", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "start": {"params": [1]}}, "start.params")
     spec_refused("modules not an object", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "start": {"modules": "filter"}}, "start.modules")
     spec_refused("pattern list of non-objects", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "start": {"pattern": ["X"]}}, "start.pattern")
+    spec_refused("hold one number", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "hold": [1]}, "hold")
+    spec_refused("hold end before start", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "hold": [0.5, 0.2]}, "hold")
+    spec_refused("hold negative", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "hold": [-1, 1]}, "hold")
+    spec_refused("hold in figure mode", {"space": {"x": [0, 1]}, "mode": "figure", "hold": [0, 1]}, "hold is for note mode")
+    try:
+        jass_match.apply_mode(jass_match.load_spec({"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "hold": [0, 1]}), "figure")
+        check("--mode figure with hold refused", False)
+    except jass_match.UsageError as e:
+        check("--mode figure with hold refused", "hold" in str(e), str(e))
     spec_refused("preset not a string", {"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "start": {"preset": 3}}, "start.preset")
     r2 = jass_match.load_spec({"space": {"x": [0, 1]}, "stimulus": {"note": 48}, "target": {"x": 0.5, "y": 1}})
     check("target outside the space noted", r2["target_extra"] == ["y"], r2["target_extra"])
@@ -479,8 +678,10 @@ def make_reference(spec, d, sr=SR):
     return ref
 
 
-def do_run(spec, ref, d, budget, interrupt_at=None, window=None, save=None, end=False, sr=SR, start_step=0):
+def do_run(spec, ref, d, budget, interrupt_at=None, window=None, save=None, end=False, sr=SR, start_step=0,
+           live_layers=None):
     fake = FakeJass(interrupt_at=interrupt_at, sr=sr, start_step=start_step)
+    fake.values.update(live_layers or {})
     run = jass_match.load_spec(spec)
     r = jass_match.Run(run, ref, window, os.path.join(d, "out"), budget, run["seed"], save=save, end_session=end)
     code = r.execute(connect_to(fake))
@@ -608,11 +809,46 @@ def loop_misc_checks():
         # start from a named preset: preset.load with the name, pending set -> sampler.wait
         spec5 = {"stimulus": {"note": 48, "length": 0.5, "seconds": 0.8}, "start": {"reset": False, "preset": "Bass"},
                  "space": {"sustain": [0, 1]}}
-        r, fake, code = do_run(spec5, ref2, d, budget=3)
+        r, fake, code = do_run(spec5, ref2, d, budget=3, live_layers={"layerALevel": 0.0, "layerMode": 2})
         check("start.preset loads and waits", code == 0 and "preset.load" in fake.calls and "sampler.wait" in fake.calls
               and "app.reset" not in fake.calls, fake.calls[:8])
-        check("render 1 is the preset as loaded (no param.set before it)",
-              fake.calls.index("render") < fake.calls.index("param.set") if "param.set" in fake.calls else True)
+        check("render 1 is the preset as loaded (no searched param.set before it)",
+              all(n > 0 for pid, n in fake.sets if pid in spec5["space"]), fake.sets[:6])
+        # Design 6: a preset load keeps the live LAYERS (A LVL fader at 0) - pinned before render 1
+        check("LAYERS pinned before render 1 after a preset", ("layerALevel", 0) in fake.sets
+              and ("layerMode", 0) in fake.sets and fake.values["layerALevel"] == 1.0 and fake.values["layerMode"] == 0,
+              (fake.sets[:4], fake.values["layerALevel"]))
+        check("pinned baseline is not silent", r.start_row and not r.start_row["parts"].get("silent"), r.start_row)
+        rep = open(os.path.join(r.out, "report.md"), encoding="utf-8").read()
+        check("report notes the LAYERS pin", "LAYERS pinned" in rep)
+        shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
+        spec6 = dict(spec5, start={"reset": False, "preset": "Bass", "params": {"layerALevel": 0.5}})
+        r, fake, code = do_run(spec6, ref2, d, budget=2, live_layers={"layerALevel": 0.0, "layerMode": 2})
+        check("a fixed layerALevel is not pinned", fake.values["layerALevel"] == 0.5 and ("layerALevel", 0) in fake.sets
+              and fake.sets.count(("layerALevel", 0)) == 1 and ("layerMode", 0) in fake.sets, fake.sets[:4])
+        shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
+        spec7 = dict(spec5, space={"layerALevel": [0.0, 1.0]})
+        r, fake, code = do_run(spec7, ref2, d, budget=2, live_layers={"layerALevel": 0.0, "layerMode": 2})
+        check("a searched layerALevel is not pinned", not any(pid == "layerALevel" and n == 0 for pid, n in fake.sets)
+              and ("layerMode", 0) in fake.sets, fake.sets[:4])
+        shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
+        # a two-layer preset (its file carries "LayerB") brings its own LAYERS: never pinned
+        pdir = os.path.join(d, "presets")
+        os.makedirs(pdir)
+        with open(os.path.join(pdir, "Duo.jass"), "w", encoding="utf-8") as f:
+            json.dump({"FormatVersion": 11, "LayerA": {}, "LayerB": {}}, f)
+        old_dir = jass_match.presets_dir
+        jass_match.presets_dir = lambda: pdir
+        try:
+            r, fake, code = do_run(dict(spec5, start={"reset": False, "preset": "Duo"}), ref2, d, budget=2,
+                                   live_layers={"layerALevel": 0.0, "layerMode": 2})
+        finally:
+            jass_match.presets_dir = old_dir
+        check("a two-layer preset is not pinned", code == 0 and not any(pid.startswith("layer") for pid, _ in fake.sets)
+              and any("two-layer" in n for n in r.notes), (fake.sets[:4], r.notes))
+        shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
+        r, fake, code = do_run(dict(spec5, start={"reset": True}), ref2, d, budget=2, live_layers={"layerALevel": 0.0})
+        check("no pin without a preset", not any(pid.startswith("layer") for pid, _ in fake.sets), fake.sets[:4])
         shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
         # Ctrl+C on render 7: report written, best patch set through a fresh connection
         r, fake, code = do_run(NOTE_SPEC, make_reference(NOTE_SPEC, d), d, budget=100, interrupt_at=7)
@@ -630,6 +866,9 @@ def loop_misc_checks():
         spec3 = {"stimulus": {"note": 48, "length": 1.0}, "space": {"sustain": [0, 1], "osc1Wave": ["Sine", "Sawtooth"]}}
         r, fake, code = do_run(spec3, ref3, d, budget=40, window=(0.5, 1.9))
         check("window sets the render length", abs(r.seconds - 1.4) < 1e-3, r.seconds)
+        check("Run note windows end at the stimulus' note-off", r.windows == [(0.0, 1.0)], r.windows)
+        check("report names the note windows", "Note windows (start .. hold end, s): 0.000 .. 1.000"
+              in open(os.path.join(r.out, "report.md"), encoding="utf-8").read())
         check("resampled reference matched", r.best[2]["osc1Wave"] == "Sawtooth" and abs(r.best[2]["sustain"] - 0.7) < 0.15,
               r.best[2])
         shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
@@ -645,6 +884,10 @@ def loop_misc_checks():
         code = r.execute(connect_to(b))
         check("channel error -> exit 1 + report", code == 1 and "error" in r.stop_reason
               and os.path.isfile(os.path.join(r.out, "report.md")), (code, r.stop_reason))
+        # hold starting after the clip's end: usage error
+        r, fake, code = do_run(dict(spec3, hold=[5.0, 6.0]), ref3, d, budget=5, window=(0.5, 1.9))
+        check("hold after the clip end -> exit 2", code == 2 and "hold" in r.stop_reason, (code, r.stop_reason))
+        shutil.rmtree(os.path.join(d, "out"), ignore_errors=True)
         # silent reference refused with a report
         silent = os.path.join(d, "silent.wav")
         features.write_wav(silent, SR, np.zeros(SR))
@@ -654,14 +897,44 @@ def loop_misc_checks():
         shutil.rmtree(d, ignore_errors=True)
 
 
+DETUNE_SPEC = {   # AC 1e: two voices, DETUNE found through motion alone
+    "mode": "note",
+    "start": {"params": {"osc1UniVoices": 2, "osc1Wave": "Sawtooth", "filterCutoff": 4000}},
+    "stimulus": {"note": "C3", "length": 3.5, "seconds": 3.8},
+    "space": {"osc1UniDetune": [0.0, 1.0]},
+    "weights": {"timbreMean": 0, "timbreSeq": 0, "envelope": 0, "timbreAttack": 0, "width": 0, "widthMotion": 0},
+    "target": {"osc1UniDetune": 0.3},
+    "plateau": 6,
+}
+
+
+def loop_detune_checks():
+    d = tmpdir()
+    try:
+        ref = make_reference(DETUNE_SPEC, d)
+        r, fake, code = do_run(DETUNE_SPEC, ref, d, budget=80)
+        best = r.best[2]["osc1UniDetune"]
+        check("1e: two-voice detune recovered through motion", code == 0 and abs(best - 0.3) < 0.05,
+              (best, r.stop_reason, r.best[3]))
+        rep = open(os.path.join(r.out, "report.md"), encoding="utf-8").read()
+        for needle in ("Metric:** stage 2", "(stage 1:", "## Attack and motion", "Strongest motion band", "| 0-30 ms |"):
+            check(f"report names {needle!r}", needle in rep)
+        print(f"  detune run: {r.renders} renders, {r.stop_reason}, detune {best:.3f} (target 0.3)")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     t = time.time()
+    golden_checks()
     metric_checks()
+    stage2_checks()
     spec_checks()
     cli_checks()
     loop_note_checks()
     loop_figure_checks()
     loop_misc_checks()
+    loop_detune_checks()
     print(f"{PASSED} passed, {len(FAILED)} failed ({time.time() - t:.1f} s)")
     return 1 if FAILED else 0
 
