@@ -1476,7 +1476,7 @@ void SynthyEditor::updateStandaloneTitle()
             if (k.enabled)
                 parts.add (k.name + " (" + (k.layer == SynthyProcessor::kPinA ? juce::String ("A")
                                             : k.layer == SynthyProcessor::kPinB ? juce::String ("B")
-                                                                                : juce::String ("follows")) + ")");
+                                                                                : juce::String ("A/B")) + ")");   // follows the selection
         titleKeyboards = parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
     }
     const auto juceTitle = "JUCE" + processor.controlTitleSuffix();
