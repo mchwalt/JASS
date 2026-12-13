@@ -89,3 +89,12 @@ Without preset arguments it renders `%AppData%\JASS\Presets\*.jass` (copies — 
 an old file in place). The renderer runs the host code path: no LiveState, no drone, MASTER
 locked; standalone-only behaviour still needs the app and an ear. Known non-deterministic
 sources: ARP Random, SAMPLER STRETCH.
+
+## midi_monitor.py
+
+Reads MIDI inputs and prints every message with its port and a decoded form (note with name,
+CC number and value, bend, SysEx bytes); appends to a log file. For measuring a controller before
+writing its profile (Epic 22): turn each knob once, press each pad and button, note the device's
+program. Windows only, standard library (WinMM via `ctypes`); the ports are multi-client, so JASS
+may stay open. `python tools/midi_monitor.py --list` shows the inputs,
+`python tools/midi_monitor.py --match MPK --log mpk.txt` records one device (Ctrl+C stops).
