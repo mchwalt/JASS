@@ -1829,6 +1829,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 hostPpq     = pos->getPpqPosition();
             }
         }
+    runningBpm.store(syncBpm);   // 16.5: PERC's SAVE MIDI writes this base tempo (the host's in a DAW, MASTER standalone)
     const bool hostRunning = ! hosted || hostPlaying;
     // 18.6: STOP freezes the sequencers, PLAY continues them - wherever the host's playhead is
     // by then. The first cut counted both from the song's start, and a figure of three bars then

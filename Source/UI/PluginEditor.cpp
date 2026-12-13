@@ -1712,6 +1712,131 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
     seqStopCursor();
 }
 
+// PERC's LOAD MIDI / SAVE MIDI (story 16.5): the same gesture as STEP SEQ's, the file a plain drum
+// MIDI file. Only the grid travels; kit, lane NOTE / AMP / PAN and the rest of the patch stay.
+void SynthyEditor::choosePercMidiImport()
+{
+    presetChooser = std::make_unique<juce::FileChooser>(
+        currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat",
+        juce::File(), "*.mid;*.midi");
+    auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+    juce::Component::SafePointer<SynthyEditor> self (this);
+    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    {
+        if (self == nullptr) return;
+        if (auto f = fc.getResult(); f != juce::File{})
+            self->importPercMidi(f);
+    });
+}
+
+void SynthyEditor::choosePercMidiExport()
+{
+    presetChooser = std::make_unique<juce::FileChooser>(
+        currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI",
+        juce::File(), "*.mid");
+    auto flags = juce::FileBrowserComponent::saveMode
+               | juce::FileBrowserComponent::canSelectFiles
+               | juce::FileBrowserComponent::warnAboutOverwriting;
+    juce::Component::SafePointer<SynthyEditor> self (this);
+    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    {
+        if (self == nullptr) return;
+        auto f = fc.getResult();
+        if (f == juce::File{}) return;
+        if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
+        // The beat, not the patch: preset name and clean state stay untouched (as 15.8's export).
+        if (! SeqMidiIO::exportPerc(self->processor.getAPVTS(), f, self->processor.getRunningBpm()))
+            juce::NativeMessageBox::showMessageBoxAsync(
+                juce::MessageBoxIconType::WarningIcon,
+                self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
+                (self->currentLang == "DE"
+                    ? juce::String::fromUTF8("Der Beat enth\xc3\xa4lt keine Schl\xc3\xa4ge oder die Datei ist nicht schreibbar.")
+                    : juce::String("The beat has no hits, or the file is not writable.")));
+    });
+}
+
+// The import: errors as loud as the preset path, and a failed load changes nothing. Success is
+// silent - the beat plays - unless notes were skipped or bars cut; then one info box says which.
+// No preset-loading bracket (it kills every voice): held chords, the running STEP SEQ figure and a
+// running PERC carry on; PERC keeps its position, wrapped into the new LEN.
+void SynthyEditor::importPercMidi(const juce::File& f)
+{
+    const bool de = currentLang == "DE";
+    auto& params = processor.getAPVTS();
+    const auto res = SeqMidiIO::readPerc(f, SeqMidiIO::percLaneNotes(params));
+    // At most eight names: a song file without channel 10 would list every melodic note.
+    auto noteList = [&res, de]
+    {
+        constexpr int kShown = 8;
+        juce::StringArray names;
+        for (int i = 0; i < juce::jmin(kShown, res.skippedNotes.size()); ++i)
+            names.add(SeqMidiIO::drumNoteName(res.skippedNotes[i]));
+        auto text = names.joinIntoString(", ");
+        if (const int more = res.skippedNotes.size() - kShown; more > 0)
+            text << (de ? " und " : " and ") << more << (de ? " weitere" : " more");
+        return text;
+    };
+    const juce::String fileName = juce::String::fromUTF8("\xe2\x80\x9e") + f.getFileNameWithoutExtension()
+                                + juce::String::fromUTF8("\xe2\x80\x9c ");
+    if (res.error != SeqMidiIO::Error::none)
+    {
+        juce::String why;
+        switch (res.error)
+        {
+            case SeqMidiIO::Error::smpteTime:
+                why = de ? juce::String::fromUTF8("verwendet SMPTE-Zeitformat \xe2\x80\x93 nicht unterst\xc3\xbctzt.")
+                         : juce::String::fromUTF8("uses SMPTE time format \xe2\x80\x93 not supported.");
+                break;
+            case SeqMidiIO::Error::noNotes:
+                why = de ? juce::String::fromUTF8("enth\xc3\xa4lt keine Noten.")
+                         : juce::String("contains no notes.");
+                break;
+            case SeqMidiIO::Error::noLaneNotes:
+                why = de ? juce::String::fromUTF8("hat keine Note, die eine PERC-Spur spielt (") + noteList()
+                               + juce::String::fromUTF8("). Stelle die NOTE einer Spur auf eine davon und lade noch einmal.")
+                         : juce::String("has no note a PERC lane plays (") + noteList()
+                               + "). Set a lane's NOTE to one of them and load again.";
+                break;
+            case SeqMidiIO::Error::notQuantized:
+                why = de ? juce::String::fromUTF8("liegt weder auf einem 1/16- noch auf einem 1/8T-Raster (frei eingespielt "
+                                                  "oder roh transkribiert). Bitte in der DAW quantisieren und noch einmal laden.")
+                         : juce::String("is on neither a 1/16 nor a 1/8T grid (played freely or transcribed raw). "
+                                        "Please quantise it in the DAW and load it again.");
+                break;
+            default:
+                why = de ? juce::String("konnte nicht gelesen werden (keine MIDI-Datei?).")
+                         : juce::String("could not be read (not a MIDI file?).");
+                break;
+        }
+        juce::NativeMessageBox::showMessageBoxAsync(
+            juce::MessageBoxIconType::WarningIcon,
+            de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
+            fileName + why);
+        return;
+    }
+    processor.setPercRecording(false);   // a take must not overdub into the loaded beat
+    SeqMidiIO::applyPerc(params, res);   // grid, LEN, SYNC, PERC on
+    processor.holdPerc(false);           // a set STOP is released: the loaded beat plays
+
+    juce::StringArray notes;
+    if (! res.skippedNotes.isEmpty())
+        notes.add(de ? juce::String(res.skippedNotes.size())
+                           + juce::String::fromUTF8(" Noten ohne Spur \xc3\xbc" "bersprungen: ") + noteList()
+                           + juce::String::fromUTF8(". Um sie zu laden: die NOTE einer Spur auf diese Trommel stellen und noch einmal laden.")
+                     : juce::String(res.skippedNotes.size()) + " notes without a lane skipped: " + noteList()
+                           + ". To load them, set a lane's NOTE to that drum and load again.");
+    if (res.cut())
+        notes.add(de ? juce::String::fromUTF8("L\xc3\xa4nger als 768 Steps: die ersten ") + juce::String(res.barsLoaded)
+                           + " von " + juce::String(res.barsInFile) + " Takten geladen."
+                     : "Longer than 768 steps: the first " + juce::String(res.barsLoaded) + " of "
+                           + juce::String(res.barsInFile) + " bars loaded.");
+    if (! notes.isEmpty())
+        juce::NativeMessageBox::showMessageBoxAsync(
+            juce::MessageBoxIconType::InfoIcon,
+            de ? "MIDI-Beat geladen" : "MIDI beat loaded",
+            fileName + "\n\n" + notes.joinIntoString("\n\n"));
+}
+
 // Remove every F-key assignment of this preset name — the bank stores names and re-resolves them
 // at trigger time, so a renamed or deleted file leaves a slot that can only ever error. Called by
 // the DELETE flow and by triggerPresetSlot when the resolve fails (maintainer 2026-08-18).
@@ -3641,6 +3766,13 @@ void SynthyEditor::buildRack()
         d.headerActions.push_back({ "x2",
                                     "Double the pattern: steps 1..LEN repeat behind themselves, LEN doubles",
                                     [this] { doublePercPattern(); }, {} });
+        // MIDI ⇄ beat (16.5): STEP SEQ's two buttons, for the drums. The grid only - the kit stays.
+        d.headerActions.push_back({ "LOAD MIDI",
+                                    "Load a drum .mid as the beat (notes go to the lanes with that NOTE; the kit stays)",
+                                    [this] { choosePercMidiImport(); } });
+        d.headerActions.push_back({ "SAVE MIDI",
+                                    "Save the beat as a drum .mid (channel 10, the lanes' NOTEs)",
+                                    [this] { choosePercMidiExport(); } });
         // The grid goes FIRST so it fills row 1 and the controls wrap into row 2 beneath it. Cells
         // fill in body order, so this one insert is the whole layout.
         constexpr int kGridSlots = 19;   // row 1 = the grid; row 2 keeps the same nineteen slots

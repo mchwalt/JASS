@@ -1091,7 +1091,8 @@ The formal architecture spine lives at
   every parameter, cells included, which nobody asked for; it now leaves the pattern alone.
   Module ↺ and the header RESET clear the pattern explicitly (an `onReset` on both modules)
   instead of through the parameter loop. The preset-modified flag compares the store too.
-  MIDI import/export (`SeqMidiIO`) and the latch read the store.
+  MIDI import/export (`SeqMidiIO`) and the latch read the store; since Story 16.5 that covers
+  PERC too (`importPerc` / `exportPerc`, drum MIDI, lane by NOTE, written without the preset-loading bracket).
 - **One audio-thread writer (Story 22.10, 2026-11-28).** PERC live recording quantises pad hits
   inside `PercSequencer` (audio thread) and queues them (lane, step, velocity, fixed 256 per
   block); the processor drains the queue right after PERC's block straight into

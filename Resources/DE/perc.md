@@ -39,4 +39,14 @@ PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der
 
 **STOP / COPY / x2 (Titelzeile).** **STOP** hält das Pattern an, zum Editieren: Klicks ins Raster spielen den Schlag weiter einzeln, der Playhead geht aus; nochmal STOP startet auf Schritt 1 (ebenso das Laden eines Presets), und eine laufende STEP-SEQ-Figur setzt mit diesem Downbeat neu ein. **COPY** rastet einen Kopiermodus ein: Quell-Step anklicken — die ganze Spalte über alle acht Spuren — und jeder weitere Klick stempelt sie dorthin. Rechtsklick wählt eine neue Quelle; nochmal COPY beendet. **x2** hängt das Pattern hinter sich selbst und verdoppelt LEN (bis 768): derselbe Takt nochmal, dann die Kopie variieren.
 
+**LOAD MIDI / SAVE MIDI (Titelzeile).** Der Beat als Drum-MIDI-Datei, für eine DAW oder eine Beat-Sammlung. Nur das Raster reist; das Kit und der Rest des Klangs bleiben.
+
+- **LOAD** — ersetzt Raster, LEN und SYNC; PERC schaltet sich ein und spielt sofort (in einer DAW, sobald der Transport läuft), im aktuellen Tempo. Sonst bricht nichts ab.
+- **Welche Noten** — jede Spur nimmt die Noten ihrer NOTE; hat die Datei Noten auf Kanal 10, nur diese.
+- **Übersprungene Noten** — Noten, die keine Spur spielt, werden übersprungen und genannt. Um sie zu laden: die NOTE einer Spur auf diese Trommel stellen und noch einmal laden.
+- **Raster** — 1/16 oder 1/8T (Shuffle, Triolen), je nachdem, was passt. Eine frei eingespielte Datei wird abgelehnt: erst in der DAW quantisieren.
+- **Länge** — ganze Takte, ab dem ersten Takt mit einem Schlag; über 768 Schritte kommen die ersten Takte, die passen.
+- **SAVE** — Kanal 10, jeder Schlag mit seiner Stärke, in PERCs SYNC (Free speichert als 1/16) und im aktuellen Tempo, LEN lang. Ein leerer Beat lässt sich nicht speichern.
+- **Rückgängig** — PERCs ↺ holt das Raster wie mit dem Preset geladen zurück.
+
 **Seiten (< 1/16 >, Titelzeile).** Das Raster zeigt eine Seite à 48 Schritte; **< / >** blättern durch sechzehn Seiten (die Schrittnummern sagen, wo du bist). Die Anzeige nennt Seite / Seiten, ein Punkt markiert die spielende Seite. Mit gerastetem **FOLLOW** blättert die Ansicht mit dem Beat mit; von Hand blättern pausiert FOLLOW — erneut rasten springt zurück und folgt wieder. COPY arbeitet über Seiten hinweg: Quelle wählen, Seite wechseln, stempeln.

@@ -28,6 +28,8 @@
 // a backup) — the driver therefore hands in copies, never the user's files.
 
 #include <JuceHeader.h>
+#include <set>
+#include <tuple>
 #include <thread>
 #include "../PluginProcessor.h"
 #include "../Audio/PresetIO.h"
@@ -1582,6 +1584,27 @@ namespace
             expect (rawOf (*dst.p, b + ID::seqOn) > 0.5f, "import into B switches B's STEP SEQ on");
             expect (rawOf (*dst.p, ID::seqOn) < 0.5f && std::abs (rawOf (*dst.p, ID::seqLength) - 7.0f) < 0.5f
                     && dst.p->getPatterns().steps[0].lastUsed() < 0, "A's STEP SEQ, LEN and figure untouched");
+            // 16.5 moved the quantise gate into a shared helper: STEP SEQ still refuses a raw dump.
+            {
+                juce::MidiMessageSequence raw;
+                juce::Random rnd (1605);
+                for (int i = 0; i < 40; ++i)
+                {
+                    const int t = i * 137 + rnd.nextInt (90);
+                    raw.addEvent (juce::MidiMessage::noteOn (1, 40 + i % 5, (juce::uint8) 80), t);
+                    raw.addEvent (juce::MidiMessage::noteOff (1, 40 + i % 5), t + 60);
+                }
+                raw.updateMatchedPairs();
+                juce::MidiFile mf;
+                mf.setTicksPerQuarterNote (480);
+                mf.addTrack (raw);
+                mid.deleteFile();
+                { juce::FileOutputStream out (mid); mf.writeTo (out); }
+                const auto rev = dst.p->getPatterns().steps[1].revision.load();
+                const auto bad = SeqMidiIO::importFigure (dst.p->getAPVTS(), mid, 1);
+                expect (bad.error == SeqMidiIO::Error::notQuantized && dst.p->getPatterns().steps[1].revision.load() == rev,
+                        "STEP SEQ import still rejects an unquantised dump and leaves the figure alone");
+            }
             mid.deleteFile();
         }
     }
@@ -3959,6 +3982,288 @@ namespace
         }
     }
 
+    // Story 16.5: PERC LOAD / SAVE as drum MIDI - SeqMidiIO::importPerc / exportPerc only. The editor
+    // path (buttons, chooser, a running PERC) is checked at the instrument.
+    void percMidiChecks()
+    {
+        using namespace Parameters;
+        std::cout << "PERC LOAD / SAVE as drum MIDI (16.5)" << std::endl;
+        auto rawOf = [] (SynthyProcessor& p, const juce::String& id) { return p.getAPVTS().getRawParameterValue (id)->load(); };
+        struct N { int tick, channel, note, vel; };
+        // A drum file: 480 PPQ, one track; optional time signature and end-of-track.
+        auto writeMid = [] (const juce::File& f, const std::vector<N>& notes, int eotTick = -1, int tsNum = 0, int tsDen = 4)
+        {
+            juce::MidiMessageSequence seq;
+            if (tsNum > 0) seq.addEvent (juce::MidiMessage::timeSignatureMetaEvent (tsNum, tsDen), 0.0);
+            for (const auto& n : notes)
+            {
+                seq.addEvent (juce::MidiMessage::noteOn  (n.channel, n.note, (juce::uint8) n.vel), n.tick);
+                seq.addEvent (juce::MidiMessage::noteOff (n.channel, n.note), n.tick + 60);
+            }
+            if (eotTick >= 0) seq.addEvent (juce::MidiMessage::endOfTrack(), eotTick);
+            seq.updateMatchedPairs();
+            juce::MidiFile mf;
+            mf.setTicksPerQuarterNote (480);
+            mf.addTrack (seq);
+            f.deleteFile();
+            juce::FileOutputStream out (f);
+            mf.writeTo (out);
+        };
+        const auto mid = juce::File::createTempFile (".mid");
+
+        // Round trip over every SYNC value. 1/16 and 1/8T at whole-bar LEN come back identical;
+        // the others as the same music at the same speed (hit times in twelfths of a beat).
+        {
+            bool exact = true, same = true;
+            for (int sync = 0; sync < SyncDivision::kNames.size(); ++sync)
+            {
+                Rig src;
+                const int len = sync == 7 ? 24 : 16;
+                auto& g = src.p->getPatterns().perc;
+                for (int l = 0; l < PercPattern::kLanes; ++l)
+                    for (int s = 0; s < len; ++s)
+                        if ((s + l) % 3 == 0)
+                            g.setVelocity (l, s, 20 + 10 * l + s % 5);
+                setParam (*src.p, ID::percSync, (float) sync);
+                setParam (*src.p, ID::percLength, (float) len);
+                if (! SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 120.0)) { same = exact = false; continue; }
+                Rig dst;
+                const auto res = SeqMidiIO::importPerc (dst.p->getAPVTS(), mid);
+                if (res.error != SeqMidiIO::Error::none) { same = exact = false; std::cerr << "        sync " << sync << ": import error" << std::endl; continue; }
+                const auto& h = dst.p->getPatterns().perc;
+                const int dSync = juce::roundToInt (rawOf (*dst.p, ID::percSync)), dLen = juce::roundToInt (rawOf (*dst.p, ID::percLength));
+                if (sync == 5 || sync == 7)
+                {
+                    bool ok = dSync == sync && dLen == len;
+                    for (int l = 0; l < PercPattern::kLanes; ++l)
+                        for (int s = 0; s < PercPattern::kMaxSteps; ++s)
+                            ok = ok && h.velocity (l, s) == g.velocity (l, s);
+                    if (! ok) { exact = false; std::cerr << "        sync " << sync << " not identical: SYNC " << dSync << " LEN " << dLen << std::endl; }
+                    continue;
+                }
+                const double sb = SyncDivision::isSynced (sync) ? SyncDivision::beatsPerCycle (sync) : 0.25;
+                const double db = SyncDivision::beatsPerCycle (dSync);
+                std::set<std::tuple<int, long long, int>> a, b;
+                for (int l = 0; l < PercPattern::kLanes; ++l)
+                    for (int s = 0; s < PercPattern::kMaxSteps; ++s)
+                    {
+                        if (g.velocity (l, s) > 0) a.insert ({ l, std::llround (s * sb * 12.0), g.velocity (l, s) });
+                        if (h.velocity (l, s) > 0) b.insert ({ l, std::llround (s * db * 12.0), h.velocity (l, s) });
+                    }
+                const double wantBeats = std::ceil (len * sb / 4.0 - 1.0e-9) * 4.0;   // rounded up to 4/4 bars
+                const bool ok = a == b && std::abs (dLen * db - wantBeats) < 1.0e-6;
+                if (! ok) { same = false; std::cerr << "        sync " << sync << ": SYNC " << dSync << " LEN " << dLen << std::endl; }
+            }
+            expect (exact, "round trip at 1/16 and 1/8T: same grid, velocities, SYNC and LEN");
+            // A LEN that is not whole 4/4 bars travels as one bar of its own time signature.
+            bool oddLen = true;
+            for (const auto [sync, len] : { std::pair<int, int> { 5, 24 }, std::pair<int, int> { 7, 9 } })
+            {
+                Rig src;
+                src.p->getPatterns().perc.setVelocity (0, 0, 100);
+                src.p->getPatterns().perc.setVelocity (1, len - 2, 80);
+                setParam (*src.p, ID::percSync, (float) sync);
+                setParam (*src.p, ID::percLength, (float) len);
+                Rig dst;
+                const bool ok = SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 120.0)
+                             && SeqMidiIO::importPerc (dst.p->getAPVTS(), mid).error == SeqMidiIO::Error::none
+                             && juce::roundToInt (rawOf (*dst.p, ID::percLength)) == len
+                             && juce::roundToInt (rawOf (*dst.p, ID::percSync)) == sync
+                             && dst.p->getPatterns().perc.velocity (1, len - 2) == 80;
+                if (! ok) { oddLen = false; std::cerr << "        LEN " << len << " at sync " << sync << " came back as " << rawOf (*dst.p, ID::percLength) << std::endl; }
+            }
+            expect (oddLen, "round trip of LEN 24 at 1/16 and LEN 9 at 1/8T: LEN unchanged");
+            expect (same,  "round trip at every other SYNC: the same hits at the same times");
+        }
+
+        // The export file itself: channel 10, the tempo given, end-of-track at LEN, one step long.
+        {
+            Rig src;
+            src.p->getPatterns().perc.setVelocity (0, 0, 100);
+            src.p->getPatterns().perc.setVelocity (2, 5, 64);
+            setParam (*src.p, ID::percLength, 32.0f);
+            setParam (*src.p, ID::percSync, 5.0f);
+            expect (SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 97.0), "a beat exports");
+            juce::FileInputStream in (mid);
+            juce::MidiFile mf;
+            const bool read = in.openedOk() && mf.readFrom (in);
+            bool ch10 = read, eotAt = false, tempo = false, len1 = true;
+            if (read)
+                for (int t = 0; t < mf.getNumTracks(); ++t)
+                {
+                    juce::MidiMessageSequence seq (*mf.getTrack (t));
+                    seq.updateMatchedPairs();
+                    for (int i = 0; i < seq.getNumEvents(); ++i)
+                    {
+                        const auto& m = seq.getEventPointer (i)->message;
+                        if (m.isNoteOn())
+                        {
+                            ch10 = ch10 && m.getChannel() == 10;
+                            len1 = len1 && std::abs (seq.getTimeOfMatchingKeyUp (i) - m.getTimeStamp() - 120.0) < 0.5;
+                        }
+                        if (m.isEndOfTrackMetaEvent()) eotAt = std::abs (m.getTimeStamp() - 32 * 120.0) < 0.5;
+                        if (m.isTempoMetaEvent()) tempo = std::abs (60.0 / m.getTempoSecondsPerQuarterNote() - 97.0) < 0.01;
+                    }
+                }
+            expect (ch10 && len1, "export: channel 10, each hit one step long");
+            expect (eotAt && tempo, "export: end-of-track at LEN, the running tempo");
+            Rig empty;
+            expect (! SeqMidiIO::exportPerc (empty.p->getAPVTS(), mid, 120.0), "an empty beat exports nothing");
+        }
+
+        // Grid choice: straight 16ths, swung eighths, a raw dump.
+        {
+            std::vector<N> straight;
+            for (int s = 0; s < 16; ++s) straight.push_back ({ s * 120, 10, 42, 90 });
+            writeMid (mid, straight);
+            Rig r;
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            expect (res.error == SeqMidiIO::Error::none && res.sync == 5 && res.steps == 16 && r.p->getPatterns().perc.get (2, 15),
+                    "straight 16ths land on 1/16, LEN 16, on the hat lane");
+            expect (rawOf (*r.p, ID::percOn) > 0.5f && juce::roundToInt (rawOf (*r.p, ID::percSync)) == 5, "LOAD switches PERC on and sets SYNC");
+        }
+        {
+            std::vector<N> swung;
+            for (int b = 0; b < 4; ++b) { swung.push_back ({ b * 480, 10, 42, 90 }); swung.push_back ({ b * 480 + 320, 10, 42, 60 }); }
+            writeMid (mid, swung);
+            Rig r;
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            const auto& g = r.p->getPatterns().perc;
+            expect (res.error == SeqMidiIO::Error::none && res.sync == 7 && res.steps == 12
+                    && g.velocity (2, 0) == 90 && g.velocity (2, 2) == 60 && ! g.get (2, 1) && g.velocity (2, 11) == 60,
+                    "swung eighths land on 1/8T (LEN 12), not straightened to 1/16");
+        }
+        {
+            std::vector<N> quarters;
+            for (int b = 0; b < 4; ++b) quarters.push_back ({ b * 480, 10, 36, 100 });
+            writeMid (mid, quarters);
+            Rig r;
+            expect (SeqMidiIO::importPerc (r.p->getAPVTS(), mid).sync == 5, "quarters only: the tie goes to 1/16");
+        }
+        {
+            std::vector<N> raw;
+            juce::Random rnd (1605);
+            for (int i = 0; i < 40; ++i) raw.push_back ({ i * 137 + rnd.nextInt (90), 10, 38, 80 });
+            writeMid (mid, raw);
+            Rig r;
+            r.p->getPatterns().perc.setVelocity (0, 3, 127);
+            setParam (*r.p, ID::percLength, 7.0f);
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            expect (res.error == SeqMidiIO::Error::notQuantized && r.p->getPatterns().perc.get (0, 3)
+                    && juce::roundToInt (rawOf (*r.p, ID::percLength)) == 7 && rawOf (*r.p, ID::percOn) < 0.5f,
+                    "an unquantised dump is rejected and changes nothing");
+        }
+
+        // Which notes count: channel 10 if present, else every channel.
+        {
+            writeMid (mid, { { 0, 1, 36, 100 }, { 120, 10, 38, 100 } });
+            Rig r;
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            const auto& g = r.p->getPatterns().perc;
+            expect (res.error == SeqMidiIO::Error::none && ! g.get (0, 0) && g.get (1, 1), "a file with channel 10: the bass's 36 on channel 1 stays off the kick lane");
+            writeMid (mid, { { 0, 1, 36, 100 }, { 120, 2, 38, 100 } });
+            Rig r2;
+            SeqMidiIO::importPerc (r2.p->getAPVTS(), mid);
+            expect (r2.p->getPatterns().perc.get (0, 0) && r2.p->getPatterns().perc.get (1, 1), "no channel 10: every channel counts");
+        }
+
+        // Skipped notes, all skipped, velocity 0, two lanes on one note, louder wins.
+        {
+            writeMid (mid, { { 0, 10, 36, 100 }, { 120, 10, 54, 100 }, { 240, 10, 56, 100 }, { 360, 10, 54, 90 },
+                             { 480, 10, 38, 0 }, { 600, 10, 42, 40 }, { 605, 10, 42, 110 } });
+            Rig r;
+            setParam (*r.p, ID::percNote (4), 36.0f);   // lane 4 shares the kick's note
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            const auto& g = r.p->getPatterns().perc;
+            expect (res.error == SeqMidiIO::Error::none && res.skippedNotes.size() == 2 && res.skippedNotes[0] == 54 && res.skippedNotes[1] == 56,
+                    "notes without a lane are skipped and named once each (54, 56)");
+            expect (SeqMidiIO::drumNoteName (54) == "54 Tambourine" && SeqMidiIO::drumNoteName (90) == "90", "skipped notes read with their GM name, the bare number outside 35..81");
+            expect (g.get (0, 0) && ! g.get (3, 0), "two lanes on one note: the first takes the hits");
+            expect (! g.get (1, 4), "a note-on with velocity 0 is a note-off");
+            expect (g.velocity (2, 5) == 110, "two hits of a lane on one step: the louder wins");
+            bool notesKept = rawOf (*r.p, ID::percNote (4)) == 36.0f;
+            for (int l = 1; l <= PercPattern::kLanes; ++l)
+                if (l != 4) notesKept = notesKept && rawOf (*r.p, ID::percNote (l)) == (float) PercSequencer::kDefaultNotes[(size_t) (l - 1)];
+            expect (notesKept, "lane NOTEs are not re-pointed");
+
+            writeMid (mid, { { 0, 10, 54, 100 }, { 120, 10, 56, 100 } });
+            Rig r2;
+            r2.p->getPatterns().perc.setVelocity (1, 2, 127);
+            const auto none = SeqMidiIO::importPerc (r2.p->getAPVTS(), mid);
+            expect (none.error == SeqMidiIO::Error::noLaneNotes && none.skippedNotes.size() == 2 && r2.p->getPatterns().perc.get (1, 2),
+                    "a file whose notes are all skipped is an error and changes nothing");
+        }
+
+        // LEN: empty bars before the first hit dropped, end-of-track counts, 3/4 bars, the 768 cap.
+        {
+            writeMid (mid, { { 2 * 1920 + 240, 10, 36, 100 } });
+            Rig r;
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            expect (res.steps == 16 && r.p->getPatterns().perc.get (0, 2), "two empty bars before the first hit are dropped; the hit keeps its place in the bar");
+            writeMid (mid, { { 0, 10, 36, 100 } }, 2 * 1920);
+            Rig r2;
+            expect (SeqMidiIO::importPerc (r2.p->getAPVTS(), mid).steps == 32, "end-of-track at bar 3: LEN two bars (trailing rests kept)");
+            writeMid (mid, { { 0, 10, 36, 100 } }, 1920 + 10);
+            Rig r4;
+            expect (SeqMidiIO::importPerc (r4.p->getAPVTS(), mid).steps == 16, "an end-of-track a few ticks past the bar opens no new bar");
+            writeMid (mid, { { 0, 10, 36, 100 }, { 1440, 10, 36, 100 } }, -1, 3, 4);
+            Rig r5;
+            const auto waltz = SeqMidiIO::importPerc (r5.p->getAPVTS(), mid);
+            expect (waltz.barSteps == 12 && waltz.steps == 24, "3/4: bars of 12 steps");
+            std::vector<N> longFile;
+            for (int bar = 0; bar < 50; ++bar) longFile.push_back ({ bar * 1920, 10, 36, 100 });
+            writeMid (mid, longFile);
+            Rig r6;
+            const auto cut = SeqMidiIO::importPerc (r6.p->getAPVTS(), mid);
+            expect (cut.cut() && cut.barsInFile == 50 && cut.barsLoaded == 48 && cut.steps == 768
+                    && juce::roundToInt (rawOf (*r6.p, ID::percLength)) == 768 && r6.p->getPatterns().perc.get (0, 752),
+                    "over 768 steps: the first 48 whole bars come in and the result says so");
+        }
+
+        // A song file: a long non-drum track and a short channel-10 drum track - LEN is the drums'.
+        {
+            juce::MidiMessageSequence bass, drums;
+            for (int bar = 0; bar < 32; ++bar)
+            {
+                bass.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), bar * 1920);
+                bass.addEvent (juce::MidiMessage::noteOff (1, 36), bar * 1920 + 900);
+            }
+            bass.addEvent (juce::MidiMessage::endOfTrack(), 32 * 1920);
+            for (int bar = 0; bar < 8; ++bar)
+            {
+                drums.addEvent (juce::MidiMessage::noteOn (10, 38, (juce::uint8) 100), bar * 1920 + 480);
+                drums.addEvent (juce::MidiMessage::noteOff (10, 38), bar * 1920 + 540);
+            }
+            drums.addEvent (juce::MidiMessage::endOfTrack(), 8 * 1920);
+            bass.updateMatchedPairs(); drums.updateMatchedPairs();
+            juce::MidiFile mf;
+            mf.setTicksPerQuarterNote (480);
+            mf.addTrack (bass);
+            mf.addTrack (drums);
+            mid.deleteFile();
+            { juce::FileOutputStream out (mid); mf.writeTo (out); }
+            Rig r;
+            const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            expect (res.error == SeqMidiIO::Error::none && res.steps == 128 && ! res.cut(),
+                    "a song file: LEN = the drum track's 8 bars, not the song's 32");
+        }
+
+        // The patch stays: kit level, lane AMP / PAN, VOL, tempo.
+        {
+            Rig r;
+            setParam (*r.p, ID::percLevel (2), 0.3f);
+            setParam (*r.p, ID::percPan (2), -0.4f);
+            setParam (*r.p, ID::percAmp, 0.7f);
+            setParam (*r.p, ID::syncTempo, 133.0f);
+            writeMid (mid, { { 0, 10, 38, 100 } });
+            SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+            expect (std::abs (rawOf (*r.p, ID::percLevel (2)) - 0.3f) < 1.0e-4f && std::abs (rawOf (*r.p, ID::percPan (2)) + 0.4f) < 1.0e-4f
+                    && std::abs (rawOf (*r.p, ID::percAmp) - 0.7f) < 1.0e-4f && std::abs (rawOf (*r.p, ID::syncTempo) - 133.0f) < 0.01f,
+                    "LOAD leaves lane AMP / PAN, VOL and the tempo alone");
+        }
+        mid.deleteFile();
+    }
+
     // Story 22.7: function pads. The profile fields, the cycle / colour / SysEx helpers (pure), and on
     // the processor: bank B swallowed and counted, bank A still drums, an old profile still drums
     // with bank B, and the state each pad shows. The press -> cycle step itself is editor code
@@ -6310,6 +6615,7 @@ int main (int argc, char* argv[])
         waveViewChecks();
         controllerChecks();
         percChecks();
+        percMidiChecks();
         padChecks();
         factorySeedChecks();
         controlChecks();

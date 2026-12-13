@@ -164,6 +164,30 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **PERC loads and saves its beat as a drum MIDI file: LOAD MIDI / SAVE MIDI (Story 16.5).** A
+  beat lived only inside a preset: putting another beat under the same sound meant loading another
+  preset (and losing the sound) or clicking the grid anew. STEP SEQ has had LOAD MIDI / SAVE MIDI
+  since 15.8; PERC never had them, and the maintainer looked for them there (2026-12-13: "haben
+  wir die vergessen?"). Now PERC's title bar carries the same two buttons, and the file is a plain
+  drum MIDI file every DAW opens as a drum track - a beat library independent of the sound,
+  measured drums (stem -> MIDI) loadable without an agent, two sequencers that work alike. Only
+  the grid travels: LOAD replaces the cells (with their velocities), LEN and SYNC; the kit, the
+  lanes' NOTE / AMP / PAN, VOL and the tempo stay - writing MASTER would retune every synced LFO,
+  DELAY and STEP SEQ. Each lane takes the notes of its NOTE; a note no lane plays is skipped and
+  named (lanes are never re-pointed, a kit without that drum would leave the lane silent with no
+  clue why), and if a file has notes on channel 10, only those count - a song file would otherwise
+  put the bass's note 36 on the kick lane. The grid is measured, not assumed: 1/16 or 1/8T,
+  whichever the hits sit closer to (a tie goes to 1/16), so a shuffle lands on 1/8T instead of
+  being straightened; free-time material is refused with the way out named. Step 1 is the file's
+  downbeat (empty bars before the first hit are dropped), LEN runs to the end of the file in whole
+  bars, and a file longer than 768 steps loads its first whole bars and says how many. LOAD swaps
+  the beat under a playing sound: no voice is cut, a running PERC goes on at its position, PERC
+  switches on, STOP is released, REC ends, and the beat plays at once (in a DAW when the host
+  transport runs); ↺ brings back the preset's grid. SAVE writes channel 10, one step per hit at its
+  stored velocity, ticks per step from PERC's SYNC (Free saves as 1/16), the base tempo (the
+  host's in a DAW, MASTER standalone) and an end-of-track at LEN; a LEN that is not whole 4/4 bars
+  gets a time signature that makes it one bar, so the loop keeps its length on the way back. An
+  empty beat cannot be saved.
 - **ENTER switches a step on while writing a STEP SEQ figure (Story 15.9).** While the ring
   shows, SPACE and BACKSPACE could switch a step off from the keyboard, but the only way back on
   was to play the note again, which overwrote the pitch the rest had kept; keeping that pitch, or

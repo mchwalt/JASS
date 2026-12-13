@@ -88,7 +88,8 @@ info** so nothing is hidden and every control explains itself.
   768 steps with their own kit and a level and pan per track, edited one track at
   a time. Runs without a key and is the clock: a
   figure started from silence enters on the next start of the drum pattern.
-  **COPY** stamps a step column, **x2** doubles the pattern. SFZ choke groups are
+  **COPY** stamps a step column, **x2** doubles the pattern, **LOAD MIDI / SAVE MIDI**
+  swap the beat as a drum MIDI file (the kit stays). SFZ choke groups are
   honoured (a closed hi-hat silences the open one).
 - **Arpeggiator** — up / down / up-down / random, free or on the tempo (SYNC).
   Takes the same place as its layer's STEP SEQ, so only one of the two runs per

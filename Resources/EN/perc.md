@@ -39,4 +39,14 @@ PERC never passes through the filter or the effects — those live in the voices
 
 **STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1 (so does loading a preset), and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all eight tracks — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
 
+**LOAD MIDI / SAVE MIDI (title bar).** The beat as a drum MIDI file, for a DAW or a beat library. Only the grid travels; the kit and the rest of the sound stay.
+
+- **LOAD** — replaces the grid, LEN and SYNC; PERC switches on and plays at once (in a DAW when the transport runs), at the current tempo. Nothing else stops.
+- **Which notes** — each track takes the notes of its NOTE; with notes on channel 10 in the file, only those.
+- **Skipped notes** — notes no track plays are skipped and named. To load them, set a track's NOTE to that drum and load again.
+- **Grid** — 1/16 or 1/8T (shuffle, triplets), whichever fits. A freely played file is refused: quantise it in the DAW first.
+- **Length** — whole bars, from the file's first bar with a hit; over 768 steps the first bars that fit come in.
+- **SAVE** — channel 10, each hit at its strength, at PERC's SYNC (Free saves as 1/16) and the current tempo, LEN long. An empty beat cannot be saved.
+- **Undo** — PERC's ↺ brings back the grid as loaded with the preset.
+
 **Pages (< 1/16 >, title bar).** The grid shows one page of 48 steps; **< / >** step through sixteen pages (the step numbers say where you are). The read-out says shown page / pages, and a dot marks the page that is playing. With **FOLLOW** latched the view flips with the beat; stepping a page by hand pauses FOLLOW — latch it again to jump back and resume. COPY works across pages: pick the source, flip the page, stamp.

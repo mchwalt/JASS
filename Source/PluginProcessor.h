@@ -377,6 +377,13 @@ public:
         return true;
     }
     bool isPercRecording() const { return percRecording.load(); }
+    // Story 16.5: the base tempo of the last block (the host's in a DAW, MASTER standalone), before
+    // any LFO modulation of the MASTER tempo. PERC's SAVE MIDI writes it; before the first block, MASTER.
+    double getRunningBpm() const
+    {
+        const double b = runningBpm.load();
+        return b > 0.0 ? b : (double) apvts.getRawParameterValue (Parameters::ID::syncTempo)->load();
+    }
     // JASS_Render --selftest only: the Rig is the DAW path, where setPercRecording refuses.
     void setPercRecordingForTest (bool on) { holdPerc (false); percRecording.store (on); }
 
@@ -710,6 +717,7 @@ private:
     void flushDiag();
 #endif
     std::atomic<int> percStepDisplay { 0 };   // playhead for the grid (message thread reads it)
+    std::atomic<double> runningBpm { 0.0 };   // 16.5: the base tempo of the last block (getRunningBpm), 0 = none yet
     // 18.6: the host position (beats) each sequencer's step 0 is anchored to, -1 = none yet (the
     // STEP SEQs keep theirs in their lane). PLAY sets it so that the phase CONTINUES where STOP left
     // it (hostLastPpq remembers the last playing position); a channel-1 note entering from silence

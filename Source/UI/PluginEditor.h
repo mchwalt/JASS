@@ -565,6 +565,10 @@ private:
     void chooseMidiImport(int lane);
     void chooseMidiExport(int lane);
     void importMidiFigure(const juce::File& f, int lane);   // the import itself: figure into that STEP SEQ
+    // PERC header LOAD MIDI / SAVE MIDI (16.5): the beat as a drum MIDI file.
+    void choosePercMidiImport();
+    void choosePercMidiExport();
+    void importPercMidi(const juce::File& f);
 
     // Preset quick-access bank (F1..F12) — a MASTER BUS module. The 12 slot assignments are a
     // GLOBAL app setting (PresetIO::PresetBanks.json), not per-preset.
