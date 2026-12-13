@@ -10,6 +10,38 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Changed
+
+- **Keyboards are told apart by their MIDI input, set up once: KEYS (Story 22.20).** With two or
+  three keyboards on JASS (MiniLab 3, an MPK mini, a UM-ONE interface) both 22.1 and 22.19 went by
+  the MIDI channel: one controller profile for all inputs, and the B CH keyboard had to be
+  re-channelled by hand. Most keyboards send on channel 1 out of the box, so the maintainer wanted
+  them recognised by the device itself (2026-12-13). The header's profile combo and B CH combo
+  are gone; a small **KEYS** button (standalone) opens one row per MIDI input: its controller
+  profile (or none) and its layer - follows A / B / SPLIT, always A or always B. Changes apply at
+  once (the keyboard's keys are released first) and are kept in `Settings.json` (`Keyboards`);
+  `LayerBChannel` and `ControllerProfile` are no longer read and leave the file on the next write -
+  after the update, set a hand-picked profile or a B CH keyboard once again in KEYS.
+  A keyboard seen for the first time gets the profile whose `match` is in its name, otherwise
+  **Generic (GM)** - now per device, so a MiniLab and an MPK each get their own. A pinned keyboard
+  plays its layer at any key, SPLIT or not; its bend and wheel move only that layer, its knobs that
+  layer's parameters (the marked module's twin there, nothing for a module without one), and HOLD
+  holds its keys on its layer's side (B left, A right) - two HOLD sides exist while SPLIT is on or
+  any keyboard is pinned. A following keyboard's bend and wheel move only the layers it plays now.
+  Pads, Stop / Play / Record / Tap from any keyboard act on the one PERC and STEP SEQ; Shift and
+  knob positions are per keyboard, the same pad held on two keyboards rolls until both let go. A
+  keyboard without profile has no pads (its channel-10 notes are keys) and no knobs. The pad
+  lights, display and mode messages belong to the first enabled keyboard whose profile has
+  `padLeds`. Unplugging a keyboard ends its keys (also HOLD-latched ones) and recentres only its
+  own bend and wheel. The on-screen keyboard lights the keys of every keyboard. Up to 8 inputs get
+  a slot; more follow the selection without a profile, the dialog says so. From a keyboard only
+  notes, pitch bend, CC 1 (mod wheel), CC 120 / 123 (all off) and CC 121 (reset) reach the sound;
+  every other CC goes to its profile only - before, a hardware CC such as CC 64 also reached the
+  engines unmapped (the sustain pedal is a struck feature in JASS, so nothing is lost there). In a
+  DAW, for agent renders and for the screen and computer keys nothing changes - a null test of all
+  30 shipped presets is bit-identical. The
+  control channel's `state.get` and `voices` report `devices` instead of `bChannel`.
+
 ### Fixed
 
 - **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency

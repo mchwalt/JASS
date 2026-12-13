@@ -4,8 +4,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 **Profile**
 
-- **Header combo** — **Auto** picks the profile from the MIDI input name (MiniLab 3, otherwise Generic (GM)); or pick one by hand
-- **Layer** — a control moves the layer you edit: A, B, or both in A+B
+- **KEYS** (header) — one row per MIDI input: its profile and its layer; a new input gets the profile whose name matches (MiniLab 3), otherwise Generic (GM)
+- **Layer** — a following keyboard's controls move the layer you edit: A, B, or both in A+B; a keyboard set to Always A / B moves its own layer
 - **Display** — DAW program, standalone: the marked module (and its bank); while you turn a knob or move a fader its name and value, with a bar for a knob or fader (a list or switch shows its text); back to the module 1.5 s later
 
 **Knobs and main encoder**
@@ -59,16 +59,20 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 
-**Second keyboard (B CH)**
+**Several keyboards (KEYS)**
 
-- **B CH** — the combo beside the controller selector: notes on that MIDI channel always play layer B, like a second manual; Off = every channel follows A / B and SPLIT
-- **Set up** — set the second keyboard to that channel and enable both MIDI inputs (Options > Audio/MIDI Settings)
-- **Main keyboard** — channel 1 plays as before: A, B, A+B or SPLIT
-- **Channels** — 2–9 or 11; the pads keep their channel: a profile whose pads sit on B CH's channel wins, B gets nothing there
-- **Knobs** — the second keyboard's knobs work only where the profile's entry takes any channel; they move the layer you edit, not B
-- **B CH set** — layer B always runs; set Off when no second keyboard is connected
-- **Bend, mod** — the second keyboard's strips move layer B only
-- **HOLD B** — holds the second keyboard's keys (Enter), with or without SPLIT; see KEYBOARD's help
+- **Set up once** — KEYS in the header: per input a profile (or No profile) and a layer; changes apply at once and are kept
+- **Enable only the main port** — in Options > Audio/MIDI Settings switch on each keyboard's main MIDI port (MPK mini: 'MIDI Port'), not its DAW or plug-in ports
+- **Follows A / B / SPLIT** — the keyboard plays like the main keyboard
+- **Always A / Always B** — its keys play that layer at any position, SPLIT or not, like a second manual; that layer then always runs
+- **Bend, mod** — move only the layers that keyboard plays
+- **Knobs** — a keyboard set to a layer moves that layer, also the marked module's twin there; a module without twin is not moved
+- **HOLD** — with a keyboard set to a layer HOLD has two sides: B left (Enter), A right (Shift+Enter); see KEYBOARD's help
+- **Pads, transport, Shift** — pads and Stop / Play / Record / Tap from any keyboard act on the same PERC and STEP SEQ; Shift belongs to its keyboard
+- **No profile** — its channel-10 notes are keys, its knobs do nothing
+- **Not connected** — the row stays greyed; Remove deletes it
+- **Recognised by port name** — another USB socket can give the keyboard a new name and so a new row: set that one up and Remove the old one
+- **More than 8 inputs** — the others follow A / B / SPLIT without profile
 
 **Other keyboards**
 

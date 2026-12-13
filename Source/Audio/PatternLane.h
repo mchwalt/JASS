@@ -109,12 +109,16 @@ struct PatternLane
     {
         bool playA = true, playB = false, split = false;
         int  splitNote = 48;
-        int  bChannel = 0;    // 22.19 B CH: that channel's keys reach layer B only (0 = off)
-        // A key on `channel`: the second keyboard's (B CH) reach B only, every other channel's
+        // 22.20: bit `channel` - the carriers of keyboards pinned to A / to B, and every device
+        // carrier (a live key channel next to channel 1).
+        std::uint32_t pinAMask = 0, pinBMask = 0, carrierMask = 0;
+        bool isLiveChannel (int channel) const noexcept { return channel == 1 || ((carrierMask >> channel) & 1u) != 0; }
+        // A key on `channel`: a pinned keyboard's reach its layer only, every other channel's
         // follow the selection / split.
         bool reaches (int laneIndex, int channel, int note) const noexcept
         {
-            if (bChannel > 0 && channel == bChannel) return laneIndex == 1;
+            if ((pinBMask >> channel) & 1u) return laneIndex == 1;
+            if ((pinAMask >> channel) & 1u) return laneIndex == 0;
             return reaches (laneIndex, note);
         }
         bool reaches (int laneIndex, int note) const noexcept

@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <bitset>
+#include <bit>
 #include "Audio/SynthVoice.h"
 #include "Audio/SynthSound.h"
 #include "Audio/Parameters.h"
@@ -31,6 +32,8 @@
 class ControlChannel;   // Story 19.1 (Source/Control/ControlChannel.h)
 
 class SynthyProcessor : public juce::AudioProcessor,
+                        private juce::MidiInputCallback,    // 22.20: the standalone's MIDI inputs, by device
+                        private juce::ChangeListener,       // 22.20: the device manager's inputs changed
                         private juce::Timer,
                         private juce::ValueTree::Listener,
                         private juce::AudioProcessorValueTreeState::Listener,
@@ -127,7 +130,7 @@ public:
         // layer (SPACE in a patch without the string must not start a drone from nowhere), never
         // under a latched figure (a C4 under it, the 2026-08-24 bug class) and never in a DAW
         // (no switch there to end it).
-        if (heldNotesLo.load() == 0 && heldNotesHi.load() == 0 && heldNotesBLo.load() == 0 && heldNotesBHi.load() == 0
+        if (! anyKeyDown()
             && *focusedEngine().params().karplusOn > 0.5f
             && ! isSeqLatched() && (! isHostedByDaw() || droneForTest))
             holdSides[hasTwoHoldSides() && isFocusB() ? kHoldLeft : kHoldMain].on.store (true);   // 22.18: the edited layer's side
@@ -142,29 +145,68 @@ public:
     void setHold (bool on) noexcept { holdSides[kHoldMain].on.store (on); }
     // Story 22.18 - with SPLIT on, HOLD has a side each: setHold / isHoldOn is the one HOLD and,
     // with SPLIT, the right side's (layer A); the left side's (layer B) exists only with SPLIT on -
-    // or, 22.19, with B CH set (the second keyboard's keys, plus the keys below a split).
+    // or, 22.20, while a keyboard is pinned to a layer (pinned B's keys are the left side's, pinned
+    // A's the right side's, whatever their note).
     void setHoldLeft (bool on) noexcept { holdSides[kHoldLeft].on.store (on && hasTwoHoldSides()); }
     bool isHoldLeftOn() const noexcept  { return holdSides[kHoldLeft].on.load(); }
     bool isSplitOn() const              { return juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::layerMode)->load()) == 2; }
-    bool hasTwoHoldSides() const        { return isSplitOn() || getLayerBChannel() != 0; }
+    bool hasTwoHoldSides() const        { return isSplitOn() || anyPinnedA.load() || anyPinnedB.load(); }
 
-    // Story 22.19 - B CH: the MIDI channel of a second keyboard that always plays layer B (two
-    // manuals). 0 = off (every channel follows the selection / SPLIT, as before). Offered: 2..9 and
-    // 11 (1 is the main keyboard, 10 the pads, 12..16 JASS's own). Standalone only - an installation
-    // setting in Settings.json ("LayerBChannel"), not a parameter: no preset, LiveState or DAW
-    // state carries it, and RESET / RANDOM / a load leave it alone. Hosted it is always off.
-    static bool isValidLayerBChannel (int ch) noexcept { return (ch >= 2 && ch <= 9) || ch == 11; }
-    int  getLayerBChannel() const noexcept { return layerBChannel.load(); }
-    void setLayerBChannel (int ch);                 // message thread; standalone only; persists
-    void setLayerBChannelForTest (int ch) noexcept  // JASS_Render --selftest: no gate, not persisted
-    { layerBChannel.store (isValidLayerBChannel (ch) ? ch : 0); matrixEnablesDirty.store (true); }
-    // Settings.json's text -> B CH: missing, corrupt ("abc", "2x") or out of range ("12") = off.
-    static int parseLayerBChannel (const juce::String& text)
+    // Story 22.20 - keyboards by MIDI input DEVICE (standalone only). Each enabled input gets a slot
+    // (up to kMaxDevices) and a row in a one-time configuration (Settings.json "Keyboards"): its
+    // controller profile (or none) and its layer - follows the selection (today's rule: A / B / A+B
+    // and SPLIT), or pinned to A or B (ignores the selection and SPLIT; its keys, bend, mod wheel and
+    // knobs reach that layer only). Inside the processor a device's notes travel on an internal
+    // carrier channel, kFirstCarrierChannel + slot (2..9); channel 1 stays the no-device path
+    // (screen keys, computer keys, agent notes, a DAW track), exactly as before. Not a parameter:
+    // no preset, LiveState or DAW state carries the rows; RESET, RANDOM and a load leave them.
+    static constexpr int kMaxDevices = 8;
+    static constexpr int kFirstCarrierChannel = 2;
+    static constexpr int kKeyKinds = kMaxDevices + 1;    // key kind 0 = no device, 1 + slot = a device
+    enum KeyboardLayer { kFollow = 0, kPinA = 1, kPinB = 2 };
+    static constexpr const char* kNoProfile = "none";    // a row without controller profile
+    struct KeyboardRow
     {
-        const auto v = text.trim();
-        const int ch = v.isNotEmpty() && v.length() <= 2 && v.containsOnly ("0123456789") ? v.getIntValue() : 0;
-        return isValidLayerBChannel (ch) ? ch : 0;
+        juce::String name;        // the MIDI input's name (two inputs of one name share the row)
+        juce::String profile;     // a profile's name, kNoProfile, or "" = first-seen default (match, else Generic)
+        int layer = kFollow;
+    };
+    // Settings.json's "Keyboards" text -> rows. A bad entry is dropped (its device then comes back
+    // with the first-seen default); an unknown layer = follows; a profile not in `knownProfiles`
+    // (if given) = "" (the first-seen default). Pure - JASS_Render --selftest checks it.
+    static std::vector<KeyboardRow> parseKeyboardRows (const juce::String& json, const juce::StringArray* knownProfiles = nullptr);
+    static juce::String keyboardRowsToJson (const std::vector<KeyboardRow>& rows);
+    // What the KEYS dialog shows (message thread): every known row, whether its device is enabled
+    // now, the slot it plays through (-1 = none) and the profile that acts for it.
+    struct KeyboardInfo
+    {
+        juce::String name, profile, activeProfile;
+        int layer = kFollow;
+        bool enabled = false;
+        int slot = -1;
+    };
+    std::vector<KeyboardInfo> getKeyboards() const;
+    void setKeyboardRow (const juce::String& name, const juce::String& profile, int layer);   // message thread; applies at once, persists
+    void removeKeyboardRow (const juce::String& name);                                        // an absent device's row only
+    bool keyboardsOverflow() const noexcept { return deviceOverflowCount > 0; }               // more than kMaxDevices inputs on
+    int  getKeyboardsRevision() const noexcept { return keyboardsRevision; }                  // bumps when the dialog's content changed
+    // The layer a live key on `channel` is pinned to this block: kFollow for channel 1 and every
+    // channel that is no device's carrier (any thread; the editor's STEP SEQ record asks).
+    int  pinOfChannel (int channel) const noexcept
+    {
+        if (channel < 2 || channel > 16) return kFollow;
+        if ((blockPinMaskA.load() >> channel) & 1u) return kPinA;
+        if ((blockPinMaskB.load() >> channel) & 1u) return kPinB;
+        return kFollow;
     }
+    // JASS_Render --selftest seams (no hosted gate, nothing persisted). setDeviceRowForTest makes
+    // `slot` a device: `profile` (nullptr = none) is appended to the profile list and acts for it.
+    // injectDeviceMidiForTest queues a message as if that device had sent it (next processBlock).
+    void setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer);
+    void injectDeviceMidiForTest (int slot, const juce::MidiMessage& m, int offset);
+    void releaseDeviceForTest (int slot);     // as if the device were unplugged (its slot stays free)
+    // 22.20: one controller poll tick, as the timer would run it (no folder rescan).
+    void pollControllersForTest() { controllerTicks = 0; pollControllers(); }
     // JASS_Render --selftest: the bend / mod wheel a layer played the last block with (22.19).
     float layerBendForTest (bool layerB) const noexcept  { return layerB ? pitchBendB : pitchBend; }
     float layerWheelForTest (bool layerB) const noexcept { return layerB ? modWheelB : modWheel.load(); }
@@ -254,10 +296,12 @@ public:
         o->setProperty ("holdLeft", holdSides[kHoldLeft].on.load());
         o->setProperty ("drone", holdSides[0].droneOn || holdSides[1].droneOn);
         o->setProperty ("droneLeft", holdSides[kHoldLeft].droneOn);
-        o->setProperty ("heldKeys", (heldNotesLo.load() | heldNotesHi.load() | heldNotesBLo.load() | heldNotesBHi.load()) != 0);
-        o->setProperty ("bChannel", layerBChannel.load());   // 22.19: 0 = B CH off
+        o->setProperty ("heldKeys", anyKeyDown());
+        o->setProperty ("devices", describeDevices());   // 22.20: the keyboards (rows, slots, profiles)
         return juce::var (o);
     }
+    // 22.20: [{name, profile, layer, enabled, slot}] - state.get and voices (message thread).
+    juce::var describeDevices() const;
 
     // True when a DAW hosts us (VST3). The host then owns mute, level and tempo, and the MASTER
     // module is shown locked + dimmed in the rack (AD-13, Story 18.1): masterOn/masterVol are
@@ -401,19 +445,18 @@ public:
     void restoreModifiedState(bool modified);     // on LiveState load: clean baseline, or force "modified"
 
     // Story 22.1 — controller profiles (standalone only; in a DAW the host maps controllers itself).
-    // Message thread. The header combo lists the names; "" = Auto (picked from the enabled MIDI
-    // inputs), anything else is the hand pick, remembered in Settings.json.
+    // Message thread. 22.20: a profile acts per device (the KEYS dialog picks it); these list the
+    // profiles the Controllers folder holds.
     juce::StringArray getControllerProfileNames() const;
-    juce::String getControllerProfileChoice() const { return controllerHandPick; }
-    juce::String getActiveControllerProfile() const;
-    void setControllerProfileChoice (const juce::String& name);
     int  getControllerProfilesRevision() const noexcept { return controllerRevision; }   // bumps on a reload
-    // JASS_Render --selftest only: make `profiles[0]` the active profile, then run the CC path
-    // (captureControllers + pollControllers) on `midi` — whatever the wrapper type.
+    // JASS_Render --selftest only: device 0 becomes a following keyboard with `profiles[0]` (none if
+    // empty), then the CC path (captureControllers + pollControllers) runs on `midi` as that device's
+    // - whatever the wrapper type.
     void runControllersForTest (std::vector<ControllerProfiles::Profile> profiles, const juce::MidiBuffer& midi);
     bool anyControllerCapturedForTest() const noexcept
     {
-        for (const auto& d : ccDirty) if (d.load() != 0) return true;
+        for (const auto& c : devCap)
+            for (const auto& d : c.ccDirty) if (d.load() != 0) return true;
         return false;
     }
 
@@ -450,15 +493,17 @@ public:
     void clearControllerSelection();                             // the editor calls it on a preset load: nothing selected afterwards
     ControllerSelection getControllerSelection() const;
     int  getControllerSelectionRevision() const noexcept { return controllerSelRevision; }   // bumps on every change
-    bool controllerProfileSelectsModules() const;                // the active profile has "@module" / "@select"
-    // JASS_Render --selftest only.
-    bool controllerShiftHeldForTest() const noexcept { return ccShiftHeld.load(); }
-    void controllerInputsChangedForTest() { controllerInputsChanged(); }
+    bool controllerProfileSelectsModules() const;                // a device's profile has "@module" / "@select"
+    // JASS_Render --selftest only (device 0, see runControllersForTest).
+    bool controllerShiftHeldForTest() const noexcept { return devCap[0].shiftHeld.load(); }
+    void controllerInputsChangedForTest() { controllerInputsChanged (0); }
     // Story 22.3, selftest only: hand PERC a kit directly (nullptr = the store again), read a
     // lane's roll, and the channel the pads are read on.
     void setPercKitForTest (const SampleSet* kit) { percKitForTest = kit; }
     bool isPercLaneRollingForTest (int lane) const { return perc.isRolling (lane); }
-    int  getDrumChannel() const noexcept { return drumChannel.load(); }
+    // 22.20: device 0's pads channel while it is a device (the selftest's), else the no-device
+    // path's (GM's 10 - a DAW track, the selftest rig).
+    int  getDrumChannel() const noexcept { return (slotActive[0].load() ? devicePads[1] : devicePads[0]).drumChannel.load(); }
     // Story 22.13, selftest only: one tick of the display's view (no port needed).
     void displayViewForTest (juce::String& line1, juce::String& line2) { displayView (line1, line2); }
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
@@ -569,7 +614,9 @@ public:
     PatternLane::KeyScope keyScope (const LayersPlaying& playing) const
     {
         PatternLane::KeyScope k;
-        k.bChannel = holdBChannel;   // 22.19: this block's B CH (router, lanes and chord filter agree)
+        k.pinAMask    = blockPinMaskA.load();   // 22.20: this block's pinned keyboards (router, lanes and chord filter agree)
+        k.pinBMask    = blockPinMaskB.load();
+        k.carrierMask = blockDeviceMask.load();
         k.playA = playing.a;
         k.playB = playing.b;
         k.split = juce::roundToInt (apvts.getRawParameterValue(Parameters::ID::layerMode)->load()) == 2;
@@ -614,11 +661,14 @@ private:
     float pitchBend = 0.0f;                  // -1..1, 0 = centre; audio thread only
     std::atomic<float> modWheel { 0.0f };    // CC 1, 0..1 — the ModWheel matrix source (voices, master bus, rings)
     float modWheelBus = 0.0f;                // its one-pole copy for the block-rate master-bus targets; audio thread only
-    // 22.19: with B CH set, layer B has its own bend and wheel - the second keyboard's, plus channel
-    // 1's while the selection / SPLIT has B playing from it. B CH off: B uses A's (as before).
+    // 22.19 / 22.20: while a keyboard is pinned, layer B has its own bend and wheel - a pinned B
+    // keyboard's, a following one's while it plays B, and the no-device path's (channel 1, the
+    // screen wheels) while B plays. No pinned keyboard: B uses A's (as before).
     float pitchBendB = 0.0f, modWheelB = 0.0f, modWheelBusB = 0.0f;   // audio thread only
     float modWheelSeen = 0.0f;               // modWheel at the end of the last block (an on-screen move shows as a change)
-    std::atomic<bool> recentreBend { false };   // message thread (controllerInputsChanged) → processBlock: bend back to centre
+    // 22.20: the last mover of each layer's bend and wheel (-1 = no device, else the slot) - a
+    // device that goes recentres a layer only if it moved it last. Audio thread only.
+    int bendMover[2] { -1, -1 }, wheelMover[2] { -1, -1 };
     // 22.2 addendum: the KEYBOARD module's on-screen wheels. The mouse writes the bend here and
     // processBlock takes it before the MIDI buffer; what the block ends with is published back
     // for the pitch wheel's display. The mod wheel is written straight into modWheel.
@@ -669,23 +719,28 @@ private:
     double hostLastPpq = -1.0;                    // last position seen while the host played (audio thread)
     bool hostWasPlaying = false;                  // the PLAY edge (audio thread)
     std::atomic<int> percAuditionLane { -1 }; // grid click => sound this lane once (consumed per block)
-    // Story 22.3 — the pads. `drumChannel`: notes on it (1..16, 0 = none) play PERC instead of the
-    // synth. GM's 10 until a profile is picked - which never happens in a DAW, so there a track's
-    // channel-10 notes are the pads; the standalone publishes the active profile's (controllerProfilePicked).
-    std::atomic<int> drumChannel { 10 };
-    std::atomic<bool> padRollsReset { false }; // drum channel changed: the audio thread ends every roll
-    // "padMap": "note" (Generic profile): a note fires the lane whose NOTE it is. Off in a DAW (no
-    // profile): there the pads map by position as on the MiniLab. padNoteLane remembers the lane a
-    // note-on picked, so its pressure and release reach that lane even if NOTE is turned meanwhile.
-    std::atomic<bool> padByNote { false };
-    std::array<int8_t, 128> padNoteLane {};     // audio thread only; -1 = none (filled in the ctor)
+    // Story 22.3 — the pads. Notes on an input's drum channel (1..16, 0 = none) play PERC instead
+    // of the synth. 22.20: per input - [0] is the no-device path (GM's 10, mapped by position: a
+    // DAW track's channel-10 notes are the pads; the selftest rig), [1 + slot] a device's, published
+    // from its profile (publishDevice). "padMap": "note" (Generic profile): a note fires the lane
+    // whose NOTE it is; `noteLane` remembers the lane a note-on picked, so its pressure and release
+    // reach that lane even if NOTE is turned meanwhile. 22.7: per drum-channel note the function-pad
+    // target it presses (PadTarget as int, -1 = none) and whether only bank A plays PERC. `holds`:
+    // the pads this input holds per lane, so a device that goes releases its own rolls only.
+    struct InputPads
+    {
+        std::atomic<int>  drumChannel { 0 };
+        std::atomic<bool> byNote { false }, oneBank { false };
+        std::atomic<bool> rollsReset { false };              // its config changed: release what it holds
+        std::array<std::atomic<std::int8_t>, 128> fnPadOfNote {};   // filled with -1 in the ctor
+        std::array<int8_t, 128> noteLane {};                 // audio thread only; -1 = none
+        std::array<std::uint8_t, 8> holds {};                // audio thread only; PercSequencer::kLanes
+    };
+    std::array<InputPads, kKeyKinds> devicePads;
     std::atomic<int> padLaneShown { -1 };     // last pad hit's lane (0-based), audio thread -> poll (LANE)
-    // Story 22.7 — function pads. Published by controllerProfilePicked: per drum-channel note the
-    // target it presses (PadTarget as int, -1 = none) and whether only bank A plays PERC. The
-    // audio thread swallows those notes and counts note-ons in fnPadHits; the poll adds them up
-    // into fnPadRequests (message thread) for the editor.
-    std::array<std::atomic<std::int8_t>, 128> fnPadOfNote {};   // filled with -1 in the ctor
-    std::atomic<bool> padOneBank { false };
+    // One input's pads leave `midi` into PERC (audio thread).
+    void takePads (juce::MidiBuffer& midi, int kind) noexcept;
+    void releaseInputPads (int kind) noexcept;   // its held pads let go (a device went, its config changed)
     std::array<std::atomic<int>, ControllerProfiles::kPadTargets> fnPadHits {};
     std::array<int, ControllerProfiles::kPadTargets> fnPadRequests {};
     // The MiniLab 3's pad lights ("padLeds": "minilab3"; standalone only): the one MIDI output JASS
@@ -700,8 +755,10 @@ private:
     // (colours ignored), -1 unknown. Set at capture, read by the poll; padLedModeSeen = last read.
     std::atomic<int> padLedMode { -1 };
     int padLedModeSeen = -1, padLedQueryTicks = 0;
-    void updatePadLedPort();                  // open / close as the active profile and the outputs need
-    bool padLedsWanted() const;               // standalone, the active profile has padLeds and a match (22.13: the display uses the port too)
+    std::atomic<int> padLedSlotRT { -1 };     // 22.20: the device whose profile paints (its SysEx reports count)
+    int  padLedSlot() const;                  // the first enabled device whose profile carries "padLeds" (-1 none)
+    void updatePadLedPort();                  // open / close as the painting device's profile and the outputs need
+    bool padLedsWanted() const;               // standalone, a device's profile has padLeds and a match (22.13: the display uses the port too)
     bool padLightsWanted() const;             // ...and function pads on a drum channel: the pads are painted
     void sendPadLedConnect();                 // the DAW connect SysEx (padLedOut must be open)
     void paintPadLeds();                      // from the poll: send what changed (pads and display)
@@ -745,15 +802,24 @@ public:
         int  count() const noexcept            { int c = 0; for (int n = 0; n < 128; ++n) c += has (n) ? 1 : 0; return c; }
         template <typename F> void forEach (F&& f) const { for (int n = 0; n < 128; ++n) if (has (n)) f (n); }
     };
-    // 22.19: a set of HOLD's keys - id 0..127 the note on channel 1, 128..255 the note on B CH.
+    // 22.19 / 22.20: a set of keys - id = kind * 128 + note, kind 0 the no-device path (channel 1),
+    // 1 + slot a device's: the same note held on two keyboards is two keys.
+    static constexpr int kKeyIds = kKeyKinds * 128;
+    static constexpr int kKeyWords = kKeyIds / 64;
     struct KeySet
     {
-        std::uint64_t w[4] {};
-        bool empty() const noexcept            { return (w[0] | w[1] | w[2] | w[3]) == 0; }
-        bool has (int k) const noexcept        { return k >= 0 && k < 256 && ((w[k >> 6] >> (k & 63)) & 1u) != 0; }
-        void add (int k) noexcept              { if (k >= 0 && k < 256) w[k >> 6] |= (1ULL << (k & 63)); }
-        void remove (int k) noexcept           { if (k >= 0 && k < 256) w[k >> 6] &= ~(1ULL << (k & 63)); }
-        template <typename F> void forEach (F&& f) const { for (int k = 0; k < 256; ++k) if (has (k)) f (k); }
+        std::uint64_t w[kKeyWords] {};
+        int  count() const noexcept            { int c = 0; for (auto x : w) c += std::popcount (x); return c; }
+        bool empty() const noexcept            { for (auto x : w) if (x != 0) return false; return true; }
+        bool has (int k) const noexcept        { return k >= 0 && k < kKeyIds && ((w[k >> 6] >> (k & 63)) & 1u) != 0; }
+        void add (int k) noexcept              { if (k >= 0 && k < kKeyIds) w[k >> 6] |= (1ULL << (k & 63)); }
+        void remove (int k) noexcept           { if (k >= 0 && k < kKeyIds) w[k >> 6] &= ~(1ULL << (k & 63)); }
+        template <typename F> void forEach (F&& f) const
+        {
+            for (int i = 0; i < kKeyWords; ++i)
+                for (auto bits = w[i]; bits != 0; bits &= bits - 1)
+                    f (i * 64 + std::countr_zero (bits));
+        }
     };
     // HOLD's sides (22.18): the one HOLD / with SPLIT the right side (A), and the left side (B).
     static constexpr int kHoldMain = 0, kHoldLeft = 1;
@@ -774,8 +840,7 @@ private:
         // reads / restores it while processing is suspended. Main side: C4 before any.
         std::atomic<std::uint64_t> chordLo { 0 }, chordHi { 0 };
         NoteSet droneNotes;                      // the notes the sounding drone was started on (audio thread)
-        // 22.19: keys, not notes - id = note (channel 1) or note + 128 (B CH): the same note held on
-        // both keyboards is two keys.
+        // 22.19 / 22.20: keys, not notes (KeySet ids): the same note held on two keyboards is two keys.
         KeySet latched;                          // the keys HOLD keeps past their release (audio thread)
         KeySet playerDown;                       // the player's keys of this side physically down
         NoteSet chordBuild;                      // the chord being played (notes) - published as chordLo/Hi
@@ -789,14 +854,33 @@ private:
     NoteSet holdDroneBThisBlock;                 // B drone notes started this block (the router's note-on target)
     bool holdSplit = false;                      // this block's SPLIT and split note, for latchHeldKey and the router (audio thread)
     int  holdSplitNote = 48;
-    int  holdBChannel = 0;                       // this block's B CH (audio thread)
-    int  latchBChannel = 0;                      // the B CH the held keys 128..255 were played on (their note-offs go there)
-    // The side a key belongs to: B CH's keys the left side, channel 1's below a split too.
+    bool holdPinnedA = false;                    // this block: a keyboard is pinned to A (the right side is then A's)
+    // 22.20: this block's devices (audio thread writes at the block start; any thread reads): bit
+    // `channel` of the carrier channels that are a device's, and of those pinned to A / to B.
+    std::atomic<std::uint32_t> blockDeviceMask { 0 }, blockPinMaskA { 0 }, blockPinMaskB { 0 };
+    // The key kind of a note on `channel`: 0 the no-device path (channel 1, and every channel that
+    // is no carrier), 1 + slot a device's carrier; -1 = not a live key channel (HOLD, lanes).
+    int  keyKindOf (int channel) const noexcept
+    {
+        if (channel == 1) return 0;
+        if (channel >= kFirstCarrierChannel && channel < kFirstCarrierChannel + kMaxDevices && ((blockDeviceMask.load() >> channel) & 1u))
+            return channel - kFirstCarrierChannel + 1;
+        return -1;
+    }
+    static int channelOfKind (int kind) noexcept { return kind <= 0 ? 1 : kFirstCarrierChannel + kind - 1; }
+    // The side a key belongs to: a pinned keyboard's by its layer (B left, A right), else below a
+    // split the left side, everything else the main (right) side.
     int  holdSideOf (int channel, int note) const noexcept
     {
-        if (holdBChannel > 0 && channel == holdBChannel) return kHoldLeft;
+        if (const int pin = pinOfChannel (channel); pin != kFollow) return pin == kPinB ? kHoldLeft : kHoldMain;
         return holdSplit && note < holdSplitNote ? kHoldLeft : kHoldMain;
     }
+    // The layer a HOLD side's drone plays: left = B; main = A with SPLIT or a pinned-A keyboard,
+    // else the edited layer (as before).
+    bool holdSideIsB (int side) const { return side == kHoldLeft || (! holdSplit && ! holdPinnedA && isFocusB()); }
+    // The layer a side's following / no-device keys play (today's rule: left = B, main = A with
+    // SPLIT, else the edited layer); a pinned-A key on the main side sounds on A whatever this says.
+    bool holdKeysAreB (int side) const { return side == kHoldLeft || (! holdSplit && isFocusB()); }
     static constexpr int kMaxHoldNotes = 8;      // a layer's voices: more notes would steal each other
     // The FREQ display per layer (2026-12-10). Each live key remembers the layers it reached and
     // each layer counts its keys down, so a release settles only those layers; a layer with no key
@@ -805,19 +889,16 @@ private:
     std::atomic<int>   latchedShown[2] { -1, -1 };   // per layer (A, B): the last key HOLD keeps there, -1 = none
     std::atomic<float> droneShown[2] { 0.0f, 0.0f }; // per layer: the drone's ratio (its highest note), 0 = no drone
     std::atomic<int>   keysOnLayer[2] { 0, 0 };      // per layer: live keys down that reached it
-    // Per key kind and note: the layers its key-down reached (bit 0 A, bit 1 B). Kind 1 = a B CH key
-    // (22.19; keyChanB: the channel it went down on, so a B CH change while held still finds it),
-    // kind 0 every other channel.
-    std::atomic<std::uint8_t> keyLayersOf[2][128] {};
-    std::atomic<std::uint8_t> keyChanB[128] {};
+    // Per key (KeySet id): the layers its key-down reached (bit 0 A, bit 1 B).
+    std::atomic<std::uint8_t> keyLayersOf[kKeyIds] {};
     std::atomic<int>   liveBlockLayers { 0 };        // layers whose figure takes the live keys (router's liveBlock), per block
     static float ratioToC4 (int note) { return (float) (juce::MidiMessage::getMidiNoteInHertz (note) / juce::MidiMessage::getMidiNoteInHertz (60)); }
-    // The layers a live key reaches - the router's rule (B CH: B; SPLIT: its side; else the
-    // selection), without the layers whose running figure takes the keys instead.
+    // The layers a live key reaches - the router's rule (pinned: its layer; SPLIT: its side; else
+    // the selection), without the layers whose running figure takes the keys instead.
     int keyLayers (int channel, int note) const
     {
         int layers;
-        if (const int bch = layerBChannel.load(); bch > 0 && channel == bch) layers = 2;
+        if (const int pin = pinOfChannel (channel); pin != kFollow) layers = pin == kPinA ? 1 : 2;
         else if (isSplitOn()) layers = note < (int) *apvts.getRawParameterValue (Parameters::ID::splitNote) ? 2 : 1;
         else { const int f = getLayerFocus(); layers = f == 0 ? 1 : f == 1 ? 2 : 3; }
         return layers & ~liveBlockLayers.load();
@@ -849,9 +930,10 @@ private:
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base
-    std::atomic<std::uint64_t> heldNotesLo { 0 }, heldNotesHi { 0 };  // bitset of held user notes
-    std::atomic<std::uint64_t> heldNotesBLo { 0 }, heldNotesBHi { 0 };   // 22.19: ...of those on B CH (the second keyboard)
-    std::atomic<int> layerBChannel { 0 };        // 22.19 B CH, see getLayerBChannel
+    // The keys down now (KeySet ids, any thread): the HOLD sides and PLUCK read them.
+    std::array<std::atomic<std::uint64_t>, kKeyWords> keyDownBits {};
+    bool anyKeyDown() const noexcept { for (const auto& w : keyDownBits) if (w.load() != 0) return true; return false; }
+    KeySet keysDownNow() const noexcept { KeySet k; for (int i = 0; i < kKeyWords; ++i) k.w[i] = keyDownBits[(size_t) i].load(); return k; }
 
     void handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;
     void handleNoteOff(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;
@@ -968,57 +1050,11 @@ private:
     // into a module jump, and capture need not know which CC is the selector. A relative encoder
     // sends one message per detent: `ccRelative` sums one step per message (its direction) so none is lost between
     // two ticks. The MiniLab's program-change SysEx releases Shift, in buffer order.
+    // 22.20: all of it per device - each device has its own profile, Shift, positions and dirty bits.
     static constexpr int kCcChannels = ControllerProfiles::kFirstReservedChannel - 1;   // 1..11
     static constexpr size_t kCcSlots = (size_t) kCcChannels * 128;                      // per Shift slot
     static constexpr size_t kCcWords = (size_t) kCcChannels * 2;                        // 128 dirty bits per channel
-    std::array<std::atomic<std::uint8_t>, kCcSlots> ccValue {};                        // the latest value, either slot
-    std::array<std::atomic<std::uint8_t>, kCcSlots * 2> ccSlotValue {};                // [not held | Shift held]
-    std::array<std::atomic<std::uint64_t>, kCcWords * 2> ccDirty {};                   // [not held | Shift held]
-    std::array<std::atomic<std::int32_t>, kCcSlots> ccRelative {};                     // summed steps (+1 / -1 per message)
-    // Button presses (messages with value >= 64) per CC since the last poll: press and release
-    // inside one tick leave the latest value at 0, the count still says "pressed once" ("@power").
-    std::array<std::atomic<std::int32_t>, kCcSlots> ccPresses {};
-    // (channel << 8) | cc of each "@shift" entry of the active profile, channel 0 = any; -1 = unused.
     static constexpr size_t kShiftCcs = 4;
-    std::array<std::atomic<int>, kShiftCcs> ccShiftCc { -1, -1, -1, -1 };
-    std::atomic<bool> ccShiftHeld { false };  // audio thread (the CC, the SysEx) and message thread (resets)
-    // Story 22.6: tap tempo wants the press time, not the poll's — up to 33 ms of jitter per tap
-    // would be a wrong tempo. The "@tap" CCs are published like Shift's; capture stamps each press
-    // (value >= 64) into a small ring, the poll averages them (ControllerProfiles::tapTempo).
-    std::array<std::atomic<int>, kShiftCcs> ccTapCc { -1, -1, -1, -1 };
-    static constexpr std::uint32_t kTapRing = 16;
-    std::array<std::atomic<double>, kTapRing> tapTimes {};                             // ms
-    std::atomic<std::uint32_t> tapWritten { 0 };                                       // audio thread writes
-    std::uint32_t tapRead = 0;                                                         // message thread
-    std::vector<double> tapCount;                                                      // message thread: the taps of the current count
-    std::atomic<int> transportRecordRequests { 0 }, transportStops { 0 };              // 22.6, see getTransportStops
-    void captureControllers (const juce::MidiBuffer& midi) noexcept;                   // audio thread
-    struct ControllerPoll : juce::Timer
-    {
-        std::function<void()> tick;
-        void timerCallback() override { if (tick) tick(); }
-    };
-    ControllerPoll controllerPoll;
-    std::vector<ControllerProfiles::Profile> controllerProfiles;   // message thread only
-    int controllerActive = -1;                                    // index into controllerProfiles
-    juce::String controllerHandPick, controllerFolderSig;
-    juce::StringArray controllerInputs;                           // enabled MIDI inputs last seen
-    int controllerTicks = 0, controllerRevision = 0;
-    void pollControllers();                                       // message thread, 30 Hz
-    void rescanControllers (bool force);                          // inputs + folder, re-pick
-    // Story 22.5 (message thread only).
-    const ControllerProfiles::Profile* activeControllerProfile() const;
-    void controllerProfilePicked();                               // after every re-pick: publish Shift CC, gate the selection
-    void controllerInputsChanged();                               // a lost Shift release must not stick; control positions are unknown again
-    void applyControllerValue (juce::RangedAudioParameter& p, float v01, bool pinned);
-    // Story 22.8 — soft takeover. Per (channel, CC), message thread only: where the control stood
-    // at its last message (-1 = not known yet: its first message moves nothing), its travel towards
-    // the next step of a stepped target (CC units), and what it last asked of a parameter that
-    // snapped (`wanted` vs. the value `written`), so small moves are not lost to the snapping.
-    // The travel belongs to one stepped target in one state (`stepParam` on item `stepIndex`): a
-    // new target, or an index somebody else changed, starts it afresh - what was turned on one
-    // module's switch must not flip the next one's. `scaleRef` / `scaleDir`: where a control with
-    // ends last really stood and which way it went (ControllerProfiles::scaleReference).
     struct ControllerTouch
     {
         int last = -1;
@@ -1029,15 +1065,113 @@ private:
         int stepIndex = -1;
         int scaleRef = -1, scaleDir = 0;
     };
-    std::array<ControllerTouch, kCcSlots> controllerTouch {};
-    // The MiniLab changed its program: each program has its own CCs, so the positions noted for
-    // the other one may be stale. Set at capture (audio thread), taken by the poll.
-    std::atomic<bool> ccForgetPositions { false };
+    struct DeviceCapture
+    {
+        std::array<std::atomic<std::uint8_t>, kCcSlots> ccValue {};                     // the latest value, either slot
+        std::array<std::atomic<std::uint8_t>, kCcSlots * 2> ccSlotValue {};             // [not held | Shift held]
+        std::array<std::atomic<std::uint64_t>, kCcWords * 2> ccDirty {};                // [not held | Shift held]
+        std::array<std::atomic<std::int32_t>, kCcSlots> ccRelative {};                  // summed steps (+1 / -1 per message)
+        // Button presses (messages with value >= 64) per CC since the last poll: press and release
+        // inside one tick leave the latest value at 0, the count still says "pressed once" ("@power").
+        std::array<std::atomic<std::int32_t>, kCcSlots> ccPresses {};
+        // (channel << 8) | cc of each "@shift" / "@tap" entry of its profile, channel 0 = any; -1 = unused.
+        std::array<std::atomic<int>, kShiftCcs> shiftCc {}, tapCc {};                   // filled with -1 in the ctor
+        std::atomic<bool> shiftHeld { false };       // audio thread (the CC, the SysEx) and message thread (resets)
+        // The device changed its program: the positions noted for the other one may be stale. Set at
+        // capture (audio thread), taken by the poll.
+        std::atomic<bool> forgetPositions { false };
+        std::array<ControllerTouch, kCcSlots> touch {};   // message thread only (22.8)
+        int bankRef = -1;                                 // the selector's last value seen under Shift; -1 = none yet
+        float bankTravel = 0.0f;                          // its travel since the last bank step, in CC units
+    };
+    std::array<DeviceCapture, kMaxDevices> devCap;
+    // Story 22.6: tap tempo wants the press time, not the poll's — up to 33 ms of jitter per tap
+    // would be a wrong tempo. Capture stamps each "@tap" press (value >= 64, any device) into one
+    // small ring, the poll averages them (ControllerProfiles::tapTempo).
+    static constexpr std::uint32_t kTapRing = 16;
+    std::array<std::atomic<double>, kTapRing> tapTimes {};                             // ms
+    std::atomic<std::uint32_t> tapWritten { 0 };                                       // audio thread writes
+    std::uint32_t tapRead = 0;                                                         // message thread
+    std::vector<double> tapCount;                                                      // message thread: the taps of the current count
+    std::atomic<int> transportRecordRequests { 0 }, transportStops { 0 };              // 22.6, see getTransportStops
+    void captureControllers (const juce::MidiBuffer& midi, int slot) noexcept;         // audio thread, one device's messages
+    struct ControllerPoll : juce::Timer
+    {
+        std::function<void()> tick;
+        void timerCallback() override { if (tick) tick(); }
+    };
+    ControllerPoll controllerPoll;
+    std::vector<ControllerProfiles::Profile> controllerProfiles;   // message thread only
+    juce::String controllerFolderSig;
+    juce::StringArray controllerInputs;                           // enabled MIDI inputs last seen (names, no duplicates)
+    int controllerTicks = 0, controllerRevision = 0;
+    void pollControllers();                                       // message thread, 30 Hz
+    void pollDevice (int slot);                                   // one device's CCs through its profile
+    void rescanControllers (bool force);                          // inputs + folder, slots, profiles
+    // Story 22.20 — devices (message thread). A slot is a device's while it is enabled; a slot whose
+    // device went is reused only after the audio thread released its keys (slotRelease cleared).
+    struct DeviceSlot
+    {
+        juce::String name;                                        // "" = free
+        int profile = -1;                                         // index into controllerProfiles, -1 = none
+        int layer = kFollow;
+        bool freeing = false;                                     // its device went: waiting for the audio thread
+    };
+    std::array<DeviceSlot, kMaxDevices> deviceSlots;
+    std::vector<KeyboardRow> keyboardRows;                        // every device seen (Settings.json "Keyboards")
+    int deviceOverflowCount = 0, keyboardsRevision = 0;
+    bool devicesForTest = false;                                  // a selftest seam made a device: no rescan touches the slots
+    void assignDeviceSlots();                                     // enabled inputs -> slots (rows created first-seen)
+    void publishDevice (int slot);                                // its profile's pads / Shift / tap and its pin to the audio thread
+    void publishPins();                                           // anyPinnedA / B, the slots' pins
+    void saveKeyboardRows();
+    int  resolveRowProfile (const KeyboardRow& row) const;        // the profile index acting for a row (-1 none)
+    KeyboardRow& rowFor (const juce::String& name);               // created first-seen if missing
+    const ControllerProfiles::Profile* deviceProfile (int slot) const;
+    void controllerInputsChanged (int slot);                      // a lost Shift release must not stick; positions unknown again
+    // Audio-visible per slot: active (a device plays through it), pin, release request (the audio
+    // thread releases its keys / pads / bend and clears it = the acknowledgement).
+    std::array<std::atomic<bool>, kMaxDevices> slotActive {};
+    std::array<std::atomic<int>,  kMaxDevices> slotPin {};
+    std::array<std::atomic<bool>, kMaxDevices> slotRelease {};
+    std::atomic<bool> anyPinnedA { false }, anyPinnedB { false };
+    // The MIDI thread's view: slot names (compared there, written under the lock), one collector per
+    // slot and one for the devices beyond kMaxDevices (merged as the no-device path, channel 1).
+    juce::SpinLock slotNameLock;
+    std::array<juce::String, kMaxDevices> slotNameRT;
+    juce::StringArray overflowNamesRT;
+    std::array<juce::MidiMessageCollector, kMaxDevices> slotCollector;
+    juce::MidiMessageCollector overflowCollector;
+    std::atomic<bool> collectorsReady { false };                  // prepared: the MIDI thread may queue
+    std::atomic<bool> deviceIntakeLive { false };                 // the callback swap is done (standalone)
+    bool intakeRegistered = false;                                // message thread
+    void swapMidiIntake();                                        // the first poll tick: the player's callback -> ours
+    void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { rescanControllers (false); }
+    // Audio thread: each block's device messages (pre-sized), the selftest's injected ones.
+    std::array<juce::MidiBuffer, kMaxDevices> slotMidi, slotTestMidi;
+    juce::MidiBuffer overflowMidi;
+    juce::CriticalSection testMidiLock;
+    std::atomic<bool> testMidiPending { false };
+    std::atomic<bool> overflowRelease { false };                 // an overflow input left (message -> audio thread)
+    std::array<std::uint64_t, 2> overflowNotes {};               // audio thread: channel-1 notes the overflow holds
+    bool overflowBent = false, overflowWheel = false;            // audio thread: the overflow moved bend / wheel                 // the selftest queued device messages
+    std::uint32_t blockReleaseKinds = 0;                          // audio thread: key kinds released this block (bit 1 + slot)
+    // Story 22.5 (message thread only).
+    void applyControllerValue (juce::RangedAudioParameter& p, float v01, bool pinned);
+    // Story 22.8 — soft takeover (DeviceCapture::touch). Per (device, channel, CC), message thread
+    // only: where the control stood at its last message (-1 = not known yet: its first message moves
+    // nothing), its travel towards the next step of a stepped target (CC units), and what it last
+    // asked of a parameter that snapped (`wanted` vs. the value `written`), so small moves are not
+    // lost to the snapping. The travel belongs to one stepped target in one state (`stepParam` on
+    // item `stepIndex`): a new target, or an index somebody else changed, starts it afresh.
+    // `scaleRef` / `scaleDir`: where a control with ends last really stood and which way it went
+    // (ControllerProfiles::scaleReference).
     // A stepped target: item `index` of `count` -> the item the control moves it to (-1: none).
-    int stepControllerParam (size_t at, const juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode,
+    int stepControllerParam (ControllerTouch& touch, const juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode,
                              int index, int count, int last, int now);
     // One hardware control moves one parameter by its takeover mode (`last` / `now`: CC values).
-    void moveControllerParam (juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode, size_t at, int last, int now, bool pinned);
+    void moveControllerParam (juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode, ControllerTouch& touch, int last, int now, bool pinned);
     // 22.9: a list pick's hook (ModuleControl::onPick) runs once the knob rests on an item — a
     // sweep through SAMPLER SET must not fire the mapped-set switches at every set it passes. The
     // write itself is immediate. Per parameter: the value the sweep started from, the latest pick,
@@ -1054,15 +1188,13 @@ private:
     void notePick (const juce::String& paramId, const std::function<void (int)>& hook, int origin, int value);
     void settlePicks();
     // `shifted`: the message came with the device's Shift held (22.9: a coarse knob moves in ones).
-    void applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode, size_t at, int last, int now,
-                             bool shifted = false);
+    void applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode, ControllerTouch& touch, int last, int now,
+                             bool shifted = false, bool pinned = false);
     const ControllerFrame* selectedControllerFrame() const;
     void setControllerSelection (const juce::String& entryId, bool layerB, int bank);
     std::vector<ControllerFrame> controllerFrames;                // selectable frames on screen, reading order
     ControllerSelection controllerSel;                            // bankCount is filled by the getter
     int controllerSelRevision = 0;
-    int controllerBankRef = -1;                                   // the selector's last value seen under Shift; -1 = none yet
-    float controllerBankTravel = 0.0f;                            // its travel since the last bank step, in CC units
     static int controllerBankCount (const ControllerFrame& f);    // highest bank of its controls + 1
 
     // Story 19.1: started in the deferred LiveState reload (standalone + control.json), stopped

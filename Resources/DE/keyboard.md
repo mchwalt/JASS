@@ -1,10 +1,10 @@
-Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur.
+Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur. Sie zeigt die Tasten aller angeschlossenen Keyboards; Maus und Computer-Tastatur spielen wie ein Keyboard, das A / B / SPLIT folgt.
 
 **88 Tasten, A0–C8** — der volle Klavierumfang, gleiches Schema wie ein Flügel oder ein 88er-Digitalpiano. MIDI-Eingang ist davon nicht begrenzt: Noten außerhalb des sichtbaren Bereichs klingen trotzdem.
 
 - **HOLD** (Schalter in der Titelzeile, Standalone) — hält den zuletzt gespielten Ton oder Akkord (vorher C4) mit dem Klang des bearbeiteten Layers, solange dort ein Generator an ist; Tasten, die dazukommen, solange eine gedrückt ist, gehören zum Akkord (bis 8), eine Taste nach dem Loslassen aller beginnt einen neuen; **Enter** schaltet es ein und aus, die Leertaste (mit STRING an) schaltet es ein; eine Step-Vorschau oder eine startende STEP-SEQ-Figur schaltet es aus
-- **HOLD B** (auf den Tasten, links, bei SPLIT an oder gesetztem B CH; **Enter**) — hält die Tasten unterhalb des Splits und die des zweiten Keyboards (B CH) auf Layer B; SPLIT und B CH aus beenden es
-- **HOLD A** (auf den Tasten, rechts; **Shift+Enter**; das HOLD der Titelzeile) — das HOLD des Hauptkeyboards: bei SPLIT die Tasten ab dem Split auf Layer A, ohne SPLIT auf dem bearbeiteten Layer
+- **HOLD B** (auf den Tasten, links, bei SPLIT an oder einem Keyboard mit festem Layer in KEYS; **Enter**) — hält die Tasten unterhalb des Splits und die eines Keyboards auf Always B auf Layer B; es endet, wenn keins von beiden mehr da ist
+- **HOLD A** (auf den Tasten, rechts; **Shift+Enter**; das HOLD der Titelzeile) — das HOLD des Hauptkeyboards: bei SPLIT die Tasten ab dem Split und die eines Keyboards auf Always A auf Layer A, sonst auf dem bearbeiteten Layer
 - **Zwei Akkorde** — jede Seite hält ihren eigenen: links bleibt ein Akkord liegen, rechts spielst du frei
 - **Vor dem ersten Akkord** — HOLD B eine Oktave unter dem Split, ohne SPLIT C3; HOLD A C4
 
@@ -16,7 +16,7 @@ Gespielt wird über die volle Breite der Buchstabentasten: die **Grundreihe** (`
 
 - **↑ / ↓ Pfeiltaste** — verschiebt den gesamten Bereich eine Oktave hoch / runter
 - **Leertaste** — Karplus-String erneut anzupfen
-- **Enter** — HOLD ein / aus (bei SPLIT oder B CH: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts)
+- **Enter** — HOLD ein / aus (bei zwei HOLD-Seiten: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts)
 
 Die Klaviatur muss den Fokus haben, damit die Buchstabentasten klingen (holt ihn beim Start automatisch; einmal draufklicken, falls die Tasten nicht mehr reagieren).
 

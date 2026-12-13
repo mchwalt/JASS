@@ -25,7 +25,7 @@ JASS stores patches as **JSON** files with the extension `.jass`. The format is
 | Loaded WAV wavetables | `%AppData%\Roaming\JASS\Wavetables\*.wav` |
 | Default rack layout | `%AppData%\Roaming\JASS\RackLayout.json` — grouped by zone, `{"GENERATORS": [{id, vis, alignR}, …], …}` in rack order, one module per line; the list order is the position. The same shape as a preset's `RackLayout` field (the flat `{id, zone, pos, vis, alignR}` list from before 2026-10-03 still loads); what "Reset layout" and the zone ↺ restore. Seeded on first run, rewritten by "Save as default", hand-editable. |
 | F-key bank | `%AppData%\Roaming\JASS\PresetBanks.json` — twelve preset names |
-| UI settings | `%AppData%\Roaming\JASS\Settings.json` — flat string map (e.g. the last folder per file chooser, `ControllerProfile`, and `LayerBChannel` = B CH, Story 22.19: `"Off"` or `"2"`–`"9"` / `"11"`; anything else reads Off) |
+| UI settings | `%AppData%\Roaming\JASS\Settings.json` — flat string map (e.g. the last folder per file chooser, and `Keyboards`, Story 22.20: a JSON array string, one `{"name": <MIDI input name>, "profile": <profile name> | "none" | "", "layer": "follow" | "A" | "B"}` per device; `""` or an unknown profile = the first-seen default (the profile whose `match` is in the name, else Generic (GM)), a bad layer = follow, a row without a name is dropped. The older `ControllerProfile` (22.1) and `LayerBChannel` (22.19) are no longer read and are removed on the next write of `Keyboards`) |
 
 ### LiveState
 The standalone app **auto‑loads** `LiveState.jass` on startup and **auto‑saves**

@@ -1,10 +1,10 @@
-The on-screen keyboard for playing notes with the mouse or the computer keyboard.
+The on-screen keyboard for playing notes with the mouse or the computer keyboard. It lights the keys of every connected keyboard; the mouse and the computer keys play like a keyboard that follows A / B / SPLIT.
 
 **88 keys, A0–C8** — the full piano range, the same layout as a grand or an 88-key digital piano. MIDI input is not limited by it: notes outside the visible range still sound.
 
 - **HOLD** (title-bar switch, standalone) — holds the last played note or chord (C4 before any) on the edited layer's sound while a generator is on there; keys pressed while another is still down join the chord (up to 8), a key after letting go of all starts a new one; **Enter** switches it on and off, Space (with STRING on) switches it on; a step preview or a starting STEP SEQ figure switches it off
-- **HOLD B** (on the keys, left, with SPLIT on or B CH set; **Enter**) — holds the keys below the split and the second keyboard's (B CH) on layer B; SPLIT and B CH off end it
-- **HOLD A** (on the keys, right; **Shift+Enter**; the title-bar HOLD) — the main keyboard's HOLD: with SPLIT the keys from the split up on layer A, without SPLIT on the edited layer
+- **HOLD B** (on the keys, left, with SPLIT on or a keyboard set to a layer in KEYS; **Enter**) — holds the keys below the split and those of a keyboard set to Always B on layer B; it ends when neither is left
+- **HOLD A** (on the keys, right; **Shift+Enter**; the title-bar HOLD) — the main keyboard's HOLD: with SPLIT the keys from the split up and those of a keyboard set to Always A on layer A, otherwise on the edited layer
 - **Two chords** — each side holds its own: a chord stays held left while you play freely right
 - **Before any chord** — HOLD B an octave below the split, C3 without SPLIT; HOLD A C4
 
@@ -16,7 +16,7 @@ Play across the full width of the letter keys: the **home row** (`a s d f g h j 
 
 - **↑ / ↓ arrow** — shift the whole range one octave up / down
 - **Space** — re-pluck the Karplus string
-- **Enter** — HOLD on / off (with SPLIT or B CH: HOLD B, left); **Shift+Enter** — then HOLD A (right)
+- **Enter** — HOLD on / off (with two HOLD sides: HOLD B, left); **Shift+Enter** — then HOLD A (right)
 
 The keyboard must have focus for the letter keys to sound (it grabs focus on launch; click it once if the keys stop responding).
 

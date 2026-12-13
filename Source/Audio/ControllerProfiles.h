@@ -930,6 +930,8 @@ public:
             bool taken = false;
             for (const auto& q : out) taken = taken || q.name == p.name;
             if (taken) { DBG ("Controller profile '" << p.name << "' in " << f.getFileName() << ": name taken, skipped"); continue; }
+            // Story 22.20: "none" marks a keyboard row without profile (Settings.json "Keyboards").
+            if (p.name == "none") { DBG ("Controller profile 'none' in " << f.getFileName() << ": reserved name, skipped"); continue; }
             out.push_back (std::move (p));
         }
         std::sort (out.begin(), out.end(), [] (const Profile& a, const Profile& b) { return a.name.compareNatural (b.name) < 0; });

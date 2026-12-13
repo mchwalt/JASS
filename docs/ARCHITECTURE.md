@@ -116,7 +116,12 @@ The rules that keep this true:
 Two threads matter: the **[audio thread](Glossary.md#audio-thread)** (all of
 [`processBlock`](Glossary.md#processblock) and everything it calls, including
 `applyToVoice` and `SynthVoice::renderNextBlock`) and the **message thread**
-(UI, timers, preset load/save). Rules, all enforced in code
+(UI, timers, preset load/save). In the standalone a third one delivers
+hardware MIDI: the **MIDI thread** runs `handleIncomingMidiMessage` (Story
+22.20) - it looks the device name up in `slotNameRT` under `slotNameLock` (a
+spin lock the message thread holds only while it rewrites the table) and queues
+the message into that slot's `MidiMessageCollector` (or the overflow one); it
+stays within the collector's reserved storage and touches no engine. Rules, all enforced in code
 ([RT-safety](Glossary.md#rt)):
 
 ### 3.1 No allocation / locking / logging on the audio thread
@@ -173,22 +178,22 @@ encodes the parameter as a small int precisely to avoid constructing a
 |---|---|
 | `WaveformCapture::writePos` | scope ring index; audio writes release, GUI reads acquire |
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
-| `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[2][128]`, `keyChanB[128]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers`, `heldNotesLo/Hi`, `heldNotesBLo/Hi` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches. 22.19: B CH's keys are a kind of their own (`[1]`, `heldNotesB…`, `keyChanB` = the channel it went down on) |
-| `layerBChannel` | B CH (Story 22.19): written by the message thread (the header combo, the constructor), read by the audio thread once per block (`holdBChannel`), by the keyboard listeners and the matrix claims |
+| `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[kKeyIds]`, `keyDownBits[18]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches. 22.20: a key id is kind * 128 + note - kind 0 the no-device path (channel 1), 1 + slot a keyboard (its carrier channel 2 + slot) - 1152 ids; `keyDownBits` = every key down |
+| `slotActive[8]`, `slotPin[8]`, `slotRelease[8]`, `anyPinnedA/B`, `blockDeviceMask`, `blockPinMaskA/B`, `padLedSlotRT` | keyboards by device (Story 22.20): the message thread fills a slot (name, profile, layer: `deviceSlots`, `rowFor`, `assignDeviceSlots`) and publishes it; a changed or vanished keyboard sets `slotRelease` before its new pin, the audio thread ends its keys / pads / bend and clears the flag (the acknowledgement frees the slot). The MIDI thread queues each message into its slot's `MidiMessageCollector` by device name (`slotNameRT` under a spin lock); the block masks are the audio thread's reading, for the keyboard listeners |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
-| `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or B CH only: keys below the split and B CH's keys, on B). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - 256-bit `KeySet`s, id = note on channel 1, note + 128 on B CH (22.19; `latchBChannel` = the channel those were played on, their note-offs go there) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
+| `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or a pinned keyboard only: the keys below the split and those of keyboards pinned to B, on B). 22.20: a key of a keyboard pinned to A goes to the main side and sounds on A; the main side's drone is A's then (`holdPinnedA`), its following keys keep the old rule (`holdKeysAreB`). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - `KeySet`s over the 1152 key ids (22.20; a held key's note-off goes out on its kind's channel) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
-| `fnPadOfNote[128]`, `padOneBank`, `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | the function pads' notes and the bank split (message thread publishes), their presses since the last poll and the device's program-change report (audio thread counts / sets; Story 22.7, [§3.6](#36-controller-input-story-221)) |
-| `drumChannel`, `padLaneShown` | the pads' note channel (GM 10 until a profile is picked, the active profile's in the standalone) and the last pad hit's PERC lane for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
-| `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative[11 × 128]`, `ccPresses[11 × 128]`, `ccShiftCc[4]`, `ccShiftHeld`, `ccTapCc[4]`, `tapTimes[16]` / `tapWritten` | latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll, the controller's Shift, and the stamped tap-tempo presses (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
+| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
+| `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
+| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
 
 ### 3.4 Timers
 
 | Timer | Rate | Job |
 |---|---|---|
 | `SynthyProcessor` (Standalone only) | 1.5 s debounce | LiveState auto-save when `liveDirty` (paused during a control-channel session, 19.1) |
-| `SynthyProcessor::controllerPoll` (Standalone only) | 30 Hz | controller CCs → parameters; every ~2 s re-read enabled MIDI inputs + the Controllers folder (Story 22.1) |
-| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate, controller-profile combo refresh (22.1), controller selection marker (22.5), standalone title tag (19.1) |
+| `SynthyProcessor::controllerPoll` (Standalone only) | 30 Hz | first tick: take the MIDI inputs over (`swapMidiIntake`, 22.20); each keyboard slot's CCs → parameters through its own profile (`pollDevice`); every ~2 s re-read enabled MIDI inputs + the Controllers folder and reassign slots (Stories 22.1 / 22.20) |
+| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate, HOLD sides / keyboard key display (22.20), controller selection marker (22.5), standalone title tag (19.1) |
 | `ModuleFrame` | 20 Hz (only if the module has dynamic state) | dim state, conditional knobs, combo dependencies, slot LEDs |
 | Displays (`WaveformDisplay`, `SpectrumDisplay`, `SpinningTitle3D`) | 30 Hz | repaint |
 | `EnvelopeDisplay` | 20 Hz | ADSR curve |
@@ -229,10 +234,11 @@ message-thread, checked by `JASS_Render --selftest`.
   reading CCs as well would move a parameter twice. `processBlock` does not
   even capture them when `isHostedByDaw()`.
 - **The CC path is queued, not direct.** The audio thread only stores the latest
-  value per (channel, CC) into `ccValue` and sets a bit in `ccDirty` — raw
+  value per (channel, CC) into its keyboard's `ccValue` and sets a bit in `ccDirty` (one
+  `DeviceCapture` per device slot, Story 22.20) — raw
   bytes, no `MidiMessage`, no `String`, no profile lookup, no parameter write.
   A 30 Hz message-thread timer (`controllerPoll`) drains the bits, resolves
-  them through the active profile and calls `begin/setValueNotifyingHost/
+  them through that keyboard's profile (`pollDevice`) and calls `begin/setValueNotifyingHost/
   endChangeGesture`. Chosen over a direct write so the profile table needs no
   lock-free swap and linked editing (`mirrorToLayerB`, a message-thread
   gesture) works unchanged; the cost is up to ~33 ms of latency on a knob,
@@ -268,11 +274,11 @@ message-thread, checked by `JASS_Render --selftest`.
   15.4 write cursor and puts it on step 1 of the focused layer's STEP SEQ,
   A+B → A, handing it over from the other layer, not when that STEP SEQ is
   off; a second press in the same lane or `transportStops` takes it away),
-  and `@tap` (its CCs are published like Shift's in `ccTapCc`; capture
+  and `@tap` (its CCs are published like Shift's in the keyboard's `tapCc`; capture
   stamps each press with the block's clock plus the message's offset into
   the `tapTimes` ring, and the poll averages the last taps through
   `ControllerProfiles::tapTempo` into MASTER TEMPO — a pause over
-  `kTapGapMs` starts a new count; a profile re-pick drops the count). PERC's STOP header button polls
+  `kTapGapMs` starts a new count; a change of a keyboard's tap CCs drops the count). PERC's STOP header button polls
   `isPercHeld` (`HeaderAction::isOn`), so it shows what a pad set.
   Capture tracks Shift on the audio thread — its CCs
   (every `@shift` entry is the same Shift: the MiniLab 3 uses CC 27 in its DAW
@@ -291,15 +297,16 @@ message-thread, checked by `JASS_Render --selftest`.
   be selected and the knobs run on their fallback.
 - **Pads play PERC (Story 22.3).** A profile's top-level `drumChannel` (1..11,
   0 / missing = none; both factory profiles: 10) names the pads' note channel.
-  `controllerProfilePicked` publishes it as the atomic `drumChannel`; it starts at
-  GM's 10, and in a DAW no profile is ever picked, so a track's channel-10 notes
-  are pads there too. `processBlock` takes every note-on, note-off and poly
+  `publishDevice` publishes it as that keyboard's atomic `drumChannel` (22.20:
+  per device, `devicePads[1 + slot]`; a keyboard without profile has none); the
+  no-device path (a DAW track, agent renders) keeps GM's 10 by position, so a
+  track's channel-10 notes are pads there too. `processBlock` takes every note-on, note-off and poly
   pressure on that channel out of the buffer *before* `keyboardState` sees it
   (so no voice, router, 15.4 record cursor, split LEARN or drone switch-off),
   maps the note to a lane by position (`ControllerProfiles::padLane`: 36-43
   and 44-51 are lanes 1-8, other notes are swallowed; a profile with
   `"padMap": "note"` - Generic (GM) - takes the first lane whose `percNote` is
-  the note instead, `padLaneByNote`, remembered per note in `padNoteLane` so
+  the note instead, `padLaneByNote`, remembered per note in the input's `noteLane` so
   pressure and release reach the lane the hit picked) and queues it into
   `PercSequencer::addPadEvent` at its sample offset — a fixed queue of
   `kMaxPadEvents`, so several hits in one block all sound, sample-accurately,
@@ -312,20 +319,43 @@ message-thread, checked by `JASS_Render --selftest`.
   step fires is not hit twice), else every step length from the roll's start.
   The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`
   (view state; standalone only, the poll does not run in a DAW).
-- **A second keyboard (B CH, Story 22.19).** `layerBChannel` (atomic, 0 = off,
-  else 2–9 or 11; `Settings.json` `LayerBChannel`, standalone only) names a
-  channel whose notes always play layer B (AD-16 item 6). The pads leave the
-  buffer first, so a `drumChannel` equal to it wins. Its knobs go through the
-  same CC path and profile (channel 0 = any); its pitch bend and CC 1 move
-  B's own `pitchBendB` / `modWheelB` only (the PatchEngine block context of B),
-  channel 1's move A and, while B plays from channel 1, B too. With it off B
-  takes A's values, bit-exact as before.
+- **Keyboards by device (Story 22.20; replaces 22.19's B CH and 22.1's one
+  active profile).** Standalone only: on its first poll tick the processor takes
+  the MIDI inputs over from the holder's player (`swapMidiIntake`: the player's
+  callback out, the processor's own `MidiInputCallback` in, plus a change
+  listener on the device manager; the destructor removes both - JUCE is not
+  patched). Each enabled input gets one of 8 slots (`deviceSlots`, keyed by the
+  device name) and a row in `Settings.json` `Keyboards` (a JSON array of
+  `{name, profile, layer}`; `profile` "none" = no profile, "" = the first-seen
+  default: `match`, else Generic (GM); `layer` "A" / "B" / "follow"). The MIDI
+  thread queues a message into its slot's `MidiMessageCollector`; more than 8
+  inputs share an overflow collector merged into the block as the no-device
+  path (channel 1, no profile). Per block each slot is handled on its own:
+  `captureControllers (midi, slot)` (its own `DeviceCapture`: CC values, dirty
+  bits, Shift, touch state; the tap ring is shared), `takePads` (its own
+  `InputPads`: drum channel, by-note map, function pads; PERC rolls count their
+  holders, so the same pad held on two keyboards ends at the last release), its
+  bend / wheel into the layers it plays (pinned: its layer; following: what the
+  selection plays, or both while nothing is pinned - the old rule, bit-exact),
+  then its note on / off and CC 120 / 123 join the block on its **carrier
+  channel** 2 + slot. The router (`LayerRouter::Settings::liveMask / pinAMask /
+  pinBMask`) and `PatternLane::KeyScope` read the carriers; the no-device path
+  (DAW, agent renders, screen and computer keys) stays channel 1 with the old
+  pads (GM channel 10 by position) and no CC capture. `pollDevice (slot)` maps a
+  slot's CCs through its own profile; a pinned slot moves its layer (unpinned
+  entries never mirror to B; `@module` knobs move the marked module's twin on
+  its layer, nothing without one). Pad lights / display / mode SysEx belong to
+  `padLedSlot()`, the first enabled slot whose profile has `padLeds`. A row
+  change or an unplug sets `slotRelease`: the audio thread releases that slot's
+  keys (HOLD-latched included) and pads and recentres the bend / wheel it moved
+  last (`bendMover` / `wheelMover`), then acknowledges. With no pinned slot B
+  takes A's bend and wheel, bit-exact as before.
 - **Function pads and pad lights (Story 22.7).** A profile's top-level
   `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc`; a bad
   entry is skipped) makes those drum-channel notes function pads, and a profile
   with any (and a `drumChannel`; without one there are neither function pads nor
   lights) plays PERC from bank A only (`padLane (note, oneBank)`: 44-51 are
-  swallowed; with `"padMap": "note"` no note from 44 up gets a lane). `controllerProfilePicked` publishes note → target in
+  swallowed; with `"padMap": "note"` no note from 44 up gets a lane). `publishDevice` publishes note → target in
   `fnPadOfNote[128]` and the bank split in `padOneBank`; the drum-channel
   filter swallows a function pad's notes before the lane lookup and counts its
   note-ons in `fnPadHits` (audio thread). The poll adds them into
@@ -428,11 +458,12 @@ message-thread, checked by `JASS_Render --selftest`.
   A+B sets A and linked editing moves B by the same knob distance. A pinned
   entry sets its layer only (in A+B with `linkSuspended`, so it is not
   mirrored). A non-layered id is set as it is.
-- **Which profile:** a hand pick from the header combo (`Settings.json`
-  key `ControllerProfile`, empty = Auto) if it names a loaded profile; else the
-  first profile whose `match` occurs in an enabled MIDI input name (case and
-  spaces ignored); else `Generic (GM)`. One profile at a time: the JUCE
-  standalone merges every input into one buffer without a port id.
+- **Which profile (Story 22.20):** per keyboard - its row in KEYS
+  (`Settings.json` key `Keyboards`): the named profile, "none", or "" / a name
+  no longer loaded = the first profile whose `match` occurs in that input's name
+  (case and spaces ignored), else `Generic (GM)`. Every keyboard has its own
+  profile at the same time: the processor receives each input with its device
+  (its own `MidiInputCallback`, see the keyboards-by-device bullet below).
 - **Values — soft takeover (Story 22.8).** A control never writes its
   position; it moves the value the parameter has at that moment (so a mouse
   edit, a preset load, RESET, a module / bank change or a layer switch in
@@ -1205,14 +1236,14 @@ The formal architecture spine lives at
      layer(s) (A+B: both). SPLIT: below `splitNote` → B, from it up → A (bass/pad under the left
      hand, the classic split). The drone (ch 16) goes to the focused layer; the step previews
      (ch 15 A, ch 12 B) and the pattern channels (14 A, 13 B) go to their own layer (item 7).
-     **B CH (Story 22.19, standalone):** a second keyboard's channel (2–9 or 11, an installation
-     setting `LayerBChannel` in `Settings.json`, not a parameter) always plays B — ahead of the
-     selection and split rule, still minus `liveBlock`; channel 1 and every other channel keep
-     the rule above. B then always renders and claims its shared modules; B has its own bend and
-     wheel (the second keyboard's, plus channel 1's while B plays from it). HOLD's left side
-     takes B CH's keys too and exists without SPLIT; its keys are ids note + 128, so the same
-     note on both keyboards is two keys. Hosted it is always off; an A-channel mode is not
-     planned.
+     **Keyboards by device (Story 22.20, standalone; it replaced 22.19's B CH):** a keyboard
+     pinned to B or A in KEYS (an installation setting, `Keyboards` in `Settings.json`, not a
+     parameter) always plays that layer — ahead of the selection and split rule, still minus
+     `liveBlock`; a following keyboard and the no-device path keep the rule above. A pinned layer
+     always renders and claims its shared modules; each layer's bend and wheel come from the
+     keyboards playing it. HOLD has two sides while SPLIT is on or any keyboard is pinned: B
+     left, A right; a pinned key goes to its layer's side. Keys are ids per device, so the same
+     note on two keyboards is two keys. Hosted nothing is pinned.
   7. **Sequencers are patch modules — the layer is the target** (Story 21.8, 2026-11-23; it
      replaced S3's "a target, not a copy"). STEP SEQ and ARP are `layered`: each layer has its own
      pair, playing that layer. At run time a pair is a `PatternLane` (`Source/Audio/PatternLane.h`:
@@ -1225,9 +1256,10 @@ The formal architecture spine lives at
      more lanes. PERC stays the one box (AD-15); the BASS box is gone (2026-11-23).
      **Reserved MIDI channels** (review 2026-11-24): 16 the HOLD drone, 15 A's step preview,
      14 A's pattern, 13 B's pattern, 12 B's step preview — each routed to its layer whatever is
-     selected. Live keys are channel 1 (and B CH's, item 6); a host sending notes on 12–16 reaches
-     those paths, not the live-key routing (split, selection). A lane also takes B CH's keys when it
-     is B's (`PatternLane::KeyScope::bChannel`).
+     selected. Live keys are channel 1 and the keyboards' carrier channels 2–9 (item 6); a host
+     sending notes on 12–16 reaches those paths, not the live-key routing (split, selection). A
+     lane takes a pinned keyboard's keys only when it is that layer's
+     (`PatternLane::KeyScope::pinAMask / pinBMask`).
   8. **One rack, a focus switch.** As built (21.6, revised 2026-11-23): the LAYERS module's
      **A** / **B** buttons (keys 1 / 2; a press adds a layer, a quick double press keeps only it)
      and the keyboard's **SPLIT** button (key 3; double press = LEARN the split key). **A+B is the

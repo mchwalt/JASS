@@ -25,8 +25,14 @@ SynthyProcessor::SynthyProcessor()
         engineA.setUnbentChannels (unbent);
         engineB.setUnbentChannels (unbent);
     }
-    padNoteLane.fill (-1);   // 22.3: no pad note held
-    for (auto& t : fnPadOfNote) t.store (-1);   // 22.7: no function pads until a profile declares them
+    for (auto& in : devicePads)
+    {
+        in.noteLane.fill (-1);                        // 22.3: no pad note held
+        for (auto& t : in.fnPadOfNote) t.store (-1);  // 22.7: no function pads until a profile declares them
+    }
+    devicePads[0].drumChannel.store (10);             // 22.20: the no-device path - GM's 10, by position
+    for (auto& c : devCap)
+        for (size_t i = 0; i < kShiftCcs; ++i) { c.shiftCc[i].store (-1); c.tapCc[i].store (-1); }
     padLedShown.fill (-1);
 
     // One-time rebrand of the app-data folder (%AppData%\Synthy -> JASS, *.synthy -> *.jass).
@@ -168,10 +174,10 @@ SynthyProcessor::SynthyProcessor()
 
         // Story 22.1: controller profiles act here only (a DAW maps controllers itself). Own 30 Hz
         // timer: a knob must follow the hand, the LiveState period (1.5 s) is far too slow.
-        controllerHandPick = PresetIO::getSetting ("ControllerProfile");
-        // Story 22.19: B CH, an installation setting like the profile. Missing, corrupt or out of
-        // range = off.
-        layerBChannel.store (parseLayerBChannel (PresetIO::getSetting ("LayerBChannel")));
+        // Story 22.20: the keyboards (one row per MIDI input device seen), an installation setting.
+        // A bad entry is dropped: its device comes back with the first-seen default. 22.19's
+        // "LayerBChannel" and 22.1's "ControllerProfile" are no longer read (saveKeyboardRows drops them).
+        keyboardRows = parseKeyboardRows (PresetIO::getSetting ("Keyboards"));
         rescanControllers (true);
         // The standalone holder opens the MIDI inputs only after the processor exists (its own
         // 500 ms timer), so the rescan above sees none: the first periodic rescan comes after ~1 s
@@ -179,6 +185,8 @@ SynthyProcessor::SynthyProcessor()
         controllerTicks = 30;
         controllerPoll.tick = [this] { pollControllers(); };
         controllerPoll.startTimerHz (30);
+        // 22.20: the MIDI inputs come in by device - the callback swap happens on the first poll
+        // tick, after the holder has registered its own player (swapMidiIntake).
 
         // The standalone wrapper restores its OWN saved state right after construction (the
         // "filterState" in JASS.settings, written at shutdown); re-load the shared LiveState
@@ -358,6 +366,16 @@ SynthyProcessor::~SynthyProcessor()
     if (wrapperType == wrapperType_Standalone)
     {
         controllerPoll.stopTimer();
+       #if JucePlugin_Build_Standalone
+        // 22.20: our MIDI callback goes before the collectors do (the device manager's lock waits
+        // for a message being delivered). The player is not put back: the processor is going.
+        if (intakeRegistered)
+            if (auto* holder = juce::StandalonePluginHolder::getInstance())
+            {
+                holder->deviceManager.removeMidiInputDeviceCallback ({}, this);
+                holder->deviceManager.removeChangeListener (this);
+            }
+       #endif
         closePadLeds();   // 22.7: the MiniLab shows its own pad colours again
         stopTimer();
         apvts.state.removeListener(this);
@@ -384,28 +402,26 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
         return;
     }
 
-    // 22.19: a key of the second keyboard (B CH) is a key of its own - the same note held on both
-    // keyboards is two keys (HOLD, FREQ display).
-    const int bch = layerBChannel.load();
-    const bool bKey = bch > 0 && midiChannel == bch;
+    // 22.19 / 22.20: a key of a keyboard is a key of its own - the same note held on two keyboards
+    // is two keys (HOLD, FREQ display). Kind 0: the no-device path (and any non-carrier channel).
+    const int kind = juce::jmax (0, keyKindOf (midiChannel));
 
     // 21.6 LAYERS · LEARN: the next played key becomes the split point. Runs on the audio thread
     // for MIDI, so only the note is handed over; the editor's timer writes the parameter. The split
-    // is channel 1's: a B CH key never becomes it (22.19).
-    if (! bKey && splitLearnArmed.exchange(false))
+    // is the following keys': a pinned keyboard's key never becomes it (22.19 / 22.20).
+    if (pinOfChannel (midiChannel) == kFollow && splitLearnArmed.exchange(false))
         learnedSplitNote.store(midiNote);
 
     // A real keypress no longer ends HOLD (22.15): latchHeldKey keeps it sounding and records the
     // chord HOLD comes back with. While held it drives the FREQ-knob display to the played
     // frequency (it reverts to base on release, or to a key HOLD still keeps).
     if (midiNote >= 0 && midiNote < 128)
-        (midiNote < 64 ? (bKey ? heldNotesBLo : heldNotesLo) : (bKey ? heldNotesBHi : heldNotesHi)).fetch_or(1ULL << (midiNote & 63));
-    // The FREQ display moves on the layers the key plays only (SPLIT: its side; 2026-12-10).
-    if (midiNote >= 0 && midiNote < 128)
     {
-        if (bKey) keyChanB[midiNote].store ((std::uint8_t) midiChannel);
+        const int id = kind * 128 + midiNote;
+        keyDownBits[(size_t) (id >> 6)].fetch_or (1ULL << (id & 63));
+        // The FREQ display moves on the layers the key plays only (SPLIT: its side; 2026-12-10).
         const int layers = keyLayers (midiChannel, midiNote);
-        const int before = keyLayersOf[bKey ? 1 : 0][midiNote].fetch_or ((std::uint8_t) layers);
+        const int before = keyLayersOf[id].fetch_or ((std::uint8_t) layers);
         for (int l = 0; l < 2; ++l)
             if ((layers >> l) & 1)
             {
@@ -423,50 +439,54 @@ void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, i
         return;                          // neither one ever entered the held-note set
     if (midiNote < 0 || midiNote > 127)
         return;
-    // 22.19: a B CH key is found by the channel it went down on (B CH may have changed since).
-    const bool bKey = midiChannel != 1 && keyChanB[midiNote].load() == midiChannel
-                   && (((midiNote < 64 ? heldNotesBLo : heldNotesBHi).load() >> (midiNote & 63)) & 1u) != 0;
-    if (bKey) keyChanB[midiNote].store (0);
-    (midiNote < 64 ? (bKey ? heldNotesBLo : heldNotesLo) : (bKey ? heldNotesBHi : heldNotesHi)).fetch_and(~(1ULL << (midiNote & 63)));
+    // 22.20: a device's key by its carrier (a slot keeps its carrier while its keys are down).
+    const int id = juce::jmax (0, keyKindOf (midiChannel)) * 128 + midiNote;
+    keyDownBits[(size_t) (id >> 6)].fetch_and (~(1ULL << (id & 63)));
     // Its layers settle: back to a kept key, a drone or base once no key is down there.
-    {
-        const int layers = keyLayersOf[bKey ? 1 : 0][midiNote].exchange (0);
-        for (int l = 0; l < 2; ++l)
-            if ((layers >> l) & 1)
-            {
-                if (keysOnLayer[l].fetch_sub (1) <= 0) keysOnLayer[l].store (0);
-                settleNoteRatio (l);
-            }
-    }
+    const int layers = keyLayersOf[id].exchange (0);
+    for (int l = 0; l < 2; ++l)
+        if ((layers >> l) & 1)
+        {
+            if (keysOnLayer[l].fetch_sub (1) <= 0) keysOnLayer[l].store (0);
+            settleNoteRatio (l);
+        }
 }
 
-// Stories 22.15 - 22.19 - HOLD holds the played keys. Always: the player's channel-1 keys (no
-// agent notes) and, 22.19, the second keyboard's (B CH) are tracked per HOLD side (with SPLIT on:
-// below the split note the left side, from it up the main side; B CH's keys always the left side),
-// and the keys of a side down together are recorded as the chord that side comes back with. While
-// a side's `hold`: its keys sound and are kept past their release (their note-offs are dropped); a
-// key while none of the side is down starts a new chord and releases the old one. HOLD off -
-// switch, step preview, a started figure, KEYBOARD off, a render, SPLIT / B CH off for the left
-// side - or the side's layer changing releases the kept keys. Audio thread, once per block, after
-// the keyboard state merged the on-screen keys. Keys are KeySet ids: note (channel 1) or note + 128
-// (B CH); a held key's note-off goes out on its own channel.
+// Stories 22.15 - 22.20 - HOLD holds the played keys. Always: the player's keys - channel 1's (no
+// agent notes) and, 22.20, every keyboard's (its carrier channel) - are tracked per HOLD side (a
+// pinned keyboard's by its layer: B left, A right; the following keys with SPLIT on by the split
+// note, else the main side), and the keys of a side down together are recorded as the chord that
+// side comes back with. While a side's `hold`: its keys sound and are kept past their release
+// (their note-offs are dropped); a key while none of the side is down starts a new chord and
+// releases the old one. HOLD off - switch, step preview, a started figure, KEYBOARD off, a render,
+// the left side gone - or the side's layer changing releases the kept keys; so does a device that
+// goes or whose row changes (its kind only). Audio thread, once per block, after the keyboard
+// state merged the on-screen keys. Keys are KeySet ids (kind * 128 + note); a held key's note-off
+// goes out on its own channel.
 void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2])
 {
     auto& kept = latchScratch;   // RT: reused, sized in prepareToPlay
     kept.clear();
     bool changed = false;
-    auto offFor = [this] (int k) { return juce::MidiMessage::noteOff (k >= 128 ? juce::jmax (1, latchBChannel) : 1, k & 127); };
-    // kind: 0 every key, 1 channel 1's only, 2 B CH's only.
-    auto inKind = [] (int k, int kind) { return kind == 0 || (kind == 1) == (k < 128); };
-    auto releaseKeys = [&] (HoldSide& h, int pos, bool skipDown, int kind)
+    auto offFor = [] (int k) { return juce::MidiMessage::noteOff (channelOfKind (k >> 7), k & 127); };
+    // kinds: a mask of key kinds (bit kind), kAllKinds every key.
+    static constexpr std::uint32_t kAllKinds = (1u << kKeyKinds) - 1;
+    auto inKinds = [] (int k, std::uint32_t kinds) { return ((kinds >> (k >> 7)) & 1u) != 0; };
+    auto releaseKeys = [&] (HoldSide& h, int pos, bool skipDown, std::uint32_t kinds)
     {
         h.latched.forEach ([&] (int k)
         {
-            if (! inKind (k, kind)) return;
+            if (! inKinds (k, kinds)) return;
             if (! (skipDown && h.playerDown.has (k))) kept.addEvent (offFor (k), pos);
             h.latched.remove (k);
         });
         changed = true;
+    };
+    auto forgetDown = [] (HoldSide& h, std::uint32_t kinds)
+    {
+        for (int kind = 0; kind < kKeyKinds; ++kind)
+            if ((kinds >> kind) & 1u)
+                for (int n = 0; n < 128; ++n) h.playerDown.remove (kind * 128 + n);
     };
     for (auto& h : holdSides)
         if (! h.pendingRelease.empty())   // a preset load dropped the latch; voices may have survived (B kept)
@@ -475,38 +495,35 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
             h.pendingRelease = {};
             changed = true;
         }
-    // 22.19: B CH changed - the keys held from the old channel go (on that channel); keys still
-    // pressed there end with their own note-offs, which the router still routes by channel.
-    if (holdBChannel != latchBChannel)
-    {
+    // 22.20: a device went or its row changed - the keys HOLD kept for it go (on its carrier); its
+    // keys still pressed end with the note-offs the block start put into the buffer for them.
+    if (blockReleaseKinds != 0)
         for (auto& h : holdSides)
         {
-            releaseKeys (h, 0, true, 2);
-            for (int k = 128; k < 256; ++k) h.playerDown.remove (k);
+            if (! h.latched.empty()) releaseKeys (h, 0, true, blockReleaseKinds);
+            forgetDown (h, blockReleaseKinds);
         }
-        latchBChannel = holdBChannel;
-    }
     // HOLD off: keys still pressed end with their own note-offs, released ones need ours.
     for (int s = 0; s < 2; ++s)
         if (! hold[s] && ! holdSides[(size_t) s].latched.empty())
-            releaseKeys (holdSides[(size_t) s], 0, true, 0);
+            releaseKeys (holdSides[(size_t) s], 0, true, kAllKinds);
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         const int n = m.getNoteNumber();
         const int ch = m.getChannel();
-        const bool bKey = holdBChannel > 0 && ch == holdBChannel;
-        const bool playerKey = (m.isNoteOn() || m.isNoteOff()) && ((ch == 1 && ! isAgentNote (n)) || bKey);
-        const int key = bKey ? n + 128 : n;
-        if ((ch == 1 || bKey) && (m.isAllNotesOff() || m.isAllSoundOff()))
+        const int kind = keyKindOf (ch);   // -1: not a live key channel
+        const bool playerKey = (m.isNoteOn() || m.isNoteOff()) && kind >= 0 && ! (kind == 0 && (ch != 1 || isAgentNote (n)));
+        const int key = juce::jmax (0, kind) * 128 + n;
+        if (kind >= 0 && (m.isAllNotesOff() || m.isAllSoundOff()))
         {
-            const int kind = bKey ? 2 : 0;   // a channel-1 panic ends every held key (as before 22.19), B CH's only its own
+            // A channel-1 panic ends every held key (as before 22.19), a device's only its own.
+            const std::uint32_t kinds = kind == 0 ? kAllKinds : (1u << kind);
             for (auto& h : holdSides)
             {
-                for (int k = 0; k < 256; ++k)
-                    if (inKind (k, kind)) h.playerDown.remove (k);
+                forgetDown (h, kinds);
                 if (! h.latched.empty())
-                    releaseKeys (h, meta.samplePosition, false, kind);   // a panic ends the held keys too, explicitly
+                    releaseKeys (h, meta.samplePosition, false, kinds);   // a panic ends the held keys too, explicitly
             }
         }
         else if (playerKey && m.isNoteOn())
@@ -530,12 +547,15 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
             if (hold[side])
             {
                 if (newChord && ! h.latched.empty())
-                    releaseKeys (h, meta.samplePosition, false, 0);   // the old chord goes, the new one starts
+                    releaseKeys (h, meta.samplePosition, false, kAllKinds);   // the old chord goes, the new one starts
                 else if (h.latched.has (key))
                     kept.addEvent (offFor (key), meta.samplePosition);   // restart on one voice
                 h.latched.add (key);
-                h.latchB = side == kHoldLeft || (! holdSplit && isFocusB());
-                h.latchLayers = side == kHoldLeft ? 2 : holdSplit ? 1 : (getLayerFocus() == 2 ? 3 : h.latchB ? 2 : 1);
+                h.latchB = holdKeysAreB (side);
+                // 22.20: a pinned-A key sounds on A; a following / no-device key by today's rule.
+                const int keyLayers = pinOfChannel (ch) == kPinA ? 1
+                                    : side == kHoldLeft ? 2 : holdSplit ? 1 : (getLayerFocus() == 2 ? 3 : h.latchB ? 2 : 1);
+                h.latchLayers = (h.latched.count() == 1 ? 0 : h.latchLayers) | keyLayers;
                 for (int l = 0; l < 2; ++l)
                     if ((h.latchLayers >> l) & 1) latchedShown[l].store (n);
                 changed = true;
@@ -729,7 +749,7 @@ void SynthyProcessor::updateMatrixModuleEnables()
     // it counts while B sounds (live keys or a pattern aimed at it); a claim from either keeps it on.
     const auto playingNow = layersPlaying();
     const bool bOn = playingNow.b || lanes[1].sounding()    // 21.8: B's own running figure makes it sound
-                  || layerBChannel.load() != 0;             // 22.19: ...and B CH (a second keyboard plays it)
+                  || anyPinnedB.load();                     // 22.19 / 22.20: ...and a keyboard pinned to B
     std::set<juce::String> claimed;
     for (const juce::String pre : { juce::String(), juce::String(Modules::kLayerBPrefix) })
     {
@@ -1405,6 +1425,14 @@ void SynthyProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     layerRouter.reset();
     arpKeptScratch.ensureSize(2048);
     latchScratch.ensureSize(2048);   // 22.15: latchHeldKey reuses it   // RT: no per-block MidiBuffer growth
+    // 22.20: the devices' collectors (the MIDI thread queues into them) and their block buffers.
+    collectorsReady.store (false);   // the MIDI thread queues nothing while they are reset
+    for (auto& c : slotCollector) { c.reset (sampleRate); c.ensureStorageAllocated (2048); }
+    overflowCollector.reset (sampleRate);
+    overflowCollector.ensureStorageAllocated (2048);
+    for (auto& b : slotMidi) b.ensureSize (2048);
+    overflowMidi.ensureSize (2048);
+    collectorsReady.store (true);
 
     stereoWidth.prepare(sampleRate);
     binauralRoom.prepare(sampleRate);
@@ -1453,6 +1481,98 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         }
     }
 
+    // ── Story 22.20: this block's devices ─────────────────────────────────────────────────────────
+    // Which slots play (their carrier channels), their pins, and which went or changed (their
+    // keys, pads and bend are released below). A pin is read BEFORE the release flag: the message
+    // thread writes the release first, so a new pin always comes with its release.
+    std::uint32_t devMask = 0, pinMaskA = 0, pinMaskB = 0;
+    blockReleaseKinds = 0;
+    for (int s = 0; s < kMaxDevices; ++s)
+    {
+        const int pin = slotPin[(size_t) s].load();
+        if (! slotActive[(size_t) s].load())
+            continue;
+        const std::uint32_t bit = 1u << (kFirstCarrierChannel + s);
+        devMask |= bit;
+        if (pin == kPinA) pinMaskA |= bit;
+        else if (pin == kPinB) pinMaskB |= bit;
+        if (slotRelease[(size_t) s].load())
+            blockReleaseKinds |= 1u << (s + 1);
+    }
+    blockDeviceMask.store (devMask);
+    blockPinMaskA.store (pinMaskA);
+    blockPinMaskB.store (pinMaskB);
+    const bool anyPin = (pinMaskA | pinMaskB) != 0;
+    // The standalone's own buffer carries no hardware once our callback has replaced the player's
+    // (swapMidiIntake); until then its hardware content is dropped - only screen keys, computer keys
+    // and agent notes play (they come through the keyboard state / the render).
+    if (! isHostedByDaw() && ! deviceIntakeLive.load())
+        midiMessages.clear();
+    {
+        const int n = buffer.getNumSamples();
+        const bool ready = collectorsReady.load() && n > 0;
+        const bool testPending = testMidiPending.exchange (false);
+        for (int s = 0; s < kMaxDevices; ++s)
+        {
+            auto& dm = slotMidi[(size_t) s];
+            dm.clear();
+            if (ready)
+                slotCollector[(size_t) s].removeNextBlockOfMessages (dm, n);
+            if (testPending)
+            {
+                const juce::ScopedLock sl (testMidiLock);   // JASS_Render --selftest only
+                dm.addEvents (slotTestMidi[(size_t) s], 0, -1, 0);
+                slotTestMidi[(size_t) s].clear();
+            }
+            // A slot without a device, or one being released, plays nothing this block.
+            if (! ((devMask >> (kFirstCarrierChannel + s)) & 1u) || ((blockReleaseKinds >> (s + 1)) & 1u))
+                dm.clear();
+        }
+        // Devices beyond kMaxDevices: the no-device path on channel 1 (no pads, no capture).
+        overflowMidi.clear();
+        if (ready)
+            overflowCollector.removeNextBlockOfMessages (overflowMidi, n);
+        // An overflow input left (unplugged, or it got a slot): what the overflow holds ends - its
+        // notes on channel 1, its bend and wheel back to the centre (they were all merged, so all go).
+        if (overflowRelease.exchange (false))
+        {
+            for (int note = 0; note < 128; ++note)
+                if ((overflowNotes[(size_t) (note >> 6)] >> (note & 63)) & 1u)
+                    midiMessages.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+            overflowNotes = {};
+            if (overflowBent)  midiMessages.addEvent (juce::MidiMessage::pitchWheel (1, 8192), 0);
+            if (overflowWheel) midiMessages.addEvent (juce::MidiMessage::controllerEvent (1, 1, 0), 0);
+            overflowBent = overflowWheel = false;
+        }
+        for (const auto meta : overflowMidi)
+            if (meta.numBytes >= 2 && (meta.data[0] & 0xF0) >= 0x80 && (meta.data[0] & 0xF0) <= 0xE0 && (meta.data[0] & 0x0F) < kCcChannels)
+            {
+                const int status = meta.data[0] & 0xF0, d1 = meta.data[1] & 0x7F, d2 = meta.numBytes >= 3 ? (meta.data[2] & 0x7F) : 0;
+                if (status == 0xB0 && (d1 == 120 || d1 == 123))
+                    continue;   // its panic would end every key on channel 1, not just its own
+                auto& word = overflowNotes[(size_t) (d1 >> 6)];
+                const std::uint64_t bit = std::uint64_t (1) << (d1 & 63);
+                if (status == 0x90 && d2 > 0) word |= bit;
+                else if (status == 0x80 || status == 0x90) word &= ~bit;
+                else if (status == 0xE0) overflowBent = true;
+                else if (status == 0xB0 && d1 == 1) overflowWheel = true;
+                juce::uint8 b[3] = { (juce::uint8) status, meta.data[1], meta.numBytes >= 3 ? meta.data[2] : (juce::uint8) 0 };
+                midiMessages.addEvent (b, juce::jmin (3, meta.numBytes), meta.samplePosition);
+            }
+        // A device that went or changed: its keys still down end now (on its carrier), its pads let
+        // go; its bend / wheel recentre below. Then the release is acknowledged.
+        for (int s = 0; s < kMaxDevices; ++s)
+            if ((blockReleaseKinds >> (s + 1)) & 1u)
+            {
+                const int ch = kFirstCarrierChannel + s;
+                for (int note = 0; note < 128; ++note)
+                    if (keyboardState.isNoteOn (ch, note))
+                        midiMessages.addEvent (juce::MidiMessage::noteOff (ch, note), 0);
+                releaseInputPads (s + 1);
+                slotRelease[(size_t) s].store (false);
+            }
+    }
+
     // Which sound generators a layer has on (one bit each) - the drone needs one to sound.
     auto generatorMask = [] (PatchEngine& e)
     {
@@ -1476,7 +1596,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // 22.18: with SPLIT on, HOLD has two sides, each on its own layer - the main side holds the
     // keys from the split note up on A, the left side the keys below it on B (maintainer
     // 2026-12-10: a chord held left, played freely right). Without SPLIT the main side follows
-    // the edited layer, as before; the left side is off.
+    // the edited layer, as before; the left side is off. 22.20: a pinned keyboard gives HOLD its
+    // two sides too - pinned B's keys the left (B), pinned A's the main side, which is then A's.
     // NEVER in a DAW (AD-13, 2026-10-11): an instrument on a track sounds when the track sends
     // notes, not by itself — and the drone kept one voice with its whole per-voice effect chain
     // rendering in every idle instance (maintainer in Waveform: "ein laufender JASS beansprucht
@@ -1486,12 +1607,11 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         endHold();
     holdSplit     = isSplitOn();
     holdSplitNote = (int) *apvts.getRawParameterValue (Parameters::ID::splitNote);
-    holdBChannel  = layerBChannel.load();   // 22.19: B CH - its keys are the left side's, with or without SPLIT
-    if (! holdSplit && holdBChannel == 0)
+    holdPinnedA   = pinMaskA != 0;           // 22.20: the main side is A's then
+    if (! holdSplit && ! anyPin)
         holdSides[kHoldLeft].on.store (false);
     const bool holdAllowed = ! isHostedByDaw() || droneForTest;
-    const NoteSet keysDown { heldNotesLo.load(), heldNotesHi.load() };
-    const bool keysDownB = holdBChannel > 0 && (heldNotesBLo.load() | heldNotesBHi.load()) != 0;   // B CH keys: the left side
+    const KeySet keysDown = keysDownNow();
     auto droneOff = [this] (HoldSide& h)
     {
         h.droneNotes.forEach ([this] (int n) { keyboardState.noteOff (kDroneChannel, n, 0.0f); });
@@ -1506,18 +1626,19 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         auto& h = holdSides[(size_t) s];
         auto& other = holdSides[(size_t) (1 - s)];
-        const bool layerB = s == kHoldLeft || (! holdSplit && isFocusB());
+        const bool layerB = holdSideIsB (s);
         // Never under this layer's running figure (the 2026-08-24 bug class: a C4 under a beat) -
         // a figure starting ends HOLD; switching HOLD on over one does nothing (22.18 review).
         if (h.on.load() && lanes[layerB ? 1u : 0u].latchedRoot.load() >= 0)
             h.on.store (false);
-        bool keyOnSide = s == kHoldLeft && keysDownB;   // a key down on this side sounds itself
-        keysDown.forEach ([&] (int n) { keyOnSide = keyOnSide || holdSideOf (1, n) == s; });
+        bool keyOnSide = false;   // a key down on this side sounds itself
+        keysDown.forEach ([&] (int k) { keyOnSide = keyOnSide || holdSideOf (channelOfKind (k >> 7), k & 127) == s; });
         // Keys latched into another layer than this side's now (a layer switch, SPLIT on or off)
         // stay where they were played: released, the drone takes over on the new layer.
-        holdHere[s] = holdAllowed && h.on.load() && ! (! h.latched.empty() && h.latchB != layerB);
+        const bool keysB = holdKeysAreB (s);   // 22.20: != layerB only on the main side with a pinned-A keyboard
+        holdHere[s] = holdAllowed && h.on.load() && ! (! h.latched.empty() && h.latchB != keysB);
         const bool wantDrone = holdAllowed && h.on.load() && generatorMask (layerB ? engineB : engineA) != 0
-                            && (h.latched.empty() || h.latchB != layerB) && ! keyOnSide;
+                            && (h.latched.empty() || h.latchB != keysB) && ! keyOnSide;
         // HOLD stays on across a layer switch, and the drone follows: released on the layer it
         // started on (the router sends its note-off there) and started again below on the new one,
         // in this very block.
@@ -1526,7 +1647,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (wantDrone && ! h.droneOn)
         {
             h.droneNotes = getHoldChord (s);
-            if (h.droneNotes.empty())   // nothing played on this side yet: C4, an octave below the split, or C3 (B CH alone)
+            if (h.droneNotes.empty())   // nothing played on this side yet: C4, an octave below the split, or C3 (pinned keyboards, no SPLIT)
             {
                 int n = s == kHoldMain ? kDroneNote : holdSplit ? juce::jlimit (0, 127, holdSplitNote - 12) : kDroneNote - 12;
                 if (other.droneNotes.has (n) && n >= 12) n -= 12;
@@ -1547,155 +1668,131 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             droneOff (h);
     }
 
-    // Story 22.1: hardware knobs / faders — the standalone only records them here; the message
-    // thread maps and applies them (pollControllers).
-    if (! isHostedByDaw())
-        captureControllers (midiMessages);
-
     // Story 22.2: pitch bend and the mod wheel (CC 1) — the last value in the block is the block's
     // value; the engines push it into their voices (bend × the layer's BEND range, smoothed there;
     // the wheel as a matrix source). Channels 1..11 only: 12..16 are JASS's own. Both are the
     // hardware's standing, not part of a patch: no preset load resets them.
-    // NOT gated on isHostedByDaw(), unlike captureControllers above, and on purpose: that gate
-    // keeps JASS from moving a parameter the host maps as well; bend and wheel are no parameters.
-    // Hosted, nothing arrives here anyway while CMakeLists.txt keeps
+    // The no-device path is NOT gated on isHostedByDaw(), unlike the controller capture, and on
+    // purpose: that gate keeps JASS from moving a parameter the host maps as well; bend and wheel
+    // are no parameters. Hosted, nothing arrives here anyway while CMakeLists.txt keeps
     // JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0 (VST3 has no bend or CC events of its own).
     // Switching that flag on would switch both on in a DAW — which is then what is wanted.
     // What clears a standing value without the hardware: CC 121 (Reset All Controllers) recentres
-    // the bend and zeroes the wheel; a change of the enabled MIDI inputs (a device unplugged
-    // mid-bend never sends its 8192) recentres the bend — controllerInputsChanged sets the flag.
-    // 22.19: with B CH set, the second keyboard's bend and wheel move B only; every other channel's
-    // (and the on-screen wheels) move A, and B too while the selection / SPLIT has B playing from
-    // channel 1. B CH off: B takes A's values, exactly as before.
+    // the bend and zeroes the wheel; a device that goes (unplugged mid-bend, it never sends its
+    // 8192) recentres the layers it moved last.
+    // 22.19 / 22.20: while a keyboard is pinned, each layer has its own bend and wheel - a pinned
+    // keyboard moves its layer only, a following one the layers it plays now, the no-device path
+    // (channel 1, the on-screen wheels) A, and B too while B plays. No pinned keyboard: B takes A's
+    // values, exactly as before.
     const auto playing = layersPlaying();
-    const int bendBch = holdBChannel;      // this block's B CH (read above)
-    const bool bFollowsA = bendBch == 0 || playing.b;
+    const bool bFollowsA = ! anyPin || playing.b;
     const float wheelNow = modWheel.load();   // read once: an on-screen move between two reads would be lost to B
-    if (bendBch > 0 && playing.b && wheelNow != modWheelSeen)
-        modWheelB = wheelNow;              // the on-screen mod wheel moved (message thread)
     float wheelSeen = wheelNow;            // what A's wheel is after this block's own MIDI (not a screen move)
-    if (recentreBend.exchange (false))
-        pitchBend = pitchBendB = 0.0f;
+    if (wheelNow != modWheelSeen)          // the on-screen mod wheel moved (message thread)
+    {
+        // 22.20: while a keyboard is pinned the screen wheel moves the selection's layers only.
+        if (anyPin && playing.b) { modWheelB = wheelNow; wheelMover[1] = -1; }
+        if (anyPin && ! playing.a) { modWheel.store (modWheelSeen); wheelSeen = modWheelSeen; }   // A keeps its value
+        else wheelMover[0] = -1;
+    }
+    for (int s = 0; s < kMaxDevices; ++s)  // a device that went recentres the layers it moved last - only those
+        if ((blockReleaseKinds >> (s + 1)) & 1u)
+        {
+            if (bendMover[0] == s)  { pitchBend = 0.0f; bendMover[0] = -1; }
+            if (bendMover[1] == s)  { pitchBendB = 0.0f; bendMover[1] = -1; }
+            if (wheelMover[0] == s) { modWheel.store (0.0f); wheelSeen = 0.0f; wheelMover[0] = -1; }
+            if (wheelMover[1] == s) { modWheelB = 0.0f; wheelMover[1] = -1; }
+        }
     // The KEYBOARD module's on-screen wheels (22.2 addendum): a mouse move is no MIDI, so it works
     // in a DAW as well. It lands before the buffer is read: hardware in the same block wins, and
     // otherwise the last mover wins either way (the wheel is a position, not an offset).
     if (screenBendPending.exchange (false))
     {
-        pitchBend = screenBend.load();
-        if (bFollowsA) pitchBendB = pitchBend;
+        // 22.20: while a keyboard is pinned the screen bend moves the selection's layers only;
+        // otherwise A, and B with it (as before).
+        const float sb = screenBend.load();
+        if (! anyPin || playing.a) { pitchBend = sb; bendMover[0] = -1; }
+        if (bFollowsA) { pitchBendB = sb; bendMover[1] = -1; }
     }
-    for (const auto meta : midiMessages)
+    // One input's bend / wheel / CC 121 into the layers in `layers` (bit 0 A, bit 1 B).
+    auto bendAndWheel = [&] (const juce::MidiBuffer& in, int device, int layers)
     {
-        if (meta.numBytes < 3) continue;
-        const int status = meta.data[0] & 0xF0;
-        if ((meta.data[0] & 0x0F) >= kCcChannels) continue;
-        const bool toB = bendBch > 0 && (meta.data[0] & 0x0F) == bendBch - 1;   // the second keyboard: B only
-        const bool toA = ! toB;
-        const bool alsoB = toB || bFollowsA;
-        if (status == 0xB0 && (meta.data[1] & 0x7F) == 121)
+        const bool toA = (layers & 1) != 0, toB = (layers & 2) != 0;
+        for (const auto meta : in)
         {
-            if (toA)   { pitchBend = 0.0f; modWheel.store (0.0f); wheelSeen = 0.0f; }
-            if (alsoB) { pitchBendB = 0.0f; modWheelB = 0.0f; }
+            if (meta.numBytes < 3) continue;
+            const int status = meta.data[0] & 0xF0;
+            if ((meta.data[0] & 0x0F) >= kCcChannels) continue;
+            if (status == 0xB0 && (meta.data[1] & 0x7F) == 121)
+            {
+                if (toA) { pitchBend = 0.0f; modWheel.store (0.0f); wheelSeen = 0.0f; bendMover[0] = wheelMover[0] = device; }
+                if (toB) { pitchBendB = 0.0f; modWheelB = 0.0f; bendMover[1] = wheelMover[1] = device; }
+                continue;
+            }
+            if (status == 0xE0)
+            {
+                const int v = (meta.data[1] & 0x7F) | ((meta.data[2] & 0x7F) << 7);   // 0..16383, centre 8192
+                // Full up is exactly +1 and full down exactly -1 (the two halves differ by one step).
+                const float b = v >= 8192 ? (float) (v - 8192) / 8191.0f : (float) (v - 8192) / 8192.0f;
+                if (toA) { pitchBend = b; bendMover[0] = device; }
+                if (toB) { pitchBendB = b; bendMover[1] = device; }
+            }
+            else if (status == 0xB0 && (meta.data[1] & 0x7F) == 1)
+            {
+                const float w = (float) (meta.data[2] & 0x7F) / 127.0f;
+                if (toA) { modWheel.store (w); wheelSeen = w; wheelMover[0] = device; }
+                if (toB) { modWheelB = w; wheelMover[1] = device; }
+            }
+        }
+    };
+    // The no-device path: the block buffer (a DAW track, an agent's render, the selftest rig).
+    bendAndWheel (midiMessages, -1, 1 | (bFollowsA ? 2 : 0));
+    // Story 22.3: the pads play PERC. Notes (on, off, poly pressure) on an input's drum channel leave
+    // its buffer HERE, before the keyboard state sees them: no voice, no layer router, no STEP SEQ
+    // record cursor, no split LEARN, no drone switch-off. They are queued into PERC at their sample
+    // offset (rendered further down, same block). The no-device path's pads are GM's 10 by position
+    // (a DAW track's channel-10 notes are the pads too); 22.20: a device's follow its profile.
+    // Every input's pad releases first (a changed drum channel / pad map), then the hits in offset
+    // order (PercSequencer keeps its queue sorted).
+    for (int k = 0; k < kKeyKinds; ++k)
+        if (devicePads[(size_t) k].rollsReset.exchange (false))
+            releaseInputPads (k);   // its drum channel or pad map changed: a held pad's release would go astray
+    takePads (midiMessages, 0);
+
+    // ── 22.20: each device, on its own: its knobs / faders are recorded (the message thread maps
+    // them through ITS profile, pollControllers), its pads leave, its bend / wheel move the layers
+    // it plays, then its keys (note on / off, CC 120 / 123 - nothing else) join the block buffer on
+    // its carrier channel. A device exists only in the standalone (or by a selftest seam).
+    for (int s = 0; s < kMaxDevices; ++s)
+    {
+        auto& dm = slotMidi[(size_t) s];
+        if (dm.isEmpty())
             continue;
-        }
-        if (status == 0xE0)
+        captureControllers (dm, s);
+        takePads (dm, s + 1);
+        const int pin = (pinMaskA >> (kFirstCarrierChannel + s)) & 1u ? kPinA : (pinMaskB >> (kFirstCarrierChannel + s)) & 1u ? kPinB : kFollow;
+        bendAndWheel (dm, s, pin == kPinA ? 1 : pin == kPinB ? 2 : ! anyPin ? 3 : ((playing.a ? 1 : 0) | (playing.b ? 2 : 0)));
+        const int carrier = kFirstCarrierChannel + s;
+        for (const auto meta : dm)
         {
-            const int v = (meta.data[1] & 0x7F) | ((meta.data[2] & 0x7F) << 7);   // 0..16383, centre 8192
-            // Full up is exactly +1 and full down exactly -1 (the two halves differ by one step).
-            const float b = v >= 8192 ? (float) (v - 8192) / 8191.0f : (float) (v - 8192) / 8192.0f;
-            if (toA)   pitchBend = b;
-            if (alsoB) pitchBendB = b;
-        }
-        else if (status == 0xB0 && (meta.data[1] & 0x7F) == 1)
-        {
-            const float w = (float) (meta.data[2] & 0x7F) / 127.0f;
-            if (toA)   { modWheel.store (w); wheelSeen = w; }
-            if (alsoB) modWheelB = w;
+            if (meta.numBytes < 3 || (meta.data[0] & 0x0F) >= kCcChannels)
+                continue;   // channels 12..16 are never read
+            const int status = meta.data[0] & 0xF0;
+            const int cc = meta.data[1] & 0x7F;
+            if (status == 0x80 || status == 0x90 || (status == 0xB0 && (cc == 120 || cc == 123)))
+            {
+                const juce::uint8 b[3] = { (juce::uint8) (status | (carrier - 1)), meta.data[1], meta.data[2] };
+                midiMessages.addEvent (b, 3, meta.samplePosition);
+            }
         }
     }
-    if (bendBch == 0)   // B CH off: one bend for both layers, as before (the wheel: where it is read below)
+    if (! anyPin)   // no pinned keyboard: one bend for both layers, as before (the wheel: where it is read below)
+    {
         pitchBendB = pitchBend;
+        bendMover[1] = bendMover[0];
+    }
     modWheelSeen = wheelSeen;              // a screen move after the read above still differs next block
     pitchBendShown.store (pitchBend);   // the on-screen pitch wheel follows the hardware strip
-
-    // Story 22.3: the pads play PERC. Notes (on, off, poly pressure) on the drum channel leave the
-    // buffer HERE, before the keyboard state sees them: no voice, no layer router, no STEP SEQ record
-    // cursor, no split LEARN, no drone switch-off. They are queued into PERC at their sample offset
-    // (rendered further down, same block). Standalone and DAW alike: a DAW track's channel-10 notes
-    // are the pads too (hosted there is no profile; the channel is GM's 10, see drumChannel).
-    if (padRollsReset.exchange (false))
-    {
-        perc.clearRolls();   // the drum channel or the pad map changed (controllerProfilePicked)
-        padNoteLane.fill (-1);
-    }
-    if (const int dch = drumChannel.load(); dch >= 1 && dch <= 16)
-    {
-        const bool byNote = padByNote.load();
-        // Channel pressure (0xD0, two bytes) on the drum channel is swallowed too: it rolls nothing.
-        auto isPad = [dch] (const juce::MidiMessageMetadata& meta)
-        {
-            if (meta.numBytes < 2 || (meta.data[0] & 0x0F) != dch - 1) return false;
-            const int status = meta.data[0] & 0xF0;
-            return status == 0xD0 || (meta.numBytes >= 3 && (status == 0x80 || status == 0x90 || status == 0xA0));
-        };
-        bool anyPad = false;
-        for (const auto meta : midiMessages)
-            if (isPad (meta)) { anyPad = true; break; }
-        if (anyPad)
-        {
-            auto& kept = arpKeptScratch;   // cleared again before the chord filter uses it
-            kept.clear();
-            for (const auto meta : midiMessages)
-            {
-                if (! isPad (meta))
-                {
-                    kept.addEvent (meta.data, meta.numBytes, meta.samplePosition);
-                    continue;
-                }
-                if ((meta.data[0] & 0xF0) == 0xD0)
-                    continue;   // channel pressure: swallowed
-                const int status = meta.data[0] & 0xF0;
-                const int value = meta.data[2] & 0x7F;
-                const int noteNo = meta.data[1] & 0x7F;
-                // 22.7: a function pad never reaches PERC - its note-on is a press for the poll,
-                // its pressure and release are swallowed.
-                if (const int target = fnPadOfNote[(size_t) noteNo].load(); target >= 0)
-                {
-                    if (status == 0x90 && value > 0)
-                        fnPadHits[(size_t) target].fetch_add (1);
-                    continue;
-                }
-                int lane = -1;
-                if (! byNote)
-                    lane = ControllerProfiles::padLane (noteNo, padOneBank.load());
-                else if (status == 0x90 && value > 0)   // the lane is picked at the hit, kept until release
-                    padNoteLane[(size_t) noteNo] = (int8_t) (lane = (padOneBank.load() && noteNo >= ControllerProfiles::kLedPadFirstNote)
-                        ? -1   // 22.7: with function pads, bank B and above never drum
-                        : ControllerProfiles::padLaneByNote (noteNo, PercSequencer::kLanes,
-                            [this] (int l) { return (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1)); }));
-                else
-                {
-                    lane = padNoteLane[(size_t) noteNo];
-                    if (status != 0xA0)
-                        padNoteLane[(size_t) noteNo] = -1;   // released
-                }
-                if (lane < 0)
-                    continue;   // swallowed: a drum-channel note outside the pads plays nothing
-                using PE = PercSequencer::PadEvent;
-                if (status == 0x90 && value > 0)
-                {
-                    perc.addPadEvent (meta.samplePosition, PE::Hit, lane, value);
-                    if (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f)
-                        padLaneShown.store (lane);   // the poll selects it (LANE); PERC off: LANE stays
-                }
-                else if (status == 0xA0)
-                    perc.addPadEvent (meta.samplePosition, PE::Pressure, lane, value);
-                else
-                    perc.addPadEvent (meta.samplePosition, PE::Release, lane, 0);
-            }
-            midiMessages.swapWith (kept);
-        }
-    }
 
     keyboardState.processNextMidiBuffer(midiMessages, 0, buffer.getNumSamples(), true);
     latchHeldKey (midiMessages, holdHere);
@@ -1809,15 +1906,15 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (l.blockActive()) activeLanes |= (std::uint8_t) (1u << l.index);
     liveBlockLayers.store (activeLanes & 3);   // the FREQ display follows the router's liveBlock (lane 0 = A, 1 = B)
     }
-    const bool layerAOn = playing.a || engineA.isSounding() || (activeLanes & 1u) != 0;
+    const bool layerAOn = playing.a || pinMaskA != 0 || engineA.isSounding() || (activeLanes & 1u) != 0;   // 22.20: a pinned-A keyboard plays A
     bool previewB = false;   // 21.8: a step of B's STEP SEQ being previewed makes B sound
     for (const auto meta : midiMessages)
         if (const auto m = meta.getMessage(); m.isNoteOn() && m.getChannel() == kAuditionChannelB) { previewB = true; break; }
     // A figure of B's that can play (switched on AND latched) — a switch alone renders nothing (review).
     const bool bFigure  = lanes[1].blockSeq && lanes[1].latchedRoot.load() >= 0;
-    // 22.19: with B CH set, B is a manual of its own - it plays (renders, claims its shared modules)
-    // whatever the selection.
-    const bool layerBOn = playing.b || holdBChannel > 0 || engineB.isSounding() || bFigure || previewB;
+    // 22.19 / 22.20: with a keyboard pinned to B, B is a manual of its own - it plays (renders,
+    // claims its shared modules) whatever the selection.
+    const bool layerBOn = playing.b || pinMaskB != 0 || engineB.isSounding() || bFigure || previewB;
     if (bFigure != laneBSoundingLast)      // B's shared-module claims follow its figure (message thread)
     {
         laneBSoundingLast = bFigure;
@@ -1835,9 +1932,9 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             if (std::abs (w - bus) < 1.0e-4f) bus = w;
         };
         const float wA = modWheel.load();
-        if (holdBChannel == 0) modWheelB = wA;   // B CH off: one wheel for both layers, as before
+        if (! anyPin) modWheelB = wA;   // no pinned keyboard: one wheel for both layers, as before
         follow (modWheelBus, wA);
-        follow (modWheelBusB, modWheelB);   // 22.19: B's own (= A's with B CH off)
+        follow (modWheelBusB, modWheelB);   // 22.19: B's own (= A's with no pinned keyboard)
     }
     std::array<double, ModMatrixConfig::kNumTargets> gMod {};
     {
@@ -1899,8 +1996,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     {
         PatchEngine::BlockContext ctxB = patchCtx;
         ctxB.accentDepth = lanes[1].seqAccent->load();
-        ctxB.bend        = pitchBendB;           // 22.19: B's own bend and wheel (A's with B CH off)
-        ctxB.modWheel    = holdBChannel == 0 ? patchCtx.modWheel : modWheelB;   // off: the very value A got
+        ctxB.bend        = pitchBendB;           // 22.19: B's own bend and wheel (A's with no pinned keyboard)
+        ctxB.modWheel    = ! anyPin ? patchCtx.modWheel : modWheelB;   // no pin: the very value A got
         engineB.beginBlock(ctxB);
     }
 
@@ -1977,20 +2074,20 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (activeLanes != 0)
         {
             auto& kept = arpKeptScratch; kept.clear();
-            std::bitset<256> liveThisBlock;   // live note-ons let through in THIS block (review); 22.19: + 128 = B CH
+            std::bitset<kKeyIds> liveThisBlock;   // live note-ons let through in THIS block (review); 22.20: per key kind
             for (const auto meta : midiMessages)
             {
                 auto m = meta.getMessage();
                 const int ch = m.getChannel();
-                const bool bKey = keys.bChannel > 0 && ch == keys.bChannel;   // 22.19: the second keyboard
-                if (ch == 1 || bKey)
+                const int kind = keyKindOf (ch);   // 22.20: channel 1 or a keyboard's carrier
+                if (kind >= 0)
                 {
                     // A key reaching only busy layers is the pattern's; one reaching an idle layer
                     // plays live there. A note-off follows its note-on — also when both land in this
                     // block (a tap, a short DAW clip note): the router learns of this block's
                     // note-ons only later, so they are remembered here.
                     const int nn = m.getNoteNumber() & 127;
-                    const size_t id = (size_t) nn + (bKey ? 128u : 0u);
+                    const size_t id = (size_t) (kind * 128 + nn);
                     if (m.isNoteOn())
                     {
                         std::uint8_t reach = 0;
@@ -2056,17 +2153,31 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // A host's All-Notes-Off / All-Sound-Off (any channel but the pattern's own) also releases the
     // ARP / STEP SEQ voices: before 21.7 they played channel 1 and a channel-1 panic reached them;
     // on the pattern channel it would not (review 2026-11-18). Block-granular, alloc-free.
-    for (const auto meta : midiMessages)
-        if (const auto m = meta.getMessage(); (m.isAllNotesOff() || m.isAllSoundOff())
-                                              && m.getChannel() != kPatternChannel && m.getChannel() != kPatternChannelB)
-        {
-            for (const auto& l : lanes)
+    // 22.20: a keyboard's panic (its carrier) reaches the figures of the layers it plays only.
+    {
+        unsigned laneMask = 0;
+        for (const auto meta : midiMessages)
+            if (const auto m = meta.getMessage(); (m.isAllNotesOff() || m.isAllSoundOff())
+                                                  && m.getChannel() != kPatternChannel && m.getChannel() != kPatternChannelB)
+            {
+                const int ch = m.getChannel();
+                if (keyKindOf (ch) > 0)
+                {
+                    const int pin = pinOfChannel (ch);
+                    laneMask |= pin == kPinA ? 1u : pin == kPinB ? 2u : (playing.a ? 1u : 0u) | (playing.b ? 2u : 0u);
+                }
+                else
+                    laneMask = 3u;
+                if (laneMask == 3u)
+                    break;
+            }
+        for (const auto& l : lanes)
+            if ((laneMask >> l.index) & 1u)
             {
                 engineA.releaseChannel(l.channel);
                 engineB.releaseChannel(l.channel);
             }
-            break;
-        }
+    }
 
     // Poly-glide (portamento) and mono glide: on the FINAL midi buffer (after the arpeggiator) so
     // it glides arp steps too — see PatchEngine::processGlide.
@@ -2096,7 +2207,9 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             if (h.droneOn && h.droneB) { rs.droneBLo |= h.droneNotes.lo; rs.droneBHi |= h.droneNotes.hi; }
         rs.auditionChannel = kAuditionChannel;
         rs.auditionChannelB = kAuditionChannelB;   // 21.8: B's STEP SEQ preview
-        rs.bChannel        = holdBChannel;         // 22.19: B CH's keys to B
+        rs.liveMask        = (1u << 1) | devMask;  // 22.20: channel 1 and every keyboard's carrier are live keys
+        rs.pinAMask        = pinMaskA;             // ...a pinned keyboard's to its layer
+        rs.pinBMask        = pinMaskB;
         layerRouter.route(midiMessages, layerMidiA, layerMidiB, rs);
 
         engineA.processGlide(layerMidiA, kDroneChannel);
@@ -2268,7 +2381,15 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
         return;
     auto& seq = lane.seq;
     auto feeds = [&] (int ch, int n) { return keys.reaches (lane.index, ch, n); };
-    const int bch = keys.bChannel;   // 22.19: the second keyboard's keys feed B's lane
+    // 22.20: the live key channels - channel 1 and every keyboard's carrier (a pinned one feeds its
+    // layer's lane only, a following one by the selection / split).
+    auto anyLiveKeyOn = [&] (int n)
+    {
+        for (int ch = 1; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
+            if (keys.isLiveChannel (ch) && keyboardState.isNoteOn (ch, n) && feeds (ch, n))
+                return true;
+        return false;
+    };
 
     seq.enabled = true;
     seq.length  = (int) lane.seqLength->load();
@@ -2294,7 +2415,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
         seq.sgate [(size_t) s] = fig.gate  (s);   // 15.7
     }
 
-    // The LOWEST held channel-1 note that reaches this layer is the root the step offsets are added
+    // The LOWEST held live note that reaches this layer is the root the step offsets are added
     // to; the ch.16 HOLD drone is excluded, exactly as for the arp. While the editor is
     // RECORDING this lane's figure (15.4) the search is skipped outright: those keys are being
     // written into the steps, and taking one as the root would restart and transpose the pattern on
@@ -2303,7 +2424,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     if (! lane.recordArmed.load())
     {
         for (int n = 0; n < 128 && root < 0; ++n)
-            if ((keyboardState.isNoteOn(1, n) && feeds(1, n)) || (bch > 0 && keyboardState.isNoteOn(bch, n) && feeds(bch, n)))
+            if (anyLiveKeyOn (n))
                 root = n;
         // A note whose note-off lands in the SAME block is already up by now and the search above
         // never sees it — a short clip note in a DAW, or a tapped key. It still latches: take the
@@ -2311,7 +2432,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
         // "nur manchmal" — a block-alignment lottery).
         if (root < 0)
             for (const auto meta : rawMidi)
-                if (const auto m = meta.getMessage(); m.isNoteOn() && (m.getChannel() == 1 || (bch > 0 && m.getChannel() == bch))
+                if (const auto m = meta.getMessage(); m.isNoteOn() && keys.isLiveChannel (m.getChannel())
                                                       && feeds(m.getChannel(), m.getNoteNumber()))
                     if (root < 0 || m.getNoteNumber() < root)
                         root = m.getNoteNumber();
@@ -2343,7 +2464,7 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
                 continue;
             }
             if (m.isNoteOn() && ! feeds(1, m.getNoteNumber()))
-                continue;   // a key of another layer does not anchor this figure (hosted: no B CH, 22.19)
+                continue;   // a key of another layer does not anchor this figure (hosted: no devices, 22.20)
             if (m.isNoteOn())
             {
                 // A note-off at this very sample that the buffer orders AFTER the note-on still
@@ -2491,13 +2612,17 @@ void SynthyProcessor::laneOutput (PatternLane& lane, juce::MidiBuffer& midi, con
         arp.mode    = (Arpeggiator::Mode)(int) lane.arpMode->load();
         arp.octaves = (int) lane.arpOctaves->load();
         arp.gate    = lane.arpGate->load();
-        // Held chord = the channel-1 notes currently down that reach this layer (keyboardState was
-        // just updated). The drone lives on channel 16, so it's excluded.
+        // Held chord = the live notes currently down that reach this layer (keyboardState was just
+        // updated): channel 1's and, 22.20, every keyboard's that plays this layer. The drone lives
+        // on channel 16, so it's excluded.
         lane.arpHeld.clear();
         for (int n = 0; n < 128; ++n)
-            if ((keyboardState.isNoteOn(1, n) && keys.reaches(lane.index, 1, n))
-                || (keys.bChannel > 0 && keyboardState.isNoteOn(keys.bChannel, n) && keys.reaches(lane.index, keys.bChannel, n)))
-                lane.arpHeld.push_back(n);   // 22.19: B CH's keys join B's chord
+            for (int ch = 1; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
+                if (keys.isLiveChannel (ch) && keyboardState.isNoteOn (ch, n) && keys.reaches (lane.index, ch, n))
+                {
+                    lane.arpHeld.push_back(n);
+                    break;
+                }
         arp.setHeldNotes(lane.arpHeld);
         arp.processBlock(numSamples, midi, lane.channel);
     }
@@ -2812,8 +2937,13 @@ void SynthyProcessor::mirrorToLayerB (const juce::String& idA, float deltaRaw)
 // allocation. Channels 12..16 are JASS's own (drone, previews, pattern channels) and are skipped.
 // 22.5: Shift is tracked here, in buffer order, so every value lands in the slot of the Shift state
 // it was sent under; the program-change SysEx releases Shift; a relative delta is summed per CC.
-void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
+// 22.20: one device's messages into that device's arrays - its Shift, its positions.
+void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi, int slot) noexcept
 {
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices))
+        return;
+    auto& dc = devCap[(size_t) slot];
+    const bool painter = slot == padLedSlotRT.load();   // the device whose lights / display JASS paints
     // 22.6: one clock reading per block; a tap's time is that plus its offset in the block.
     double blockStartMs = -1.0;
     const double msPerSample = 1000.0 / juce::jmax (1.0, getSampleRate());
@@ -2822,18 +2952,22 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
         // Before the CC filter: the device changed its program, a held Shift's release is lost.
         if (ControllerProfiles::isProgramChangeSysEx (meta.data, meta.numBytes))
         {
-            ccShiftHeld.store (false);
-            ccForgetPositions.store (true);   // 22.8: the other program's CCs may stand elsewhere now
-            padLedRepaint.store (true);       // 22.7: the device painted its own pad colours
-            // 22.13: the report names the program - in ARTURIA nothing may follow it (a reconnect
-            // and the display would make ARTURIA look like DAW until the next mode query).
-            if (const int m = ControllerProfiles::programReportMode (meta.data, meta.numBytes); m >= 0)
-                padLedMode.store (m);
+            dc.shiftHeld.store (false);
+            dc.forgetPositions.store (true);  // 22.8: the other program's CCs may stand elsewhere now
+            if (painter)
+            {
+                padLedRepaint.store (true);   // 22.7: the device painted its own pad colours
+                // 22.13: the report names the program - in ARTURIA nothing may follow it (a reconnect
+                // and the display would make ARTURIA look like DAW until the next mode query).
+                if (const int m = ControllerProfiles::programReportMode (meta.data, meta.numBytes); m >= 0)
+                    padLedMode.store (m);
+            }
             continue;
         }
         if (const int mode = ControllerProfiles::minilab3ModeReply (meta.data, meta.numBytes); mode >= 0)
         {
-            padLedMode.store (mode);          // 22.7: the answer to paintPadLeds' mode query
+            if (painter)
+                padLedMode.store (mode);      // 22.7: the answer to paintPadLeds' mode query
             continue;
         }
         if (meta.numBytes < 3 || (meta.data[0] & 0xF0) != 0xB0)
@@ -2845,20 +2979,20 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
         const int value = meta.data[2] & 0x7F;
         // A device may send its Shift on a different CC per program (the MiniLab 3: CC 27 in the
         // DAW program, CC 9 in the ARTURIA one) — any of them is the one Shift.
-        for (const auto& published : ccShiftCc)
+        for (const auto& published : dc.shiftCc)
             if (const int shift = published.load(); shift >= 0 && (shift & 0x7F) == cc
                                                     && ((shift >> 8) == 0 || (shift >> 8) == ch + 1))
-                ccShiftHeld.store (ControllerProfiles::toggleOn (value));
-        const size_t slot = ccShiftHeld.load() ? 1 : 0;
+                dc.shiftHeld.store (ControllerProfiles::toggleOn (value));
+        const size_t held = dc.shiftHeld.load() ? 1 : 0;
         const size_t at = (size_t) (ch * 128 + cc);
-        ccValue[at].store ((std::uint8_t) value);
-        ccSlotValue[slot * kCcSlots + at].store ((std::uint8_t) value);
-        ccRelative[at].fetch_add (ControllerProfiles::relativeStep (value));
+        dc.ccValue[at].store ((std::uint8_t) value);
+        dc.ccSlotValue[held * kCcSlots + at].store ((std::uint8_t) value);
+        dc.ccRelative[at].fetch_add (ControllerProfiles::relativeStep (value));
         if (ControllerProfiles::toggleOn (value))
         {
-            ccPresses[at].fetch_add (1);
+            dc.ccPresses[at].fetch_add (1);
             // 22.6: an "@tap" press is stamped here — the poll's own clock would be up to a tick late.
-            for (const auto& published : ccTapCc)
+            for (const auto& published : dc.tapCc)
                 if (const int tap = published.load(); tap >= 0 && (tap & 0x7F) == cc
                                                       && ((tap >> 8) == 0 || (tap >> 8) == ch + 1))
                 {
@@ -2870,13 +3004,108 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi) noexcept
                     break;
                 }
         }
-        ccDirty[slot * kCcWords + (size_t) (ch * 2 + (cc >> 6))].fetch_or (std::uint64_t (1) << (cc & 63));
+        dc.ccDirty[held * kCcWords + (size_t) (ch * 2 + (cc >> 6))].fetch_or (std::uint64_t (1) << (cc & 63));
     }
+}
+
+// Story 22.3 / 22.20 — one input's pads into PERC (audio thread). Notes (on, off, poly pressure) and
+// channel pressure on its drum channel leave `midi`; kind 0 is the no-device path, 1 + slot a device.
+void SynthyProcessor::takePads (juce::MidiBuffer& midi, int kind) noexcept
+{
+    auto& in = devicePads[(size_t) kind];
+    const int dch = in.drumChannel.load();
+    if (dch < 1 || dch > 16)
+        return;
+    const bool byNote = in.byNote.load();
+    const bool oneBank = in.oneBank.load();
+    // Channel pressure (0xD0, two bytes) on the drum channel is swallowed too: it rolls nothing.
+    auto isPad = [dch] (const juce::MidiMessageMetadata& meta)
+    {
+        if (meta.numBytes < 2 || (meta.data[0] & 0x0F) != dch - 1) return false;
+        const int status = meta.data[0] & 0xF0;
+        return status == 0xD0 || (meta.numBytes >= 3 && (status == 0x80 || status == 0x90 || status == 0xA0));
+    };
+    bool anyPad = false;
+    for (const auto meta : midi)
+        if (isPad (meta)) { anyPad = true; break; }
+    if (! anyPad)
+        return;
+    auto& kept = arpKeptScratch;   // cleared again before the chord filter uses it
+    kept.clear();
+    for (const auto meta : midi)
+    {
+        if (! isPad (meta))
+        {
+            kept.addEvent (meta.data, meta.numBytes, meta.samplePosition);
+            continue;
+        }
+        if ((meta.data[0] & 0xF0) == 0xD0)
+            continue;   // channel pressure: swallowed
+        const int status = meta.data[0] & 0xF0;
+        const int value = meta.data[2] & 0x7F;
+        const int noteNo = meta.data[1] & 0x7F;
+        // 22.7: a function pad never reaches PERC - its note-on is a press for the poll,
+        // its pressure and release are swallowed.
+        if (const int target = in.fnPadOfNote[(size_t) noteNo].load(); target >= 0)
+        {
+            if (status == 0x90 && value > 0)
+                fnPadHits[(size_t) target].fetch_add (1);
+            continue;
+        }
+        int lane = -1;
+        if (! byNote)
+            lane = ControllerProfiles::padLane (noteNo, oneBank);
+        else if (status == 0x90 && value > 0)   // the lane is picked at the hit, kept until release
+            in.noteLane[(size_t) noteNo] = (int8_t) (lane = (oneBank && noteNo >= ControllerProfiles::kLedPadFirstNote)
+                ? -1   // 22.7: with function pads, bank B and above never drum
+                : ControllerProfiles::padLaneByNote (noteNo, PercSequencer::kLanes,
+                    [this] (int l) { return (int) *apvts.getRawParameterValue (Parameters::ID::percNote (l + 1)); }));
+        else
+        {
+            lane = in.noteLane[(size_t) noteNo];
+            if (status != 0xA0)
+                in.noteLane[(size_t) noteNo] = -1;   // released
+        }
+        if (lane < 0)
+            continue;   // swallowed: a drum-channel note outside the pads plays nothing
+        using PE = PercSequencer::PadEvent;
+        auto& holds = in.holds[(size_t) lane];
+        if (status == 0x90 && value > 0)
+        {
+            perc.addPadEvent (meta.samplePosition, PE::Hit, lane, value, kind);
+            if (holds < 255) ++holds;   // 22.20: this input holds the lane (its release, or its going, lets go)
+            if (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f)
+                padLaneShown.store (lane);   // the poll selects it (LANE); PERC off: LANE stays
+        }
+        else if (status == 0xA0)
+            perc.addPadEvent (meta.samplePosition, PE::Pressure, lane, value, kind);
+        else
+        {
+            perc.addPadEvent (meta.samplePosition, PE::Release, lane, 0, kind);
+            if (holds > 0) --holds;
+        }
+    }
+    midi.swapWith (kept);
+}
+
+// The pads an input still holds let go (audio thread): a device went or its pad config changed. The
+// rolls of the other inputs go on (PercSequencer counts a lane's holders).
+void SynthyProcessor::releaseInputPads (int kind) noexcept
+{
+    auto& in = devicePads[(size_t) kind];
+    for (int lane = 0; lane < (int) in.holds.size(); ++lane)
+    {
+        for (int i = 0; i < in.holds[(size_t) lane]; ++i)
+            perc.addPadEvent (0, PercSequencer::PadEvent::Release, lane, 0, kind);
+        in.holds[(size_t) lane] = 0;
+    }
+    in.noteLane.fill (-1);
 }
 
 namespace
 {
-    // The MIDI inputs switched on in the standalone's audio/MIDI settings. Empty elsewhere.
+    // The MIDI inputs switched on in the standalone's audio/MIDI settings (each name once: two
+    // inputs of one name share a keyboard row). Empty elsewhere.
     juce::StringArray enabledMidiInputNames()
     {
         juce::StringArray names;
@@ -2884,10 +3113,58 @@ namespace
         if (auto* holder = juce::StandalonePluginHolder::getInstance())
             for (const auto& d : juce::MidiInput::getAvailableDevices())
                 if (holder->deviceManager.isMidiInputDeviceEnabled (d.identifier))
-                    names.add (d.name);
+                    names.addIfNotAlreadyThere (d.name);
        #endif
         return names;
     }
+}
+
+//==================================================================================================
+// Story 22.20 — keyboards by device (standalone; the selftest's seams elsewhere).
+
+// The MIDI thread: a device's message into its slot's collector. The name compares under a spin
+// lock the message thread holds only while it rewrites the table - no allocation here.
+void SynthyProcessor::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message)
+{
+    if (source == nullptr || ! collectorsReady.load())
+        return;
+    const auto name = source->getName();
+    int slot = -1;
+    bool overflow = false;
+    {
+        const juce::SpinLock::ScopedLockType sl (slotNameLock);
+        for (int s = 0; s < kMaxDevices && slot < 0; ++s)
+            if (slotNameRT[(size_t) s].isNotEmpty() && slotNameRT[(size_t) s] == name)
+                slot = s;
+        if (slot < 0)
+            overflow = overflowNamesRT.contains (name);
+    }
+    if (slot >= 0)
+        slotCollector[(size_t) slot].addMessageToQueue (message);
+    else if (overflow)
+        overflowCollector.addMessageToQueue (message);
+    // Neither: an input enabled since the last rescan - dropped until it has a slot (the device
+    // manager's change message triggers that rescan).
+}
+
+// The first poll tick (and every one after, idempotent): the holder registered its player as the
+// MIDI callback once at start-up (input toggles in Audio/MIDI Settings do not re-register it); it is
+// taken out and ours goes in, so every message arrives with its device. resetToDefaultState makes a
+// new processor, which does the same on its own first tick; our destructor removes ours.
+void SynthyProcessor::swapMidiIntake()
+{
+   #if JucePlugin_Build_Standalone
+    auto* holder = juce::StandalonePluginHolder::getInstance();
+    if (intakeRegistered || holder == nullptr || holder->processor.get() != this)
+        return;
+    holder->deviceManager.removeMidiInputDeviceCallback ({}, &holder->player);
+    holder->deviceManager.addMidiInputDeviceCallback ({}, this);
+    holder->deviceManager.addChangeListener (this);
+    intakeRegistered = true;
+    deviceIntakeLive.store (true);
+    keyboardState.allNotesOff (0);   // the swap releases every key once
+    rescanControllers (false);
+   #endif
 }
 
 void SynthyProcessor::rescanControllers (bool force)
@@ -2897,30 +3174,135 @@ void SynthyProcessor::rescanControllers (bool force)
     if (! force && inputs == controllerInputs && sig == controllerFolderSig)
         return;
     const bool reload = force || sig != controllerFolderSig;
-    if (inputs != controllerInputs)
-        controllerInputsChanged();
     controllerInputs = inputs;
     controllerFolderSig = sig;
     if (reload)
     {
         controllerProfiles = ControllerProfiles::loadFolder ([this] (const juce::String& id) { return apvts.getParameter (id) != nullptr; });
         ++controllerRevision;
+        // The profile indices may have moved: every device resolves its row again.
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (auto& ds = deviceSlots[(size_t) s]; ds.name.isNotEmpty() && ! ds.freeing)
+            {
+                const int p = resolveRowProfile (rowFor (ds.name));
+                if (p != ds.profile)
+                {
+                    slotRelease[(size_t) s].store (true);   // another profile: its pads / keys start afresh
+                    controllerInputsChanged (s);             // ...and its Shift / positions too
+                }
+                ds.profile = p;
+                publishDevice (s);
+            }
     }
-    controllerActive = ControllerProfiles::pick (controllerProfiles, controllerInputs, controllerHandPick);
-    controllerProfilePicked();
+    if (! devicesForTest)
+        assignDeviceSlots();
+    ++keyboardsRevision;
 }
 
-const ControllerProfiles::Profile* SynthyProcessor::activeControllerProfile() const
+// Enabled inputs -> slots. A device keeps its slot while it is enabled; one that went has its keys
+// released by the audio thread first (slotRelease), and its slot is reused only after that.
+void SynthyProcessor::assignDeviceSlots()
 {
-    return juce::isPositiveAndBelow (controllerActive, (int) controllerProfiles.size())
-               ? &controllerProfiles[(size_t) controllerActive] : nullptr;
+    for (int s = 0; s < kMaxDevices; ++s)   // acknowledged: free again
+        if (auto& ds = deviceSlots[(size_t) s]; ds.freeing && ! slotRelease[(size_t) s].load())
+        {
+            slotActive[(size_t) s].store (false);
+            ds = {};
+        }
+    for (int s = 0; s < kMaxDevices; ++s)   // gone: release, free after the acknowledgement
+        if (auto& ds = deviceSlots[(size_t) s]; ds.name.isNotEmpty() && ! ds.freeing && ! controllerInputs.contains (ds.name))
+        {
+            ds.freeing = true;
+            slotRelease[(size_t) s].store (true);
+            controllerInputsChanged (s);
+        }
+    juce::StringArray overflow;
+    for (const auto& name : controllerInputs)
+    {
+        const auto& row = rowFor (name);   // a new device: its first-seen row
+        bool placed = false;
+        for (const auto& ds : deviceSlots)
+            placed = placed || (ds.name == name && ! ds.freeing);
+        if (placed)
+            continue;
+        int free = -1;
+        for (int s = 0; s < kMaxDevices && free < 0; ++s)
+            if (deviceSlots[(size_t) s].name.isEmpty() && ! deviceSlots[(size_t) s].freeing && ! slotActive[(size_t) s].load())
+                free = s;
+        if (free < 0)
+        {
+            overflow.add (name);   // beyond kMaxDevices: follows the selection, without profile
+            continue;
+        }
+        auto& ds = deviceSlots[(size_t) free];
+        ds.name = name;
+        ds.layer = row.layer;
+        ds.profile = resolveRowProfile (row);
+        controllerInputsChanged (free);
+        publishDevice (free);
+        slotPin[(size_t) free].store (ds.layer);   // the pin before the slot goes active: no release, no unpinned block
+        slotActive[(size_t) free].store (true);
+    }
+    deviceOverflowCount = overflow.size();
+    {
+        bool lost = false;   // an input left the overflow: the audio thread ends what it holds
+        for (const auto& name : overflowNamesRT)
+            lost = lost || ! overflow.contains (name);
+        if (lost)
+            overflowRelease.store (true);
+        const juce::SpinLock::ScopedLockType sl (slotNameLock);
+        for (int s = 0; s < kMaxDevices; ++s)
+            slotNameRT[(size_t) s] = deviceSlots[(size_t) s].freeing ? juce::String() : deviceSlots[(size_t) s].name;
+        overflowNamesRT = overflow;
+    }
+    publishPins();
+    updatePadLedPort();
+    if (! controllerProfileSelectsModules())
+        clearControllerSelection();
 }
 
-// After every re-pick (rescan, hand pick): tell the audio thread which CC is Shift, and drop the
-// selection when the profile now active has no "@module" / "@select" entry.
-void SynthyProcessor::controllerProfilePicked()
+// The slots' pins and anyPinnedA / B. A changed pin is preceded by its release (the audio thread
+// reads the pin first): the keys played under the old pin end before the new one applies.
+void SynthyProcessor::publishPins()
 {
-    const auto* profile = activeControllerProfile();
+    bool a = false, b = false;
+    for (int s = 0; s < kMaxDevices; ++s)
+    {
+        const auto& ds = deviceSlots[(size_t) s];
+        const int pin = ds.name.isNotEmpty() ? ds.layer : kFollow;
+        if (slotPin[(size_t) s].load() != pin)
+        {
+            if (slotActive[(size_t) s].load())
+                slotRelease[(size_t) s].store (true);
+            slotPin[(size_t) s].store (pin);
+        }
+        if (ds.name.isNotEmpty() && ! ds.freeing)
+        {
+            a = a || pin == kPinA;
+            b = b || pin == kPinB;
+        }
+    }
+    anyPinnedA.store (a);
+    if (anyPinnedB.exchange (b) != b)
+        matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
+    if (! a && ! b && ! isSplitOn())
+        holdSides[kHoldLeft].on.store (false);
+}
+
+const ControllerProfiles::Profile* SynthyProcessor::deviceProfile (int slot) const
+{
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices))
+        return nullptr;
+    const int i = deviceSlots[(size_t) slot].profile;
+    return juce::isPositiveAndBelow (i, (int) controllerProfiles.size()) ? &controllerProfiles[(size_t) i] : nullptr;
+}
+
+// A device's profile to the audio thread: its Shift and tap CCs, its pads (drum channel, map,
+// function pads). No profile: no pads (its channel-10 notes are keys), no Shift.
+void SynthyProcessor::publishDevice (int slot)
+{
+    const auto* profile = deviceProfile (slot);
+    auto& dc = devCap[(size_t) slot];
     // Every "@shift" entry is the one Shift (one CC per device program); more than kShiftCcs are ignored.
     std::array<int, kShiftCcs> shifts;
     shifts.fill (-1);
@@ -2931,9 +3313,9 @@ void SynthyProcessor::controllerProfilePicked()
                 shifts[n++] = (c.channel << 8) | c.cc;
     bool changed = false;
     for (size_t i = 0; i < shifts.size(); ++i)
-        changed = (ccShiftCc[i].exchange (shifts[i]) != shifts[i]) || changed;
+        changed = (dc.shiftCc[i].exchange (shifts[i]) != shifts[i]) || changed;
     if (changed)
-        ccShiftHeld.store (false);
+        dc.shiftHeld.store (false);
     // 22.6: the "@tap" CCs, published the same way (capture stamps their presses).
     std::array<int, kShiftCcs> taps;
     taps.fill (-1);
@@ -2942,50 +3324,294 @@ void SynthyProcessor::controllerProfilePicked()
         for (const auto& c : profile->controls)
             if (c.kind == ControllerProfiles::Kind::Tap && n < taps.size())
                 taps[n++] = (c.channel << 8) | c.cc;
+    bool tapsChanged = false;
     for (size_t i = 0; i < taps.size(); ++i)
-        ccTapCc[i].store (taps[i]);
-    tapCount.clear();               // a count never spans two profiles
-    tapRead = tapWritten.load();
-    // 22.3: the pads' channel; 0 = this profile has none (an AppData copy from before 22.3).
-    // A change under a held pad never sees its release on the old channel: end every roll.
-    if (const int dch = profile != nullptr ? profile->drumChannel : 0; drumChannel.exchange (dch) != dch)
-        padRollsReset.store (true);
-    if (const bool byNote = profile != nullptr && profile->padByNote; padByNote.exchange (byNote) != byNote)
-        padRollsReset.store (true);   // a release would be looked up the other way
-    // 22.7: the function pads' notes; with any declared, only bank A plays PERC (bank split).
+        tapsChanged = (dc.tapCc[i].exchange (taps[i]) != taps[i]) || tapsChanged;
+    if (tapsChanged)
     {
-        std::array<int, 128> of;
-        of.fill (-1);
-        if (profile != nullptr && profile->drumChannel > 0)
-            for (const auto& pad : profile->pads)
-                of[(size_t) pad.note] = (int) pad.target;
-        bool padsChanged = false;
-        for (size_t i = 0; i < of.size(); ++i)
-            padsChanged = (fnPadOfNote[i].exchange ((std::int8_t) of[i]) != of[i]) || padsChanged;
-        const bool oneBank = profile != nullptr && profile->drumChannel > 0 && ! profile->pads.empty();
-        padsChanged = (padOneBank.exchange (oneBank) != oneBank) || padsChanged;
-        if (padsChanged)
-            padRollsReset.store (true);   // a held pad's release may now be looked up elsewhere
+        tapCount.clear();               // a count never spans two profiles
+        tapRead = tapWritten.load();
     }
-    updatePadLedPort();
-    if (profile == nullptr || ! profile->hasModuleTargets())
-        clearControllerSelection();
+    // 22.3: the pads' channel; 0 = this profile has none (an AppData copy from before 22.3) or no
+    // profile at all. A change under a held pad never sees its release on the old channel: this
+    // device's rolls end.
+    auto& in = devicePads[(size_t) slot + 1];
+    if (const int dch = profile != nullptr ? profile->drumChannel : 0; in.drumChannel.exchange (dch) != dch)
+        in.rollsReset.store (true);
+    if (const bool byNote = profile != nullptr && profile->padByNote; in.byNote.exchange (byNote) != byNote)
+        in.rollsReset.store (true);   // a release would be looked up the other way
+    // 22.7: the function pads' notes; with any declared, only bank A plays PERC (bank split).
+    std::array<int, 128> of;
+    of.fill (-1);
+    if (profile != nullptr && profile->drumChannel > 0)
+        for (const auto& pad : profile->pads)
+            of[(size_t) pad.note] = (int) pad.target;
+    bool padsChanged = false;
+    for (size_t i = 0; i < of.size(); ++i)
+        padsChanged = (in.fnPadOfNote[i].exchange ((std::int8_t) of[i]) != of[i]) || padsChanged;
+    const bool oneBank = profile != nullptr && profile->drumChannel > 0 && ! profile->pads.empty();
+    padsChanged = (in.oneBank.exchange (oneBank) != oneBank) || padsChanged;
+    if (padsChanged)
+        in.rollsReset.store (true);   // a held pad's release may now be looked up elsewhere
 }
 
-// The enabled MIDI inputs changed (cable pulled, device switched off): a Shift that was held never
-// sends its release — do not stay in bank mode. And nobody knows where the controls of whatever is
-// connected now stand (22.8): the next message of each only says so, it moves nothing.
-void SynthyProcessor::controllerInputsChanged()
+// A device came, went or changed: a Shift that was held never sends its release — do not stay in
+// bank mode. And nobody knows where its controls stand (22.8): the next message of each only says
+// so, it moves nothing.
+void SynthyProcessor::controllerInputsChanged (int slot)
 {
-    ccShiftHeld.store (false);
-    controllerTouch.fill ({});
-    recentreBend.store (true);   // 22.2: a strip held when its device went never sends its release
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices))
+        return;
+    auto& dc = devCap[(size_t) slot];
+    dc.shiftHeld.store (false);
+    dc.touch.fill ({});
+    dc.bankRef = -1;
+    dc.bankTravel = 0.0f;
 }
 
 bool SynthyProcessor::controllerProfileSelectsModules() const
 {
-    const auto* profile = activeControllerProfile();
-    return profile != nullptr && profile->hasModuleTargets();
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+            if (const auto* profile = deviceProfile (s); profile != nullptr && profile->hasModuleTargets())
+                return true;
+    return false;
+}
+
+// The profile acting for a row: none, the named one, or - "" or a name that is not (or no longer)
+// in the folder - the first-seen default: the first profile whose "match" is in the device's name,
+// else Generic (GM).
+int SynthyProcessor::resolveRowProfile (const KeyboardRow& row) const
+{
+    if (row.profile == kNoProfile)
+        return -1;
+    for (size_t i = 0; i < controllerProfiles.size(); ++i)
+        if (row.profile.isNotEmpty() && controllerProfiles[i].name == row.profile)
+            return (int) i;
+    return ControllerProfiles::pick (controllerProfiles, juce::StringArray (row.name), {});
+}
+
+SynthyProcessor::KeyboardRow& SynthyProcessor::rowFor (const juce::String& name)
+{
+    for (auto& r : keyboardRows)
+        if (r.name == name)
+            return r;
+    KeyboardRow row;
+    row.name = name;
+    if (const int p = ControllerProfiles::pick (controllerProfiles, juce::StringArray (name), {}); p >= 0)
+        row.profile = controllerProfiles[(size_t) p].name;   // first seen: the match, else Generic (GM)
+    keyboardRows.push_back (row);
+    saveKeyboardRows();
+    ++keyboardsRevision;
+    return keyboardRows.back();
+}
+
+void SynthyProcessor::saveKeyboardRows()
+{
+    if (wrapperType != wrapperType_Standalone || devicesForTest)
+        return;
+    PresetIO::setSetting ("Keyboards", keyboardRowsToJson (keyboardRows));
+    PresetIO::removeSetting ("LayerBChannel");       // 22.19's B CH and 22.1's hand pick: gone
+    PresetIO::removeSetting ("ControllerProfile");
+}
+
+std::vector<SynthyProcessor::KeyboardRow> SynthyProcessor::parseKeyboardRows (const juce::String& json, const juce::StringArray* knownProfiles)
+{
+    std::vector<KeyboardRow> rows;
+    const auto v = juce::JSON::parse (json);
+    const auto* arr = v.getArray();
+    if (arr == nullptr)
+        return rows;
+    for (const auto& e : *arr)
+    {
+        auto* o = e.getDynamicObject();
+        if (o == nullptr)
+            continue;
+        const auto& nameVar = o->getProperty ("name");
+        if (! nameVar.isString() || nameVar.toString().trim().isEmpty())
+            continue;   // a row without a device name says nothing
+        KeyboardRow row;
+        row.name = nameVar.toString();
+        bool dup = false;
+        for (const auto& r : rows) dup = dup || r.name == row.name;
+        if (dup)
+            continue;   // one row per name: the first wins
+        const auto& prof = o->getProperty ("profile");
+        row.profile = prof.isString() ? prof.toString() : juce::String();
+        if (row.profile != kNoProfile && knownProfiles != nullptr && ! knownProfiles->contains (row.profile))
+            row.profile = {};   // unknown: the first-seen default
+        const auto layer = o->getProperty ("layer").toString().trim().toUpperCase();
+        row.layer = layer == "A" ? kPinA : layer == "B" ? kPinB : kFollow;
+        rows.push_back (row);
+    }
+    return rows;
+}
+
+juce::String SynthyProcessor::keyboardRowsToJson (const std::vector<KeyboardRow>& rows)
+{
+    juce::Array<juce::var> arr;
+    for (const auto& r : rows)
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("name", r.name);
+        o->setProperty ("profile", r.profile);
+        o->setProperty ("layer", r.layer == kPinA ? "A" : r.layer == kPinB ? "B" : "follow");
+        arr.add (juce::var (o));
+    }
+    return juce::JSON::toString (juce::var (arr), true);
+}
+
+std::vector<SynthyProcessor::KeyboardInfo> SynthyProcessor::getKeyboards() const
+{
+    std::vector<KeyboardInfo> out;
+    for (const auto& r : keyboardRows)
+    {
+        KeyboardInfo k;
+        k.name = r.name;
+        k.profile = r.profile;
+        k.layer = r.layer;
+        k.enabled = controllerInputs.contains (r.name);
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (deviceSlots[(size_t) s].name == r.name && ! deviceSlots[(size_t) s].freeing)
+                k.slot = s;
+        if (const int p = resolveRowProfile (r); p >= 0)
+            k.activeProfile = controllerProfiles[(size_t) p].name;
+        out.push_back (k);
+    }
+    return out;
+}
+
+juce::var SynthyProcessor::describeDevices() const
+{
+    juce::Array<juce::var> arr;
+    for (const auto& k : getKeyboards())
+    {
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("name", k.name);
+        o->setProperty ("profile", k.activeProfile.isNotEmpty() ? k.activeProfile : juce::String (kNoProfile));
+        o->setProperty ("layer", k.layer == kPinA ? "A" : k.layer == kPinB ? "B" : "follow");
+        o->setProperty ("enabled", k.enabled);
+        o->setProperty ("slot", k.slot);
+        arr.add (juce::var (o));
+    }
+    if (devicesForTest)   // the selftest's seam devices have no row
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (const auto& ds = deviceSlots[(size_t) s]; ds.name.isNotEmpty() && ! ds.freeing)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("name", ds.name);
+                const auto* p = deviceProfile (s);
+                o->setProperty ("profile", p != nullptr ? p->name : juce::String (kNoProfile));
+                o->setProperty ("layer", ds.layer == kPinA ? "A" : ds.layer == kPinB ? "B" : "follow");
+                o->setProperty ("enabled", true);
+                o->setProperty ("slot", s);
+                arr.add (juce::var (o));
+            }
+    return juce::var (arr);
+}
+
+// The KEYS dialog changed a row (message thread): it applies at once - a device playing through a
+// slot has its keys, pads and bend released first, then plays under the new profile / layer.
+void SynthyProcessor::setKeyboardRow (const juce::String& name, const juce::String& profile, int layer)
+{
+    if (isHostedByDaw())
+        return;
+    auto& row = rowFor (name);
+    row.profile = profile;
+    row.layer = juce::jlimit ((int) kFollow, (int) kPinB, layer);
+    saveKeyboardRows();
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (auto& ds = deviceSlots[(size_t) s]; ds.name == name && ! ds.freeing)
+        {
+            const int p = resolveRowProfile (row);
+            if (p != ds.profile || row.layer != ds.layer)
+            {
+                slotRelease[(size_t) s].store (true);   // before the new pin (publishPins)
+                ds.profile = p;
+                ds.layer = row.layer;
+                controllerInputsChanged (s);
+                publishDevice (s);
+            }
+        }
+    publishPins();
+    updatePadLedPort();
+    if (! controllerProfileSelectsModules())
+        clearControllerSelection();
+    ++keyboardsRevision;
+}
+
+void SynthyProcessor::removeKeyboardRow (const juce::String& name)
+{
+    if (controllerInputs.contains (name))
+        return;   // an enabled device keeps its row
+    keyboardRows.erase (std::remove_if (keyboardRows.begin(), keyboardRows.end(), [&] (const KeyboardRow& r) { return r.name == name; }),
+                        keyboardRows.end());
+    saveKeyboardRows();
+    ++keyboardsRevision;
+}
+
+// JASS_Render --selftest seams (see the header).
+void SynthyProcessor::setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer)
+{
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices))
+        return;
+    devicesForTest = true;
+    auto& ds = deviceSlots[(size_t) slot];
+    int p = -1;
+    if (profile != nullptr)
+    {
+        controllerProfiles.push_back (*profile);
+        p = (int) controllerProfiles.size() - 1;
+    }
+    const bool wasActive = slotActive[(size_t) slot].load() && ! ds.freeing;
+    layer = juce::jlimit ((int) kFollow, (int) kPinB, layer);
+    if (wasActive && (layer != ds.layer || p != ds.profile))
+        slotRelease[(size_t) slot].store (true);   // as setKeyboardRow: a changed row releases its keys
+    ds.name = "test device " + juce::String (slot);
+    ds.freeing = false;
+    ds.profile = p;
+    ds.layer = layer;
+    if (! wasActive)
+    {
+        controllerInputsChanged (slot);
+        slotPin[(size_t) slot].store (layer);   // as assignDeviceSlots: the pin before the slot goes active
+    }
+    publishDevice (slot);
+    slotActive[(size_t) slot].store (true);
+    publishPins();
+    if (! controllerProfileSelectsModules())
+        clearControllerSelection();
+}
+
+void SynthyProcessor::injectDeviceMidiForTest (int slot, const juce::MidiMessage& m, int offset)
+{
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices))
+        return;
+    const juce::ScopedLock sl (testMidiLock);
+    slotTestMidi[(size_t) slot].addEvent (m, offset);
+    testMidiPending.store (true);
+}
+
+// As if the device were unplugged: the next block releases its keys, pads and bend; slot < 0 frees
+// every slot whose release was acknowledged (call it after that block).
+void SynthyProcessor::releaseDeviceForTest (int slot)
+{
+    if (slot < 0)
+    {
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (auto& ds = deviceSlots[(size_t) s]; ds.freeing && ! slotRelease[(size_t) s].load())
+            {
+                slotActive[(size_t) s].store (false);
+                ds = {};
+            }
+        publishPins();
+        return;
+    }
+    if (! juce::isPositiveAndBelow (slot, kMaxDevices) || deviceSlots[(size_t) slot].name.isEmpty())
+        return;
+    deviceSlots[(size_t) slot].freeing = true;
+    slotRelease[(size_t) slot].store (true);
+    controllerInputsChanged (slot);
 }
 
 const SynthyProcessor::ControllerFrame* SynthyProcessor::selectedControllerFrame() const
@@ -3098,7 +3724,7 @@ void SynthyProcessor::applyControllerValue (juce::RangedAudioParameter& p, float
 // it would snap back on every message. It is stepped by the control's travel instead. A parameter
 // that snaps finer than that keeps what the control asked for next to what it became.
 void SynthyProcessor::moveControllerParam (juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode,
-                                           size_t at, int last, int now, bool pinned)
+                                           ControllerTouch& touch, int last, int now, bool pinned)
 {
     using CP = ControllerProfiles;
     if (mode == CP::Takeover::Jump)
@@ -3106,14 +3732,13 @@ void SynthyProcessor::moveControllerParam (juce::RangedAudioParameter& p, Contro
         applyControllerValue (p, (float) now / 127.0f, pinned);
         return;
     }
-    auto& touch = controllerTouch[at];
     const float current = p.getValue();
     if (const int steps = p.getNumSteps(); steps >= 2 && steps <= 128)
     {
         const auto& range = p.getNormalisableRange();
         const float interval = range.interval > 0.0f ? range.interval : 1.0f;
         const int index = juce::jlimit (0, steps - 1, juce::roundToInt ((p.convertFrom0to1 (current) - range.start) / interval));
-        if (const int item = stepControllerParam (at, p, mode, index, steps, last, now); item >= 0 && item != index)
+        if (const int item = stepControllerParam (touch, p, mode, index, steps, last, now); item >= 0 && item != index)
             applyControllerValue (p, p.convertTo0to1 (range.start + (float) item * interval), pinned);
         return;
     }
@@ -3132,10 +3757,9 @@ void SynthyProcessor::moveControllerParam (juce::RangedAudioParameter& p, Contro
 // another target under the same control (a new module, bank, layer, the fallback) or an index that
 // was changed elsewhere (mouse, preset) starts it afresh, so a nudge never finishes a step that was
 // begun somewhere else.
-int SynthyProcessor::stepControllerParam (size_t at, const juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode,
+int SynthyProcessor::stepControllerParam (ControllerTouch& touch, const juce::RangedAudioParameter& p, ControllerProfiles::Takeover mode,
                                           int index, int count, int last, int now)
 {
-    auto& touch = controllerTouch[at];
     if (touch.stepParam != &p || touch.stepIndex != index)
         touch.travel = 0.0f;
     const int item = ControllerProfiles::steppedIndex (mode, index, count, last, now, touch.travel);
@@ -3182,7 +3806,7 @@ void SynthyProcessor::settlePicks()
 // units of turn is the next / previous multiple of its step, with Shift one interval; a list pick runs the combo's
 // mouse-pick hook (SAMPLER SET: MODE, STRETCH, REL … for a mapped set).
 void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode,
-                                          size_t at, int last, int now, bool shifted)
+                                          ControllerTouch& touch, int last, int now, bool shifted, bool pinned)
 {
     using CP = ControllerProfiles;
     auto* p = apvts.getParameter (mc.paramId);
@@ -3203,7 +3827,6 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
                 // is one step - one multiple, or one interval with Shift. Like a stepped target, the
                 // travel belongs to this parameter at this value: another target or a value changed
                 // elsewhere starts it afresh.
-                auto& touch = controllerTouch[at];
                 touch.param = nullptr;   // no continuation of an earlier scaled move
                 const auto& range = p->getNormalisableRange();
                 const double iv = range.interval > 0.0f ? (double) range.interval : 1.0;
@@ -3220,10 +3843,10 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
                 const double nv = CP::coarseStepped (v, steps, (double) mc.coarseStep * iv, iv, range.start, range.end, shifted);
                 touch.stepIndex = juce::roundToInt (nv / iv);
                 if (std::abs (nv - v) > iv * 1e-3)
-                    applyControllerValue (*p, p->convertTo0to1 ((float) nv), false);
+                    applyControllerValue (*p, p->convertTo0to1 ((float) nv), pinned);
                 break;
             }
-            moveControllerParam (*p, mode, at, last, now, false);
+            moveControllerParam (*p, mode, touch, last, now, pinned);
             break;
         case CP::ControlKind::Combo:
         {
@@ -3234,9 +3857,9 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
             const int index = juce::jlimit (0, juce::jmax (0, mc.items - 1), found);
             // A value the combo does not show counts as the nearest end - and is written when the
             // control moves, or that item could never be picked.
-            if (const int item = stepControllerParam (at, *p, mode, index, mc.items, last, now);
+            if (const int item = stepControllerParam (touch, *p, mode, index, mc.items, last, now);
                 item >= 0 && (jump || item != index || (found != index && moved)))
-                applyControllerValue (*p, p->convertTo0to1 (range.start + (float) item * interval), false);
+                applyControllerValue (*p, p->convertTo0to1 (range.start + (float) item * interval), pinned);
             break;
         }
         case CP::ControlKind::List:
@@ -3252,13 +3875,13 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
                 // that item could never be picked.
                 const int found = mc.listValues ? values.indexOf (value) : value;
                 const int index = juce::jlimit (0, juce::jmax (0, count - 1), found);
-                if (const int item = stepControllerParam (at, *p, mode, index, count, last, now);
+                if (const int item = stepControllerParam (touch, *p, mode, index, count, last, now);
                     item >= 0 && (jump || item != index || (found != index && moved)))
                 {
                     if (mc.listValues && item >= values.size())
                         break;
                     const int picked = mc.listValues ? values[item] : item;
-                    applyControllerValue (*p, p->convertTo0to1 ((float) picked), false);
+                    applyControllerValue (*p, p->convertTo0to1 ((float) picked), pinned);
                     if (mc.onPick)   // 22.9: what a mouse pick does besides the write - once the knob rests
                         notePick (mc.paramId, mc.onPick, value, picked);
                 }
@@ -3267,60 +3890,62 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
         case CP::ControlKind::Toggle:
         {
             const int index = p->getValue() >= 0.5f ? 1 : 0;
-            if (const int item = stepControllerParam (at, *p, mode, index, 2, last, now); jump || item != index)
-                applyControllerValue (*p, item > 0 ? 1.0f : 0.0f, false);
+            if (const int item = stepControllerParam (touch, *p, mode, index, 2, last, now); jump || item != index)
+                applyControllerValue (*p, item > 0 ? 1.0f : 0.0f, pinned);
             break;
         }
     }
 }
 
-void SynthyProcessor::pollControllers()
+namespace
 {
-    if (++controllerTicks >= 60)   // ~2 s: a newly enabled input, an edited / added / deleted file
+    // 22.20: a module control's twin on layer B (`wantB`) or A - "" when the module has none (an
+    // instrument module: COMPRESSOR, MASTER ...). `frameB`: the id is a B frame's ("b" prefix).
+    juce::String layerTwinOf (const juce::String& id, bool frameB, bool wantB)
     {
-        controllerTicks = 0;
-        rescanControllers (false);
-        if (padLedOut == nullptr && padLedsWanted())
-            updatePadLedPort();   // 22.7: the port was missing or busy at the pick - try again
+        const juce::String bp (Modules::kLayerBPrefix);
+        juce::String base = id;
+        if (frameB)
+        {
+            if (! id.startsWith (bp)) return {};
+            base = id.substring (bp.length());
+        }
+        if (! Modules::isLayeredParamId (base)) return {};
+        return wantB ? bp + base : base;
     }
-    settlePicks();   // 22.9: every tick, also one without a message
-    // 22.3: a pad hit selects its PERC lane (the grid and NOTE / AMP / PAN follow LANE). View
-    // state, not automatable, not in presets; the sound never waited for this.
-    if (const int lane = padLaneShown.exchange (-1); lane >= 0)
-        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
-            if (juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) != lane + 1)
-            {
-                p->beginChangeGesture();
-                p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane + 1)));
-                p->endChangeGesture();
-            }
-    // 22.7: function-pad presses for the editor (it owns the STEP SEQ write cursor), and the pad
-    // lights - every tick, whatever changed the state (mouse, keys, Shift + pads, a pad).
-    for (size_t t = 0; t < fnPadHits.size(); ++t)
-        fnPadRequests[t] += fnPadHits[t].exchange (0);
-    paintPadLeds();
+}
+
+// Story 22.20: one device's CCs, through its own profile (22.1 / 22.5 / 22.8 / 22.9 logic).
+void SynthyProcessor::pollDevice (int slot)
+{
     using CP = ControllerProfiles;
+    auto& dc = devCap[(size_t) slot];
     std::array<std::uint64_t, kCcWords * 2> dirty;
     bool any = false;
     for (size_t i = 0; i < dirty.size(); ++i)
     {
-        dirty[i] = ccDirty[i].exchange (0);
+        dirty[i] = dc.ccDirty[i].exchange (0);
         any = any || dirty[i] != 0;
     }
     // Shift not held: the bank selector has no reference — its next message under Shift only
     // sets one. (Before the early return: a release by SysEx or an input change dirties nothing.)
-    if (! ccShiftHeld.load())
+    if (! dc.shiftHeld.load())
     {
-        controllerBankRef = -1;
-        controllerBankTravel = 0.0f;
+        dc.bankRef = -1;
+        dc.bankTravel = 0.0f;
     }
     // The device changed its program: nobody knows where the controls of the program now active
     // stand - the next message of each only says so. (Like a change of the MIDI inputs.)
-    if (ccForgetPositions.exchange (false))
-        controllerTouch.fill ({});
+    if (dc.forgetPositions.exchange (false))
+        dc.touch.fill ({});
     if (! any)
         return;
-    const int focus = getLayerFocus();
+    // 22.20: a pinned keyboard's knobs act as its layer: its unpinned entries move that layer's
+    // parameters (never mirrored to B by linked editing), its "@module" knobs the marked module's
+    // twin on its layer. A following keyboard: the focus, as before.
+    const int pin = deviceSlots[(size_t) slot].layer;
+    const bool pinnedDevice = pin != kFollow;
+    const int focus = pin == kPinA ? 0 : pin == kPinB ? 1 : getLayerFocus();
 
     // fn (channel 1..11, cc, at, dirty in the not-held slot, dirty in the Shift-held slot), in
     // channel / CC order.
@@ -3348,7 +3973,7 @@ void SynthyProcessor::pollControllers()
     // travel, a turn back starts counting afresh.
     // Pass 1 owns the selector's reference (`touch.last`): each Shift slot is read once, here.
     std::bitset<kCcSlots> selectorOwned;
-    if (const auto* profile = activeControllerProfile(); profile != nullptr && profile->hasModuleTargets())
+    if (const auto* profile = deviceProfile (slot); profile != nullptr && profile->hasModuleTargets())
         forEachDirty ([&] (int channel, int cc, size_t at, bool plain, bool held)
         {
             for (size_t i = 0; i < profile->controls.size(); ++i)
@@ -3363,18 +3988,18 @@ void SynthyProcessor::pollControllers()
                     // jumped to whatever bank it named. The first message under Shift only sets
                     // the reference; every kBankStep of travel is one bank up / down from the
                     // current one, clamped. At an end the knob repeats 127 / 0 while turned on.
-                    const int v = ccSlotValue[kCcSlots + at].load();
-                    const int steps = CP::takeSteps (controllerBankTravel, (float) CP::encoderDelta (controllerBankRef, v, CP::kBankEndTravel),
+                    const int v = dc.ccSlotValue[kCcSlots + at].load();
+                    const int steps = CP::takeSteps (dc.bankTravel, (float) CP::encoderDelta (dc.bankRef, v, CP::kBankEndTravel),
                                                      (float) CP::kBankStep);
-                    controllerBankRef = v;
+                    dc.bankRef = v;
                     if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)   // ignored with nothing selected
                         setControllerSelection (f->entryId, f->layerB,
                                                 juce::jlimit (0, juce::jmax (0, controllerBankCount (*f) - 1), controllerSel.bank + steps));
                     // The knob stands somewhere else now: that position is the module selector's
                     // reference too, so neither the first message after Shift is released nor a
                     // plain value of this same tick counts the travel made under Shift.
-                    controllerTouch[at].last = v;
-                    controllerTouch[at].travel = 0.0f;
+                    dc.touch[at].last = v;
+                    dc.touch[at].travel = 0.0f;
                     selectorOwned.set (at);
                 }
                 if (plain)
@@ -3383,8 +4008,8 @@ void SynthyProcessor::pollControllers()
                     // position never names a module. From the selected module one step right is
                     // the next on screen in reading order, left the previous one, clamped; with
                     // nothing selected, the first going right, the last going left.
-                    auto& touch = controllerTouch[at];
-                    const int v = ccSlotValue[at].load();
+                    auto& touch = dc.touch[at];
+                    const int v = dc.ccSlotValue[at].load();
                     const int steps = CP::takeSteps (touch.travel, (float) CP::encoderDelta (touch.last, v, CP::kBankEndTravel),
                                                      (float) CP::kBankStep);
                     touch.last = v;
@@ -3409,20 +4034,20 @@ void SynthyProcessor::pollControllers()
     forEachDirty ([&] (int channel, int cc, size_t at, bool plain, bool held)
     {
         // 22.9: sent with Shift held (a tick with messages of both kinds: as Shift stands now).
-        const bool shifted = held && (! plain || ccShiftHeld.load());
-        const int detents = ccRelative[at].exchange (0);
-        const int presses = ccPresses[at].exchange (0);
+        const bool shifted = held && (! plain || dc.shiftHeld.load());
+        const int detents = dc.ccRelative[at].exchange (0);
+        const int presses = dc.ccPresses[at].exchange (0);
         // 22.8: where the control stood before this message (-1 = its first one: it moves nothing)
         // and where it stands now — noted for every CC, mapped or not, it is the hardware's.
-        const int value = ccValue[at].load();
-        auto& touch = controllerTouch[at];
+        const int value = dc.ccValue[at].load();
+        auto& touch = dc.touch[at];
         const int last = touch.last;
         if (! selectorOwned[at])
             touch.last = value;
         // A control with ends scales from where it last really stood (one unit of flicker is no move).
         const int scaleFrom = CP::scaleReference (touch.scaleRef, value, touch.scaleDir);
         const auto from = [&] (CP::Takeover mode) { return mode == CP::Takeover::Scale ? scaleFrom : last; };
-        const auto* profile = activeControllerProfile();
+        const auto* profile = deviceProfile (slot);
         if (profile == nullptr)
             return;
         for (size_t i = 0; i < profile->controls.size(); ++i)
@@ -3478,8 +4103,34 @@ void SynthyProcessor::pollControllers()
                     for (const auto& control : f->controls)
                         if (control.bank == controllerSel.bank && ++inBank == c.moduleSlot)
                         {
-                            const auto mc = control;   // a copy: a parameter write may relayout the rack
-                            applyModuleControl (mc, c.takeover, at, from (c.takeover), value, shifted);
+                            auto mc = control;   // a copy: a parameter write may relayout the rack
+                            // 22.20: a pinned keyboard moves the twin on its layer - nothing for a
+                            // module without one (an instrument module).
+                            if (pinnedDevice)
+                            {
+                                mc.paramId = layerTwinOf (control.paramId, f->layerB, pin == kPinB);
+                                if (mc.paramId.isEmpty())
+                                    break;
+                                if ((pin == kPinB) != f->layerB)
+                                {
+                                    // The twin's own control - its pick hook (SAMPLER SET: MODE, STRETCH,
+                                    // REL), dimming and lists - when its frame is on screen too (A+B);
+                                    // otherwise none: the frame's hooks act on the frame's layer.
+                                    mc.active = nullptr;
+                                    mc.onPick = nullptr;
+                                    for (const auto& tf : controllerFrames)
+                                        if (tf.entryId == f->entryId && tf.layerB == (pin == kPinB))
+                                            for (const auto& tc : tf.controls)
+                                                if (tc.paramId == mc.paramId)
+                                                {
+                                                    mc.active = tc.active;
+                                                    mc.onPick = tc.onPick;
+                                                    mc.listCount = tc.listCount;
+                                                    mc.listValues = tc.listValues;
+                                                }
+                                }
+                            }
+                            applyModuleControl (mc, c.takeover, touch, from (c.takeover), value, shifted, pinnedDevice);
                             break;
                         }
                     continue;
@@ -3487,11 +4138,57 @@ void SynthyProcessor::pollControllers()
             // The fixed path: a plain entry, or an "@module:n" entry's fallback while nothing is selected.
             CP::Target t;
             if (CP::fixedTarget (c, focus, t))
+            {
+                if (pinnedDevice && Modules::isLayeredParamId (c.param))
+                    t.pinned = true;   // its one layer: no linked editing to B
                 if (auto* p = apvts.getParameter (t.paramId))
-                    moveControllerParam (*p, c.takeover, at, from (c.takeover), value, t.pinned);
+                    moveControllerParam (*p, c.takeover, touch, from (c.takeover), value, t.pinned);
+            }
         }
     });
+}
 
+void SynthyProcessor::pollControllers()
+{
+    if (wrapperType == wrapperType_Standalone)
+        swapMidiIntake();   // 22.20: the first tick takes the MIDI inputs over, by device
+    if (! devicesForTest)
+    {
+        // 22.20: a device whose keys the audio thread released frees its slot - a waiting one may take it.
+        bool freed = false;
+        for (int s = 0; s < kMaxDevices; ++s)
+            freed = freed || (deviceSlots[(size_t) s].freeing && ! slotRelease[(size_t) s].load());
+        if (freed)
+            assignDeviceSlots();
+    }
+    if (++controllerTicks >= 60)   // ~2 s: a newly enabled input, an edited / added / deleted file
+    {
+        controllerTicks = 0;
+        rescanControllers (false);
+        if (padLedOut == nullptr && padLedsWanted())
+            updatePadLedPort();   // 22.7: the port was missing or busy at the pick - try again
+    }
+    settlePicks();   // 22.9: every tick, also one without a message
+    // 22.3: a pad hit selects its PERC lane (the grid and NOTE / AMP / PAN follow LANE). View
+    // state, not automatable, not in presets; the sound never waited for this.
+    if (const int lane = padLaneShown.exchange (-1); lane >= 0)
+        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
+            if (juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) != lane + 1)
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane + 1)));
+                p->endChangeGesture();
+            }
+    // 22.7: function-pad presses for the editor (it owns the STEP SEQ write cursor), and the pad
+    // lights - every tick, whatever changed the state (mouse, keys, Shift + pads, a pad).
+    for (size_t t = 0; t < fnPadHits.size(); ++t)
+        fnPadRequests[t] += fnPadHits[t].exchange (0);
+    paintPadLeds();
+    // 22.20: every device through its own profile (one without profile: its bits are drained).
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (deviceSlots[(size_t) s].name.isNotEmpty() && ! deviceSlots[(size_t) s].freeing)
+            pollDevice (s);
+    using CP = ControllerProfiles;
     // 22.6: tap tempo — every tap stamped since the last tick, in order; the last complete count
     // sets MASTER TEMPO. A ring the poll fell behind on keeps its newest kTapRing taps.
     if (const auto written = tapWritten.load(); written != tapRead)
@@ -3547,24 +4244,36 @@ ControllerProfiles::PadState SynthyProcessor::getFunctionPadState (ControllerPro
 // like an enabled input first), only while that profile has "padLeds" and function pads. Runs on
 // every re-pick (an input came or went, the folder changed, a hand pick). No port: nothing is
 // painted, the pads still act.
+// 22.20: the lights, the display and the mode SysEx belong to ONE device - the first enabled one
+// whose profile carries "padLeds".
+int SynthyProcessor::padLedSlot() const
+{
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+            if (const auto* profile = deviceProfile (s); profile != nullptr && profile->minilab3Leds && profile->match.isNotEmpty())
+                return s;
+    return -1;
+}
+
 bool SynthyProcessor::padLedsWanted() const
 {
     // 22.13: the display needs the port as well - pads are not required.
-    const auto* profile = activeControllerProfile();
-    return wrapperType == wrapperType_Standalone && profile != nullptr && profile->minilab3Leds && profile->match.isNotEmpty();
+    return wrapperType == wrapperType_Standalone && padLedSlot() >= 0;
 }
 
 bool SynthyProcessor::padLightsWanted() const
 {
-    const auto* profile = activeControllerProfile();
-    return padLedsWanted() && profile->drumChannel > 0 && ! profile->pads.empty();
+    const auto* profile = deviceProfile (padLedSlot());
+    return padLedsWanted() && profile != nullptr && profile->drumChannel > 0 && ! profile->pads.empty();
 }
 
 void SynthyProcessor::updatePadLedPort()
 {
     if (wrapperType != wrapperType_Standalone)
         return;   // never MIDI out in a DAW (and not in JASS_Render)
-    const auto* profile = activeControllerProfile();
+    const int painter = padLedSlot();
+    padLedSlotRT.store (painter);
+    const auto* profile = deviceProfile (painter);
     const auto outputs = juce::MidiOutput::getAvailableDevices();
     juce::String want, wantName;
     bool namedLikeInput = false;
@@ -3580,7 +4289,7 @@ void SynthyProcessor::updatePadLedPort()
                     want = d.identifier;
                     wantName = d.name;
                 }
-                if (controllerInputs.contains (d.name))
+                if (d.name == deviceSlots[(size_t) painter].name)   // 22.20: the port named like the painting device
                 {
                     want = d.identifier;
                     wantName = d.name;
@@ -3678,7 +4387,7 @@ void SynthyProcessor::paintPadLeds()
     }
     if (lights)
     {
-        const auto* profile = activeControllerProfile();
+        const auto* profile = deviceProfile (padLedSlot());
         const auto colours = CP::ledColours (profile->pads, [this] (CP::PadTarget t) { return getFunctionPadState (t); });
         for (const int i : CP::ledsToSend (colours, padLedShown))
         {
@@ -3774,10 +4483,26 @@ void SynthyProcessor::closePadLeds()
 
 void SynthyProcessor::runControllersForTest (std::vector<ControllerProfiles::Profile> profiles, const juce::MidiBuffer& midi)
 {
+    // 22.20: device 0, following, with profiles[0] (none if empty); its positions and Shift stay
+    // from one call to the next, as a connected device's would.
     controllerProfiles = std::move (profiles);
-    controllerActive = controllerProfiles.empty() ? -1 : 0;
-    controllerProfilePicked();
-    captureControllers (midi);
+    devicesForTest = true;
+    for (auto& ds : deviceSlots)   // indices into the old list are gone
+        if (! juce::isPositiveAndBelow (ds.profile, (int) controllerProfiles.size()))
+            ds.profile = -1;
+    auto& ds = deviceSlots[0];
+    const bool wasActive = slotActive[0].load() && ! ds.freeing;
+    ds.name = "test device 0";
+    ds.freeing = false;
+    ds.profile = controllerProfiles.empty() ? -1 : 0;
+    if (! wasActive)
+        controllerInputsChanged (0);
+    publishDevice (0);
+    slotActive[0].store (true);
+    publishPins();
+    if (! controllerProfileSelectsModules())
+        clearControllerSelection();
+    captureControllers (midi, 0);
     controllerTicks = 0;   // no folder rescan inside the test
     pollControllers();
 }
@@ -3788,30 +4513,4 @@ juce::StringArray SynthyProcessor::getControllerProfileNames() const
     for (const auto& p : controllerProfiles)
         names.add (p.name);
     return names;
-}
-
-juce::String SynthyProcessor::getActiveControllerProfile() const
-{
-    const auto* profile = activeControllerProfile();
-    return profile != nullptr ? profile->name : juce::String();
-}
-
-// Story 22.19 - B CH (message thread). Standalone only: hosted it stays off.
-void SynthyProcessor::setLayerBChannel (int ch)
-{
-    if (isHostedByDaw())
-        return;
-    if (! isValidLayerBChannel (ch)) ch = 0;
-    if (layerBChannel.exchange (ch) == ch)
-        return;
-    PresetIO::setSetting ("LayerBChannel", ch == 0 ? juce::String ("Off") : juce::String (ch));
-    matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
-}
-
-void SynthyProcessor::setControllerProfileChoice (const juce::String& name)
-{
-    controllerHandPick = name == "Auto" ? juce::String() : name;
-    PresetIO::setSetting ("ControllerProfile", controllerHandPick);
-    controllerActive = ControllerProfiles::pick (controllerProfiles, controllerInputs, controllerHandPick);
-    controllerProfilePicked();
 }

@@ -749,49 +749,22 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     };
     addAndMakeVisible(langBox);
 
-    // Controller profile (Story 22.1): Auto + every profile in %AppData%\JASS\Controllers. The
-    // pick is an installation setting (Settings.json), not part of a preset. Standalone only.
-    controllerBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
-    controllerBox.onChange = [this]
-    {
-        const int id = controllerBox.getSelectedId();
-        processor.setControllerProfileChoice(id <= 1 ? juce::String() : controllerBox.getItemText(id - 1));
-        refreshControllerBox();
-    };
-    refreshControllerBox();
+    // Story 22.20: KEYS - the keyboards, one row per MIDI input device (controller profile, layer).
+    // An installation setting (Settings.json), not part of a preset. Standalone only.
+    keysBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
+    keysBtn.setTooltip("Keyboards: per MIDI input its controller profile and its layer (follows A / B / SPLIT, or always A, always B)");
+    keysBtn.setWantsKeyboardFocus(false);
+    keysBtn.onClick = [this] { showKeysDialog(); };
     if (! processor.isHostedByDaw())
-        addAndMakeVisible(controllerBox);
+        addAndMakeVisible(keysBtn);
 
-    // Story 22.11: the controller's own help page, opened beside the combo it belongs to.
+    // Story 22.11: the controller's own help page, opened beside the button it belongs to.
     controllerHelpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
     controllerHelpBtn.setTooltip("How the controller plays JASS");
     controllerHelpBtn.setWantsKeyboardFocus(false);
     controllerHelpBtn.onClick = [this] { showControllerHelp(); };
     if (! processor.isHostedByDaw())
         addAndMakeVisible(controllerHelpBtn);
-
-    // Story 22.19: B CH - the channel of a second keyboard that always plays layer B (two manuals).
-    // An installation setting like the profile (Settings.json). Standalone only.
-    layerBChannelBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
-    layerBChannelBox.addItem("B CH Off", 1);
-    for (int ch = 2; ch <= 11; ++ch)
-        if (SynthyProcessor::isValidLayerBChannel(ch))
-            layerBChannelBox.addItem("B CH " + juce::String(ch), ch);
-    layerBChannelBox.setTooltip("B CH: notes on this MIDI channel always play layer B - a second keyboard "
-                                "(set it to this channel). Off: every channel follows A / B and SPLIT.");
-    layerBChannelBox.setWantsKeyboardFocus(false);
-    layerBChannelBox.onChange = [this]
-    {
-        const int id = layerBChannelBox.getSelectedId();
-        processor.setLayerBChannel(id <= 1 ? 0 : id);
-        syncSplitButton();
-    };
-    {
-        const int bch = processor.getLayerBChannel();
-        layerBChannelBox.setSelectedId(bch > 0 ? bch : 1, juce::dontSendNotification);
-    }
-    if (! processor.isHostedByDaw())
-        addAndMakeVisible(layerBChannelBox);
 
     // Current-preset display
     presetNameLabel.setFont(juce::FontOptions(15.0f, juce::Font::bold));
@@ -828,7 +801,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Highlight played (ch.1) notes and the STEP SEQ preview (15.3) — turning a step lights the key
     // it will play — but never the ch.16 HOLD drone, which nobody played.
     keyboard->setMidiChannelsToDisplay(1 | (1 << (SynthyProcessor::kAuditionChannel - 1)));
-    keyboardChannelsShown = -1;   // 22.19: syncSplitButton adds B CH's keys (the second keyboard)
+    keyboardChannelsSet = false;   // 22.20: syncSplitButton adds the keyboards' carriers (standalone)
     // Listen in on the same keyboard state (Story 15.4): while a STEP SEQ figure is being recorded,
     // every played note — computer keys, on-screen keyboard, or the MIDI keyboard, which is the
     // whole appeal — is written into the cursor's step instead of played.
@@ -1056,36 +1029,6 @@ void SynthyEditor::showModulesMenu()
     modulesCallout = &(new KeepOpenCallout (std::move (panel), modulesBtn.getScreenBounds()))->box;
 }
 
-// Story 22.1: fill the controller combo (Auto + profile names) when the profile list changed, and
-// keep the selection and the tooltip (which profile Auto chose) current.
-void SynthyEditor::refreshControllerBox()
-{
-    // Item 1 reads "Auto: <profile>" while Auto is in charge — a fixed readout of what it chose.
-    const auto choice = processor.getControllerProfileChoice();
-    const auto active = processor.getActiveControllerProfile();
-    const juce::String autoText = choice.isNotEmpty() ? juce::String("Auto")
-                                : "Auto: " + (active.isNotEmpty() ? active : juce::String("none"));
-    if (controllerBoxRevision != processor.getControllerProfilesRevision() || controllerBox.getItemText(0) != autoText)
-    {
-        controllerBoxRevision = processor.getControllerProfilesRevision();
-        controllerBox.clear(juce::dontSendNotification);
-        controllerBox.addItem(autoText, 1);
-        int id = 2;
-        for (const auto& n : processor.getControllerProfileNames())
-            controllerBox.addItem(n, id++);
-    }
-    int sel = 1;
-    for (int i = 1; i < controllerBox.getNumItems(); ++i)
-        if (choice.isNotEmpty() && controllerBox.getItemText(i) == choice)
-            sel = i + 1;
-    if (controllerBox.getSelectedId() != sel)
-        controllerBox.setSelectedId(sel, juce::dontSendNotification);
-    const juce::String tip = "MIDI controller profile (files in %AppData%\\JASS\\Controllers). Active: "
-                           + (active.isNotEmpty() ? active : juce::String("none"));
-    if (controllerBox.getTooltip() != tip)
-        controllerBox.setTooltip(tip);
-}
-
 // Story 22.5: hand the processor what the rack shows — the selectable frames in reading order,
 // each with its countable controls (all banks). The processor keeps the selection while its module
 // is still in the list (on the other layer's frame too) and drops it otherwise.
@@ -1156,7 +1099,7 @@ void SynthyEditor::timerCallback()
     if (! processor.isHostedByDaw())
     {
         updateStandaloneTitle();   // 19.1: the channel opens after the editor; sessions come and go
-        refreshControllerBox();
+        syncSplitButton();         // 22.20: a keyboard pinned or let go gives HOLD its sides
         // 16.4: PERC's NOTE / AMP / PAN reach the selected lane's parameters — a new lane is a new
         // set of ids under the hardware knobs, so the frames are pushed again.
         if (const int lane = juce::roundToInt(processor.getAPVTS().getRawParameterValue(Parameters::ID::percLane)->load());
@@ -1374,8 +1317,8 @@ void SynthyEditor::timerCallback()
                     seqStopCursor();
                 else if (const int pending = seqPendingNote.exchange (-1); pending >= 0)
                 {
-                    // 22.19: a key of the second keyboard (B CH) writes into B's figure only.
-                    if ((pending & kSeqPendingFromB) == 0 || seqCursorLane == 1)
+                    // 22.20: a pinned keyboard's key writes into its own layer's figure only.
+                    if (((pending & kSeqPendingFromB) == 0 || seqCursorLane == 1) && ((pending & kSeqPendingFromA) == 0 || seqCursorLane == 0))
                         seqWriteNote (pending & 127);
                 }
             }
@@ -2231,8 +2174,9 @@ void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int m
     if (midiChannel == SynthyProcessor::kAuditionChannel || midiChannel == SynthyProcessor::kAuditionChannelB
         || midiChannel == SynthyProcessor::kDroneChannel)
         return;
-    const int bch = processor.getLayerBChannel();   // 22.19: marked, the timer keeps it out of A's figure
-    seqPendingNote.store((midiNote & 127) | (bch > 0 && midiChannel == bch ? kSeqPendingFromB : 0));
+    // 22.20: a pinned keyboard's key is marked - the timer writes it into its own layer's figure only.
+    const int pin = processor.pinOfChannel (midiChannel);
+    seqPendingNote.store((midiNote & 127) | (pin == SynthyProcessor::kPinB ? kSeqPendingFromB : pin == SynthyProcessor::kPinA ? kSeqPendingFromA : 0));
 }
 
 void SynthyEditor::handleNoteOff(juce::MidiKeyboardState*, int, int, float) {}
@@ -2292,17 +2236,18 @@ void SynthyEditor::syncSplitButton()
     if (keyboard == nullptr) return;
     const bool splitOn = processor.isSplitOn();
     keyboard->setSplitState (splitOn, processor.isSplitLearnArmed());
-    // 22.19: HOLD has two sides with SPLIT or with B CH set (the second keyboard's keys are B's side).
+    // 22.19 / 22.20: HOLD has two sides with SPLIT or while a keyboard is pinned to a layer.
     keyboard->setHoldState (processor.hasTwoHoldSides() && ! processor.isHostedByDaw(), processor.isHoldLeftOn(), processor.isHoldOn());
-    // 22.19: the keys of the second keyboard light up too (they play B); the drone's never do.
-    const int bch = processor.getLayerBChannel();
-    if (bch != keyboardChannelsShown)
+    // 22.20: the keys of every keyboard light up (their carriers, standalone only); the drone's
+    // never do. Hosted: channel 1 and the preview, as before.
+    if (! keyboardChannelsSet && ! processor.isHostedByDaw())
     {
-        keyboardChannelsShown = bch;
-        keyboard->setMidiChannelsToDisplay (1 | (1 << (SynthyProcessor::kAuditionChannel - 1)) | (bch > 0 ? (1 << (bch - 1)) : 0));
+        keyboardChannelsSet = true;
+        int mask = 1 | (1 << (SynthyProcessor::kAuditionChannel - 1));
+        for (int s = 0; s < SynthyProcessor::kMaxDevices; ++s)
+            mask |= 1 << (SynthyProcessor::kFirstCarrierChannel + s - 1);
+        keyboard->setMidiChannelsToDisplay (mask);
     }
-    if (const int id = bch > 0 ? bch : 1; layerBChannelBox.getSelectedId() != id)
-        layerBChannelBox.setSelectedId (id, juce::dontSendNotification);
 }
 
 bool SynthyEditor::keyPressed(const juce::KeyPress& key)
@@ -2329,7 +2274,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
     // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
     // 22.18: with SPLIT on, Enter is the left side's HOLD (B) and Shift+Enter the right side's (A).
-    // 22.19: so with B CH set too, with or without SPLIT.
+    // 22.20: so too while a keyboard is pinned to a layer, with or without SPLIT.
     const auto mods = key.getModifiers();
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
@@ -2661,6 +2606,169 @@ void SynthyEditor::showZoneHelp(rack::Rack::Zone zone)
 
     helpPanel->setVisible(true);
     helpPanel->toFront(false);
+}
+
+namespace
+{
+    // Story 22.20 - the KEYS dialog: one row per MIDI input device JASS has seen - its name, its
+    // controller profile (or none) and its layer. A change applies at once (the device's keys are
+    // released first). A device that is not connected stays greyed, with a button to remove its row.
+    class KeysPanel : public juce::Component, private juce::Timer
+    {
+    public:
+        explicit KeysPanel (SynthyProcessor& p) : proc (p)
+        {
+            heading.setText ("One row per MIDI input. Profile: what its knobs and pads do. Layer: what its keys play.",
+                             juce::dontSendNotification);
+            heading.setColour (juce::Label::textColourId, juce::Colour (0xffcbd5e1));
+            addAndMakeVisible (heading);
+            footer.setColour (juce::Label::textColourId, juce::Colour (0xff94a3b8));
+            footer.setJustificationType (juce::Justification::topLeft);
+            addAndMakeVisible (footer);
+            viewport.setViewedComponent (&list, false);
+            viewport.setScrollBarsShown (true, false);
+            addAndMakeVisible (viewport);
+            rebuild();
+            startTimerHz (4);
+        }
+
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff1e293b)); }
+
+        void resized() override
+        {
+            auto area = getLocalBounds().reduced (12);
+            heading.setBounds (area.removeFromTop (24));
+            area.removeFromTop (6);
+            footer.setBounds (area.removeFromBottom (kFooterH));
+            area.removeFromBottom (8);
+            viewport.setBounds (area);
+            const int w = viewport.getMaximumVisibleWidth();
+            list.setSize (w, rows.size() * kRowH);
+            for (int i = 0; i < rows.size(); ++i)
+            {
+                auto* r = rows[i];
+                auto line = juce::Rectangle<int> (0, i * kRowH, w, kRowH);
+                r->remove.setBounds (line.removeFromRight (80).reduced (4, 3));
+                r->layer.setBounds (line.removeFromRight (170).reduced (4, 3));
+                r->profile.setBounds (line.removeFromRight (180).reduced (4, 3));
+                r->name.setBounds (line.reduced (0, 3));
+            }
+        }
+
+    private:
+        static constexpr int kRowH = 30, kFooterH = 48, kMaxListH = 8 * kRowH + 4;
+        struct Row
+        {
+            juce::String device, storedProfile;   // the row's profile as kept (a layer change keeps it)
+            juce::Label name;
+            juce::ComboBox profile, layer;
+            juce::TextButton remove { "Remove" };
+        };
+        SynthyProcessor& proc;
+        juce::OwnedArray<Row> rows;
+        juce::Component list;
+        juce::Viewport viewport;
+        juce::Label heading, footer;
+        int shownRevision = -1, shownProfiles = -1;
+
+        void timerCallback() override
+        {
+            // Rebuilt only when something changed (a device came or went, a row changed, the
+            // Controllers folder) - never inside a combo's or button's own callback.
+            if (proc.getKeyboardsRevision() != shownRevision || proc.getControllerProfilesRevision() != shownProfiles)
+                rebuild();
+        }
+
+        void apply (Row& r, bool profileChanged)
+        {
+            juce::String profile = r.storedProfile;   // a layer change keeps the stored profile string
+            if (profileChanged)
+            {
+                const int pid = r.profile.getSelectedId();
+                profile = pid <= 1 ? juce::String (SynthyProcessor::kNoProfile) : r.profile.getItemText (pid - 1);
+                r.storedProfile = profile;
+            }
+            const int lid = r.layer.getSelectedId();
+            proc.setKeyboardRow (r.device, profile, lid == 2 ? SynthyProcessor::kPinA : lid == 3 ? SynthyProcessor::kPinB : SynthyProcessor::kFollow);
+        }
+
+        void rebuild()
+        {
+            shownRevision = proc.getKeyboardsRevision();
+            shownProfiles = proc.getControllerProfilesRevision();
+            rows.clear();
+            const auto names = proc.getControllerProfileNames();
+            for (const auto& k : proc.getKeyboards())
+            {
+                auto* r = rows.add (new Row());
+                r->device = k.name;
+                r->storedProfile = k.profile;
+                const bool noSlot = k.enabled && k.slot < 0;   // beyond the 8 slots
+                r->name.setText (k.name + (! k.enabled ? juce::String ("  (not connected)")
+                                                       : noSlot ? juce::String ("  (no slot: follows, no profile)") : juce::String()),
+                                 juce::dontSendNotification);
+                r->name.setColour (juce::Label::textColourId, juce::Colour (0xffe2e8f0));
+                r->name.setMinimumHorizontalScale (0.6f);
+                r->name.setTooltip (k.name);
+                r->profile.addItem ("No profile", 1);
+                // The acting profile is shown: the stored one, or - "" (first-seen default) or a name
+                // no longer in the folder - the one that acts for it.
+                const auto shown = (k.profile.isEmpty() || ! names.contains (k.profile)) ? k.activeProfile : k.profile;
+                int sel = 1;
+                for (int i = 0; i < names.size(); ++i)
+                {
+                    r->profile.addItem (names[i], i + 2);
+                    if (names[i] == shown)
+                        sel = i + 2;
+                }
+                r->profile.setSelectedId (sel, juce::dontSendNotification);
+                r->profile.setTooltip ("Controller profile of this input (files in %AppData%\\JASS\\Controllers)");
+                r->layer.addItem ("Follows A / B / SPLIT", 1);
+                r->layer.addItem ("Always A", 2);
+                r->layer.addItem ("Always B", 3);
+                r->layer.setSelectedId (k.layer == SynthyProcessor::kPinA ? 2 : k.layer == SynthyProcessor::kPinB ? 3 : 1, juce::dontSendNotification);
+                auto* raw = r;
+                r->profile.onChange = [this, raw] { apply (*raw, true); };
+                r->layer.onChange   = [this, raw] { apply (*raw, false); };
+                const juce::String device = k.name;
+                r->remove.onClick = [this, device] { proc.removeKeyboardRow (device); };   // the timer rebuilds
+                r->remove.setVisible (! k.enabled);
+                for (juce::Component* c : { (juce::Component*) &r->name, (juce::Component*) &r->profile, (juce::Component*) &r->layer })
+                {
+                    c->setAlpha (k.enabled && ! noSlot ? 1.0f : 0.5f);
+                    list.addAndMakeVisible (c);
+                }
+                list.addChildComponent (r->remove);
+            }
+            juce::String note = rows.isEmpty() ? juce::String ("No MIDI input seen yet. ") : juce::String();
+            note << "Switch each keyboard's main MIDI port on in Options > Audio/MIDI Settings (not its DAW / plug-in ports).";
+            if (proc.keyboardsOverflow())
+                note << "\nMore than " << SynthyProcessor::kMaxDevices << " inputs are on: the others follow A / B / SPLIT, without profile.";
+            footer.setText (note, juce::dontSendNotification);
+            const int listH = juce::jmin (kMaxListH, rows.size() * kRowH);
+            setSize (760, 12 + 24 + 6 + listH + 8 + kFooterH + 12);
+            resized();
+        }
+    };
+}
+
+// Story 22.20: KEYS - the non-modal keyboard dialog (one at a time; the editor deletes it).
+void SynthyEditor::showKeysDialog()
+{
+    if (auto* d = keysDialog.getComponent())
+    {
+        d->toFront (true);
+        return;
+    }
+    juce::DialogWindow::LaunchOptions o;
+    o.content.setOwned (new KeysPanel (processor));
+    o.dialogTitle = "Keyboards";
+    o.dialogBackgroundColour = juce::Colour (0xff1e293b);
+    o.escapeKeyTriggersCloseButton = true;
+    o.useNativeTitleBar = true;
+    o.resizable = false;
+    o.componentToCentreAround = this;
+    keysDialog = o.launchAsync();
 }
 
 void SynthyEditor::showControllerHelp()
@@ -3815,12 +3923,13 @@ void SynthyEditor::resized()
     modulesBtn.setBounds(headerRow.removeFromRight(120).reduced(8, 17));
     // Help-language selector sits just left of the MODULES button (Story 6.1).
     langBox.setBounds(headerRow.removeFromRight(66).reduced(4, 20));
-    // Right to left: B CH (22.19, standalone only - no room taken in a DAW, where it is hidden),
-    // the controller help "?" (22.11), the controller profile combo (22.1).
+    // Right to left: the controller help "?" (22.11) and KEYS (22.20) - standalone only, no room
+    // taken in a DAW, where both are hidden.
     if (! processor.isHostedByDaw())
-        layerBChannelBox.setBounds(headerRow.removeFromRight(92).reduced(4, 20));
-    controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
-    controllerBox.setBounds(headerRow.removeFromRight(140).reduced(4, 20));
+    {
+        controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
+        keysBtn.setBounds(headerRow.removeFromRight(64).reduced(4, 20));
+    }
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the
     // current-preset name belong together (the preset name is about what was loaded/saved).
     // Three columns since DELETE joined; the block widened so no button got smaller.

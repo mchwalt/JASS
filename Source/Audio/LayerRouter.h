@@ -15,9 +15,10 @@
 // STEP SEQ plays on its own channel (Story 21.7; one per layer since 21.8), routed to that layer,
 // not by pitch — an arpeggio crossing the split note stays in its layer. The keys on channel 1 are
 // the live hand; a layer whose pattern is running takes none of them (liveBlock), so a key plays
-// a layer live OR feeds its pattern. 22.19: with B CH set, the keys on that channel (a second
-// keyboard) always play B - the selection and the split are channel 1's. Everything that is not
-// a note (all-notes-off, controllers) reaches both.
+// a layer live OR feeds its pattern. 22.20: a keyboard pinned to a layer (its notes arrive on its
+// carrier channel, pinAMask / pinBMask) always plays that layer - the selection and the split are
+// for the following keys; the carriers of following keyboards are live keys like channel 1
+// (liveMask). Everything that is not a note (all-notes-off, controllers) reaches both.
 //
 // Audio thread only. No allocation: the two output buffers are the caller's, pre-sized.
 class LayerRouter
@@ -39,7 +40,10 @@ public:
         std::uint64_t droneBLo = 0, droneBHi = 0;   // 22.18: the drone notes for B (HOLD's sides); the rest to A
         int  auditionChannel = 15;
         int  auditionChannelB = 12;   // 21.8: layer B's STEP SEQ preview — always to B
-        int  bChannel      = 0;       // 22.19 B CH: a second keyboard's channel always plays B (0 = off)
+        // 22.20: bit `channel` - the live keys (channel 1 and the device carriers: a running
+        // figure takes them), and the carriers of keyboards pinned to A / to B.
+        std::uint32_t liveMask = 1u << 1;
+        std::uint32_t pinAMask = 0, pinBMask = 0;
     };
 
     // B off: nothing is copied — the caller hands `in` to layer A untouched (bit-exact pre-AD-16
@@ -106,16 +110,16 @@ private:
             return kB;
         if (ch == s.patternChannelA) return kA;
         if (ch == s.patternChannelB) return kB;
-        // 22.19: the second keyboard plays B whatever the selection and the split - unless B's
-        // running figure takes its keys, as it takes channel 1's.
-        if (s.bChannel > 0 && ch == s.bChannel)
-            return (std::uint8_t) (kB & ~s.liveBlock);
+        // 22.20: a pinned keyboard plays its layer whatever the selection and the split - unless
+        // that layer's running figure takes its keys, as it takes channel 1's.
+        if ((s.pinBMask >> ch) & 1u) return (std::uint8_t) (kB & ~s.liveBlock);
+        if ((s.pinAMask >> ch) & 1u) return (std::uint8_t) (kA & ~s.liveBlock);
         std::uint8_t d;
         if (s.playA && s.playB)
             d = ! s.split ? kBoth : (m.getNoteNumber() < s.splitNote ? kB : kA);
         else
             d = s.playB ? kB : kA;
-        if (ch == 1) d = (std::uint8_t) (d & ~s.liveBlock);   // the live keys only (as the chord filter); kNone = the pattern's
+        if ((s.liveMask >> ch) & 1u) d = (std::uint8_t) (d & ~s.liveBlock);   // the live keys only (as the chord filter); kNone = the pattern's
         return d;
     }
 

@@ -255,6 +255,18 @@ namespace PresetIO
         settingsFile().replaceWithText(juce::JSON::toString(v, false));
     }
 
+    // Story 22.20: a key that is no longer read (22.19's "LayerBChannel", 22.1's "ControllerProfile")
+    // leaves the file on the next write of the keyboards. Missing file or key: nothing to do.
+    inline void removeSetting(const juce::String& key)
+    {
+        if (! settingsFile().existsAsFile()) return;
+        auto v = juce::JSON::parse(settingsFile().loadFileAsString());
+        auto* obj = v.getDynamicObject();
+        if (obj == nullptr || ! obj->hasProperty(key)) return;
+        obj->removeProperty(key);
+        settingsFile().replaceWithText(juce::JSON::toString(v, false));
+    }
+
     // %AppData%\Roaming\JASS\RackLayout.json — the player's DEFAULT rack, grouped by zone:
     // {"ZONE": [{id, vis, alignR}, …], …} in rack order, one module per line, the array order
     // being the position — the same shape a preset's "RackLayout" field has (the flat

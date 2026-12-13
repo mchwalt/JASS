@@ -80,7 +80,10 @@ public:
 
     // Queue one pad event for the next processBlock, `offset` samples into the block (events must
     // arrive in buffer order). Hit: `value` = velocity 1..127; Pressure: 0..127; Release: unused.
-    void addPadEvent (int offset, PadEvent kind, int lane, int value) noexcept
+    // `source`: which input sent it (22.20: 0 the no-device path, 1 + slot a keyboard) - a lane held
+    // by two keyboards rolls at the harder pressure. Events are kept in offset order (several inputs
+    // queue theirs one after the other); equal offsets keep their arrival order.
+    void addPadEvent (int offset, PadEvent kind, int lane, int value, int source = 0) noexcept
     {
         if (lane < 0 || lane >= kLanes)
             return;
@@ -90,7 +93,12 @@ public:
                 roll[(size_t) lane] = {};   // a lost release must not leave the roll running
             return;
         }
-        pads[(size_t) padCount++] = { juce::jmax (0, offset), kind, (std::uint8_t) lane, (std::uint8_t) juce::jlimit (0, 127, value) };
+        offset = juce::jmax (0, offset);
+        int at = padCount++;
+        for (; at > 0 && pads[(size_t) at - 1].offset > offset; --at)
+            pads[(size_t) at] = pads[(size_t) at - 1];
+        pads[(size_t) at] = { offset, kind, (std::uint8_t) lane, (std::uint8_t) juce::jlimit (0, 127, value),
+                              (std::uint8_t) juce::jlimit (0, kSources - 1, source) };
     }
     // Story 22.10 — live recording. While `recording` is set and the pattern runs (`enabled`), each
     // pad hit and each on-grid roll repeat is quantised to the nearest step of its lane and queued
@@ -394,12 +402,15 @@ private:
     }
 
     // 22.3: one queued pad event, and each lane's roll (audio thread only).
-    struct PadQueued { int offset = 0; PadEvent kind = PadEvent::Hit; std::uint8_t lane = 0, value = 0; };
+    static constexpr int kSources = 9;   // 22.20: the no-device path + 8 keyboards
+    struct PadQueued { int offset = 0; PadEvent kind = PadEvent::Hit; std::uint8_t lane = 0, value = 0, source = 0; };
     struct Roll
     {
         bool held = false;      // the pad is down (hit seen, no release yet)
+        int  holders = 0;       // 22.20: pads holding this lane (two keyboards: the roll ends at the last release)
         bool rolling = false;
-        int  pressure = 0;      // latest pad pressure, 0..127
+        int  pressure = 0;      // pad pressure, 0..127 (22.20: the highest of the inputs holding it)
+        std::array<std::uint8_t, kSources> pressureBy {};   // 22.20: each input's latest pressure on this lane
         int  countdown = 0;     // samples to the next repeat while the pattern stands
         int  sinceHit = 0;      // samples since the pad's hit or the roll's last repeat (capped at a step)
     };
@@ -411,24 +422,46 @@ private:
             case PadEvent::Hit:
                 triggerLane ((int) e.lane, e.value / 127.0);   // the first hit keeps its velocity
                 recordHit ((int) e.lane, e.value, interval);   // 22.10: quantised into the grid
-                r = {};
-                r.held = true;
+                if (r.held)
+                    ++r.holders;   // 22.20: another pad joins a held lane - a running roll goes on
+                else
+                {
+                    r = {};
+                    r.held = true;
+                    r.holders = 1;
+                }
                 break;
             case PadEvent::Pressure:
+            {
                 if (! r.held)
                     break;
-                r.pressure = e.value;
-                if (! r.rolling && e.value >= kRollOn)
+                r.pressureBy[(size_t) e.source] = e.value;
+                int top = 0;
+                for (auto p : r.pressureBy) top = juce::jmax (top, (int) p);
+                r.pressure = top;
+                if (! r.rolling && r.pressure >= kRollOn)
                 {
                     r.rolling = true;
                     // Standing: the first repeat one step after the roll starts (+1: the count
                     // already ticks on this very sample, after the event).
                     r.countdown = interval + 1;
                 }
-                else if (r.rolling && e.value < kRollOff)
+                else if (r.rolling && r.pressure < kRollOff)
                     r.rolling = false;
                 break;
+            }
             case PadEvent::Release:
+                if (r.holders > 1)   // 22.20: another pad still holds the lane - its roll goes on
+                {
+                    --r.holders;
+                    r.pressureBy[(size_t) e.source] = 0;
+                    int top = 0;
+                    for (auto p : r.pressureBy) top = juce::jmax (top, (int) p);
+                    r.pressure = top;
+                    if (r.rolling && r.pressure < kRollOff)
+                        r.rolling = false;
+                    break;
+                }
                 r = {};
                 break;
         }

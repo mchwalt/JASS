@@ -4,8 +4,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Profil**
 
-- **Header-Auswahl** — **Auto** wählt das Profil nach dem Namen des MIDI-Eingangs (MiniLab 3, sonst Generic (GM)); oder von Hand wählen
-- **Layer** — ein Regler bewegt den Layer, den du bearbeitest: A, B oder beide bei A+B
+- **KEYS** (Header) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
+- **Layer** — die Regler eines folgenden Keyboards bewegen den Layer, den du bearbeitest: A, B oder beide bei A+B; ein Keyboard auf Always A / B bewegt seinen eigenen Layer
 - **Display** — im DAW-Programm, nur Standalone: das markierte Modul (und seine Bank); beim Drehen eines Reglers oder Faders dessen Name und Wert, bei Drehregler und Fader mit Balken (eine Liste oder ein Schalter zeigt ihren Text); 1,5 s danach wieder das Modul
 
 **Drehregler und Hauptencoder**
@@ -59,16 +59,20 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 
-**Zweites Keyboard (B CH)**
+**Mehrere Keyboards (KEYS)**
 
-- **B CH** — die Auswahl neben der Controller-Auswahl: Noten auf diesem MIDI-Kanal spielen immer Layer B, wie ein zweites Manual; Off = jeder Kanal folgt A / B und SPLIT
-- **Einrichten** — das zweite Keyboard auf diesen Kanal stellen und beide MIDI-Eingänge einschalten (Options > Audio/MIDI Settings)
-- **Hauptkeyboard** — Kanal 1 spielt wie bisher: A, B, A+B oder SPLIT
-- **Kanäle** — 2–9 oder 11; die Pads behalten ihren Kanal: liegen die Pads eines Profils auf dem B-CH-Kanal, gewinnen sie, B bekommt dort nichts
-- **Drehregler** — die Drehregler des zweiten Keyboards wirken nur, wo der Profileintrag jeden Kanal nimmt; sie bewegen den bearbeiteten Layer, nicht B
-- **B CH gesetzt** — Layer B läuft immer; auf Off stellen, wenn kein zweites Keyboard angeschlossen ist
-- **Bend, Mod** — die Strips des zweiten Keyboards bewegen nur Layer B
-- **HOLD B** — hält die Tasten des zweiten Keyboards (Enter), mit oder ohne SPLIT; siehe Hilfe von KEYBOARD
+- **Einmal einrichten** — KEYS im Header: pro Eingang ein Profil (oder No profile) und ein Layer; Änderungen wirken sofort und bleiben gespeichert
+- **Nur den Haupt-Port einschalten** — in Options > Audio/MIDI Settings den Haupt-MIDI-Port jedes Keyboards einschalten (MPK mini: 'MIDI Port'), nicht seine DAW- oder Plug-in-Ports
+- **Follows A / B / SPLIT** — das Keyboard spielt wie das Hauptkeyboard
+- **Always A / Always B** — seine Tasten spielen diesen Layer an jeder Stelle, mit und ohne SPLIT, wie ein zweites Manual; dieser Layer läuft dann immer
+- **Bend, Mod** — bewegen nur die Layer, die dieses Keyboard spielt
+- **Drehregler** — ein Keyboard mit festem Layer bewegt diesen Layer, auch den Zwilling des markierten Moduls dort; ein Modul ohne Zwilling bewegt es nicht
+- **HOLD** — mit einem Keyboard auf festem Layer hat HOLD zwei Seiten: B links (Enter), A rechts (Shift+Enter); siehe Hilfe von KEYBOARD
+- **Pads, Transport, Shift** — Pads und Stop / Play / Record / Tap von jedem Keyboard wirken auf dasselbe PERC und denselben STEP SEQ; Shift gehört zu seinem Keyboard
+- **No profile** — seine Noten auf Kanal 10 sind Tasten, seine Drehregler tun nichts
+- **Nicht verbunden** — die Zeile bleibt grau; Remove löscht sie
+- **Erkannt am Port-Namen** — eine andere USB-Buchse kann dem Keyboard einen neuen Namen geben und damit eine neue Zeile: diese einrichten und die alte mit Remove löschen
+- **Mehr als 8 Eingänge** — die übrigen folgen A / B / SPLIT ohne Profil
 
 **Andere Keyboards**
 
