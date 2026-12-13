@@ -73,7 +73,7 @@ BUSY_HINT = ("JASS answered busy: another client holds its only control slot - m
              "'jass' server of a Claude Code session. Free it (restart or disconnect that server from "
              "/mcp, or close that session) and run again.")
 
-DEFAULT_BUDGET = 600      # provisional until render speed is measured live (report: Speed line)
+DEFAULT_BUDGET = 1500     # measured live 2026-12-13: note 0.06 s, 4-bar figure 0.19 s per candidate -> 1.5 / 5 min
 DEFAULT_PLATEAU = 8       # generations without a gain of PLATEAU_REL
 PLATEAU_REL = 1e-3
 DEFAULT_RESTARTS = 3      # IPOP restarts after a plateau / convergence while budget is left
