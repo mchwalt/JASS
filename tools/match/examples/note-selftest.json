@@ -1,0 +1,70 @@
+{
+  "comment": "Self-test, note: render 'target' as the reference (--make-ref), then match from INIT. 7 knobs + OSC 1 WAVE.",
+  "mode": "note",
+  "start": {
+    "reset": true,
+    "modules": {
+      "filter": true
+    },
+    "params": {
+      "osc1UniVoices": 3
+    }
+  },
+  "stimulus": {
+    "note": "C3",
+    "velocity": 100,
+    "length": 1.5,
+    "seconds": 2.0
+  },
+  "space": {
+    "osc1Wave": [
+      "Sine",
+      "Sawtooth",
+      "Square",
+      "Triangle",
+      "SuperSaw"
+    ],
+    "filterCutoff": [
+      100,
+      10000,
+      "log"
+    ],
+    "filterReso": [
+      0.3,
+      6.0
+    ],
+    "attack": [
+      0.001,
+      1.0,
+      "log"
+    ],
+    "decay": [
+      0.01,
+      2.0,
+      "log"
+    ],
+    "sustain": [
+      0.0,
+      1.0
+    ],
+    "release": [
+      0.01,
+      2.0,
+      "log"
+    ],
+    "osc1UniDetune": [
+      0.0,
+      1.0
+    ]
+  },
+  "target": {
+    "osc1Wave": "Square",
+    "filterCutoff": 1400,
+    "filterReso": 2.2,
+    "attack": 0.04,
+    "decay": 0.5,
+    "sustain": 0.45,
+    "release": 0.4,
+    "osc1UniDetune": 0.35
+  }
+}

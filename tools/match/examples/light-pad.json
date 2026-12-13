@@ -1,0 +1,66 @@
+{
+  "comment": "The Light in transit pad. Window: a held chord or note from the reference stem; copy this file to %AppData%\\JASS\\Match\\ and set note/length there to what plays in the window. Compare with the hand-made 'Light Pad' via light-pad-score.json.",
+  "mode": "note",
+  "start": {
+    "reset": true,
+    "modules": {
+      "filter": true,
+      "osc2": true
+    },
+    "params": {
+      "osc1UniVoices": 3
+    }
+  },
+  "stimulus": {
+    "note": "C3",
+    "length": 5.0,
+    "seconds": 6.0
+  },
+  "space": {
+    "osc1Wave": [
+      "Sawtooth",
+      "Square",
+      "Triangle",
+      "SuperSaw"
+    ],
+    "osc2Wave": [
+      "Sawtooth",
+      "Square",
+      "Triangle",
+      "SuperSaw"
+    ],
+    "osc1UniDetune": [
+      0.0,
+      1.0
+    ],
+    "filterCutoff": [
+      100,
+      8000,
+      "log"
+    ],
+    "filterReso": [
+      0.3,
+      4.0
+    ],
+    "attack": [
+      0.005,
+      3.0,
+      "log"
+    ],
+    "decay": [
+      0.05,
+      5.0,
+      "log"
+    ],
+    "sustain": [
+      0.0,
+      1.0
+    ],
+    "release": [
+      0.05,
+      5.0,
+      "log"
+    ]
+  },
+  "restarts": 3
+}

@@ -164,6 +164,22 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **Sound matching: from a reference clip to a preset (Story 19.4).** Rebuilding a sound from a
+  record (Light in transit, Der Mussolini, Los Niños) meant measuring it with audio-measure and
+  then turning knobs by hand until it came close - the measuring was automated, the matching was
+  not. `tools/match/jass_match.py` closes the loop outside the app, as decided for every AI tool
+  (2026-12-04): it renders candidates through the control channel's `render`, compares each with
+  the reference clip (log-mel timbre, RMS envelope, per-note articulation for a figure, width; both
+  at the same rate and loudness, so level does not count) and lets CMA-ES move a small, named set
+  of parameters - continuous knobs and discrete choices such as WAVE or SLOPE together, because a
+  wrong waveform cannot be fixed with a filter knob. It starts from INIT like sound design from
+  words (19.2), stops at a render budget, a plateau or Ctrl+C, and always writes a report (start
+  and end values, score curve, renders) next to the best render; the best patch stays loaded for
+  the maintainer's A/B, whose ear has the last word, and is saved only with `--save`. numpy and
+  the `cma` package are allowed for `tools/match/` only (`python -m pip install cma`) - the one
+  exception to the standard-library rule, since scoring hundreds of renders needs real spectra
+  and a real optimiser. Reference audio never enters the repo; the tool refuses paths inside it.
+  No change to the app.
 - **A second keyboard plays layer B: B CH (Story 22.19).** Two keyboards on JASS played the same
   thing - every live key followed the A / B / A+B selection and SPLIT, whatever channel it came on;
   the maintainer wanted one keyboard for B and one for A, like two manuals (2026-12-10). The new

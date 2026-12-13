@@ -161,7 +161,12 @@ replace the AppData copy manually (or delete it and restart).
 ### 3.4 Python tooling (offline only — never part of the build)
 
 All scripts are **standard-library only** (no numpy — project rule: measure
-DSP with your own FFT/cmath):
+DSP with your own FFT/cmath) — with **one exception: `tools/match/`** (Story
+19.4, maintainer decision 2026-12-05) uses **numpy and the `cma` package**
+(CMA-ES), because its loop scores hundreds of renders with log-mel spectra and
+needs a real optimiser; it is never imported by any other tool. Install once:
+`python -m pip install cma` (numpy comes with it if missing). No scipy, no ML
+framework.
 
 | Script | Purpose |
 |---|---|
@@ -175,6 +180,9 @@ DSP with your own FFT/cmath):
 | `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` and `help` (§7.4) |
 | `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0, timbre (centroid, HF / low ratio, L/R correlation, decay) (also on its own) |
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
+| `tools/match/jass_match.py` | **numpy + cma** - sound matching: move a small set of parameters until a render matches a reference clip (CMA-ES over the control channel, report per run) (§7.4, `tools/match/README.md`) |
+| `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width |
+| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) |
 
 ---
 
@@ -627,6 +635,36 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   `syncTempo`; the grid is `seqSync` / `percSync` (a 16-step bar wants 1/16 -
   some presets run 1/8). Patterns are written live only; JASS writes the
   preset file.
+- **Sound matching (Story 19.4)** - `tools/match/jass_match.py` (numpy +
+  `cma`, the §3.4 exception) moves a small, named set of parameters (at most
+  12: continuous knobs in their own units, `[lo, hi]` or `[lo, hi, "log"]`,
+  and discrete choices such as WAVE or SLOPE) until a render matches a
+  reference clip. It talks to the channel directly through `jass_ctl.py` (one
+  connection; hundreds of calls, no MCP client timeout): `session.begin`,
+  `app.reset` (INIT) plus the fixed settings of its `run.json`, then per
+  candidate `param.set` for each searched parameter and `render` of the
+  stimulus (a held note, a note list, or a `pattern.set` figure played from a
+  held root) at the clip's length. The metric (`features.py`) compares both at
+  the render's rate and the same loudness (RMS-normalised): log-mel spectrum
+  mean and frame sequence, RMS envelope (attack weighted), and in figure mode
+  per-note segments at the reference's onsets (jass_measure's detector) with
+  an articulation (gate) term; L/R correlation for a stereo reference. CMA-ES
+  searches continuous and integer coordinates together (IPOP restarts after a
+  plateau); a choices-only space tries every combination when it fits the
+  budget. It stops at `--budget` renders, a plateau or Ctrl+C and writes
+  `report.md`, `curve.csv`, `best.json` and `best.wav` in every case. The best
+  patch stays loaded and the session open for the A/B (`session.end` restores
+  the player's sound; `--end-session` does it at once); `--save NAME` stores it
+  with `preset_save` rules (never over an existing preset). `--make-ref` renders
+  run.json's `target` as a reference (the self-tests). Reference audio and run
+  folders are refused inside the repo (default
+  `%AppData%\JASS\Match\runs\`). Every render briefly silences the live
+  audio - announce a run to whoever listens. JASS serves one control client:
+  a run that stops with "JASS answered busy" found the slot held by another
+  client, usually the MCP `jass` server of a Claude Code session - restart or
+  disconnect it from `/mcp` first. Format and recipes:
+  `tools/match/README.md`; selftest without JASS:
+  `python -I tools/match/selftest.py`.
 - **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
   against a fake channel (initialize, tools/list, a call, a channel error, one
   connection, reconnect, a stalled command sent once, busy, JASS down,

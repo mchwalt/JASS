@@ -1,0 +1,20 @@
+{
+  "comment": "Baseline: score the hand-made Light Pad on the same reference, window and stimulus (run with --budget 1). The one-knob space spans the whole range, so the start render is the preset as saved.",
+  "mode": "note",
+  "start": {
+    "reset": false,
+    "preset": "Light Pad"
+  },
+  "stimulus": {
+    "note": "C3",
+    "length": 5.0,
+    "seconds": 6.0
+  },
+  "space": {
+    "filterCutoff": [
+      20,
+      20000,
+      "log"
+    ]
+  }
+}
