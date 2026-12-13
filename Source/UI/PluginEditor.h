@@ -688,6 +688,8 @@ private:
     // to that top-level window so we can detach the look in the destructor.
     std::unique_ptr<juce::LookAndFeel> standaloneTitleLnF;
     juce::Component::SafePointer<juce::DocumentWindow> standaloneWin;
+    int titleKeyboardsRevision = -1;                   // 22.20: the title bar lists the connected keyboards
+    juce::String titleKeyboards;
     juce::Component::SafePointer<juce::CallOutBox> modulesCallout;   // MODULES call-out; dismissed on teardown
     bool title3DAnimated = true;     // persisted: 3D header animation on/off (right-click title)
     int  loadedFormatVersion = 4;    // FormatVersion of the last preset loaded via the LOAD dialog

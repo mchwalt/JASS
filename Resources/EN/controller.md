@@ -4,7 +4,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 **Profile**
 
-- **KEYS** (title bar, beside Options) — one row per MIDI input: its profile and its layer; a new input gets the profile whose name matches (MiniLab 3), otherwise Generic (GM)
+- **KEYS** (title bar, beside Options; right of it the connected keyboards and their layer) — one row per MIDI input: its profile and its layer; a new input gets the profile whose name matches (MiniLab 3), otherwise Generic (GM)
 - **Layer** — a following keyboard's controls move the layer you edit: A, B, or both in A+B; a keyboard set to Always A / B moves its own layer
 - **Display** — DAW program, standalone: the marked module (and its bank); while you turn a knob or move a fader its name and value, with a bar for a knob or fader (a list or switch shows its text); back to the module 1.5 s later
 

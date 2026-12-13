@@ -1463,9 +1463,26 @@ juce::String SynthyEditor::savePresetFile(const juce::File& f)
 // Standalone title strip: "JUCE" plus the control channel's tag (19.1) - the only UI it has.
 void SynthyEditor::updateStandaloneTitle()
 {
-    if (auto* dw = standaloneWin.getComponent())
-        if (const auto title = "JUCE" + processor.controlTitleSuffix(); dw->getName() != title)
-            dw->setName (title);
+    auto* dw = standaloneWin.getComponent();
+    if (dw == nullptr)
+        return;
+    // 22.20: right of KEYS, the keyboards connected now with their layer (maintainer 2026-12-13);
+    // rebuilt only when the KEYS rows change (plugged, unplugged, row edited).
+    if (const int rev = processor.getKeyboardsRevision(); rev != titleKeyboardsRevision)
+    {
+        titleKeyboardsRevision = rev;
+        juce::StringArray parts;
+        for (const auto& k : processor.getKeyboards())
+            if (k.enabled)
+                parts.add (k.name + " (" + (k.layer == SynthyProcessor::kPinA ? juce::String ("A")
+                                            : k.layer == SynthyProcessor::kPinB ? juce::String ("B")
+                                                                                : juce::String ("follows")) + ")");
+        titleKeyboards = parts.joinIntoString (juce::String::fromUTF8 ("  \xc2\xb7  "));
+    }
+    const auto juceTitle = "JUCE" + processor.controlTitleSuffix();
+    const auto title = titleKeyboards.isEmpty() ? juceTitle : titleKeyboards + "     |     " + juceTitle;
+    if (dw->getName() != title)
+        dw->setName (title);
 }
 
 // The header's RESET (also the control channel's app.reset, Story 19.1).

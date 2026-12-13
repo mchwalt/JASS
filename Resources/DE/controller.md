@@ -4,7 +4,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Profil**
 
-- **KEYS** (Titelleiste, neben Options) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
+- **KEYS** (Titelleiste, neben Options; rechts davon die angeschlossenen Keyboards mit ihrem Layer) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
 - **Layer** — die Regler eines folgenden Keyboards bewegen den Layer, den du bearbeitest: A, B oder beide bei A+B; ein Keyboard auf Always A / B bewegt seinen eigenen Layer
 - **Display** — im DAW-Programm, nur Standalone: das markierte Modul (und seine Bank); beim Drehen eines Reglers oder Faders dessen Name und Wert, bei Drehregler und Fader mit Balken (eine Liste oder ein Schalter zeigt ihren Text); 1,5 s danach wieder das Modul
 
