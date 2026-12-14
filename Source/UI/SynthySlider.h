@@ -60,6 +60,14 @@ public:
     // Unset, or returning NaN (no clean baseline), a double-click does nothing.
     std::function<double()> presetBaseline;
 
+    // Keys are never a knob's: JUCE's Slider nudges its value on the arrow keys whenever it or its
+    // value box holds the focus - and the focus lands there more often than a click (a closed file
+    // dialog, a re-activated window: JUCE hands it to the first focusable child, an editable value
+    // box). The arrows then turned a knob unseen instead of moving STEP SEQ's writing ring or
+    // shifting the octave (maintainer 2026-12-14). Returning false lets every key bubble on to the
+    // editor. Typing into an open value box is unaffected: its TextEditor handles its own keys.
+    bool keyPressed(const juce::KeyPress&) override { return false; }
+
     void mouseDoubleClick(const juce::MouseEvent& e) override
     {
         if (presetBaseline)

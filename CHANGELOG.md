@@ -48,7 +48,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   in STEP SEQ (or on a page A-D, FOLLOW, the collapse arrow, LOAD / SAVE MIDI, COPY, x2) handed
   the keyboard focus to the first value box in the module; from then on ← / → no longer moved the
   writing ring but nudged that knob, while ENTER still worked (maintainer 2026-12-14). The
-  title-bar buttons now leave the focus where it is, like every knob and switch in the rack.
+  title-bar buttons now leave the focus where it is, like every knob and switch in the rack - and
+  since the focus also lands on a value box when a file dialog closes or the window comes back,
+  no knob takes keys any more: the arrows always reach the ring and the octave shift.
 
 - **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency
   being played, but from one value for both layers: with SPLIT on and layer A on screen, a key
