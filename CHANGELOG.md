@@ -44,6 +44,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **The arrow keys keep working after a click on a module's title-bar button.** A click on GATE
+  in STEP SEQ (or on a page A-D, FOLLOW, the collapse arrow, LOAD / SAVE MIDI, COPY, x2) handed
+  the keyboard focus to the first value box in the module; from then on ← / → no longer moved the
+  writing ring but nudged that knob, while ENTER still worked (maintainer 2026-12-14). The
+  title-bar buttons now leave the focus where it is, like every knob and switch in the rack.
+
 - **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency
   being played, but from one value for both layers: with SPLIT on and layer A on screen, a key
   on B's side turned A's FREQ knobs too, and A's oscillators looked as if they were playing

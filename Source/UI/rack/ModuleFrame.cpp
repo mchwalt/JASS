@@ -420,6 +420,10 @@ namespace rack
             altRowBtn->setClickingTogglesState (true);
             altRowBtn->setTooltip ("Flip the step knobs between PITCH and " + desc.altRowTitle);
             altRowBtn->setWantsKeyboardFocus (false);
+            // A click must not move the focus either: JUCE then hands it to the frame's first focusable
+            // child - an editable value box - and its Slider eats the arrow keys from then on (STEP SEQ's
+            // ← / → died after one click on GATE, maintainer 2026-12-14). Same for every header button.
+            altRowBtn->setMouseClickGrabsKeyboardFocus (false);
             altRowBtn->onClick = [this] { altRowActive = altRowBtn->getToggleState(); applyAltRow(); };
             addAndMakeVisible (*altRowBtn);
         }
@@ -432,6 +436,7 @@ namespace rack
             auto* b = actionBtns.add (new juce::TextButton (act.title));
             b->setTooltip (act.tooltip);
             b->setWantsKeyboardFocus (false);
+            b->setMouseClickGrabsKeyboardFocus (false);
             if (act.onToggle)   // a latch, like the row toggle — the callback gets the state
             {
                 b->setClickingTogglesState (true);
@@ -463,6 +468,7 @@ namespace rack
                 slot->setTooltip (juce::String (dir < 0 ? "Previous" : "Next")
                                   + " page of steps (stepping by hand pauses FOLLOW)");
                 slot->setWantsKeyboardFocus (false);
+                slot->setMouseClickGrabsKeyboardFocus (false);
                 slot->onClick = [this, dir]
                 {
                     const int p = shownPage() + dir;
@@ -486,6 +492,7 @@ namespace rack
             followBtn->setTooltip ("Follow the playhead: the shown page flips with the running "
                                    "pattern. Picking a page by hand pauses it; latch again to resume.");
             followBtn->setWantsKeyboardFocus (false);
+            followBtn->setMouseClickGrabsKeyboardFocus (false);
             followBtn->onClick = [this]
             {
                 if (desc.paging.setFollow) desc.paging.setFollow (followBtn->getToggleState());
@@ -517,6 +524,7 @@ namespace rack
             collapseBtn->setTooltip ("Show or fold the " + desc.collapseTitle.toLowerCase()
                                      + " display; the rack re-packs around it");
             collapseBtn->setWantsKeyboardFocus (false);
+            collapseBtn->setMouseClickGrabsKeyboardFocus (false);
             collapseBtn->onClick = [this]
             {
                 collapsedState = ! collapseBtn->getToggleState();
