@@ -6708,12 +6708,6 @@ namespace
                         && ! CP::fixedTarget (ps.controls[0], 0, t),
                     "@playStop parses to Kind::PlayStop (no fixed parameter); device is trimmed");
         }
-        expect (CP::jumpSelectIndex (0, 4) == 0 && CP::jumpSelectIndex (127, 4) == 3 && CP::jumpSelectIndex (31, 4) == 0
-                    && CP::jumpSelectIndex (32, 4) == 1 && CP::jumpSelectIndex (64, 2) == 1 && CP::jumpSelectIndex (63, 2) == 0
-                    && CP::jumpSelectIndex (64, 0) == -1 && CP::jumpSelectIndex (127, 1) == 0,
-                "jumpSelectIndex: equal segments, 127 = the last, no count = -1");
-
-        // --- two slots, one device ---------------------------------------------------------------
         auto cc = [&r] (int slot, int num, int val) { r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::controllerEvent (1, num, val), 0); };
         auto tick = [&r] { r.block(); r.p->pollControllersForTest(); };
         auto sel = [&r] { return r.p->getControllerSelection(); };
@@ -6725,47 +6719,73 @@ namespace
         Frame a { "a", false, { knob ("filterCutoff", 0), knob ("filterReso", 0), knob ("attack", 0), knob ("decay", 0), knob ("sustain", 0),
                                 knob ("release", 0), knob ("lfo1Rate", 0), knob ("lfo1Depth", 1) } };   // two banks
         Frame b { "b", false, { knob ("chorusMix", 0) } }, c { "c", false, { knob ("delayMix", 0) } }, d { "d", false, { knob ("reverbMix", 0) } };
-        r.p->setControllerFrames ({ a, b, c, d });   // four segments: 0-31, 32-63, 64-95, 96-127
+        r.p->setControllerFrames ({ a, b, c, d });
         r.p->clearControllerSelection();
         cc (0, 31, 10); tick();
         const bool firstQuiet = ! sel().valid;
-        cc (0, 31, 40); tick();
-        const bool crossed = sel().valid && sel().entryId == "b";
-        cc (0, 31, 45); tick();
-        const bool sameSegment = sel().entryId == "b";
-        expect (firstQuiet && crossed && sameSegment, "jump select: the first message picks nothing, crossing into a segment picks its module, inside it nothing");
+        cc (0, 31, 18); tick();    // nothing selected, one step right: the first module
+        const bool firstPicked = sel().valid && sel().entryId == "a";
+        cc (0, 31, 22); tick();    // half a step: nothing
+        const bool halfQuiet = sel().entryId == "a";
+        cc (0, 31, 26); tick();    // the rest of the step: the next module
+        const bool stepped = sel().entryId == "b";
+        cc (0, 31, 90); tick();    // a fast turn: many steps, clamped at the last
+        const bool clamped = sel().entryId == "d";
+        expect (firstQuiet && firstPicked && halfQuiet && stepped && clamped,
+                "jump select: first message only the reference; kJumpModuleStep of travel = one module, never past the last");
+        cc (0, 31, 82); tick();    // back one step
+        const bool back = sel().entryId == "c";
+        cc (0, 31, 0); tick();     // the knob's start: the first module
+        const bool toFirst = sel().entryId == "a";
+        cc (0, 31, 127); tick();   // the knob's end: the last module
+        const bool toLast = sel().entryId == "d";
+        cc (0, 31, 127); tick();   // its end again (sent once at the device - and again it moves nothing)
+        cc (0, 31, 119); tick();   // from the end one step back
+        expect (back && toFirst && toLast && sel().entryId == "c", "jump select: 0 / 127 jump to the first / last module, from there it steps back");
         r.p->clearControllerSelection();
-        cc (0, 31, 47); tick();
-        expect (sel().valid && sel().entryId == "b", "jump select, nothing selected: a nudge inside a segment picks its module at once");
+        cc (0, 31, 111); tick();
+        expect (sel().valid && sel().entryId == "d", "jump select, nothing selected: a step left picks the last module");
+        r.p->selectControllerModule ("b", false);
+        cc (0, 31, 119); tick();
+        expect (sel().entryId == "c", "jump select: after a click it steps on from the clicked module");
         r.p->selectControllerModule ("a", false);
-        cc (0, 31, 50); tick();
-        expect (sel().entryId == "a" && sel().bank == 0, "jump select: after a click elsewhere the knob changes nothing until it crosses a segment");
+        cc (0, 31, 50); tick();    // a fresh reference for the Shift part (back 69 units: clamped at the first)
 
         cc (1, 17, 127); tick();   // SHIFT on the DAW port
         const bool peerShift = r.p->shiftHeldForTest (0) && r.p->shiftHeldForTest (1);
-        cc (0, 31, 52); tick();    // under Shift: the bank by position (A has two) - 52 is still in the first half, as 50 was
+        cc (0, 31, 52); tick();    // under Shift: the bank steps relatively (A has two) - 2 units are no step
         const bool bankQuiet = sel().entryId == "a" && sel().bank == 0;
-        cc (0, 31, 100); tick();   // a second tick under Shift: crosses into the second half = bank 2
+        cc (0, 31, 64); tick();    // a second tick under Shift: 12 units of travel in all = the next bank
         const bool bankPicked = sel().entryId == "a" && sel().bank == 1;
+        cc (0, 31, 76); tick();    // another step past the last bank: round to the first
+        const bool bankWrapped = sel().entryId == "a" && sel().bank == 0;
+        cc (0, 31, 64); tick();    // and back the other way: round to the last
+        const bool bankBack = sel().entryId == "a" && sel().bank == 1;
+        {   // as at the device: one unit per tick, many ticks
+            int v = 64;
+            for (int i = 0; i < 13; ++i) { cc (0, 31, ++v); tick(); }
+        }
+        const bool bankSlow = sel().entryId == "a" && sel().bank == 0;   // 13 units one by one: one step, round to the first
+        cc (0, 31, 64); tick();
         cc (1, 17, 0); tick();
-        expect (peerShift && bankQuiet && bankPicked && ! r.p->shiftHeldForTest (0),
-                "shared Shift: SHIFT on the DAW port makes knob 8 on the MIDI port pick the bank by position, across ticks");
-        cc (0, 31, 105); tick();   // Shift released, same module segment (3) as at 100: no jump
+        expect (peerShift && bankQuiet && bankPicked && bankWrapped && bankBack && bankSlow && ! r.p->shiftHeldForTest (0),
+                "shared Shift: SHIFT on the DAW port makes knob 8 on the MIDI port step the bank, across ticks, wrapping round both ways");
+        cc (0, 31, 66); tick();    // Shift released: 2 units, no module step - bank travel does not carry over
         const bool noJumpAfterShift = sel().entryId == "a" && sel().bank == 1;
-        cc (0, 31, 60); tick();
-        expect (noJumpAfterShift && sel().entryId == "b", "after Shift the first nudge does not jump; crossing a segment picks by position");
-        r.p->setControllerFrames ({ a, b });   // two modules now: knob at 60 stands in A's half
-        cc (0, 31, 62); tick();
-        expect (sel().entryId == "b", "jump select: a changed module count moves nothing until a segment is crossed");
+        cc (0, 31, 74); tick();
+        expect (noJumpAfterShift && sel().entryId == "b", "after Shift the knob steps the module again from where Shift left it");
+        r.p->setControllerFrames ({ a, b });   // two modules now: the end is the second
+        cc (0, 31, 127); tick();
+        expect (sel().entryId == "b", "jump select: the knob's end follows a changed module count");
         r.p->setControllerFrames ({ a, b, c, d });
 
         // A tick with a plain and a held value while Shift is held (plain knob, then SHIFT, then the
         // knob under Shift - three blocks, one poll): the held one only, the plain is dropped.
         r.p->selectControllerModule ("a", false);
-        cc (0, 31, 20); tick();   // reference: module segment 0, bank half 0
-        cc (0, 31, 120); r.block();   // plain: alone it would pick "d"
+        cc (0, 31, 20); tick();   // reference: module segment 0
+        cc (0, 31, 120); r.block();   // plain: alone it would step to "d"
         cc (1, 17, 127); r.block();
-        cc (0, 31, 121); tick();      // held: bank half 1
+        cc (0, 31, 32); tick();       // held: 12 units from the reference = the next bank
         const bool mixedHeld = sel().entryId == "a" && sel().bank == 1;
         cc (1, 17, 0); tick();
         expect (mixedHeld, "a tick with a plain and a held knob value under Shift takes the held one - no module jump");

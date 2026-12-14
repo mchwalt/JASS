@@ -79,8 +79,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Setup** — PLUGIN mode (PLUGIN/DAW button; the MPK keeps it); in Audio/MIDI Settings switch on 'MPK mini IV' (or 'MIDI Port') and its DAW port ('MIDIIN2' or 'DAW Port'), not MIDIIN3 / MIDIIN4 or the Plugin / Software Control port: they repeat pads and knobs
 - **KEYS** — both ports get the MPK Mini IV profile; leave the DAW port's layer on Follows A / B / SPLIT; a row you had before keeps its profile: pick MPK Mini IV there once
 - **Knobs 1–7** — the marked module, nothing marked: as on the MiniLab; knob and value reach their ends together
-- **Knob 8** — its position marks the module: the rack in reading order across its travel; a module changes only once the knob crosses into another one's stretch, so a click elsewhere or a bank turn is not undone by a nudge; nothing marked: a turn marks at once
-- **Shift + knob 8** — the bank of the marked module, by position the same way; afterwards knob 8 marks the module its position names (not the neighbour) once it crosses into a new stretch; for the stretch it already stands in, turn out and back
+- **Knob 8** — a short turn right / left marks the next / previous module; the knob's end marks the last module, its start the first - from there turn back
+- **Shift + knob 8** — the next / previous bank of the marked module, a short turn per bank; after the last comes the first, so at the knob's end turn the other way
 - **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–3: STEP SEQ A, STEP SEQ B, PERC as on the MiniLab (no colours)
 - **Buttons** (DAW port) — SHIFT for Shift + knob 8; STOP/PLAY stops whatever runs (PERC switched on counts, also a recording), otherwise plays; RECORD as Record above; TAP TEMPO: tap a few times, TEMPO follows; PLUS switches the marked module on or off
 - **DAW mode** — not supported: the knobs then go to the DAW port and the pads arrive twice

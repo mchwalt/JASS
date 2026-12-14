@@ -194,13 +194,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   bank A PERC's tracks, bank B pads 1-3 STEP SEQ A / B and PERC; on the DAW port STOP/PLAY, RECORD,
   TAP TEMPO, SHIFT and PLUS (module on / off). DAW mode is not supported - it moves the knobs to the
   DAW port as relative values and repeats the pads there.
-  - **Knob 8 marks the module by its position** (`"takeover": "jump"` on an `@select` entry, new).
-    The MPK's knobs are endless but in PLUGIN mode they send 0 / 127 only once at their ends and
-    nothing while turned further, so the relative selector of the MiniLab runs dry with modules left
-    over. The knob's travel is split over the modules on screen; the module changes only when the
-    knob crosses into another one's stretch, so its first message moves nothing, and a click
-    elsewhere, a bank turn or a changed number of modules is not undone by a nudge. With Shift it picks the marked module's
-    bank the same way (relative bank steps would run dry too). The MiniLab stays relative. An
+  - **Knob 8 steps the module, and its ends jump to the first / last** (`"takeover": "jump"` on an
+    `@select` entry, new). The MPK's knobs are endless but in PLUGIN mode they send 0 / 127 only
+    once at their ends and nothing while turned further, so the relative selector of the MiniLab
+    runs dry with modules left over. Now a short turn (8 units) is one module, and reaching the end
+    marks the last module, the start the first - from there it steps back, so every module stays in
+    reach however many there are. With Shift it steps the marked module's bank, wrapping round past
+    the last. First built as "the position picks": with 20 modules about 6 units each, and the
+    knob's acceleration skipped one now and then; the bank by position depended on where the module
+    pick had left the knob (both at the device, maintainer 2026-12-14). The MiniLab stays relative. An
     edited profile that already carried `"takeover": "jump"` on `@select` (ignored until now)
     changes behaviour with it.
   - **Shift shared by one device's inputs** (new top-level `"device"`): the MPK sends SHIFT on its

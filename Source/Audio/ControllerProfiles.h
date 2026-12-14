@@ -33,14 +33,12 @@
 //                               "fallback": "<param id>" is what the entry moves while no module is
 //                               selected (the fixed 22.1 mapping)
 //   "@select"                   turning it right / left selects the next / previous module; while
-//                               Shift is held, the next / previous bank. Relative - unless the entry
-//                               says "takeover": "jump" (Story 22.21, for a knob whose ends send
-//                               0 / 127 only once, the MPK Mini IV): then the knob's position picks
-//                               the module (with Shift: the selected module's bank), its travel split
-//                               into equal segments; nothing changes until the knob crosses into
-//                               another segment (its first message, a selection made elsewhere, a
-//                               changed number of modules: no jump; with nothing selected a
-//                               nudge picks at once)
+//                               Shift is held, the next / previous bank. Relative. With
+//                               "takeover": "jump" (Story 22.21, for a knob whose ends send 0 / 127
+//                               only once and nothing beyond, the MPK Mini IV): kJumpModuleStep of
+//                               travel is one module, reaching 127 / 0 jumps to the last / first
+//                               module; with Shift the bank steps per kBankStep, wrapping round past
+//                               the last / first - so the knob's end is never a wall
 //   "@shift"                    the controller's momentary Shift (CC >= 64 = held); several entries
 //                               are the same Shift (a device may use one CC per program)
 //   "@tempoFine"                a relative encoder (binary offset 64): TEMPO +-1 BPM per message
@@ -77,7 +75,7 @@
 //              steps) is the parameter's full range. At its end it keeps sending 127 / 0 while
 //              turned further - that keeps moving the value
 //   "jump"     the 22.1 behaviour, an explicit opt-out: the position is the value; on an "@select"
-//              entry (22.21): the position picks the module / bank, see "@select" above
+//              entry (22.21): steps whose knob end jumps to the first / last module, see "@select" above
 //
 // The first message of a control (its position is not known yet) moves nothing.
 //
@@ -115,6 +113,8 @@ public:
     static constexpr int kBankSize = 7;                            // controls per bank (knobs 1..7)
     // Shift + selector moves the bank RELATIVELY: this much knob travel (in CC units) is one bank.
     static constexpr int kBankStep = 12;
+    // Story 22.21: a selector with "takeover": "jump" (ends sent once): this much travel is one module.
+    static constexpr int kJumpModuleStep = 8;
     // Story 22.9: a coarse knob (LEN) under an encoder takes one step - the next multiple, or with
     // Shift one interval - per this much travel in CC units (one unit per step was too sensitive,
     // maintainer at the MiniLab 2026-11-28).
@@ -212,9 +212,6 @@ public:
         return juce::jlimit (0, count - 1, (int) std::floor (juce::jlimit (0.0f, 1.0f, v01) * (float) count));
     }
     static int bankCount (int controls) noexcept { return controls <= 0 ? 0 : (controls + kBankSize - 1) / kBankSize; }
-    // Story 22.21: which of `count` segments a jump selector at CC value `ccValue` stands in (-1 when
-    // count < 1 - then nothing changes).
-    static int jumpSelectIndex (int ccValue, int count) noexcept { return stepIndex ((float) ccValue / 127.0f, count); }
     static bool toggleOn (int ccValue) noexcept { return ccValue >= 64; }
     // A relative encoder in binary offset: 65 = one detent up, 63 = one down, 66 = two up (accelerated).
     static int relativeDelta (int ccValue) noexcept { return ccValue - 64; }

@@ -255,12 +255,11 @@ message-thread, checked by `JASS_Render --selftest`.
   previous bank; the knob's position never names a module or a bank, pass 1
   owns its reference and takes the position reached under Shift as the
   reference of the plain branch; Story 22.21: with `"takeover": "jump"` the
-  position picks instead - `jumpSelectIndex` splits the travel over the frames
-  (with Shift: over the selected frame's banks), both branches compare against
-  `touch.last` (no `bankRef` / `bankTravel`), and the target changes only when
-  the segment at the current count differs from the previous message's, so a
-  first message, a selection made elsewhere or a changed count moves nothing (with
-  nothing selected any later message picks at once); a
+  module steps by `kJumpModuleStep` of travel (`touch.travel`), and reaching
+  127 / 0 picks the last / first frame (the knob sends its ends once and nothing
+  beyond); with Shift held the bank steps by `kBankStep` (`bankTravel`), wrapping
+  round past the last / first bank; reference `touch.last` = the knob's newest
+  value, the first message only sets it; a
   tick with plain and held values while Shift is held takes the held one; any
   other `"takeover"` keeps the relative selector), `@shift`,
   `@tempoFine` (relative encoder,

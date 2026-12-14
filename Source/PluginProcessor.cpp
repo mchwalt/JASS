@@ -4009,38 +4009,52 @@ void SynthyProcessor::pollDevice (int slot)
                     continue;
                 if (c.takeover == CP::Takeover::Jump)
                 {
-                    // Story 22.21: the knob's position picks - a knob whose ends send 0 / 127 only
-                    // once would run dry as a relative selector. One reference for both branches,
-                    // the knob's true position (`touch.last`): nothing changes until it crosses into
-                    // another segment at the CURRENT count (its first message, a selection made
-                    // elsewhere, a changed number of modules or banks: no jump). A tick with a plain
+                    // Story 22.21: a knob whose ends send 0 / 127 only once (the MPK Mini IV) - as a
+                    // plain relative selector it would run dry at its end with modules left over.
+                    // So: relative steps (kJumpModuleStep of travel = one module), and reaching an
+                    // end jumps to the first / last module, from where it steps back. (First built
+                    // as "the position picks" - at the device too fine with 20 modules, it skipped
+                    // one now and then, maintainer 2026-12-14.) The reference is the knob's newest
+                    // position (`touch.last`); its first message only sets it. A tick with a plain
                     // and a held value while Shift is held takes the held one; the plain is dropped.
                     auto& touch = dc.touch[at];
                     const bool useHeld = held && (! plain || shiftNow);
                     const int v = useHeld ? dc.ccSlotValue[kCcSlots + at].load() : dc.ccSlotValue[at].load();
                     const int last = touch.last;
                     touch.last = dc.ccValue[at].load();   // the knob's newest position, whichever slot it went to
-                    touch.travel = 0.0f;
                     selectorOwned.set (at);
                     if (last < 0)
                         continue;
                     if (useHeld)
                     {
-                        if (const auto* f = selectedControllerFrame())
-                        {
-                            const int banks = controllerBankCount (*f);
-                            const int to = CP::jumpSelectIndex (v, banks);
-                            if (banks > 1 && to != CP::jumpSelectIndex (last, banks) && to != controllerSel.bank)
-                                setControllerSelection (f->entryId, f->layerB, to);
-                        }
+                        touch.travel = 0.0f;   // module travel does not carry across a bank turn
+                        // The bank steps relatively, wrapping round (maintainer at the MPK
+                        // 2026-12-14; first built by position, which depended on where the module
+                        // pick had left the knob). Every kBankStep of travel is one bank, either
+                        // way; past the last comes the first, so at an end the other way reaches all.
+                        const int steps = CP::takeSteps (dc.bankTravel, (float) (v - last), (float) CP::kBankStep);
+                        if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)
+                            if (const int banks = controllerBankCount (*f); banks > 1)
+                                setControllerSelection (f->entryId, f->layerB, ((controllerSel.bank + steps) % banks + banks) % banks);
                     }
                     else
                     {
-                        // Nothing selected: there is nothing a nudge could undo - the position picks
-                        // at once (a single module on screen would otherwise never be reachable).
                         const int count = (int) controllerFrames.size();
-                        const int to = CP::jumpSelectIndex (v, count);
-                        if (to >= 0 && (to != CP::jumpSelectIndex (last, count) || selectedControllerFrame() == nullptr))
+                        const int steps = CP::takeSteps (touch.travel, (float) (v - last), (float) CP::kJumpModuleStep);
+                        int to = -1;
+                        if (count > 0)
+                        {
+                            if (v >= 127 && last < 127)      { to = count - 1; touch.travel = 0.0f; }   // the end: the last module
+                            else if (v <= 0 && last > 0)     { to = 0;         touch.travel = 0.0f; }   // ...the first
+                            else if (steps != 0)
+                            {
+                                // Nothing selected: exactly the first / last module, however fast the turn.
+                                to = steps > 0 ? 0 : count - 1;
+                                if (const auto* f = selectedControllerFrame())
+                                    to = juce::jlimit (0, count - 1, (int) (f - controllerFrames.data()) + steps);
+                            }
+                        }
+                        if (to >= 0)
                         {
                             const auto& f = controllerFrames[(size_t) to];
                             if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))

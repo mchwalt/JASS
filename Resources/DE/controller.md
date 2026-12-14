@@ -79,8 +79,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Einrichten** — PLUGIN-Modus (Taste PLUGIN/DAW; das MPK behält ihn); in Audio/MIDI Settings 'MPK mini IV' (oder 'MIDI Port') und seinen DAW-Port ('MIDIIN2' oder 'DAW Port') einschalten, nicht MIDIIN3 / MIDIIN4 oder den Plugin- / Software-Control-Port: sie wiederholen Pads und Regler
 - **KEYS** — beide Ports bekommen das Profil MPK Mini IV; den Layer des DAW-Ports auf Follows A / B / SPLIT lassen; eine schon vorhandene Zeile behält ihr Profil: dort einmal MPK Mini IV wählen
 - **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; Regler und Wert kommen gemeinsam am Anschlag an
-- **Regler 8** — seine Stellung markiert das Modul: das Rack in Leserichtung über seinen Drehweg verteilt; das Modul wechselt erst, wenn der Regler in den Abschnitt eines anderen kommt; ein Klick anderswo oder ein Bankwechsel wird also nicht durch ein Antippen zurückgenommen; nichts markiert: ein Dreh markiert sofort
-- **Shift + Regler 8** — die Bank des markierten Moduls, ebenso über die Stellung; danach markiert Regler 8 das Modul seiner Stellung (nicht den Nachbarn), sobald er in einen neuen Abschnitt kommt; für den Abschnitt, in dem er schon steht, einmal heraus- und zurückdrehen
+- **Regler 8** — ein kurzes Stück nach rechts / links markiert das nächste / vorige Modul; der Anschlag rechts markiert das letzte Modul, links das erste - von dort zurückdrehen
+- **Shift + Regler 8** — nächste / vorige Bank des markierten Moduls, ein kurzes Stück Drehung pro Bank; nach der letzten kommt die erste, am Anschlag also in die andere Richtung drehen
 - **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–3: STEP SEQ A, STEP SEQ B, PERC wie beim MiniLab (ohne Farben)
 - **Knöpfe** (DAW-Port) — SHIFT für Shift + Regler 8; STOP/PLAY stoppt, was läuft (eingeschaltetes PERC zählt, auch eine Aufnahme), sonst startet es; RECORD wie Record oben; TAP TEMPO: ein paarmal tippen, TEMPO folgt; PLUS schaltet das markierte Modul an oder aus
 - **DAW-Modus** — nicht unterstützt: die Regler gehen dann auf den DAW-Port, die Pads kommen doppelt an
