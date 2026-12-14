@@ -182,7 +182,8 @@ framework.
 | `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
 | `tools/match/jass_match.py` | **numpy + cma** - sound matching: move a small set of parameters until a render matches a reference clip (CMA-ES over the control channel, report per run) (§7.4, `tools/match/README.md`) |
 | `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width; stage 2: attack brightness (spectral centroid in semitones, 0-150 ms), motion (RMS swing per half-octave band of the held part), width motion; spectral centroids for the report |
-| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) |
+| `tools/match/blueprint.py` | **numpy** - sound blueprint (Story 19.5a): `measure` one held note of a reference (partials on a grid from the known note, octaves, odd partials, per-partial motion and filter-sweep tracks, envelope, stereo combs, attack centroids - the WAV only, never a preset), `show` / `check` the agent's blueprint in JASS modules, `audition` its default build and one build per alternative (§7.4, `tools/match/README.md`) |
+| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) and of the blueprint (measurements on synthetic notes, check / show, audition against the fake) |
 
 ---
 
@@ -675,6 +676,22 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   disconnect it from `/mcp` first. Format and recipes:
   `tools/match/README.md`; selftest without JASS:
   `python -I tools/match/selftest.py`.
+- **Sound blueprint (Story 19.5a)** - `tools/match/blueprint.py` comes before
+  any search: `measure` (offline, no JASS) reads one held note of a reference
+  - the WAV and the played note only, never a preset - and writes flat
+  measurement keys (M1-M8) into a run folder under
+  `%AppData%\JASS\Match\rebuild\` (refused inside the repo); the agent turns
+  them into `blueprint.json` (JASS modules per line, each with its
+  measurements and a confidence, open questions as alternatives), `show`
+  generates `blueprint.md`, `check` refuses a malformed blueprint and with
+  `--live` asks the running JASS for every param id, choice text and module
+  switch (`param.get` only - read-only, no session). `audition` is live: one
+  `session.begin`, then per build `app.reset`, the LAYERS pin, the frame and
+  every line's default (one build per alternative, each from reset) and a
+  `render` of the reference's note - **every render briefly silences the live
+  audio, so announce it to whoever listens**; the control slot must be free,
+  as for a match run. The WAVs are loudness-matched to the reference;
+  `session.end` restores the player's sound.
 - **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
   against a fake channel (initialize, tools/list, a call, a channel error, one
   connection, reconnect, a stalled command sent once, busy, JASS down,

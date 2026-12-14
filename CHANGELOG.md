@@ -232,6 +232,28 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   note. While the ring shows, writing wins over HOLD - ENTER does not toggle HOLD then, also not
   when held past the figure's end; like every step preview, the sounding step ends a running
   HOLD. Works for both layers' figures and in a DAW, like SPACE's rest.
+- **A sound's blueprint before any search: `tools/match/blueprint.py` (Story 19.5a).** Sound
+  matching (19.4) searched knob values until a render scored close to a reference. That works
+  when the answer lies inside the searched space, and failed on real sounds: Warm Bite Bass and
+  the Light in transit chord came out "only remotely reminiscent" after two metric stages - the
+  search built something from the wrong parts that fit a few numbers, and no metric repairs a
+  wrong structure (maintainer 2026-12-14: not yet the right approach). So the order is turned
+  round: first find out what the sound is made of. `blueprint.py measure` reads one held note of
+  a reference - the WAV and the played note only, never a preset file, so a JASS preset as the
+  reference really tests the method - and writes plain numbers: partials on a grid from the
+  known note (k x f0 / 2, so a sine an octave below and its odd multiples show), the octave
+  below and above, odd-partial energy (soft clipping), per-partial level tracks for beating and
+  for a filter sweep (a resonance sweeping down peaks later at lower partials - the spectral
+  centroid hid this under Warm Bite Bass's strong low sine), envelope, stereo combs (pseudo-stereo)
+  and attack centroids. The agent turns them into a blueprint in JASS modules - each line with
+  the measurements behind it and a confidence, whatever one note cannot decide written as open
+  alternatives for the maintainer's ear, never guessed; `show` renders it readable, `check`
+  refuses a malformed one (and `--live` checks every parameter and choice against the running
+  app, read-only). `audition` renders the blueprint's default build and one build per
+  alternative, loudness-matched, so the maintainer hears the blueprint before anything is tuned.
+  Python outside the app, as for every AI tool; the reference audio stays local. This is the gate
+  of the new approach - the step-by-step rebuild (19.5b) follows only if the structure can be read
+  from the audio.
 - **Sound matching hears the attack and the motion (Story 19.4, stage 2).** The first live runs
   (2026-12-13) showed that the metric found what is averaged over a clip - base tone, note
   length, envelope, stereo width - and missed what happens in a short time or as slow movement.

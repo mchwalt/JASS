@@ -8,10 +8,13 @@ numbers and leaves the best patch loaded for the A/B.
 - `jass_match.py` - the loop (CLI). Talks to the running standalone through
   `tools/control/jass_ctl.py` (one connection, no MCP).
 - `features.py` - the metric (numpy).
+- `blueprint.py` - the blueprint (Story 19.5a): measure what one held note is made of, write it
+  down in JASS modules, check it, listen to it ([below](#the-blueprint-story-195a)).
 - `selftest.py` - metric, run.json parser, CLI refusals and the whole loop against a fake
-  channel with a tiny synth. Never connects to JASS.
+  channel with a tiny synth; the blueprint's measurements on synthetic notes, check / show and
+  audition against the same fake. Never connects to JASS.
 - `examples/` - run.json files for the self-tests (note, figure, beating), the Light in transit
-  pad and Warm Bite Bass from INIT.
+  pad and Warm Bite Bass from INIT; `blueprint-example/` - the blueprint schema example.
 
 Needs numpy and the `cma` package - the one exception to the standard-library rule
 (DEVELOPER_GUIDE 3.4):
@@ -199,3 +202,105 @@ change it for a clip.
    run should end at 265 Hz with the same strongest motion band as the reference. If the control
    run finds 265 Hz too, it is because both oscillators start in phase, so the right render is
    sample for sample the reference.
+
+## The blueprint (Story 19.5a)
+
+The search above builds *something* that fits a few numbers; on real sounds it came out "only
+remotely reminiscent", because it searched with the wrong parts. Before any search,
+`blueprint.py` finds out **what the sound is made of**: one held note is measured, the agent
+writes the result down as a blueprint in JASS modules, and the maintainer listens to it before
+anything is tuned (tuning is Story 19.5b).
+
+    python -I tools/match/blueprint.py measure --ref <wav> --note C2 [--hold S] [--velocity V] [--out DIR]
+    python -I tools/match/blueprint.py show <run>
+    python -I tools/match/blueprint.py check <run> [--live] [--port N]
+    python -I tools/match/blueprint.py audition <run> [--port N]
+
+**measure** (no JASS) reads only the WAV and the played note - never a preset, so a JASS preset
+used as the reference proves the method. One held note, no chords, no mix. The run folder
+(default `%AppData%\JASS\Match\rebuild\<name>-<time>\`, refused inside the repo) gets
+`reference.wav` (a copy), `measurements.json` (flat keys, numbers; `meta.*` describe the file)
+and `measurements.md` (the same as tables). A folder that already holds `measurements.json` (a
+blueprint may cite it) is refused unless `--force`. The hold end is `--hold` (the note-off) or
+detected: the last 10 ms frame within 3 dB of the median level of the middle half of the sounding
+part; its source is recorded. The detection assumes a **sustained** note - for a pluck or any
+decaying sound pass `--hold`. Partials are read on a grid from the known note, `k * f0 / 2` up to
+8 kHz (so the octave below and its odd multiples are included), on the L² + R² power spectrum
+(stereo combs cancel), Hann over at least 8 periods of f0 / 2, zero-padded to 0.25 Hz; a
+partial's level is the peak within max(±30 cents, ±1 raw bin) of its grid point, at most half
+the grid spacing, in dB re the strongest partial. Two windows: **early** 30-280 ms after the
+onset (the attack still shows the saw) and **late**, the last 40 % of the hold. Both stretch to
+at least 8 periods of f0 / 2 (16 / f0 seconds) for low notes, so with a short hold they can
+overlap; a late window that reaches past the hold end is marked `M1.late.pastHold` 1 (and said in
+`measurements.md`) - its spectrum then includes the release.
+
+| Key group | What |
+|---|---|
+| `M1.early` / `M1.late` | per grid partial `k<N>.dB` and `k<N>.cents` (cents only above -60 dB), the strongest partial, the window |
+| `M1.offgrid` | peaks above -40 dB farther than ±30 cents (and 3 raw bins, the Hann side lobes) from every grid point |
+| `M2.motion` | AM rate and depth (dB, the swing's amplitude) of the 6 strongest partials, from narrow-band level tracks (window 4 / grid spacing = 8 / f0, hop 10 ms, 2nd-order detrend); `minRateHz` = 2 / held seconds - slower is **not measurable**; `atEdge` 1 = no peak above that limit. The window smooths fast movement: AM is resolved up to about f0 / 8 (8 Hz at C2, searched to 25 Hz) - faster beating at low notes reads too shallow |
+| `M3.subOctave` / `M3.octaveUp` | f0 / 2 re f0, and 2 x f0 re f0 (a saw alone: -6 dB), per window |
+| `M4.oddEnergy` | odd multiples of f0 / 2 above f0 / 2 (all; `_357` only 3, 5, 7) re the f0 series: nonlinearity, or a square / saw an octave down - the blueprint names both when it cannot tell |
+| `M5.filterSweep` | tracks at 1, 2, 4, 8, 12, 16, 24, 32 x f0: `hasPeak` 1 when the track's maximum lies 3 dB above its level at the start or the end of the hold (on a flat track the maximum is noise - then no `peakS`), and then `peakS`, `fall20S` (20 dB below the peak), `rmsChangeDb` over the same time; `dropDb` to the hold end always |
+| `M5.peakSweep` | per 50 ms, the frequency of the latest-peaking partial so far (real peaks only); `detected` 1 when peak times rise toward lower partials (a resonance sweeping down) |
+| `M5.rolloff` | late window: mean level of the f0 series per octave band and the step between bands |
+| `M6.envelope` | onset, attack 10-90 %, level drop over the hold, release to -40 dB after the hold end |
+| `M7.stereo` | L/R correlation, side / mid, comb spread (std and range of the per-partial L - R dB within 50 dB of the strongest), `widthMotion` |
+| `M8.attack` | spectral centroids 0-30 / 30-100 / 100-200 / 200-400 ms after the onset |
+
+**The blueprint** is written by the agent into `blueprint.json`; `show` generates `blueprint.md`
+from it (never edit the .md - corrections go into the JSON, e.g. into `notes`):
+
+```json
+{"reference": "reference.wav", "note": "C2",
+ "frame": {"modules": {"stereo": true}, "params": {"outputMode": "Pseudo-Stereo"}},
+ "lines": [{"id": "low-sine", "claim": "a sine one octave below the played note, strongest partial",
+            "measurements": ["M3.subOctave"], "confidence": "high", "must": true,
+            "modules": {"sub": true}, "params": {"subWave": "Sine", "subOctave": "-1 Oct", "subLevel": 0.6},
+            "alternatives": [{"label": "OSC 3 sine at -1 oct", "modules": {"osc3": true},
+                              "params": {"osc3Wave": "Sine", "osc3Freq": 130.81, "osc3Amp": 0.6}}]}],
+ "notes": ["maintainer 2026-12-14: ..."]}
+```
+
+- `frame`: what every build needs fixed first (the stereo mode).
+- A line's `modules` / `params` are its **default** build; each **alternative** replaces them
+  (whatever one note cannot decide is written as alternatives, never guessed). MOD MATRIX
+  routings are ordinary params (`modMatrixOn`, `modSlot1Source`, ...).
+- `measurements` names keys or key groups (`M3.subOctave` matches every key under it);
+  `confidence` is high / medium / low; `must` marks a line whose energy has to be there (every
+  alternative of it must enable a module).
+- Module ids are the rack's (`osc1`, `sub`, `filter`, `distortion`, `envelopeadsr`, `stereo`,
+  `modmatrix`, `lfo1` ...); `blueprint.py` maps them to their switches (`envelopeadsr` ->
+  `adsrOn`) in `MODULE_ENABLE` - that table has to follow the specs' `enableParamId`
+  (`Source/Modules/*Specs.h`) whenever a module is added or its switch renamed.
+- **Tuning is relative:** `osc*Freq` is in Hz **at C4** - 261.63 plays the note itself, 130.81
+  an octave below, 523.25 an octave above, whatever key is played. A blueprint writes the
+  interval, not the measured note's pitch (an octave below C2 is `osc3Freq` 130.81, not 32.7).
+
+**check** refuses (exit 2, one line per problem): a line without measurements, a measurement
+key not in `measurements.json`, a confidence outside high / medium / low, a must line with an
+alternative that enables no module, duplicate ids, an alternative identical to its default, two
+lines (or a line and the frame) setting the same param - also an alternative against another
+line's default, since it is built with them - or switching a module both ways, or once as a
+module and once as its switch param (`filterOn`); two lines may both switch the FILTER on as a
+module. Also refused: a must line whose default or alternative switches no module on (by module
+or by its switch param), two line ids that give the same audition file name, unknown frame keys,
+a `measurements.json` without `meta.note` / `meta.reference` / the onset and hold end, and a
+blueprint `note` / `reference` other than the measured one. It notes when M5 shows a peak sweep but no line names M5. `--live`
+also asks the running JASS for every param id, choice text, range and module switch
+(`param.get`, read-only, no session). `show` and `check` take any folder holding
+`blueprint.json` + `measurements.json`, also `examples/blueprint-example/`.
+
+**audition** (live; every render silences the speakers briefly - announce it; the control slot
+must be free, like a match run) first runs the `--live` check and refuses on a problem, before
+any session; a previous `audition.md` / `audition/` (with the maintainer's answers) moves to
+`audition-<N>.md` / `audition-<N>/`, never overwritten. Then `session.begin`, then per build `app.reset`, the LAYERS pin
+(A LVL 1, Single), the frame and every line's default (`default`), and per alternative the same
+from reset with that one line replaced (`<line>-alt<N>`); each renders the reference's note
+(onset, note-off at the hold end, `--velocity` from measure) at its length into
+`audition/<build>.wav`, loudness-matched to the reference (RMS over the held part; gain capped at
+peak 1.0 and noted; a silent build gets no gain and is marked). `audition.md` lists the builds,
+attack centroids, the octave / odd-partial levels beside the reference's (the must-line energy
+check), the filter-sweep peak times and the stage-2 score parts - information only; the
+maintainer writes what reminds of the original at its end. `session.end` closes. Listen in any
+player, `reference.wav` beside the builds.

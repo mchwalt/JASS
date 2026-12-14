@@ -6,6 +6,8 @@ Checks the metric on synthesised signals, the run.json parser and the CLI's refu
 the whole loop (CMA-ES, enumeration, budget, plateau, Ctrl+C, report) against FakeJass: an
 in-process stand-in for the control channel with a tiny numpy synth (OSC WAVE, CUTOFF / RESO /
 SLOPE, ADSR, unison DETUNE, a 1/16 STEP SEQ with GATE). It never connects to JASS.
+Story 19.5a: blueprint.py's measurements on synthetic notes (octaves, odd partials, beating, a
+swept filter, pseudo-stereo combs), check / show, and audition against the same fake channel.
 """
 import json
 import math
@@ -26,6 +28,7 @@ except ImportError:
 
 import features      # noqa: E402
 import jass_match    # noqa: E402
+import blueprint     # noqa: E402
 
 SR = 48000
 PASSED = 0
@@ -540,6 +543,412 @@ def stage2_checks():
     check("note windows: hold wins", jass_match.stimulus_note_windows([0.0], {"note": 48}, 2.0, [0.1, 5.0]) == [(0.1, 2.0)])
 
 
+# ---- Story 19.5a: the blueprint (measure, check, show, audition) -----------------------------
+
+C2 = 440.0 * 2 ** ((36 - 69) / 12)
+
+
+def bl_saw(f0, seconds, amp=0.3, sr=SR):
+    """A band-limited saw (additive, harmonics below 20 kHz) of amplitude amp: harmonic h has
+    amplitude 2 amp / (pi h), sign (-1)^(h+1)."""
+    t = np.arange(int(seconds * sr)) / sr
+    x = np.zeros_like(t)
+    h = 1
+    while h * f0 < 20000.0:
+        x += (-1) ** (h + 1) * np.sin(2 * np.pi * h * f0 * t) / h
+        h += 1
+    return amp * 2.0 / np.pi * x
+
+
+def lowpass_tv(x, cutoff, q=None, sr=SR):
+    """The stage-2 time-varying low-pass (two one-pole stages, cutoff per sample, as swept_saw);
+    with q a resonant one: a state-variable low-pass of that Q."""
+    cutoff = np.asarray(cutoff, dtype=float)
+    out = np.empty_like(x)
+    if q is None:
+        a = 1.0 - np.exp(-2 * np.pi * cutoff / sr)
+        y1 = y2 = 0.0
+        for i in range(len(x)):
+            y1 += a[i] * (x[i] - y1)
+            y2 += a[i] * (y1 - y2)
+            out[i] = y2
+        return out
+    f = 2.0 * np.sin(np.pi * cutoff / sr)
+    low = band = 0.0
+    for i in range(len(x)):
+        low += f[i] * band
+        band += f[i] * (x[i] - low - band / q)
+        out[i] = low
+    return out
+
+
+def write_run(d, bp, measurements):
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "blueprint.json"), "w", encoding="utf-8") as f:
+        json.dump(bp, f)
+    with open(os.path.join(d, "measurements.json"), "w", encoding="utf-8") as f:
+        json.dump(measurements, f)
+
+
+def quiet(fn, *args, **kw):
+    """fn's return value; its stderr / stdout lines collected instead of printed."""
+    lines = []
+    old = sys.stderr, sys.stdout
+    sys.stderr = sys.stdout = type("W", (), {"write": lambda self, t: lines.append(t), "flush": lambda self: None,
+                                             "reconfigure": lambda self, **k: None})()
+    try:
+        return fn(*args, **kw), "".join(lines)
+    finally:
+        sys.stderr, sys.stdout = old
+
+
+EXAMPLE_RUN = os.path.join(HERE, "examples", "blueprint-example")
+
+
+def blueprint_measure_checks():
+    t = np.arange(int(1.5 * SR)) / SR
+    saw = bl_saw(C2, 1.5)
+    sub = 0.3 * np.sin(np.pi * C2 * t)
+    # (a) the octave below, odd multiples of f0 / 2, the octave above
+    V, _ = blueprint.analyse(saw + sub, SR, "C2")
+    want = 20 * math.log10(0.3 / (2 / math.pi * 0.3))
+    for w in ("early", "late"):
+        check(f"19.5a 1a: M3.subOctave.{w} within 1 dB of the mixed-in sine", abs(V[f"M3.subOctave.{w}"] - want) < 1.0,
+              (V[f"M3.subOctave.{w}"], want))
+        check(f"19.5a 1a: M4.oddEnergy.{w} below -50 dB (saw + sine)", V[f"M4.oddEnergy.{w}"] < -50.0, V[f"M4.oddEnergy.{w}"])
+    V, _ = blueprint.analyse(np.tanh(2 * (saw + sub)), SR, "C2")
+    for w in ("early", "late"):
+        check(f"19.5a 1a: M4.oddEnergy.{w} above -35 dB after tanh(2x)", V[f"M4.oddEnergy.{w}"] > -35.0, V[f"M4.oddEnergy.{w}"])
+    amp_b = 0.1   # a sine at 2 f0 in phase with the saw's 2nd harmonic (-(0.3 / pi) sin)
+    V, _ = blueprint.analyse(saw - amp_b * np.sin(2 * np.pi * 2 * C2 * t), SR, "C2")
+    lift = 20 * math.log10((0.3 / math.pi + amp_b) / (0.3 / math.pi))
+    V0, _ = blueprint.analyse(saw, SR, "C2")
+    check("19.5a 1a: a saw alone reads M3.octaveUp -6 dB", abs(V0["M3.octaveUp.early"] + 6.02) < 0.3, V0["M3.octaveUp.early"])
+    for w in ("early", "late"):
+        check(f"19.5a 1a: M3.octaveUp.{w} above -6 dB by the mixed-in amount +-1 dB",
+              abs(V[f"M3.octaveUp.{w}"] - (-6.02 + lift)) < 1.0, (V[f"M3.octaveUp.{w}"], -6.02 + lift))
+    # (b) two saws 3 Hz apart: the beat at 3 k Hz on partial k of the f0 series (grid 2 k)
+    V, _ = blueprint.analyse(bl_saw(C2, 2.5) + bl_saw(C2 + 3.0, 2.5), SR, "C2", hold=2.5)
+    for k in (1, 2):
+        r = V.get(f"M2.motion.k{2 * k}.rateHz")
+        check(f"19.5a 1b: AM rate of partial {k} within 0.3 Hz of {3 * k} Hz", r is not None and abs(r - 3 * k) <= 0.3, r)
+    d = tmpdir()
+    try:
+        ref = os.path.join(d, "short.wav")
+        features.write_wav(ref, SR, bl_saw(C2, 0.8) + bl_saw(C2 + 3.0, 0.8))
+        m = blueprint.measure_to_files(ref, "C2", os.path.join(d, "run"), hold=0.8)
+        md = open(os.path.join(d, "run", "measurements.md"), encoding="utf-8").read()
+        check("19.5a 1b: a 0.8 s note: rates not measurable below 2.5 Hz",
+              abs(m["M2.motion.minRateHz"] - 2.5) < 0.01 and "not measurable below 2.50 Hz" in md, m["M2.motion.minRateHz"])
+        check("19.5a measure: --hold and its source recorded", m["M6.envelope.holdEndS"] == 0.8 and m["meta.holdSource"] == "--hold")
+        try:
+            blueprint.measure_to_files(ref, "C2", os.path.join(d, "run"), hold=0.8)
+            check("19.5a measure: an existing measurements.json refused without --force", False)
+        except blueprint.UsageError as e:
+            check("19.5a measure: an existing measurements.json refused without --force", "--force" in str(e), str(e))
+        run_ref = os.path.join(d, "run", "reference.wav")
+        code, txt = quiet(blueprint.main, ["measure", "--ref", run_ref, "--note", "C2", "--hold", "0.8",
+                                           "--out", os.path.join(d, "run"), "--force"])
+        check("19.5a measure: RUN/reference.wav measured again into RUN (--force)", code == 0, txt[:300])
+        # a note-off with a release: the hold end is detected at the note-off
+        tt = np.arange(int(1.5 * SR)) / SR
+        rel = np.where(tt < 0.8, 1.0, np.exp(-(tt - 0.8) / 0.015))
+        V, info = blueprint.analyse(bl_saw(C2, 1.5) * rel, SR, "C2")
+        check("19.5a measure: hold end detected at the note-off (+-30 ms)", abs(V["M6.envelope.holdEndS"] - 0.8) <= 0.03
+              and info["holdSource"] == "detected", V["M6.envelope.holdEndS"])
+        # refusals: a silent window, a note above the grid; a short low note marks its late window
+        blip = np.zeros(SR)
+        blip[: int(0.02 * SR)] = bl_saw(C2, 0.02)
+        for name, fn in (("a silent window", lambda: blueprint.analyse(blip, SR, "C2", hold=0.9)),
+                         ("a note above the grid", lambda: blueprint.analyse(bl_saw(C2, 1.0), SR, "C9"))):
+            try:
+                fn()
+                check(f"19.5a measure: {name} refused", False)
+            except blueprint.UsageError as e:
+                check(f"19.5a measure: {name} refused", True, str(e))
+        short = os.path.join(d, "low.wav")
+        features.write_wav(short, SR, bl_saw(C2 / 2, 1.2))
+        ml = blueprint.measure_to_files(short, "C1", os.path.join(d, "low"), hold=0.3)
+        mdl = open(os.path.join(d, "low", "measurements.md"), encoding="utf-8").read()
+        check("19.5a measure: a late window past the hold end is marked", ml["M1.late.pastHold"] == 1
+              and "reaches past" in mdl, ml.get("M1.late.pastHold"))
+        check("19.5a measure: a late window inside the hold is not", m["M1.late.pastHold"] == 0)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    # (c) a saw at 220 Hz through the stage-2 time-varying low-pass, 3 kHz -> 300 Hz in 0.3 s
+    sec = 1.0
+    x = bl_saw(220.0, sec)
+    cut = falling_cutoff(sec, fall=0.3)
+    V, _ = blueprint.analyse(lowpass_tv(x, cut), SR, "A3")
+    for mult in (8, 12, 16, 24, 32):
+        k = f"M5.filterSweep.x{mult}"
+        check(f"19.5a 1c: {mult} x f0 falls 20 dB within 0.35 s", V.get(k + ".fall20S") is not None and V[k + ".fall20S"] <= 0.35,
+              V.get(k + ".fall20S"))
+        check(f"19.5a 1c: {mult} x f0: RMS changes less than 6 dB meanwhile", abs(V[k + ".rmsChangeDb"]) < 6.0, V[k + ".rmsChangeDb"])
+    Vs, _ = blueprint.analyse(bl_saw(220.0, sec), SR, "A3")
+    check("19.5a M5: a static tone has no peaks and no sweep", Vs["M5.peakSweep.detected"] == 0
+          and not any(k.startswith("M5.peakSweep.t") for k in Vs)
+          and all(Vs[f"M5.filterSweep.x{mm}.hasPeak"] == 0 for mm in (1, 2, 4, 8)), {k: v for k, v in Vs.items() if "hasPeak" in k})
+    V, _ = blueprint.analyse(lowpass_tv(x, cut, q=5.0), SR, "A3")
+    pts = [V[f"M5.filterSweep.x{mult}.peakS"] for mult in (12, 8, 4, 2, 1)]
+    check("19.5a 1c: resonant sweep - peak times increase toward lower partials", all(b > a for a, b in zip(pts, pts[1:])), pts)
+    check("19.5a 1c: resonant sweep detected", V["M5.peakSweep.detected"] == 1)
+    # (d) pseudo-stereo combs, mono does not
+    x = bl_saw(C2, 1.5)
+    dly = np.concatenate([np.zeros(int(0.012 * SR)), x])[: len(x)]
+    V, _ = blueprint.analyse(np.stack([x + dly, x - dly], 1), SR, "C2")
+    Vm, _ = blueprint.analyse(np.stack([x, x], 1), SR, "C2")
+    for w in ("early", "late"):
+        check(f"19.5a 1d: pseudo-stereo comb spread ({w}) above 4 dB", V[f"M7.stereo.combStd.{w}"] > 4.0, V[f"M7.stereo.combStd.{w}"])
+        check(f"19.5a 1d: mono comb spread ({w}) below 1 dB", Vm[f"M7.stereo.combStd.{w}"] < 1.0, Vm[f"M7.stereo.combStd.{w}"])
+
+
+def blueprint_cli_checks():
+    # (f) measure takes no preset and reads no file but --ref, writing only into --out
+    for argv in (["measure", "--ref", "x.wav", "--note", "C2", "--preset", "Warm Bite Bass"],
+                 ["measure", "--ref", "x.wav", "--note", "C2", "Warm Bite Bass"]):
+        try:
+            blueprint.parse_args(argv)
+            check("19.5a 1f: measure refuses a preset", False, argv)
+        except blueprint.UsageError:
+            check("19.5a 1f: measure refuses a preset", True)
+    check("19.5a 1f: no preset option", not any("preset" in o for o in blueprint.MEASURE_OPTS))
+    d = tmpdir()
+    try:
+        ref = os.path.join(d, "ref.wav")
+        t = np.arange(int(1.2 * SR)) / SR
+        features.write_wav(ref, SR, np.stack([bl_saw(C2, 1.2) + 0.3 * np.sin(np.pi * C2 * t)] * 2, 1))
+        out = os.path.join(d, "run")
+        import builtins
+        real_open, seen = builtins.open, []
+
+        def spy(path, mode="r", *a, **k):
+            seen.append((os.path.abspath(str(path)), mode))
+            return real_open(path, mode, *a, **k)
+        builtins.open = spy
+        try:
+            code, _ = quiet(blueprint.main, ["measure", "--ref", ref, "--note", "C2", "--out", out])
+        finally:
+            builtins.open = real_open
+        reads = {p for p, mo in seen if "r" in mo and "+" not in mo}
+        writes = {p for p, mo in seen if any(c in mo for c in "wax+")}
+        check("19.5a 1f: measure exit 0", code == 0, code)
+        check("19.5a 1f: measure reads only --ref", reads == {os.path.abspath(ref)}, reads)
+        check("19.5a 1f: measure writes only into --out", writes and all(p.startswith(os.path.abspath(out) + os.sep) for p in writes), writes)
+        check("19.5a measure: run folder files", all(os.path.isfile(os.path.join(out, f))
+                                                     for f in ("reference.wav", "measurements.json", "measurements.md")))
+        code, _ = quiet(blueprint.main, ["measure", "--ref", ref, "--note", "C2", "--out", os.path.join(jass_match.REPO, "tools", "x")])
+        check("19.5a measure: --out inside the repo refused", code == 2)
+        code, _ = quiet(blueprint.main, ["measure", "--ref", ref, "--note", "H2", "--out", out + "2"])
+        check("19.5a measure: a bad note refused", code == 2)
+        m = json.load(open(os.path.join(out, "measurements.json"), encoding="utf-8"))
+        # (e) check refuses each case of Design 3
+        good = {"reference": "reference.wav", "note": "C2",
+                "frame": {"modules": {"stereo": True}, "params": {"outputMode": "Pseudo-Stereo"}},
+                "lines": [{"id": "low-sine", "claim": "a sine an octave below", "measurements": ["M3.subOctave"],
+                           "confidence": "high", "must": True, "modules": {"sub": True},
+                           "params": {"subWave": "Sine", "subOctave": "-1 Oct", "subLevel": 0.6},
+                           "alternatives": [{"label": "OSC 3", "modules": {"osc3": True},
+                                             "params": {"osc3Wave": "Sine", "osc3Freq": 130.81, "osc3Amp": 0.6}}]},
+                          {"id": "saw", "claim": "a full series", "measurements": ["M1.late"], "confidence": "medium",
+                           "modules": {"osc1": True}, "params": {"osc1Wave": "Sawtooth"},
+                           "alternatives": [{"label": "SuperSaw", "params": {"osc1Wave": "SuperSaw"}}]}]}
+
+        def variant(fn):
+            bp = json.loads(json.dumps(good))
+            fn(bp)
+            return bp
+        rd = os.path.join(d, "bp")
+        write_run(rd, good, m)
+        code, txt = quiet(blueprint.main, ["check", rd])
+        check("19.5a 1e: a good blueprint passes", code == 0, txt)
+        cases = [
+            ("no measurements", lambda b: b["lines"][1].pop("measurements"), "no measurements"),
+            ("empty measurements", lambda b: b["lines"][1].update(measurements=[]), "no measurements"),
+            ("unknown measurement key", lambda b: b["lines"][0].update(measurements=["M3.subOctav"]), "not in measurements.json"),
+            ("bad confidence", lambda b: b["lines"][0].update(confidence="certain"), "confidence"),
+            ("must alternative enables nothing", lambda b: b["lines"][0]["alternatives"].append(
+                {"label": "none", "modules": {}, "params": {"subLevel": 0.3}}), "switch a module on"),
+            ("must alternative all off", lambda b: b["lines"][0]["alternatives"].append(
+                {"label": "off", "modules": {"osc3": False}, "params": {"osc3Amp": 0.1}}), "switch a module on"),
+            ("must default switches no module on", lambda b: b["lines"][0].update(modules={}), "line's default has to switch"),
+            ("line module vs later line param", lambda b: b["lines"][1]["params"].update(subOn=True), "name it one way"),
+            ("frame param vs line module", lambda b: (b["frame"]["params"].update(osc1On=True)), "name it one way"),
+            ("unknown frame key", lambda b: b["frame"].update(modulez={}), "frame: unknown key"),
+            ("blueprint note differs", lambda b: b.update(note="C3"), "not the measured one"),
+            ("file names collide", lambda b: b["lines"][1].update(id="low sine"), "audition file name"),
+            ("duplicate ids", lambda b: b["lines"][1].update(id="low-sine"), "duplicate id"),
+            ("alternative identical", lambda b: b["lines"][1]["alternatives"].append(
+                {"label": "same", "modules": {"osc1": True}, "params": {"osc1Wave": "Sawtooth"}}), "identical"),
+            ("two lines, one param", lambda b: b["lines"][1]["params"].update(subLevel=0.2), "subLevel"),
+            ("line and frame, one param", lambda b: b["lines"][1]["params"].update(outputMode="Mono"), "the frame"),
+            ("alternative against another line", lambda b: b["lines"][1]["alternatives"][0]["params"].update(subWave="Square"),
+             "subWave"),
+            ("module switched both ways", lambda b: b["lines"][1]["modules"].update(sub=False), "switches"),
+            ("unknown module", lambda b: b["lines"][1]["modules"].update(oscx=True), "unknown module"),
+        ]
+        for name, fn, needle in cases:
+            write_run(rd, variant(fn), m)
+            code, txt = quiet(blueprint.main, ["check", rd])
+            check(f"19.5a 1e: check refuses - {name}", code == 2 and needle in txt, (code, txt[:300]))
+        write_run(rd, variant(lambda b: b["lines"][1]["modules"].update(stereo=True)), m)
+        code, txt = quiet(blueprint.main, ["check", rd])
+        check("19.5a check: a module two lines switch the same way is shared", code == 0, txt)
+        write_run(rd, variant(lambda b: b["lines"][0]["alternatives"].append(
+            {"label": "OSC 3 by its switch", "params": {"osc3On": True, "osc3Wave": "Sine"}})), m)
+        code, txt = quiet(blueprint.main, ["check", rd])
+        check("19.5a check: a must alternative switching its module on by param passes", code == 0, txt)
+        mm = dict(m)
+        del mm["M6.envelope.holdEndS"]
+        write_run(rd, good, mm)
+        code, txt = quiet(blueprint.main, ["check", rd])
+        check("19.5a check: measurements.json without the hold end refused", code == 2 and "lacks" in txt, txt[:200])
+        # the M5 note: printed for a swept measurement without an M5 line, absent with one
+        ms = dict(m, **{"M5.peakSweep.detected": 1})
+        _, W = blueprint.check_blueprint(good, ms)
+        check("19.5a check: M5 sweep without an M5 line -> note", any("peak sweep" in w for w in W), W)
+        _, W = blueprint.check_blueprint(variant(lambda b: b["lines"][1]["measurements"].append("M5.peakSweep")), ms)
+        check("19.5a check: M5 sweep with an M5 line -> no note", not W, W)
+        code, txt = quiet(blueprint.main, ["check", EXAMPLE_RUN])
+        check("19.5a 1e: examples/blueprint-example passes check", code == 0, txt)
+        ebp, em = blueprint.load_run(EXAMPLE_RUN)
+        check("19.5a example: blueprint.md is the current show output",
+              open(os.path.join(EXAMPLE_RUN, "blueprint.md"), encoding="utf-8").read() == blueprint.blueprint_md(ebp, em))
+        check("19.5a example: a static tone reports no sweep", em["M5.peakSweep.detected"] == 0)
+        # show: json -> md round trip
+        write_run(rd, good, m)
+        code, _ = quiet(blueprint.main, ["show", rd])
+        md = open(os.path.join(rd, "blueprint.md"), encoding="utf-8").read()
+        check("19.5a show: exit 0", code == 0)
+        for needle in ("low-sine (must)", "a sine an octave below", "**Confidence:** high", "OSC 3", "SuperSaw",
+                       f"`M3.subOctave.early` {blueprint._fmtv(m['M3.subOctave.early'])}", "`subWave` Sine",
+                       "## Open alternatives", "edit the JSON"):
+            check(f"19.5a show: blueprint.md names {needle!r}", needle in md)
+        write_run(rd, variant(lambda b: b["lines"][0].update(confidence="sure")), m)
+        code, _ = quiet(blueprint.main, ["show", rd])
+        check("19.5a show: refuses a blueprint check refuses", code == 2)
+        # --live against a fake channel: param ids, choice texts, ranges
+        live = {"lines": [{"id": "a", "claim": "x", "measurements": ["M3.subOctave"], "confidence": "low",
+                           "params": {"osc1Wave": "Square", "filterSlope": 24, "filterCutoff": 900},
+                           "alternatives": [{"label": "bad", "params": {"osc1Wave": "Saw", "filterSlope": "36",
+                                                                          "filterCutoff": 99999, "nope": 1}}]}]}
+        write_run(rd, live, m)
+        fake = FakeJass()
+        code, txt = quiet(blueprint.main, ["check", rd, "--live"], connect=lambda: fake)
+        check("19.5a check --live: bad choice / range / id refused", code == 2 and "'Saw' is not a choice" in txt
+              and "'36' is not a choice" in txt and "outside" in txt and "'nope'" in txt, txt[:400])
+        check("19.5a check --live: read-only, no session", not fake.session and "param.set" not in fake.calls
+              and "session.begin" not in fake.calls, fake.calls)
+        live["lines"][0]["alternatives"][0]["params"] = {"osc1Wave": "Sine"}
+        write_run(rd, live, m)
+        code, txt = quiet(blueprint.main, ["check", rd, "--live"], connect=lambda: FakeJass())
+        check("19.5a check --live: a good blueprint passes", code == 0, txt)
+
+        class Dropped(FakeJass):
+            def call(self, cmd, args):
+                if cmd == "param.get":
+                    raise ConnectionResetError("connection reset by peer")
+                return super().call(cmd, args)
+        code, txt = quiet(blueprint.main, ["check", rd, "--live"], connect=lambda: Dropped())
+        check("19.5a check --live: a dropped connection -> exit 1, not bad params", code == 1, (code, txt[:200]))
+
+        def no_port():
+            raise jass_match.UsageError("no port: pass --port N or create control.json")
+        code, txt = quiet(blueprint.main, ["check", rd, "--live"], connect=no_port)
+        check("19.5a check --live: no port -> exit 2, no traceback", code == 2 and "no port" in txt, (code, txt[:200]))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def blueprint_audition_checks():
+    """audition against FakeJass: every build from reset, LAYERS pinned, loudness-matched WAVs, report."""
+    d = tmpdir()
+    try:
+        fake = FakeJass()
+        fake.values["osc1Wave"] = 2   # Square
+        fake.values["filterCutoff"] = 1500.0
+        x = fake.render(1.5, [{"at": 0.0, "note": 48, "velocity": 100}, {"at": 1.0, "note": 48, "off": True}])
+        ref = os.path.join(d, "ref.wav")
+        features.write_wav(ref, SR, np.stack([x, x], 1) * 0.5)
+        run = os.path.join(d, "run")
+        m = blueprint.measure_to_files(ref, "C3", run, hold=1.0)
+        bp = {"lines": [{"id": "wave", "claim": "a square", "measurements": ["M1.late"], "confidence": "medium",
+                         "params": {"osc1Wave": "Sawtooth"}, "alternatives": [{"label": "square", "params": {"osc1Wave": "Square"}}]},
+                        {"id": "cut", "claim": "a low-pass", "measurements": ["M5.rolloff"], "confidence": "low",
+                         "params": {"filterCutoff": 800}, "alternatives": [{"label": "brighter", "params": {"filterCutoff": 1500}}]}]}
+        write_run(run, bp, m)
+
+        class Recording(FakeJass):
+            def call(self, cmd, args):
+                if cmd == "render":
+                    self.at_render = getattr(self, "at_render", []) + [dict(self.values)]
+                return super().call(cmd, args)
+        fake = Recording()
+        fake.values["layerALevel"] = 0.0
+        code, txt = quiet(blueprint.main, ["audition", run], connect=lambda: fake)
+        names = ("default", "wave-alt1", "cut-alt1")
+        check("19.5a audition: exit 0, one WAV per build", code == 0 and all(
+            os.path.isfile(os.path.join(run, "audition", n + ".wav")) for n in names), (code, txt[:300]))
+        check("19.5a audition: no raw render left", not any(f.endswith(".render.wav") for f in os.listdir(os.path.join(run, "audition"))))
+        check("19.5a audition: one app.reset per build, session ended", fake.calls.count("app.reset") == 3 and not fake.session
+              and fake.calls[-1] == "session.end", fake.calls[-3:])
+        got = [(v["osc1Wave"], v["filterCutoff"], v["layerALevel"]) for v in fake.at_render]
+        check("19.5a audition: each build's params after its reset (default, wave-alt1, cut-alt1)",
+              got == [(1, 800.0, 1.0), (2, 800.0, 1.0), (1, 1500.0, 1.0)], got)
+        resets = [i for i, c in enumerate(fake.calls) if c == "app.reset"]
+        check("19.5a audition: LAYERS pinned after every reset", all(
+            fake.calls[i + 1: i + 3] == ["param.set", "param.set"] for i in resets))
+        sr, r = features.load_wav(ref)
+        rr = blueprint._rms(r, sr, m["M6.envelope.onsetS"], 1.0)
+        for n in names:
+            sr2, y = features.load_wav(os.path.join(run, "audition", n + ".wav"))
+            yr = blueprint._rms(y, sr2, m["M6.envelope.onsetS"], 1.0)
+            check(f"19.5a audition: {n} loudness-matched", abs(20 * math.log10(yr / rr)) < 0.1, (yr, rr))
+        md = open(os.path.join(run, "audition.md"), encoding="utf-8").read()
+        for needle in ("`wave-alt1.wav`", "line cut: brighter", "## Attack centroids", "subOctave.early", "Filter sweep",
+                       "timbreAttack", "remind of the original"):
+            check(f"19.5a audition.md names {needle!r}", needle in md)
+        # a silent build gets no gain and is marked; a loud one is capped at peak 1.0
+        y, g, note = blueprint.loudness_match(np.zeros((100, 2)), SR, 0.1, 0.0, 0.001)
+        check("19.5a audition: a silent build gets no gain", g == 1.0 and note.startswith("silent"))
+        y, g, note = blueprint.loudness_match(np.full((480, 1), 0.5), SR, 2.0, 0.0, 0.01)
+        check("19.5a audition: gain capped at peak 1.0", abs(np.abs(y).max() - 1.0) < 1e-9 and "capped" in note, note)
+        with open(os.path.join(run, "audition.md"), "a", encoding="utf-8") as f:
+            f.write("maintainer: the default reminds of it\n")
+        code, txt = quiet(blueprint.main, ["audition", run], connect=lambda: FakeJass())
+        check("19.5a audition: a rerun keeps the previous one (audition-1.md, audition-1/)", code == 0
+              and "maintainer: the default" in open(os.path.join(run, "audition-1.md"), encoding="utf-8").read()
+              and os.path.isfile(os.path.join(run, "audition-1", "default.wav"))
+              and os.path.isfile(os.path.join(run, "audition", "default.wav")), (code, txt[:200]))
+        pre = FakeJass()
+        write_run(run, dict(bp, lines=bp["lines"] + [{"id": "x", "claim": "x", "measurements": ["M1.late"],
+                                                      "confidence": "low", "params": {"nope": 1}}]), m)
+        code, txt = quiet(blueprint.main, ["audition", run], connect=lambda: pre)
+        check("19.5a audition: live preflight refuses before any session or render", code == 2 and "'nope'" in txt
+              and not pre.session and "session.begin" not in pre.calls and pre.renders == 0, (code, pre.calls[-3:]))
+        write_run(run, bp, m)
+
+        class Broken(FakeJass):
+            def call(self, cmd, args):
+                if cmd == "render" and self.renders >= 1:
+                    return self.reply(error="the audio device changed during the render")
+                return super().call(cmd, args)
+        broken = Broken()
+        code, txt = quiet(blueprint.main, ["audition", run], connect=lambda: broken)
+        check("19.5a audition: a render error -> exit 1, session ended", code == 1 and not broken.session
+              and "audio device" in txt, (code, broken.session, txt[:200]))
+        code, txt = quiet(blueprint.main, ["audition", EXAMPLE_RUN], connect=lambda: FakeJass())
+        check("19.5a audition: refused for a folder inside the repo", code == 2, txt[:200])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def blueprint_checks():
+    blueprint_measure_checks()
+    blueprint_cli_checks()
+    blueprint_audition_checks()
+
+
 # ---- run.json -----------------------------------------------------------------------------
 
 def spec_refused(name, spec, needle):
@@ -929,6 +1338,7 @@ def main():
     golden_checks()
     metric_checks()
     stage2_checks()
+    blueprint_checks()
     spec_checks()
     cli_checks()
     loop_note_checks()
