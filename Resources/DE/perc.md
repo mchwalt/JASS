@@ -44,7 +44,7 @@ PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der
 - **LOAD** — ersetzt Raster, LEN und SYNC; PERC schaltet sich ein und spielt sofort (in einer DAW, sobald der Transport läuft), im aktuellen Tempo. Sonst bricht nichts ab.
 - **Welche Noten** — jede Spur nimmt die Noten ihrer NOTE; hat die Datei Noten auf Kanal 10, nur diese.
 - **Übersprungene Noten** — Noten, die keine Spur spielt, werden übersprungen und genannt. Um sie zu laden: die NOTE einer Spur auf diese Trommel stellen und noch einmal laden.
-- **Raster** — 1/16 oder 1/8T (Shuffle, Triolen), je nachdem, was passt. Eine frei eingespielte Datei wird abgelehnt: erst in der DAW quantisieren.
+- **Raster** — ein mit JASS gespeicherter Beat kommt in seinem eigenen SYNC zurück; andere Dateien bekommen 1/16 oder 1/8T (Shuffle, Triolen), je nachdem, was passt. Eine frei eingespielte Datei wird abgelehnt: erst in der DAW quantisieren.
 - **Länge** — ganze Takte, ab dem ersten Takt mit einem Schlag; über 768 Schritte kommen die ersten Takte, die passen.
 - **SAVE** — Kanal 10, jeder Schlag mit seiner Stärke, in PERCs SYNC (Free speichert als 1/16) und im aktuellen Tempo, LEN lang. Ein leerer Beat lässt sich nicht speichern.
 - **Rückgängig** — PERCs ↺ holt das Raster wie mit dem Preset geladen zurück.

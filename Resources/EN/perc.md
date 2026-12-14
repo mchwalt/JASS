@@ -44,7 +44,7 @@ PERC never passes through the filter or the effects — those live in the voices
 - **LOAD** — replaces the grid, LEN and SYNC; PERC switches on and plays at once (in a DAW when the transport runs), at the current tempo. Nothing else stops.
 - **Which notes** — each track takes the notes of its NOTE; with notes on channel 10 in the file, only those.
 - **Skipped notes** — notes no track plays are skipped and named. To load them, set a track's NOTE to that drum and load again.
-- **Grid** — 1/16 or 1/8T (shuffle, triplets), whichever fits. A freely played file is refused: quantise it in the DAW first.
+- **Grid** — a beat saved by JASS comes back at its own SYNC; other files get 1/16 or 1/8T (shuffle, triplets), whichever fits. A freely played file is refused: quantise it in the DAW first.
 - **Length** — whole bars, from the file's first bar with a hit; over 768 steps the first bars that fit come in.
 - **SAVE** — channel 10, each hit at its strength, at PERC's SYNC (Free saves as 1/16) and the current tempo, LEN long. An empty beat cannot be saved.
 - **Undo** — PERC's ↺ brings back the grid as loaded with the preset.

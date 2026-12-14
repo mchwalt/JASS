@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <map>
 #include "Parameters.h"
@@ -423,6 +424,9 @@ namespace SeqMidiIO
         bool cut() const noexcept { return barsInFile > barsLoaded; }
     };
 
+    // Decision 11: the text event a JASS PERC file names its SYNC with, e.g. "JASS PERC SYNC 1/8".
+    constexpr const char* kPercSyncMarker = "JASS PERC SYNC ";
+
     // "39 Hand Clap" - the GM drum name where there is one (35..81), the bare number otherwise.
     inline juce::String drumNoteName (int note)
     {
@@ -453,6 +457,7 @@ namespace SeqMidiIO
         juce::Array<double> trackEot;   // per track; only tracks that bring a lane hit count (below)
         double tsTime = -1.0;
         int tsNum = 4, tsDen = 4;
+        int marked = -1;   // Decision 11: the SYNC a JASS file was saved at ("JASS PERC SYNC 1/8"), -1 = none
         for (int t = 0; t < midi.getNumTracks(); ++t)
         {
             trackEot.add (0.0);
@@ -467,6 +472,11 @@ namespace SeqMidiIO
                     m.getTimeSignatureInfo (n, d);
                     if (n > 0 && d > 0) { tsNum = n; tsDen = d; tsTime = at; }
                 }
+                if (m.isTextMetaEvent() && marked < 0)
+                    if (const auto text = m.getTextFromTextMetaEvent(); text.startsWith (kPercSyncMarker))
+                        if (const int idx = SyncDivision::kNames.indexOf (text.substring ((int) std::strlen (kPercSyncMarker)).trim());
+                            SyncDivision::isSynced (idx))
+                            marked = idx;
                 if (m.isEndOfTrackMetaEvent())
                     trackEot.set (t, juce::jmax (trackEot[t], at));
                 if (m.isNoteOn())   // velocity 0 is a note-off: isNoteOn() skips it
@@ -508,18 +518,29 @@ namespace SeqMidiIO
                 pos.add (h.tick / stepTicks);
             return gridDeviation (pos, 0.0);
         };
-        const double d16 = deviation (SyncDivision::kSixteenth), d8t = deviation (SyncDivision::kEighthTriplet);
-        const bool triplet = d8t < d16 - 1.0e-9;   // a tie (quarters only) goes to 1/16
-        if ((triplet ? d8t : d16) > kQuantGate)
+        // Decision 11: a file JASS saved names its SYNC; if the hits sit on that grid, it is taken
+        // (the DAF beat at 1/8 came back at 1/16 with LEN doubled before). Otherwise - a DAW's file,
+        // or the marker off its grid - the detection below, unchanged.
+        const bool useMarked = marked > 0 && deviation (marked) <= kQuantGate;
+        if (useMarked)
+            r.sync = marked;
+        else
         {
-            r.error = Error::notQuantized;
-            return r;
+            const double d16 = deviation (SyncDivision::kSixteenth), d8t = deviation (SyncDivision::kEighthTriplet);
+            const bool triplet = d8t < d16 - 1.0e-9;   // a tie (quarters only) goes to 1/16
+            if ((triplet ? d8t : d16) > kQuantGate)
+            {
+                r.error = Error::notQuantized;
+                return r;
+            }
+            r.sync = triplet ? SyncDivision::kEighthTriplet : SyncDivision::kSixteenth;
         }
-        r.sync = triplet ? SyncDivision::kEighthTriplet : SyncDivision::kSixteenth;
         const double beats     = SyncDivision::beatsPerCycle (r.sync);
         const double stepTicks = ppq * beats;
-        r.barSteps = juce::jlimit (1, PercImport::kMaxSteps,
-                                   (int) std::llround (tsNum * 4.0 / tsDen / beats));
+        const double barInSteps = tsNum * 4.0 / tsDen / beats;
+        r.barSteps = (useMarked && std::abs (barInSteps - std::round (barInSteps)) > 1.0e-6)
+                         ? 1   // the marker's steps do not fill a bar (1/4. in 4/4): LEN in whole steps
+                         : juce::jlimit (1, PercImport::kMaxSteps, (int) std::llround (barInSteps));
 
         // Step 0 = tick 0; whole empty bars before the first hit are dropped.
         int first = std::numeric_limits<int>::max(), last = 0;
@@ -539,6 +560,18 @@ namespace SeqMidiIO
         r.barsInFile = juce::jmax (1, (int) std::ceil ((end - 0.5) / r.barSteps));
         r.barsLoaded = juce::jmin (r.barsInFile, juce::jmax (1, PercImport::kMaxSteps / r.barSteps));
         r.steps      = r.barsLoaded * r.barSteps;
+        // Decision 11: with the marker, a whole-step end-of-track is LEN exactly (JASS wrote it at
+        // LEN) - no bar rounding, so 1/4T at LEN 16 stays 16. Past 768 the bar cut above holds.
+        if (useMarked)
+        {
+            const double eotSteps = std::round (eot / stepTicks);
+            const int exact = (int) eotSteps - shift;
+            if (std::abs (eot - eotSteps * stepTicks) <= 1.0 && exact >= last - shift + 1 && exact <= PercImport::kMaxSteps)
+            {
+                r.steps = exact;
+                r.barsInFile = r.barsLoaded = 1;   // nothing cut
+            }
+        }
 
         for (const auto& h : mapped)
         {
@@ -600,6 +633,9 @@ namespace SeqMidiIO
 
         juce::MidiMessageSequence seq;
         seq.addEvent (juce::MidiMessage::textMetaEvent (3, "JASS PERC"), 0.0);   // track name
+        // Decision 11: the SYNC it was saved at, so JASS reads it back on its own grid (Free = 1/16).
+        seq.addEvent (juce::MidiMessage::textMetaEvent (1, kPercSyncMarker
+                          + SyncDivision::kNames[SyncDivision::isSynced (syncIdx) ? syncIdx : SyncDivision::kSixteenth]), 0.0);
         seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) std::llround (60.0e6 / juce::jmax (1.0, bpm))), 0.0);
         // A bar = the whole LEN when LEN is not whole 4/4 bars (LEN 24 at 1/16 = 6/4, LEN 9 at 1/8T
         // = 3/4), so the reimport's bar rounding gives LEN back. Not expressible over 4, 8 or 16

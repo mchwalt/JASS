@@ -4011,14 +4011,16 @@ namespace
         };
         const auto mid = juce::File::createTempFile (".mid");
 
-        // Round trip over every SYNC value. 1/16 and 1/8T at whole-bar LEN come back identical;
-        // the others as the same music at the same speed (hit times in twelfths of a beat).
+        // Round trip over every SYNC value (Decision 11): a beat saved by JASS comes back at its own
+        // SYNC with the same LEN, grid and velocities - also the DAF case, 1/8 at LEN 32. Free saves
+        // (and so returns) as 1/16. LENs are whole bars at each SYNC.
         {
-            bool exact = true, same = true;
+            bool exact = true;
+            const int lens[] = { 16, 2, 4, 8, 32, 16, 12, 24, 16, 16 };   // Free 1/1 1/2 1/4 1/8 1/16 1/4T 1/8T 1/4. 1/8.
             for (int sync = 0; sync < SyncDivision::kNames.size(); ++sync)
             {
                 Rig src;
-                const int len = sync == 7 ? 24 : 16;
+                const int len = lens[sync];
                 auto& g = src.p->getPatterns().perc;
                 for (int l = 0; l < PercPattern::kLanes; ++l)
                     for (int s = 0; s < len; ++s)
@@ -4026,35 +4028,49 @@ namespace
                             g.setVelocity (l, s, 20 + 10 * l + s % 5);
                 setParam (*src.p, ID::percSync, (float) sync);
                 setParam (*src.p, ID::percLength, (float) len);
-                if (! SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 120.0)) { same = exact = false; continue; }
+                if (! SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 120.0)) { exact = false; continue; }
                 Rig dst;
                 const auto res = SeqMidiIO::importPerc (dst.p->getAPVTS(), mid);
-                if (res.error != SeqMidiIO::Error::none) { same = exact = false; std::cerr << "        sync " << sync << ": import error" << std::endl; continue; }
+                if (res.error != SeqMidiIO::Error::none) { exact = false; std::cerr << "        sync " << sync << ": import error" << std::endl; continue; }
                 const auto& h = dst.p->getPatterns().perc;
                 const int dSync = juce::roundToInt (rawOf (*dst.p, ID::percSync)), dLen = juce::roundToInt (rawOf (*dst.p, ID::percLength));
-                if (sync == 5 || sync == 7)
-                {
-                    bool ok = dSync == sync && dLen == len;
-                    for (int l = 0; l < PercPattern::kLanes; ++l)
-                        for (int s = 0; s < PercPattern::kMaxSteps; ++s)
-                            ok = ok && h.velocity (l, s) == g.velocity (l, s);
-                    if (! ok) { exact = false; std::cerr << "        sync " << sync << " not identical: SYNC " << dSync << " LEN " << dLen << std::endl; }
-                    continue;
-                }
-                const double sb = SyncDivision::isSynced (sync) ? SyncDivision::beatsPerCycle (sync) : 0.25;
-                const double db = SyncDivision::beatsPerCycle (dSync);
-                std::set<std::tuple<int, long long, int>> a, b;
+                bool ok = dSync == (sync == 0 ? SyncDivision::kSixteenth : sync) && dLen == len;
                 for (int l = 0; l < PercPattern::kLanes; ++l)
                     for (int s = 0; s < PercPattern::kMaxSteps; ++s)
-                    {
-                        if (g.velocity (l, s) > 0) a.insert ({ l, std::llround (s * sb * 12.0), g.velocity (l, s) });
-                        if (h.velocity (l, s) > 0) b.insert ({ l, std::llround (s * db * 12.0), h.velocity (l, s) });
-                    }
-                const double wantBeats = std::ceil (len * sb / 4.0 - 1.0e-9) * 4.0;   // rounded up to 4/4 bars
-                const bool ok = a == b && std::abs (dLen * db - wantBeats) < 1.0e-6;
-                if (! ok) { same = false; std::cerr << "        sync " << sync << ": SYNC " << dSync << " LEN " << dLen << std::endl; }
+                        ok = ok && h.velocity (l, s) == g.velocity (l, s);
+                if (! ok) { exact = false; std::cerr << "        sync " << sync << " not identical: SYNC " << dSync << " LEN " << dLen << std::endl; }
             }
-            expect (exact, "round trip at 1/16 and 1/8T: same grid, velocities, SYNC and LEN");
+            expect (exact, "round trip at every SYNC (1/8 at LEN 32 too): same SYNC, LEN, grid and velocities");
+            bool oddExact = true;
+            for (const auto [sync, len] : { std::pair<int, int> { 6, 16 }, std::pair<int, int> { 5, 13 } })
+            {
+                Rig src;
+                src.p->getPatterns().perc.setVelocity (0, 0, 100);
+                src.p->getPatterns().perc.setVelocity (2, len - 3, 70);
+                setParam (*src.p, ID::percSync, (float) sync);
+                setParam (*src.p, ID::percLength, (float) len);
+                Rig dst;
+                const auto res = SeqMidiIO::exportPerc (src.p->getAPVTS(), mid, 120.0)
+                                     ? SeqMidiIO::importPerc (dst.p->getAPVTS(), mid) : SeqMidiIO::PercImport {};
+                const bool ok = res.error == SeqMidiIO::Error::none && ! res.cut()
+                             && juce::roundToInt (rawOf (*dst.p, ID::percLength)) == len
+                             && juce::roundToInt (rawOf (*dst.p, ID::percSync)) == sync
+                             && dst.p->getPatterns().perc.velocity (2, len - 3) == 70;
+                if (! ok) { oddExact = false; std::cerr << "        LEN " << len << " at sync " << sync << " came back as " << rawOf (*dst.p, ID::percLength) << std::endl; }
+            }
+            expect (oddExact, "with the marker, LEN comes back exactly: 1/4T at LEN 16, 1/16 at LEN 13");
+            {
+                // Without the marker (a DAW's file) the detection decides: eighths come in as 1/16.
+                std::vector<N> eighths;
+                for (int i = 0; i < 8; ++i) eighths.push_back ({ i * 240, 10, 36, 100 });
+                writeMid (mid, eighths);
+                Rig r;
+                const auto res = SeqMidiIO::importPerc (r.p->getAPVTS(), mid);
+                const auto& g = r.p->getPatterns().perc;
+                expect (res.error == SeqMidiIO::Error::none && res.sync == SyncDivision::kSixteenth && res.steps == 16
+                        && g.get (0, 0) && ! g.get (0, 1) && g.get (0, 2) && g.get (0, 14),
+                        "a file without the JASS marker: an 1/8-spaced beat lands on 1/16, every other step");
+            }
             // A LEN that is not whole 4/4 bars travels as one bar of its own time signature.
             bool oddLen = true;
             for (const auto [sync, len] : { std::pair<int, int> { 5, 24 }, std::pair<int, int> { 7, 9 } })
@@ -4073,7 +4089,6 @@ namespace
                 if (! ok) { oddLen = false; std::cerr << "        LEN " << len << " at sync " << sync << " came back as " << rawOf (*dst.p, ID::percLength) << std::endl; }
             }
             expect (oddLen, "round trip of LEN 24 at 1/16 and LEN 9 at 1/8T: LEN unchanged");
-            expect (same,  "round trip at every other SYNC: the same hits at the same times");
         }
 
         // The export file itself: channel 10, the tempo given, end-of-track at LEN, one step long.

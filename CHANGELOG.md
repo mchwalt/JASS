@@ -178,7 +178,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   clue why), and if a file has notes on channel 10, only those count - a song file would otherwise
   put the bass's note 36 on the kick lane. The grid is measured, not assumed: 1/16 or 1/8T,
   whichever the hits sit closer to (a tie goes to 1/16), so a shuffle lands on 1/8T instead of
-  being straightened; free-time material is refused with the way out named. Step 1 is the file's
+  being straightened; free-time material is refused with the way out named. A beat saved by JASS
+  names its SYNC in the file and comes back at it (the DAF beat at 1/8 first returned as 1/16 with
+  LEN doubled and every other step empty, maintainer 2026-12-14). Step 1 is the file's
   downbeat (empty bars before the first hit are dropped), LEN runs to the end of the file in whole
   bars, and a file longer than 768 steps loads its first whole bars and says how many. LOAD swaps
   the beat under a playing sound: no voice is cut, a running PERC goes on at its position, PERC
