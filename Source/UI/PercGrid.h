@@ -72,10 +72,13 @@ public:
 
     // playhead: which step is sounding right now (-1 = not running), polled from the processor.
     // recordingSource (22.10): true while PERC records the pads live - the grid shows REC.
+    // ringSource / armRing (16.6): the keyboard's writing ring - its STEP (-1 = none; its lane is
+    // the selected lane, percLane), and the Shift + click that sets it on a cell.
     PercGrid (juce::AudioProcessorValueTreeState& s, PercPattern& cells, std::function<int()> playheadSource,
-              std::function<void (int lane)> auditionLane, std::function<bool()> recordingSource = {})
+              std::function<void (int lane)> auditionLane, std::function<bool()> recordingSource = {},
+              std::function<int()> ringSource = {}, std::function<void (int lane, int step)> armRing = {})
         : apvts (s), pattern (cells), playhead (std::move (playheadSource)), audition (std::move (auditionLane)),
-          recording (std::move (recordingSource))
+          recording (std::move (recordingSource)), ringStep (std::move (ringSource)), arm (std::move (armRing))
     {
         startTimerHz (30);
     }
@@ -265,6 +268,20 @@ public:
             g.fillEllipse (tag.getX() + 2.0f, tag.getCentreY() - 3.5f, 7.0f, 7.0f);
             g.drawText ("REC", tag.withTrimmedLeft (12.0f), juce::Justification::centredLeft, false);
         }
+
+        // 16.6: the writing ring - the ONE cell the keys edit, in the STEP SEQ ring's look (the
+        // module colour brightened, 2 px). Drawn last, over the playhead (white, 1 px), the COPY
+        // column (1.5 px) and the REC frame (orange, round the whole field): told apart by weight
+        // and size, not by colour alone. Shown only while its lane's half and its step's page are.
+        if (const int rs = ringStep ? ringStep() : -1;
+            rs >= pageOffset && rs < pageOffset + PercSequencer::kPageSteps
+            && selected >= shownOffset && selected < shownOffset + kShownLanes)
+        {
+            const auto cell = juce::Rectangle<float> (r.getX() + (rs - pageOffset) * cw,
+                                                      r.getY() + (selected - shownOffset + 1) * ch, cw, ch);
+            g.setColour (juce::Colour (0xff6f86ad).brighter (0.7f));
+            g.drawRoundedRectangle (cell.reduced (0.5f), 3.0f, 2.0f);
+        }
     }
 
     // Column-copy mode, driven by the COPY latch in the module header (maintainer 2026-08-30):
@@ -300,13 +317,47 @@ public:
                 return;
             }
         pressOnSteps = true;
-        if (copyMode) { copyAt (e); return; }
+        if (copyMode) { copyAt (e); return; }   // 16.6: Shift + click stamps here as a plain click
+        // 16.6: Shift + click (either button) sets the keyboard's writing ring on the cell - the
+        // hit stays as it is, nothing sounds, no paint gesture follows. Beyond LEN it is ignored.
+        if (e.mods.isShiftDown())
+        {
+            pressOnSteps = false;
+            const int s = stepAt (e.position);
+            const int len = (int) *apvts.getRawParameterValue (Parameters::ID::percLength);
+            if (s >= 0 && s < len && arm)
+            {
+                const auto gm2 = geometry();
+                const int row = (int) ((e.position.y - gm2.r.getY()) / gm2.ch) - 1;
+                arm (shownOffset + row, s);
+                repaint();
+            }
+            return;
+        }
         lastCell = -1; setAt (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
         if (copyMode || ! pressOnSteps) return;   // stamping is per CLICK — a drag must not smear columns
         setAt (e);
+    }
+
+    // The selected lane (percLane, 0-based) - also the writing ring's lane (16.6).
+    int selectedLane() const
+    {
+        return juce::jlimit (0, PercSequencer::kLanes - 1,
+                             juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) - 1);
+    }
+    // Select a lane as a click on its name does, without the sound (the ring's ↑ / ↓ use it too).
+    // A real parameter write: the preset reads modified and a host records it.
+    void selectLane (int lane0)
+    {
+        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane0 + 1)));
+            p->endChangeGesture();
+        }
     }
 
 private:
@@ -340,20 +391,6 @@ private:
         return { x, gm.r.getY() + (gm.ch - h) * 0.5f, w, h };   // centred in the number strip
     }
 
-    int selectedLane() const   // 0-based
-    {
-        return juce::jlimit (0, PercSequencer::kLanes - 1,
-                             juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::percLane)->load()) - 1);
-    }
-    void selectLane (int lane0)
-    {
-        if (auto* p = apvts.getParameter (Parameters::ID::percLane))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) (lane0 + 1)));
-            p->endChangeGesture();
-        }
-    }
 
     // Which step column the pointer is in — ABSOLUTE (page offset applied) — or -1 (also -1 in
     // the number strip / name column).
@@ -431,6 +468,8 @@ private:
     std::function<int()> playhead;
     std::function<void (int lane)> audition;
     std::function<bool()> recording;   // 22.10: live recording on (REC shown); may be empty
+    std::function<int()> ringStep;     // 16.6: the writing ring's step, -1 = none; may be empty
+    std::function<void (int lane, int step)> arm;   // 16.6: Shift + click sets the ring; may be empty
     int lastCell = -1;   // lane*kMaxSteps+step the pointer last previewed (one sound per cell)
     bool copyMode = false;   // COPY latch state (header button)
     int copySource = -1;     // picked source column (ABSOLUTE step), -1 = next click picks it

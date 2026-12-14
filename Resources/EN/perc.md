@@ -11,6 +11,17 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
 - **VEL** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
 
+**From the keyboard.** **Shift + click** a step: a ring marks it; the clicked track is selected, the hit stays as it is, nothing plays. With COPY latched, Shift + click copies instead. The keys then write the grid:
+
+- **Enter** — hit on, full, and sounds it; **Shift+Enter** — a soft hit (heard softer only with VEL on); the ring moves on
+- **Space** — hit off, the ring moves on; past LEN the ring ends
+- **Backspace** — one step back, that hit off
+- **← / →** — along the steps
+- **↑ / ↓** — select the track above / below (the knobs below follow); only while the ring shows, otherwise they shift the octave
+- **The ring sits on the selected track** — turning LANE or clicking a name moves it too
+- **Esc** — ring off; so do PERC off / on, PERC hidden, LEN shortened to the ring's step, a preset, LOAD MIDI, ↺ and a touched STEP SEQ step
+- The keys only arrive while KEYBOARD is on.
+
 **Pads (MIDI controller, channel 10).** Notes 36-43 and 44-51 (pads 1-8, either bank; on the MiniLab 3 bank A only, bank B are function pads, see the controller help (**?** beside the controller selector, standalone)) play tracks 1-8; other notes on channel 10 are swallowed. The synth stays silent.
 
 - **Other keyboards** (Generic profile) — a note plays the track whose NOTE it is: a GM snare pad (38) plays the snare track; notes no track has are swallowed.

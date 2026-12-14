@@ -352,7 +352,12 @@ public:
 
     // Sound one PERC lane once — the grid plays a step as it is placed. Message thread → audio
     // thread through one atomic; the block consumes it.
-    void auditionPercLane (int lane) { percAuditionLane.store (lane); }
+    // `velocity` (16.6): the strength the step will play at - the PERC ring's soft hit (Shift + ENTER)
+    // is heard softer with VEL on. One atomic carries both: lane in the low byte, velocity above.
+    void auditionPercLane (int lane, int velocity = 127)
+    {
+        percAuditionLane.store (lane < 0 ? -1 : (lane & 0xff) | (juce::jlimit (1, 127, velocity) << 8));
+    }
     // STOP latch in the PERC header (maintainer 2026-10-10: a way to pause the drums while
     // editing the grid). Held = the pattern stands still and the playhead goes out; the module
     // stays on, the kit stays loaded, and a grid click still sounds its lane. Releasing it

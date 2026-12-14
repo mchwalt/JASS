@@ -684,6 +684,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             self->setPresetName(self->processor.getCurrentPresetName());
             if (self->rackBody) self->rackBody->reloadLayoutFromState();
             self->seqStopCursor();
+            self->percStopRing();   // 16.6
             if (self->rackBody) self->rackBody->clearLayerPicks();
             self->processor.clearControllerSelection();
             self->syncControllerMark();
@@ -807,7 +808,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // whole appeal — is written into the cursor's step instead of played.
     processor.getKeyboardState().addListener(this);
     // Allow playing via the computer keyboard (a, w, s, e, d, ... map to notes;
-    // Up / Down shift the octave; the keyboard must have focus — grabbed on launch/click).
+    // Up / Down shift the octave (except while a PERC ring is set, 16.6); the keyboard must have focus — grabbed on launch/click).
     // The keyboard is added to the rack as a Display module (Input zone) in buildRack();
     // the editor owns its lifetime, the frame parents + sizes it.
     keyboard->setWantsKeyboardFocus(true);
@@ -1148,6 +1149,8 @@ void SynthyEditor::timerCallback()
             splitKeyDown = false;
         if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey))
             holdKeyDown = false;
+        if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey))
+            spaceKeyDown = false;
         for (int i = 0; i < 2; ++i)
             if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
                 layerKeyDown[i] = false;
@@ -1286,7 +1289,8 @@ void SynthyEditor::timerCallback()
             if (seqFollow[(size_t) l] && ! (seqCursor >= 0 && seqCursorLane == l))
                 if (const int p = seqPlayingPage (l); p >= 0 && p != seqShownPage[(size_t) l])
                     setSeqPage (l, p, false);
-        if (percFollow)
+        // 16.6: so is PERC's - while its writing ring is set the page stays with the ring.
+        if (percFollow && percRing < 0)
             if (const int p = percPlayingPage(); p >= 0 && p != percShownPage)
                 setPercPage (p, false);
 
@@ -1328,6 +1332,18 @@ void SynthyEditor::timerCallback()
                 }
             }
             seqOnLast[(size_t) l] = seqOnNow;
+        }
+        // 16.6: PERC's writing ring ends when PERC is switched (off or on - the STEP SEQ rule;
+        // arming it while off is allowed) and when LEN falls to or below its step.
+        {
+            const bool percOnNow = *apvts.getRawParameterValue (Parameters::ID::percOn) >= 0.5f;
+            // ...and when PERC is hidden (MODULES) or its grid is gone: an unseen ring must not
+            // keep taking the arrows, ENTER and SPACE.
+            if (percRing >= 0
+                && (percGrid == nullptr || ! percGrid->isShowing() || percOnNow != percOnLast
+                    || percRing >= (int) *apvts.getRawParameterValue (Parameters::ID::percLength)))
+                percStopRing();
+            percOnLast = percOnNow;
         }
 
         // A modal popup (MODULES call-out, a combo dropdown, …) grabs the keyboard focus, so
@@ -1423,6 +1439,7 @@ bool SynthyEditor::keyStateChanged (bool /*isKeyDown*/)
     // 30 Hz timer alone could miss a short gap). The timer stays as the fallback.
     if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3')) splitKeyDown = false;
     if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey)) holdKeyDown = false;
+    if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey)) spaceKeyDown = false;
     for (int i = 0; i < 2; ++i)
         if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
             layerKeyDown[i] = false;
@@ -1573,6 +1590,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     // patch (armed by touching a step knob, 15.4 AC7), and the freshly loaded figure is exactly what
     // the next played key would overwrite.
     seqStopCursor();
+    percStopRing();   // 16.6: PERC's writing ring, likewise
     // ...and PERC's STOP latch is a hand on the PREVIOUS patch's transport, like the cursor: a
     // loaded preset plays its pattern (maintainer 2026-11-29: "beim Laden eines Presets wird ein
     // gesetztes Stopp nicht zurückgesetzt"). Releasing it starts PERC on step 1.
@@ -1815,6 +1833,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
         return;
     }
     processor.setPercRecording(false);   // a take must not overdub into the loaded beat
+    percStopRing();                      // 16.6: the ring belongs to the beat that is gone
     SeqMidiIO::applyPerc(params, res);   // grid, LEN, SYNC, PERC on
     processor.holdPerc(false);           // a set STOP is released: the loaded beat plays
 
@@ -2116,7 +2135,10 @@ void SynthyEditor::seqSetCursor(int lane, int step)
     if (seqCursor < 0)
         seqPendingNote.store(-1);   // drop anything parked between the last note and the stop
     else
+    {
         processor.setPercRecording(false);   // 22.10: one recording at a time
+        percRing = -1;                       // 16.6: one writing ring at a time
+    }
     // Step pages (16.3): editing wins over the playhead — the shown page follows the cursor
     // across a 48-step boundary (a write running past page A continues visibly on page B).
     // Not a manual page pick: FOLLOW stays latched and resumes once the cursor stops.
@@ -2328,6 +2350,110 @@ void SynthyEditor::seqAdvanceCursor()
     seqSetCursor(seqCursorLane, (next >= len || next >= StepSequencer::kMaxSteps) ? -1 : next);
 }
 
+// --- PERC's writing ring (Story 16.6) -------------------------------------------------------------
+// One cell the keys edit: its lane is the selected lane (percLane - the knobs below edit it too),
+// its step lives here. Set by Shift + click on a cell; ENTER / Shift + ENTER / SPACE write and move
+// on, BACKSPACE takes back, the arrows move it, ESC ends it. One ring in the rack: setting this one
+// ends STEP SEQ's cursor (and seqSetCursor ends this one). REC is left alone - both write the same
+// lock-free cells.
+void SynthyEditor::percSetRing(int step)
+{
+    percRing = step < 0 ? -1 : juce::jlimit(0, PercSequencer::kMaxSteps - 1, step);
+    if (percRing < 0)
+        return;
+    if (seqCursor >= 0)
+        seqStopCursor();
+    percRingReveal();
+}
+
+int SynthyEditor::percRingLane() const
+{
+    return juce::jlimit(0, PercSequencer::kLanes - 1,
+                        juce::roundToInt(processor.getAPVTS().getRawParameterValue(Parameters::ID::percLane)->load()) - 1);
+}
+
+// The page follows the ring (not a manual pick: FOLLOW stays latched and resumes when the ring
+// ends), and so does the shown half - also after a half arrow or a page button looked elsewhere.
+void SynthyEditor::percRingReveal()
+{
+    if (percRing < 0)
+        return;
+    setPercPage(percRing / PercSequencer::kPageSteps, false);
+    if (percGrid != nullptr)
+    {
+        percGrid->showHalfOf(percRingLane());
+        percGrid->repaint();
+    }
+}
+
+// ENTER (127), Shift + ENTER (64) or SPACE (0): the ring's cell gets that strength and the ring moves
+// one step on; past LEN it ends (STEP SEQ's rule). A hit set is heard as it will play - the soft one
+// softer only while VEL plays strengths; a rest is silent.
+void SynthyEditor::percRingWrite(int velocity)
+{
+    if (percRing < 0)
+        return;
+    const int lane = percRingLane();
+    processor.getPatterns().perc.setVelocity(lane, percRing, velocity);
+    if (velocity > 0)
+    {
+        const bool velOn = processor.getAPVTS().getRawParameterValue(Parameters::ID::percVel)->load() > 0.5f;
+        processor.auditionPercLane(lane, velOn ? velocity : 127);
+    }
+    const int len  = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
+    const int next = percRing + 1;
+    percSetRing((next >= len || next >= PercSequencer::kMaxSteps) ? -1 : next);
+    if (percGrid != nullptr)
+        percGrid->repaint();
+}
+
+// The ring's keys besides ENTER (which keyPressed takes before HOLD). Called only while the ring is
+// set. ↑ / ↓ are the one exception to the octave rule (maintainer 2026-12-14): they move the ring
+// between the lanes - selecting the lane as a click on its name does, without its sound - and are
+// always taken here, also on lane 1 / 8 where they go nowhere.
+bool SynthyEditor::percRingKey(const juce::KeyPress& key)
+{
+    if (key == juce::KeyPress::escapeKey)
+    {
+        percStopRing();
+        if (percGrid != nullptr) percGrid->repaint();
+        return true;
+    }
+    if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+    {
+        const int lane = percRingLane();
+        const int to   = lane + (key == juce::KeyPress::upKey ? -1 : 1);
+        if (to >= 0 && to < PercSequencer::kLanes && percGrid != nullptr)
+            percGrid->selectLane(to);
+        percRingReveal();
+        return true;
+    }
+    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
+    {
+        const int len = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
+        const int last = juce::jlimit(0, PercSequencer::kMaxSteps - 1, len - 1);
+        percSetRing(juce::jlimit(0, last, percRing + (key == juce::KeyPress::rightKey ? 1 : -1)));
+        return true;
+    }
+    if (key == juce::KeyPress::backspaceKey)
+    {
+        if (percRing > 0)
+        {
+            percSetRing(percRing - 1);
+            processor.getPatterns().perc.setVelocity(percRingLane(), percRing, 0);
+        }
+        percRingReveal();
+        return true;
+    }
+    if (key == juce::KeyPress::spaceKey)
+    {
+        spaceKeyDown = true;   // a held SPACE past LEN must not stop a latch or pluck on the next repeat
+        percRingWrite(0);
+        return true;
+    }
+    return false;
+}
+
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from
 // processBlock), so nothing is written here — the note is parked and the 30 Hz timer picks it up on
 // the message thread. Our own preview channel and the HOLD drone are not played notes.
@@ -2449,6 +2575,16 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         seqKeepStep(mods.isShiftDown());
         return true;
     }
+    // 16.6: PERC's writing ring takes ENTER the same way - a hit at full strength (Shift: a soft
+    // one, 64) and on to the next step; holdKeyDown for the same auto-repeat reason.
+    if (key.getKeyCode() == juce::KeyPress::returnKey
+        && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
+        && percRing >= 0)
+    {
+        holdKeyDown = true;
+        percRingWrite(mods.isShiftDown() ? 64 : 127);
+        return true;
+    }
     // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
     // (maintainer 2026-12-10). Only where the switch is: standalone, KEYBOARD shown and on.
     // Auto-repeat while Enter is held is ignored, or holding it would flicker HOLD.
@@ -2489,6 +2625,10 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         seqStopCursor();
         return true;
     }
+    // 16.6: PERC's writing ring - ESC, the four arrows, BACKSPACE, SPACE. Before the octave keys
+    // (↑ / ↓ move the ring between the lanes while it is set) and before every other SPACE meaning.
+    if (percRing >= 0 && percRingKey(key))
+        return true;
     // ← / → move the write cursor without touching the figure (15.6): step back to fix a slip,
     // step forward to leave steps as they are. Like SPACE, the keys are only claimed while a
     // figure is being written — outside of that they keep whatever meaning they have elsewhere.
@@ -2543,9 +2683,14 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // writing surface, and a rest is the one thing no note key can express.
     if (key == juce::KeyPress::spaceKey && seqCursor >= 0)
     {
+        spaceKeyDown = true;   // 16.6: see below
         seqSkipStep();
         return true;
     }
+    // 16.6: a SPACE held while a ring wrote rests runs on past LEN, where the ring ends - its
+    // auto-repeat must not then stop a latched figure, pluck the string or reach the host.
+    if (key == juce::KeyPress::spaceKey && spaceKeyDown)
+        return true;
     // In a DAW, SPACE is the host's transport (2026-10-20): a plugin window that happens to hold
     // the focus must not swallow it - and must not stop the latched figure or pluck the string
     // while the host keeps playing (maintainer, Bitwig: the bass track "hoert immer mal wieder
@@ -3715,16 +3860,24 @@ void SynthyEditor::buildRack()
         auto* grid = new PercGrid(apvts, processor.getPatterns().perc,
                                   [this] { return processor.getPercStep(); },
                                   [this](int lane) { processor.auditionPercLane(lane); },
-                                  [this] { return processor.isPercRecording(); });   // 22.10: REC shown on the grid
+                                  [this] { return processor.isPercRecording(); },    // 22.10: REC shown on the grid
+                                  [this] { return percRing; },                        // 16.6: the writing ring
+                                  [this](int lane, int step)                          // 16.6: Shift + click sets it
+                                  {
+                                      if (percGrid != nullptr && lane != percRingLane())
+                                          percGrid->selectLane(lane);
+                                      percSetRing(step);
+                                  });
         // Module ↺ clears the grid too (AD-14): the cells are no parameters, so the frame's
         // parameter reset cannot reach them — and a reset that keeps the beat is no reset.
-        d.onReset = [this] { processor.getPatterns().perc.clear(); };
+        d.onReset = [this] { processor.getPatterns().perc.clear(); percStopRing(); };   // 16.6: and the ring ends
         // 7.6: a plain ↺ brings the grid back as loaded (no snapshot ⇒ cleared, like factory).
         d.onPresetReset = [this]
         {
             auto& grid = processor.getPatterns().perc;
             if (! grid.restoreBaseline())
                 grid.clear();
+            percStopRing();   // 16.6
         };
         rackOwned.add(grid);   // typed pointer kept: the COPY latch below talks to PercGrid itself
         percGrid = grid;       // 16.3: page flips push their window offset into the grid

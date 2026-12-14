@@ -14,9 +14,9 @@ Hide this module (via the **MODULES** menu or the customization panel) when you 
 
 Play across the full width of the letter keys: the **home row** (`a s d f g h j k l ö ä #`) are the white keys, and the **top row** above them (`w e t z u o p +`) are the black keys — about 2½ octaves.
 
-- **↑ / ↓ arrow** — shift the whole range one octave up / down
-- **Space** — re-pluck the Karplus string
-- **Enter** — HOLD on / off (with two HOLD sides: HOLD B, left); **Shift+Enter** — then HOLD A (right); while the STEP SEQ ring shows: Enter / Shift+Enter switch the step on (plain / accented) and its preview ends HOLD
+- **↑ / ↓ arrow** — shift the whole range one octave up / down; the one exception: while PERC's ring shows they move it between the tracks
+- **Space** — re-pluck the Karplus string; while a STEP SEQ or PERC ring shows: a rest
+- **Enter** — HOLD on / off (with two HOLD sides: HOLD B, left); **Shift+Enter** — then HOLD A (right); while the STEP SEQ ring shows: Enter / Shift+Enter switch the step on (plain / accented) and its preview ends HOLD; while PERC's ring shows: a hit (Shift: soft)
 
 The keyboard must have focus for the letter keys to sound (it grabs focus on launch; click it once if the keys stop responding).
 

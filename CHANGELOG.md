@@ -44,6 +44,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Fixed
 
+- **A held SPACE no longer runs past the end of writing.** Holding SPACE to type rests let the
+  writing ring stop after LEN, and the very next auto-repeat then found no ring and stopped the
+  latched STEP SEQ figure or plucked the KARPLUS string (in a DAW: reached the host transport).
+  SPACE taken by a writing ring (STEP SEQ's or, since 16.6, PERC's) is now ignored on repeat
+  until the key is let go.
 - **The arrow keys keep working after a click on a module's title-bar button.** A click on GATE
   in STEP SEQ (or on a page A-D, FOLLOW, the collapse arrow, LOAD / SAVE MIDI, COPY, x2) handed
   the keyboard focus to the first value box in the module; from then on ← / → no longer moved the
@@ -172,6 +177,24 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **PERC's grid from the keyboard: a writing ring (Story 16.6).** PERC was mouse-only - STEP SEQ
+  has had a ring the keys drive since 15.4 / 15.6 / 15.9, PERC had no keyboard path at all beyond
+  recording the pads (maintainer 2026-12-14: "bei PERC haben wir gar keine Auswahl per Pfeiltasten
+  bzw. Tastatur - alles ist Maus gesteuert"). **Shift + click** on a step sets a ring there (the
+  hit stays as it is, nothing sounds, the lane is selected); no new button, and a plain left /
+  right click still sets / clears. While the ring shows: **ENTER** sets the hit at full strength
+  and sounds it, **Shift + ENTER** a soft one (64 - heard and shown softer only with VEL on, so its
+  preview plays as the step will), **SPACE** clears it; all three move the ring one step on, so a
+  lane is typed in one pass, and past LEN the ring ends, as in STEP SEQ. **BACKSPACE** steps back
+  and clears, **← / →** move along the steps, **ESC** ends it. **↑ / ↓** move it to the lane above /
+  below and select that lane (the knobs below follow, the grid switches to 1-4 / 5-8) - the one
+  exception to the maintainer's rule that ↑ / ↓ shift the octave globally and always: only while
+  PERC's ring shows, because a drum grid has a second axis. STEP SEQ's ring keeps ↑ / ↓ = octave,
+  which writing notes across octaves needs. One ring in the rack: arming either ends the other.
+  The ring also ends with PERC switched off or on, a preset load, LOAD MIDI, ↺, LEN falling to its
+  step or a touched STEP SEQ step; REC and the ring coexist (both write the same cells). While it
+  shows, the page stays with it (FOLLOW resumes after); hiding PERC ends it, so an unseen ring
+  never takes the arrows, ENTER or SPACE.
 - **PERC loads and saves its beat as a drum MIDI file: LOAD MIDI / SAVE MIDI (Story 16.5).** A
   beat lived only inside a preset: putting another beat under the same sound meant loading another
   preset (and losing the sound) or clicking the grid anew. STEP SEQ has had LOAD MIDI / SAVE MIDI

@@ -610,6 +610,7 @@ private:
     void syncSplitButton();                        // its lit state and label from layerMode + the learn wait
     bool splitKeyDown = false;                     // key 3 edge detection (keyPressed auto-repeats)
     bool holdKeyDown = false;                      // Enter edge detection (22.17: Enter switches HOLD)
+    bool spaceKeyDown = false;                     // 16.6: SPACE taken by a writing ring - its auto-repeat must not stop a latch or pluck
 
     // Without a TooltipWindow instance JUCE shows NO tooltips at all — every setTooltip in the
     // rack (module reset/info buttons, the full-text knob read-outs) was silent until this line.
@@ -643,6 +644,17 @@ private:
     int  seqCursorLane = 0;
     void seqSetCursor (int lane, int step);  // -1 stops; also drives that lane's record flag
     void seqStopCursor() { seqSetCursor (seqCursorLane, -1); }
+    // Story 16.6: PERC's writing ring - one cell the keys edit. Its lane is the selected lane
+    // (percLane), so only the STEP is stored: 0-based, -1 = no ring. UI state, never persisted.
+    // One ring in the rack: setting it ends STEP SEQ's cursor, and seqSetCursor (step >= 0) ends it.
+    int  percRing = -1;
+    bool percOnLast = false;                 // edge: PERC switched off or on (ends the ring)
+    void percSetRing (int step);             // -1 ends; >= 0 ends STEP SEQ's cursor, shows the ring's page
+    void percStopRing() { percSetRing (-1); }
+    int  percRingLane() const;               // the selected lane, 0-based
+    void percRingReveal();                   // bring the ring's half and page into view
+    void percRingWrite (int velocity);       // ENTER (127) / Shift+ENTER (64) / SPACE (0): write, move on
+    bool percRingKey (const juce::KeyPress& key);   // the ring's keys other than ENTER; true = taken
     // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
     int  transportRecordSeen = -1, transportStopSeen = -1;

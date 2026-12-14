@@ -11,6 +11,17 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
 - **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 
+**Per Tastatur.** **Shift + Klick** auf einen Schritt: ein Ring markiert ihn; die angeklickte Spur wird gewählt, der Schlag bleibt, wie er ist, nichts klingt. Bei gerastetem COPY kopiert Shift + Klick stattdessen. Die Tasten schreiben dann ins Raster:
+
+- **Enter** — Schlag an, voll, und spielt ihn; **Shift+Enter** — ein leiser Schlag (leiser zu hören nur mit VEL an); der Ring rückt weiter
+- **Leertaste** — Schlag aus, der Ring rückt weiter; hinter LEN endet der Ring
+- **Rücktaste** — einen Schritt zurück, dieser Schlag aus
+- **← / →** — über die Schritte
+- **↑ / ↓** — wählen die Spur darüber / darunter (die Regler darunter folgen); nur solange der Ring zu sehen ist, sonst verschieben sie die Oktave
+- **Der Ring sitzt auf der gewählten Spur** — LANE drehen oder einen Namen anklicken setzt ihn mit um
+- **Esc** — Ring aus; ebenso PERC aus / an, PERC ausgeblendet, LEN bis auf den Schritt des Rings gekürzt, ein Preset, LOAD MIDI, ↺ und ein berührter STEP-SEQ-Schritt
+- Die Tasten kommen nur an, solange KEYBOARD an ist.
+
 **Pads (MIDI-Controller, Kanal 10).** Die Noten 36-43 und 44-51 (Pads 1-8, beide Bänke; am MiniLab 3 nur Bank A, Bank B sind Funktions-Pads, siehe Controller-Hilfe (**?** neben der Controller-Auswahl, Standalone)) spielen die Spuren 1-8; andere Noten auf Kanal 10 werden verschluckt. Der Synth bleibt stumm.
 
 - **Andere Keyboards** (Generic-Profil) — eine Note spielt die Spur, deren NOTE sie ist: ein GM-Snare-Pad (38) spielt die Snare-Spur; Noten, die keine Spur hat, werden verschluckt.

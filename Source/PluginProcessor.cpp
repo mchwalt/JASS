@@ -2266,8 +2266,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                     perc.on[(size_t) l][(size_t) s] = (std::uint8_t) patterns.perc.velocity(l, s);   // AD-14: one relaxed load per cell
         }
         // A step just placed in the grid sounds once, whether or not the pattern is running.
-        if (const int lane = percAuditionLane.exchange(-1); lane >= 0)
-            perc.triggerLane(lane);
+        if (const int req = percAuditionLane.exchange(-1); req >= 0)
+            perc.triggerLane(req & 0xff, (double) (req >> 8) / 127.0);   // 16.6: at the step's strength
         // Rendered even when the module is off: the preview above, and the tail of a hit still
         // ringing when it was switched off, both have to come out.
         perc.processBlock(buffer, buffer.getNumSamples());

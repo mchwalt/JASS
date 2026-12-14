@@ -14,9 +14,9 @@ Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Pane
 
 Gespielt wird über die volle Breite der Buchstabentasten: die **Grundreihe** (`a s d f g h j k l ö ä #`) sind die weißen Tasten, die **obere Reihe** darüber (`w e t z u o p +`) die schwarzen — rund 2½ Oktaven.
 
-- **↑ / ↓ Pfeiltaste** — verschiebt den gesamten Bereich eine Oktave hoch / runter
-- **Leertaste** — Karplus-String erneut anzupfen
-- **Enter** — HOLD ein / aus (bei zwei HOLD-Seiten: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts); solange der STEP-SEQ-Ring zu sehen ist: Enter / Shift+Enter schalten den Schritt ein (ohne / mit Akzent), seine Vorschau beendet HOLD
+- **↑ / ↓ Pfeiltaste** — verschiebt den gesamten Bereich eine Oktave hoch / runter; einzige Ausnahme: solange der PERC-Ring zu sehen ist, bewegen sie ihn zwischen den Spuren
+- **Leertaste** — Karplus-String erneut anzupfen; solange ein STEP-SEQ- oder PERC-Ring zu sehen ist: eine Pause
+- **Enter** — HOLD ein / aus (bei zwei HOLD-Seiten: HOLD B, links); **Shift+Enter** — dann HOLD A (rechts); solange der STEP-SEQ-Ring zu sehen ist: Enter / Shift+Enter schalten den Schritt ein (ohne / mit Akzent), seine Vorschau beendet HOLD; solange der PERC-Ring zu sehen ist: ein Schlag (Shift: leise)
 
 Die Klaviatur muss den Fokus haben, damit die Buchstabentasten klingen (holt ihn beim Start automatisch; einmal draufklicken, falls die Tasten nicht mehr reagieren).
 
