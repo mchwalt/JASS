@@ -2,7 +2,7 @@
 
 A polyphonic software synthesizer with an interface styled as a **19″ rack** —
 sound sources, modulation, effects, a step sequencer, drums and a bass line on
-one screen. Written in **C++20 / [JUCE 9](https://juce.com/)**; runs as a
+one screen, played from the computer keyboard or a hardware controller. Written in **C++20 / [JUCE 9](https://juce.com/)**; runs as a
 **standalone** app and as a **VST3 instrument**, on Windows and Linux.
 
 ![JASS Rack](docs/screenshots/rack.png)
@@ -50,6 +50,13 @@ info** so nothing is hidden and every control explains itself.
 - **A matrix that speaks the rack's language.** Pick a module, then one of its
   knobs by name. Route **CHAOS** (a Lorenz orbit) to a pitch, snap it to a scale
   with **QUANT**, and the modulation writes melodies.
+- **Hardware that follows the rack.** Mark a module and the controller's knobs
+  are its knobs — no value jumps when they take over. Each keyboard gets its own
+  layer, so two keyboards play like two manuals; the MiniLab 3's screen names
+  what a knob moves.
+- **An agent can turn the knobs.** A local control channel and an MCP bridge let
+  Claude Code design a patch from a description, write a figure or a beat, render
+  and measure it — the ear decides what is kept.
 - **Sample-exact in a DAW.** As a VST3 the sequencers lock to the host clock and
   hold its grid to the sample — measured headless, not just heard.
 - **Presets measured off records.** Several demos are transcribed from recordings
@@ -58,8 +65,10 @@ info** so nothing is hidden and every control explains itself.
 ## Features
 
 **Sound sources**
-- **3 oscillators** — sine / sawtooth / square / triangle, each with
-  **unison** (1–7 voices, detune) and **self-FM** (feedback)
+- **3 oscillators** — sine / sawtooth / square / triangle / **SuperSaw** (the
+  JP-8000's centre saw and three detuned pairs, with a MIX knob), each with
+  **unison** (1–7 voices, detune), **self-FM** (feedback) and **ROUND**, which
+  softens that oscillator's own wave before cross-mod; the module draws its wave
 - **Cross-mod / mix modes** — additive, ring modulation, FM between selectable
   sources
 - **Sub oscillator** — sine/square, −1/−2 octave, tracks OSC 1
@@ -86,7 +95,8 @@ info** so nothing is hidden and every control explains itself.
   it. Tempo-synced or free. **LOAD MIDI / SAVE MIDI** in the title bar.
 - **PERC** — eight percussion tracks (four shown at a time) on a grid of up to
   768 steps with their own kit and a level and pan per track, edited one track at
-  a time. Runs without a key and is the clock: a
+  a time — with the mouse, or from the keyboard with a writing ring (Shift+click
+  or double-click a cell, then ENTER / SPACE). Runs without a key and is the clock: a
   figure started from silence enters on the next start of the drum pattern.
   **COPY** stamps a step column, **x2** doubles the pattern, **LOAD MIDI / SAVE MIDI**
   swap the beat as a drum MIDI file (the kit stays). SFZ choke groups are
@@ -109,7 +119,8 @@ info** so nothing is hidden and every control explains itself.
   scale. A routing switches on the modules it needs.
 
 **Processing & effects**
-- **Filter** (lowpass / highpass, resonance, keytracking) + **formant filter**
+- **Filter** (lowpass / highpass, **12 or 24 dB** slope, **DRIVE** in front,
+  resonance, keytracking) + **formant filter**
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
 - **Compressor**, **phaser / flanger**, **chorus**, **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,
@@ -134,7 +145,10 @@ info** so nothing is hidden and every control explains itself.
   punchy saw bass — so a Split sounds right away.
 
 **Playing & workflow**
-- **On-screen keyboard** (mouse and computer keys) and **MIDI** input with velocity
+- **On-screen keyboard** (mouse and computer keys) and **MIDI** input with velocity,
+  **pitch bend** and **mod wheel** (a MOD MATRIX source)
+- **HOLD** (KEYBOARD title bar or Enter) holds the notes you played — with SPLIT on,
+  per side of the keyboard
 - **19″ rack** with zones; every module and zone has **enable / reset / info**
   (context help in English and German)
 - **MODULES** panel — show or hide modules per zone, reorder them by drag & drop,
@@ -147,9 +161,54 @@ info** so nothing is hidden and every control explains itself.
   a plain grand piano, **F9** a grain cloud, **F11** `DAF Beat`: a bass figure
   measured off a 1981 record with the record's drum pattern underneath (needs the
   free SamsSonor kit, see below).
-- **Randomize** the whole rack, **reset** a module, a zone or everything
+- **Randomize** the whole rack, **reset** a module, a zone or everything — a
+  module's ↺ returns to the loaded preset, Shift + ↺ to the factory values
 
 <img src="docs/screenshots/Modules.png" alt="MODULES panel" width="360">
+
+## Hardware controllers
+
+In the standalone app a MIDI controller does more than play notes:
+
+- **Profiles as files** — a JSON file in `%AppData%\JASS\Controllers` maps a
+  device's knobs, faders, pads and buttons. Factory profiles for the **Arturia
+  MiniLab 3** and the **Akai MPK Mini IV** ship and update themselves unless you
+  edited them; `Generic (GM)` covers any other keyboard.
+- **KEYS** (title bar) — set up once per MIDI input: its profile and its layer —
+  following the A / B / SPLIT selection, or always A, or always B.
+- **Knobs follow the marked module** — click a module or step through the rack
+  with one knob, and the others move its controls left to right; Shift picks the
+  bank of a large module. Soft takeover: a knob moves the value it finds.
+- **Pads play PERC's eight tracks**, and PERC records them live the way drum
+  machines do — the pattern loops and every pass adds to the last. A second pad
+  bank switches STEP SEQ A / B and PERC; the MiniLab's pads light up with their state.
+- **Transport and tap tempo** from the controller, and on the MiniLab 3 a
+  display showing the marked module and the value a knob moves.
+
+Switch the controller on before starting JASS — the standalone opens MIDI inputs
+at start. The in-app help has a controller page (the **?** in the header, left of
+the help language). In a DAW the host maps knobs and faders; notes on channel 10
+still drum PERC.
+
+## Agents at the knobs (experimental)
+
+The standalone opens a local control channel when `%AppData%\JASS\control.json`
+exists (127.0.0.1 only; nothing listens without the file).
+[`tools/mcp/jass_mcp.py`](tools/mcp/jass_mcp.py) bridges it to MCP, so Claude Code
+or another MCP client can set knobs, load and save presets, write STEP SEQ figures
+and PERC beats, render and measure. Built on it:
+
+- **Sound from words** — start from INIT, read the module help, set the knobs,
+  render, measure against a word table; a sound is saved only under a name you
+  approve. The demos *Warm Bite Bass*, *Glass Wave Pad* and *Bite Saw Lead* came
+  out of these sessions.
+- **Patterns from a description** — "a DAF-style bass figure in G minor" turns into
+  a checked figure ([`tools/patterns/jass_pattern.py`](tools/patterns/jass_pattern.py)).
+- **Sound matching** — measure a reference note and work towards it
+  ([`tools/match/`](tools/match/README.md)).
+
+The protocol is documented in
+[`docs/DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md).
 
 ## JASS in a DAW
 
@@ -252,6 +311,8 @@ Source/
 
 - **[`docs/JASS_Preset_Format.md`](docs/JASS_Preset_Format.md)** — the `.jass` preset format
 - **[`docs/Glossary.md`](docs/Glossary.md)** — glossary (German)
+- **[`tools/README.md`](tools/README.md)** — helper scripts (HRTF table, piano packs,
+  host-clock rig, MIDI monitor)
 - `docs/notes/` — internal ideas, research & cheat-sheet notes (not official docs)
 
 ## Versioning

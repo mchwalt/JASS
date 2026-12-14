@@ -111,7 +111,7 @@ project(JASS VERSION ${JASS_CALVER})  # numeric CalVer, month unpadded
 ### 3.1 JUCE (the only third-party *code* dependency)
 
 - Git submodule at `JUCE/`, url `https://github.com/juce-framework/JUCE.git`,
-  pinned by commit (currently tag **9.0.5**). License: JUCE is dual-licensed
+  pinned by commit (currently tag **9.0.7**). License: JUCE is dual-licensed
   (AGPLv3 / commercial since JUCE 8/9); JASS is AGPLv3, which covers free JUCE use.
 - **Update procedure:**
 
@@ -203,7 +203,7 @@ Two independent version numbers — don't conflate them:
    - Shown in the header subtitle and the right-click title menu (which also
      shows the loaded preset's format version).
 2. **Preset [`FormatVersion`](Glossary.md#formatversion)** — an integer schema contract
-   (`PresetIO::kFormatVersion`, currently **6**). Bumped only for *value*
+   (`PresetIO::kFormatVersion`, currently **12**). Bumped only for *value*
    [migrations](Glossary.md#migration); additive fields ride on missing⇒default. See
    [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
 

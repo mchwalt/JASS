@@ -10,178 +10,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
-### Changed
-
-- **STEP SEQ's writing ring jumps back to step 1 after LEN instead of ending.** Since 15.4 the
-  ring stopped writing once it passed the pattern's end, so a second pass over a figure meant
-  arming it again. A figure is a loop, and PERC's new ring (16.6) showed in the maintainer's test
-  that ending there reads as a mistake (2026-12-14); both rings now wrap and run on until **ESC**
-  (or the other usual ends: module off / on, a PERC ring, controller Stop or Record).
-
-- **Keyboards are told apart by their MIDI input, set up once: KEYS (Story 22.20).** With two or
-  three keyboards on JASS (MiniLab 3, an MPK mini, a UM-ONE interface) both 22.1 and 22.19 went by
-  the MIDI channel: one controller profile for all inputs, and the B CH keyboard had to be
-  re-channelled by hand. Most keyboards send on channel 1 out of the box, so the maintainer wanted
-  them recognised by the device itself (2026-12-13). The header's profile combo and B CH combo
-  are gone; a small **KEYS** button in the standalone title bar, beside Options (set up once, like the audio / MIDI settings next to it; right of it the title bar lists the keyboards connected now with their layer, so a missing cable shows at a glance), opens one row per MIDI input: its controller
-  profile (or none) and its layer - follows A / B / SPLIT, always A or always B. Changes apply at
-  once (the keyboard's keys are released first) and are kept in `Settings.json` (`Keyboards`);
-  `LayerBChannel` and `ControllerProfile` are no longer read and leave the file on the next write -
-  after the update, set a hand-picked profile or a B CH keyboard once again in KEYS.
-  A keyboard seen for the first time gets the profile whose `match` is in its name, otherwise
-  **Generic (GM)** - now per device, so a MiniLab and an MPK each get their own. A pinned keyboard
-  plays its layer at any key, SPLIT or not; its bend and wheel move only that layer, its knobs that
-  layer's parameters (the marked module's twin there, nothing for a module without one), and HOLD
-  holds its keys on its layer's side (B left, A right) - two HOLD sides exist while SPLIT is on or
-  any keyboard is pinned. A following keyboard's bend and wheel move only the layers it plays now.
-  Pads, Stop / Play / Record / Tap from any keyboard act on the one PERC and STEP SEQ; Shift and
-  knob positions are per keyboard, the same pad held on two keyboards rolls until both let go. A
-  keyboard without profile has no pads (its channel-10 notes are keys) and no knobs. The pad
-  lights, display and mode messages belong to the first enabled keyboard whose profile has
-  `padLeds`. Unplugging a keyboard ends its keys (also HOLD-latched ones) and recentres only its
-  own bend and wheel. The on-screen keyboard lights the keys of every keyboard. Up to 8 inputs get
-  a slot; more follow the selection without a profile, the dialog says so. From a keyboard only
-  notes, pitch bend, CC 1 (mod wheel), CC 120 / 123 (all off) and CC 121 (reset) reach the sound;
-  every other CC goes to its profile only - before, a hardware CC such as CC 64 also reached the
-  engines unmapped (the sustain pedal is a struck feature in JASS, so nothing is lost there). In a
-  DAW, for agent renders and for the screen and computer keys nothing changes - a null test of all
-  30 shipped presets is bit-identical. The
-  control channel's `state.get` and `voices` report `devices` instead of `bChannel`.
-
-### Fixed
-
-- **A held SPACE no longer runs past the end of writing.** Holding SPACE to type rests let the
-  writing ring stop after LEN (since 16.6 it wraps instead, but ESC or a touched step can still end
-  it under a held SPACE), and the very next auto-repeat then found no ring and stopped the
-  latched STEP SEQ figure or plucked the KARPLUS string (in a DAW: reached the host transport).
-  SPACE taken by a writing ring (STEP SEQ's or, since 16.6, PERC's) is now ignored on repeat
-  until the key is let go.
-- **The arrow keys keep working after a click on a module's title-bar button.** A click on GATE
-  in STEP SEQ (or on a page A-D, FOLLOW, the collapse arrow, LOAD / SAVE MIDI, COPY, x2) handed
-  the keyboard focus to the first value box in the module; from then on ← / → no longer moved the
-  writing ring but nudged that knob, while ENTER still worked (maintainer 2026-12-14). The
-  title-bar buttons now leave the focus where it is, like every knob and switch in the rack - and
-  since the focus also lands on a value box when a file dialog closes or the window comes back,
-  no knob takes keys any more: the arrows always reach the ring and the octave shift.
-
-- **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency
-  being played, but from one value for both layers: with SPLIT on and layer A on screen, a key
-  on B's side turned A's FREQ knobs too, and A's oscillators looked as if they were playing
-  (maintainer 2026-12-10, playing B's bass). Each layer now shows its own note - a key shows
-  on the layers it reaches (SPLIT: its side; A+B: both; not a layer whose running figure takes
-  the keys), and a release settles only those layers, so a key held on one side no longer
-  freezes the other side's knobs. The HOLD drone shows on the layer it plays (in A+B that is
-  A). A key HOLD kept no longer leaves the FREQ knobs on its note after HOLD releases it.
-- **No more minute of low rumble after a preset load or an agent session.** A PERC hit still
-  ringing when the kit changed went on in the new kit's sample at the hit's rate: after a
-  session end put the player's sound back (kit `bass`) under a running DAF beat (kit SamsSonor),
-  the kick played the bass sample two octaves down - about a minute of slow, uneven tones at
-  10-40 Hz, peaks above 0 dBFS, the same sequence every time (maintainer 2026-12-10, heard after
-  every session; captured with `render` right after `session.end`, no voice of either layer was
-  sounding). A kit change now stops the ringing hits first. The SAMPLER keeps its behaviour: a
-  held note there still moves into a newly picked set. The control channel also gained `voices`,
-  which lists what renders now - the check that ruled the synth voices out.
-- **Title-bar switches show when they are on.** HOLD in KEYBOARD, and STOP / REC in PERC, looked
-  the same on and off (maintainer 2026-12-10, testing HOLD): a switched-on latch is now lit in
-  the colour SPLIT and the layer buttons use.
-- **JUCE 9.0.5 → 9.0.7.** Mostly hardening: protection against malformed FLAC, MP3, Vorbis, Opus
-  and CAF files (the SAMPLER's LOAD and FOLDER sets read them), malformed GIF / SVG images and
-  invalid input from VST3 hosts (JASS in a DAW), plus overflow fixes for very large strings and
-  buffers and Direct2D device-removal fixes on Windows. Neither breaking change (YesNo message
-  boxes, the single-window DropShadower) touches JASS's code; the selftest passes unchanged.
-
-- **The controller knob numbers no longer hide the control names.** The number badge sat on the
-  caption line and covered the start of the name wherever a cell is narrow - FILTER since its
-  SLOPE and DRIVE, the OSCs since ROUND, SUB and the LFO (maintainer at the MiniLab, 2026-12-09).
-  On a knob it now sits below the name at the top-left of the rotary, on a checkbox left of the
-  box; combos keep the corner, where there was room.
-- **The MCP bridge takes 1.0 as a number.** In the first live sound-from-words session
-  (2026-12-09) `param_set` refused 1.0 and 4.0 for float knobs while 0.99 went through: the value
-  had no type in the tool schema, and the client passed decimals that do not survive a number
-  round trip as text. The schema now names the types, and the bridge turns decimal text into a
-  number - a bare "8" stays text, because a choice may be called that.
-- **The title strip says when an agent is connected.** `· session` appeared only while an agent
-  session ran, but notes and renders need no session - an agent could play on the speakers with
-  nothing on screen to say so (maintainer 2026-12-10, after a background test run sounded for
-  minutes). The strip now reads `· agent` while a client is connected to the control channel, and
-  `· agent · session` while it has taken over the sound.
-- **MOD MATRIX PARAM no longer shows '-' on a live routing.** After a reset followed quickly by a
-  preset load (maintainer 2026-12-10, Bite Saw Lead after several MCP sessions), the PARAM list
-  could stay the one of the module picked in between - '-' on a slot that routed FILTER > CUTOFF
-  and sounded right. The list was re-filled only when the timer saw MOD change, and a MOD that
-  went away and came back between two ticks looked unchanged. The rack now notes which module a
-  list was filled for and re-fills it whenever that is not the one MOD shows.
-- **The MCP bridge sets a choice by the number it shows.** FILTER SLOPE lists "12" and "24", and
-  `param_set filterSlope 24` was read as index 24 and refused (live session 2026-12-09): a number
-  that is one of a choice's texts now means that choice, a number no choice spells is still an
-  index - also as text ("1").
-- **A `render` holds only its own notes.** A render that began on a sounding drone C4 landed its
-  first note on the drone's fade - about 5 dB above every later render, which then were
-  bit-identical (live session 2026-12-10, first read as an overshoot of the new FILTER SLOPE /
-  DRIVE). With KEYBOARD's HOLD on, the drone now steps aside as for a keypress and fades
-  unrecorded before the first sample; the reply reports it as `droneFadedS`, and HOLD comes back
-  when the render ends, so the drone plays on.
-- **`module.enable` knows `lfo1`.** LFO 1 keeps the layout id `lfo` while LFO 2-4 are `lfo2` to
-  `lfo4`, so the obvious `lfo1` was an unknown module (second sound-from-words session,
-  2026-12-09); it now switches LFO 1 like `lfo` and `lfo1On`.
-- **The DISTORTION help warns about the level.** DRIVE amplifies up to 20× before the clipper, so
-  a quiet patch comes out near full scale - in the same session a bass jumped from -3 to +2 dBFS
-  with nothing in the help to say why. The page now says so and names the way out (MIX or the
-  oscillator AMPs).
-- **Loading a preset releases PERC's STOP.** A STOP set for the previous patch stayed on, so the
-  loaded pattern stood silent until STOP was pressed again (maintainer at the MiniLab). STOP is a
-  hand on the transport of the patch you were editing, like the STEP SEQ write cursor, which a
-  load already ended; the loaded pattern now starts on step 1.
-- **A figure running in layer B runs on when a single-layer preset loads.** Loading a preset
-  without a layer B keeps your B - but its running figure was stopped and re-started from step 1
-  and its sounding note cut. Layer B is now left untouched by such a load: its figure keeps its
-  place in the bar and its voices keep sounding (code review 2026-11-24).
-- **Octave keys move the figure of the layer you edit.** With a figure running in A and one in B,
-  Up / Down shifted both latched figures at once - also in a Split, where the hands are meant to be
-  independent. Now they shift A's, B's, or both with A+B lit (maintainer 2026-11-24, code review).
-- **RANDOM leaves both STEP SEQ switches alone.** It kept A's ARP and B's sequencer switches but
-  rolled A's STEP SEQ on or off, so a random patch could start or stop a figure. The sequencer
-  switches are playing, not sound design (maintainer 2026-11-24, code review).
-- **A two-layer preset brings what it needs.** Unless B alone is lit (then a preset's sound still
-  goes into B only), a preset with two layers loads whole - both layers, its split and the A / B
-  selection it was saved with - instead of loading only A while A alone was lit (maintainer
-  2026-11-23: "das muss das Preset doch mitbringen"). A single-layer preset still loads into A and
-  keeps your B.
-- **Switching STEP SEQ off and on again leaves step entry for sure.** Entry ended only when the
-  module was switched off; a step clicked to listen while it was off re-armed the ring, switching
-  on kept it, and the next key overwrote that step (maintainer 2026-11-23). Any switch now ends it.
-- **A+B shows the module that plays.** A module both layers show used to show layer A's frame even
-  where A had it off and B played it - greyed, without rings (maintainer 2026-11-23). A+B now shows
-  the frame of the layer the module is on in (A when both are), re-picks when it is switched, and
-  an A | B choice in its header wins until a preset loads or A+B is left (code review 2026-11-24).
-- **Zone on/off across views, and the master-bus rings.** A zone switched off in one view and on in
-  another now restores each layer's own modules (it had forced the other layer's off, or never
-  brought them back); the rings of the master-bus modules show both layers' modulation, as the
-  master bus sums both (code review 2026-11-24).
-- **The MOD MATRIX ring follows a per-key One-Shot LFO.** The display copy of such an LFO swept once
-  at a load and then sat at zero, so a One-Shot routed to CUTOFF (layer B's Init bass) showed no
-  movement; it now restarts with every key, as the voices do.
-- **PERC no longer stays silent after loading several presets quickly.** A preset asks the
-  background loader for its drum kit and PERC waits for it; when the next load found the kit
-  already loaded, the request was withdrawn but PERC kept waiting - silent, grid clicks too, until
-  a restart. Loading every preset in a row (the v12 conversion on the first start) made it certain.
-- **JUCE 9.0.2 → 9.0.5.** The framework's Windows MIDI fixes reach JASS: devices that are
-  unplugged and plugged back (9.0.4: device disconnection handling, 9.0.5: WinMM fixes - the
-  maintainer plays through a USB MIDI interface), Direct2D drawing fixes on Windows, and hardening
-  against malformed WAV, AIFF, XML, JSON and ValueTree data - the paths a SAMPLER recording, a
-  preset and a DAW project come in through. None of the breaking changes touches JASS's code;
-  every preset renders bit-identical before and after (24 of 24, the 12 shipped demos 12 of 12).
-- **The MOD MATRIX's MOD list is sorted again.** The destination catalog is append-only (its
-  index is what a DAW project stores), so every module added since the matrix shipped -
-  COMPRESSOR, KARPLUS, MASTER, NOISE, PITCH ENV, STEREO, SAMPLER, GRAIN - had piled up behind
-  WAVETABLE (maintainer 2026-11-08). The combo now shows Off, then the modules A to Z, and maps
-  each position back to its catalog index, the way PERC's KIT list already does. Nothing stored
-  changes.
-- **The in-app help says what the app does again.** The MOD MATRIX page had been saved
-  double-encoded since 2026-08-18, so its dashes, arrows and German umlauts showed as
-  `â€”`-style garbage in both languages; it is back to clean UTF-8 and now says the MOD list is
-  sorted A to Z. The STEP SEQ and PERC pages still described the 16.2-era limits (192 steps, four
-  pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
+## [2026.12.0] – 2026-12-14
 
 ### Added
 - **A factory controller profile for the Akai MPK Mini IV (Story 22.21).** Since 22.20 every
@@ -937,6 +766,43 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   unaffected.
 
 ### Changed
+
+- **STEP SEQ's writing ring jumps back to step 1 after LEN instead of ending.** Since 15.4 the
+  ring stopped writing once it passed the pattern's end, so a second pass over a figure meant
+  arming it again. A figure is a loop, and PERC's new ring (16.6) showed in the maintainer's test
+  that ending there reads as a mistake (2026-12-14); both rings now wrap and run on until **ESC**
+  (or the other usual ends: module off / on, a PERC ring, controller Stop or Record).
+
+- **Keyboards are told apart by their MIDI input, set up once: KEYS (Story 22.20).** With two or
+  three keyboards on JASS (MiniLab 3, an MPK mini, a UM-ONE interface) both 22.1 and 22.19 went by
+  the MIDI channel: one controller profile for all inputs, and the B CH keyboard had to be
+  re-channelled by hand. Most keyboards send on channel 1 out of the box, so the maintainer wanted
+  them recognised by the device itself (2026-12-13). The header's profile combo and B CH combo
+  are gone; a small **KEYS** button in the standalone title bar, beside Options (set up once, like the audio / MIDI settings next to it; right of it the title bar lists the keyboards connected now with their layer, so a missing cable shows at a glance), opens one row per MIDI input: its controller
+  profile (or none) and its layer - follows A / B / SPLIT, always A or always B. Changes apply at
+  once (the keyboard's keys are released first) and are kept in `Settings.json` (`Keyboards`);
+  `LayerBChannel` and `ControllerProfile` are no longer read and leave the file on the next write -
+  after the update, set a hand-picked profile or a B CH keyboard once again in KEYS.
+  A keyboard seen for the first time gets the profile whose `match` is in its name, otherwise
+  **Generic (GM)** - now per device, so a MiniLab and an MPK each get their own. A pinned keyboard
+  plays its layer at any key, SPLIT or not; its bend and wheel move only that layer, its knobs that
+  layer's parameters (the marked module's twin there, nothing for a module without one), and HOLD
+  holds its keys on its layer's side (B left, A right) - two HOLD sides exist while SPLIT is on or
+  any keyboard is pinned. A following keyboard's bend and wheel move only the layers it plays now.
+  Pads, Stop / Play / Record / Tap from any keyboard act on the one PERC and STEP SEQ; Shift and
+  knob positions are per keyboard, the same pad held on two keyboards rolls until both let go. A
+  keyboard without profile has no pads (its channel-10 notes are keys) and no knobs. The pad
+  lights, display and mode messages belong to the first enabled keyboard whose profile has
+  `padLeds`. Unplugging a keyboard ends its keys (also HOLD-latched ones) and recentres only its
+  own bend and wheel. The on-screen keyboard lights the keys of every keyboard. Up to 8 inputs get
+  a slot; more follow the selection without a profile, the dialog says so. From a keyboard only
+  notes, pitch bend, CC 1 (mod wheel), CC 120 / 123 (all off) and CC 121 (reset) reach the sound;
+  every other CC goes to its profile only - before, a hardware CC such as CC 64 also reached the
+  engines unmapped (the sustain pedal is a struck feature in JASS, so nothing is lost there). In a
+  DAW, for agent renders and for the screen and computer keys nothing changes - a null test of all
+  30 shipped presets is bit-identical. The
+  control channel's `state.get` and `voices` report `devices` instead of `bChannel`.
+
 - **HOLD replaces the auto-play drone (Story 22.14).** The standalone no longer plays a C4 by
   itself after a preset load, RESET or a generator switched on. To the player it was sound from
   nowhere, and its edge cases kept producing bugs: a C4 hung under a beat (2026-08-24), a
@@ -1005,6 +871,141 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   look like the window it opens (maintainer 2026-11-23). It now uses the header wordmark's
   colours: the bright blue face over a short extrusion in the two darker blues. The three module
   tiles below were already in the rack's group colours and stay as they are.
+
+### Fixed
+
+- **A held SPACE no longer runs past the end of writing.** Holding SPACE to type rests let the
+  writing ring stop after LEN (since 16.6 it wraps instead, but ESC or a touched step can still end
+  it under a held SPACE), and the very next auto-repeat then found no ring and stopped the
+  latched STEP SEQ figure or plucked the KARPLUS string (in a DAW: reached the host transport).
+  SPACE taken by a writing ring (STEP SEQ's or, since 16.6, PERC's) is now ignored on repeat
+  until the key is let go.
+- **The arrow keys keep working after a click on a module's title-bar button.** A click on GATE
+  in STEP SEQ (or on a page A-D, FOLLOW, the collapse arrow, LOAD / SAVE MIDI, COPY, x2) handed
+  the keyboard focus to the first value box in the module; from then on ← / → no longer moved the
+  writing ring but nudged that knob, while ENTER still worked (maintainer 2026-12-14). The
+  title-bar buttons now leave the focus where it is, like every knob and switch in the rack - and
+  since the focus also lands on a value box when a file dialog closes or the window comes back,
+  no knob takes keys any more: the arrows always reach the ring and the octave shift.
+
+- **An OSC's FREQ knob moves only when its layer plays.** The FREQ knobs show the frequency
+  being played, but from one value for both layers: with SPLIT on and layer A on screen, a key
+  on B's side turned A's FREQ knobs too, and A's oscillators looked as if they were playing
+  (maintainer 2026-12-10, playing B's bass). Each layer now shows its own note - a key shows
+  on the layers it reaches (SPLIT: its side; A+B: both; not a layer whose running figure takes
+  the keys), and a release settles only those layers, so a key held on one side no longer
+  freezes the other side's knobs. The HOLD drone shows on the layer it plays (in A+B that is
+  A). A key HOLD kept no longer leaves the FREQ knobs on its note after HOLD releases it.
+- **No more minute of low rumble after a preset load or an agent session.** A PERC hit still
+  ringing when the kit changed went on in the new kit's sample at the hit's rate: after a
+  session end put the player's sound back (kit `bass`) under a running DAF beat (kit SamsSonor),
+  the kick played the bass sample two octaves down - about a minute of slow, uneven tones at
+  10-40 Hz, peaks above 0 dBFS, the same sequence every time (maintainer 2026-12-10, heard after
+  every session; captured with `render` right after `session.end`, no voice of either layer was
+  sounding). A kit change now stops the ringing hits first. The SAMPLER keeps its behaviour: a
+  held note there still moves into a newly picked set. The control channel also gained `voices`,
+  which lists what renders now - the check that ruled the synth voices out.
+- **Title-bar switches show when they are on.** HOLD in KEYBOARD, and STOP / REC in PERC, looked
+  the same on and off (maintainer 2026-12-10, testing HOLD): a switched-on latch is now lit in
+  the colour SPLIT and the layer buttons use.
+- **JUCE 9.0.5 → 9.0.7.** Mostly hardening: protection against malformed FLAC, MP3, Vorbis, Opus
+  and CAF files (the SAMPLER's LOAD and FOLDER sets read them), malformed GIF / SVG images and
+  invalid input from VST3 hosts (JASS in a DAW), plus overflow fixes for very large strings and
+  buffers and Direct2D device-removal fixes on Windows. Neither breaking change (YesNo message
+  boxes, the single-window DropShadower) touches JASS's code; the selftest passes unchanged.
+
+- **The controller knob numbers no longer hide the control names.** The number badge sat on the
+  caption line and covered the start of the name wherever a cell is narrow - FILTER since its
+  SLOPE and DRIVE, the OSCs since ROUND, SUB and the LFO (maintainer at the MiniLab, 2026-12-09).
+  On a knob it now sits below the name at the top-left of the rotary, on a checkbox left of the
+  box; combos keep the corner, where there was room.
+- **The MCP bridge takes 1.0 as a number.** In the first live sound-from-words session
+  (2026-12-09) `param_set` refused 1.0 and 4.0 for float knobs while 0.99 went through: the value
+  had no type in the tool schema, and the client passed decimals that do not survive a number
+  round trip as text. The schema now names the types, and the bridge turns decimal text into a
+  number - a bare "8" stays text, because a choice may be called that.
+- **The title strip says when an agent is connected.** `· session` appeared only while an agent
+  session ran, but notes and renders need no session - an agent could play on the speakers with
+  nothing on screen to say so (maintainer 2026-12-10, after a background test run sounded for
+  minutes). The strip now reads `· agent` while a client is connected to the control channel, and
+  `· agent · session` while it has taken over the sound.
+- **MOD MATRIX PARAM no longer shows '-' on a live routing.** After a reset followed quickly by a
+  preset load (maintainer 2026-12-10, Bite Saw Lead after several MCP sessions), the PARAM list
+  could stay the one of the module picked in between - '-' on a slot that routed FILTER > CUTOFF
+  and sounded right. The list was re-filled only when the timer saw MOD change, and a MOD that
+  went away and came back between two ticks looked unchanged. The rack now notes which module a
+  list was filled for and re-fills it whenever that is not the one MOD shows.
+- **The MCP bridge sets a choice by the number it shows.** FILTER SLOPE lists "12" and "24", and
+  `param_set filterSlope 24` was read as index 24 and refused (live session 2026-12-09): a number
+  that is one of a choice's texts now means that choice, a number no choice spells is still an
+  index - also as text ("1").
+- **A `render` holds only its own notes.** A render that began on a sounding drone C4 landed its
+  first note on the drone's fade - about 5 dB above every later render, which then were
+  bit-identical (live session 2026-12-10, first read as an overshoot of the new FILTER SLOPE /
+  DRIVE). With KEYBOARD's HOLD on, the drone now steps aside as for a keypress and fades
+  unrecorded before the first sample; the reply reports it as `droneFadedS`, and HOLD comes back
+  when the render ends, so the drone plays on.
+- **`module.enable` knows `lfo1`.** LFO 1 keeps the layout id `lfo` while LFO 2-4 are `lfo2` to
+  `lfo4`, so the obvious `lfo1` was an unknown module (second sound-from-words session,
+  2026-12-09); it now switches LFO 1 like `lfo` and `lfo1On`.
+- **The DISTORTION help warns about the level.** DRIVE amplifies up to 20× before the clipper, so
+  a quiet patch comes out near full scale - in the same session a bass jumped from -3 to +2 dBFS
+  with nothing in the help to say why. The page now says so and names the way out (MIX or the
+  oscillator AMPs).
+- **Loading a preset releases PERC's STOP.** A STOP set for the previous patch stayed on, so the
+  loaded pattern stood silent until STOP was pressed again (maintainer at the MiniLab). STOP is a
+  hand on the transport of the patch you were editing, like the STEP SEQ write cursor, which a
+  load already ended; the loaded pattern now starts on step 1.
+- **A figure running in layer B runs on when a single-layer preset loads.** Loading a preset
+  without a layer B keeps your B - but its running figure was stopped and re-started from step 1
+  and its sounding note cut. Layer B is now left untouched by such a load: its figure keeps its
+  place in the bar and its voices keep sounding (code review 2026-11-24).
+- **Octave keys move the figure of the layer you edit.** With a figure running in A and one in B,
+  Up / Down shifted both latched figures at once - also in a Split, where the hands are meant to be
+  independent. Now they shift A's, B's, or both with A+B lit (maintainer 2026-11-24, code review).
+- **RANDOM leaves both STEP SEQ switches alone.** It kept A's ARP and B's sequencer switches but
+  rolled A's STEP SEQ on or off, so a random patch could start or stop a figure. The sequencer
+  switches are playing, not sound design (maintainer 2026-11-24, code review).
+- **A two-layer preset brings what it needs.** Unless B alone is lit (then a preset's sound still
+  goes into B only), a preset with two layers loads whole - both layers, its split and the A / B
+  selection it was saved with - instead of loading only A while A alone was lit (maintainer
+  2026-11-23: "das muss das Preset doch mitbringen"). A single-layer preset still loads into A and
+  keeps your B.
+- **Switching STEP SEQ off and on again leaves step entry for sure.** Entry ended only when the
+  module was switched off; a step clicked to listen while it was off re-armed the ring, switching
+  on kept it, and the next key overwrote that step (maintainer 2026-11-23). Any switch now ends it.
+- **A+B shows the module that plays.** A module both layers show used to show layer A's frame even
+  where A had it off and B played it - greyed, without rings (maintainer 2026-11-23). A+B now shows
+  the frame of the layer the module is on in (A when both are), re-picks when it is switched, and
+  an A | B choice in its header wins until a preset loads or A+B is left (code review 2026-11-24).
+- **Zone on/off across views, and the master-bus rings.** A zone switched off in one view and on in
+  another now restores each layer's own modules (it had forced the other layer's off, or never
+  brought them back); the rings of the master-bus modules show both layers' modulation, as the
+  master bus sums both (code review 2026-11-24).
+- **The MOD MATRIX ring follows a per-key One-Shot LFO.** The display copy of such an LFO swept once
+  at a load and then sat at zero, so a One-Shot routed to CUTOFF (layer B's Init bass) showed no
+  movement; it now restarts with every key, as the voices do.
+- **PERC no longer stays silent after loading several presets quickly.** A preset asks the
+  background loader for its drum kit and PERC waits for it; when the next load found the kit
+  already loaded, the request was withdrawn but PERC kept waiting - silent, grid clicks too, until
+  a restart. Loading every preset in a row (the v12 conversion on the first start) made it certain.
+- **JUCE 9.0.2 → 9.0.5.** The framework's Windows MIDI fixes reach JASS: devices that are
+  unplugged and plugged back (9.0.4: device disconnection handling, 9.0.5: WinMM fixes - the
+  maintainer plays through a USB MIDI interface), Direct2D drawing fixes on Windows, and hardening
+  against malformed WAV, AIFF, XML, JSON and ValueTree data - the paths a SAMPLER recording, a
+  preset and a DAW project come in through. None of the breaking changes touches JASS's code;
+  every preset renders bit-identical before and after (24 of 24, the 12 shipped demos 12 of 12).
+- **The MOD MATRIX's MOD list is sorted again.** The destination catalog is append-only (its
+  index is what a DAW project stores), so every module added since the matrix shipped -
+  COMPRESSOR, KARPLUS, MASTER, NOISE, PITCH ENV, STEREO, SAMPLER, GRAIN - had piled up behind
+  WAVETABLE (maintainer 2026-11-08). The combo now shows Off, then the modules A to Z, and maps
+  each position back to its catalog index, the way PERC's KIT list already does. Nothing stored
+  changes.
+- **The in-app help says what the app does again.** The MOD MATRIX page had been saved
+  double-encoded since 2026-08-18, so its dashes, arrows and German umlauts showed as
+  `â€”`-style garbage in both languages; it is back to clean UTF-8 and now says the MOD list is
+  sorted A to Z. The STEP SEQ and PERC pages still described the 16.2-era limits (192 steps, four
+  pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ## [2026.11.0] – 2026-11-04
 
