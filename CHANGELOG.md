@@ -25,11 +25,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   1.41, re-checked under 1.43 with Akai's Windows driver), it is played in **PLUGIN mode**: its MIDI
   port then carries keys, wheels, pads and the eight knobs as absolute CCs, and its DAW port the
   buttons only. One profile, `MPK Mini IV`, matches every MPK port name (with or without Akai's
-  driver), so both ports get it. Mapped like the MiniLab 3 where the hardware allows: knobs 1-7 the
+  driver; since 22.22 the display, the DAW mode and the pad drop need the driver's port names), so both ports get it. Mapped like the MiniLab 3 where the hardware allows: knobs 1-7 the
   marked module (nothing marked: Cutoff, Resonance, LFO 1 Rate / Depth, Chorus, Delay, Reverb), pads
   bank A PERC's tracks, bank B pads 1-3 STEP SEQ A / B and PERC; on the DAW port STOP/PLAY, RECORD,
-  TAP TEMPO, SHIFT and PLUS (module on / off). DAW mode is not supported - it moves the knobs to the
-  DAW port as relative values and repeats the pads there.
+  TAP TEMPO, SHIFT and PLUS (module on / off). DAW mode was not supported here - it moves the knobs
+  to the DAW port as relative values and repeats the pads there; Story 22.22 below switches to it.
   - **Knob 8 steps the module, and its ends jump to the first / last** (`"takeover": "jump"` on an
     `@select` entry, new). The MPK's knobs are endless but in PLUGIN mode they send 0 / 127 only
     once at their ends and nothing while turned further, so the relative selector of the MiniLab
@@ -49,6 +49,29 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     stops while anything runs - PERC on and not stopped, a figure sounding, a recording armed (which
     it ends, as Stop does on the MiniLab) - and plays otherwise; Akai's own DAW scripts treat the
     button the same way.
+- **The MPK Mini IV's display shows the knob and its value, as the MiniLab's does - so the MPK now
+  runs in DAW mode (Story 22.22).** The maintainer wanted the MiniLab's display on the MPK too.
+  Measured at the device (firmware 1.43, 2026-12-14, `tools/mpk_display_probe.py`): the display
+  takes text from outside **only in DAW mode and only over its DAW Port** - in PLUGIN mode nothing
+  shows on any port. DAW mode changes what arrives, so the 22.21 profile above is a DAW-mode one now:
+  - **JASS switches the MPK to DAW mode itself** (Akai's `PluginDAWMode` SysEx, as their FL Studio
+    script sends it) while its DAW Port is enabled, and switches it back if it reports PLUGIN (at
+    most once a second). It stays in DAW mode after JASS exits (the maintainer's choice, as the
+    MiniLab stays in its DAW program); closing only gives the screen back. With only the MIDI Port
+    enabled nothing is sent - the help says to enable both.
+  - **Knobs relative** (new `"takeover": "relative"`): in DAW mode the knobs send two's-complement
+    steps on the DAW Port (1, 2, 3 right, 127, 126 left) with no ends - read as steps from the very
+    first message. Knob 8 is a plain relative selector as on the MiniLab, but 8 units per module
+    (stopping at the last / first), Shift + knob 8 steps the bank and wraps round; the jump select
+    of 22.21 stays a profile option no factory profile uses.
+  - **Pad copies dropped** (new `"padPort"`): DAW mode repeats every pad on the DAW Port; an input
+    whose name lacks `MIDI Port` drops its pads while the MIDI Port is there, so a hit plays once.
+  - **Display** (new `"display": "mpkmini4"`, `"displayPort"`): at rest the marked module and its
+    bank; while a knob moves the module (its layer letter from the parameter turned - an MPK on
+    Always B shows B), the knob's name and its value, back 1.5 s later. Long text scrolls on the
+    device. MiniLab and MPK show their displays at the same time, from one view.
+  - An `MPK Mini IV.json` edited before this version stays as it is: no `"display"`, so no mode
+    switch and no feed. Not done: the MPK's button lights; a second MPK gets no display.
 - **PERC's grid from the keyboard: a writing ring (Story 16.6).** PERC was mouse-only - STEP SEQ
   has had a ring the keys drive since 15.4 / 15.6 / 15.9, PERC had no keyboard path at all beyond
   recording the pads (maintainer 2026-12-14: "bei PERC haben wir gar keine Auswahl per Pfeiltasten

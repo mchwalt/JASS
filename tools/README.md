@@ -98,3 +98,13 @@ writing its profile (Epic 22): turn each knob once, press each pad and button, n
 program. Windows only, standard library (WinMM via `ctypes`); the ports are multi-client, so JASS
 may stay open. `python tools/midi_monitor.py --list` shows the inputs,
 `python tools/midi_monitor.py --match MPK --log mpk.txt` records one device (Ctrl+C stops).
+
+## mpk_display_probe.py
+
+Writes three lines to the Akai MPK Mini IV's display from outside, with Akai's own SysEx (screen
+owner `0x1C`, row text `0x10`, row format `0x14`) - the experiment behind Story 22.22: the display
+takes text only in DAW mode and only over the DAW Port. Windows only, standard library (WinMM via
+`ctypes`). `python tools/mpk_display_probe.py` lists the outputs and probes the DAW Port (`--port`
+picks another, `--tag` / `--bottom` the text, `--wait` how long it holds the port);
+`--release` gives the screen back to the device. JASS keeps the DAW Port open while it feeds the
+display - quit JASS first, or the port may be busy.

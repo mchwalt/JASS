@@ -76,14 +76,18 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 **Akai MPK Mini IV**
 
-- **Setup** — PLUGIN mode (PLUGIN/DAW button; the MPK keeps it); in Audio/MIDI Settings switch on 'MPK mini IV' (or 'MIDI Port') and its DAW port ('MIDIIN2' or 'DAW Port'), not MIDIIN3 / MIDIIN4 or the Plugin / Software Control port: they repeat pads and knobs
+- **Setup** — in Audio/MIDI Settings switch on 'MPK mini IV MIDI Port' and 'MPK mini IV DAW Port'; leave the Plugin and Software Control ports off: they repeat pads and knobs
+- **DAW mode** — while its DAW Port is on, JASS switches the MPK to DAW mode and keeps it there; it stays in DAW mode after you quit JASS
+- **Only the MIDI Port on** — JASS leaves the mode alone and the knobs do not work or jump: switch on both ports
+- **Akai's driver needed** — the ports must be named '… MIDI Port' / '… DAW Port' (Akai's Windows driver); without it (MIDIIN2 …) no display, no DAW mode, pads twice
 - **KEYS** — both ports get the MPK Mini IV profile; leave the DAW port's layer on Follows A / B / SPLIT; a row you had before keeps its profile: pick MPK Mini IV there once
-- **Knobs 1–7** — the marked module, nothing marked: as on the MiniLab; knob and value reach their ends together
-- **Knob 8** — a short turn right / left marks the next / previous module; the knob's end marks the last module, its start the first - from there turn back
-- **Shift + knob 8** — the next / previous bank of the marked module, a short turn per bank; after the last comes the first, so at the knob's end turn the other way
-- **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–3: STEP SEQ A, STEP SEQ B, PERC as on the MiniLab (no colours)
+- **Display** — the marked module and its bank; while you turn a knob the module, the knob's name and its value, back 1.5 s later; long text scrolls
+- **Knobs 1–7** — the marked module, nothing marked: as on the MiniLab; endless, the value moves by as much as you turn
+- **Knob 8** — as on the MiniLab: a short turn right / left marks the next / previous module, it stops at the last / first
+- **Shift + knob 8** — the next / previous bank of the marked module; after the last comes the first
+- **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–3: STEP SEQ A, STEP SEQ B, PERC as on the MiniLab (no colours); the DAW Port's copies of the pads are ignored
 - **Buttons** (DAW port) — SHIFT for Shift + knob 8; STOP/PLAY stops whatever runs (PERC switched on counts, also a recording), otherwise plays; RECORD as Record above; TAP TEMPO: tap a few times, TEMPO follows; PLUS switches the marked module on or off
-- **DAW mode** — not supported: the knobs then go to the DAW port and the pads arrive twice
+- **Edited MPK Mini IV.json** — one you edited before this version stays as it is (PLUGIN mode, no display): delete it to get the new one
 
 **Other keyboards**
 
@@ -96,5 +100,5 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Where** — one `.json` per controller in `%AppData%\JASS\Controllers`; edit `cc` and `param` there (MiniLab 3 knobs 1–7: `fallback`)
 - **Updates** — a factory file you never edited updates itself with a new JASS; an edited one stays as it is; delete a file to get the factory version back on the next start
 - **Keep your edits and get updates** — save your copy under another file name with another `"name"` inside; the factory file comes back and updates itself
-- **`"takeover"`** — per control in the file: `"encoder"` for an endless knob, `"scale"` for a fader (the default), `"jump"` sets the position at once; on an `@select` entry the position marks the module (MPK Mini IV; ignored before this version); an edited `MiniLab 3` file from before this version has none, so its knobs behave like faders until you delete it
+- **`"takeover"`** — per control in the file: `"encoder"` for an endless knob, `"scale"` for a fader (the default), `"jump"` sets the position at once (on an `@select` entry: steps, the knob's end marks the last / first module - no factory profile uses it), `"relative"` for a knob that sends steps (MPK Mini IV); an edited `MiniLab 3` file from before this version has none, so its knobs behave like faders until you delete it
 - **Pads play the synth, bank B drums, or Shift + Pad does nothing?** — you edited your `MiniLab 3.json` or `Generic (GM).json`, so JASS does not update it: delete it to get the new entries; an edited `MiniLab 3.json` can also leave the pads unlit

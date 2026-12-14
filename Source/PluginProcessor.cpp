@@ -379,6 +379,7 @@ SynthyProcessor::~SynthyProcessor()
             }
        #endif
         closePadLeds();   // 22.7: the MiniLab shows its own pad colours again
+        closeMpk();       // 22.22: the MPK shows its own screen again (it stays in DAW mode)
         stopTimer();
         apvts.state.removeListener(this);
         // Quit during an agent session: the LiveState stays as it was before the session (19.1).
@@ -2983,6 +2984,7 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi, int slot
         return;
     auto& dc = devCap[(size_t) slot];
     const bool painter = slot == padLedSlotRT.load();   // the device whose lights / display JASS paints
+    const bool mpkDisplay = dc.mpkDisplay.load();       // 22.22: its profile has the MPK's display
     // 22.6: one clock reading per block; a tap's time is that plus its offset in the block.
     double blockStartMs = -1.0;
     const double msPerSample = 1000.0 / juce::jmax (1.0, getSampleRate());
@@ -3009,6 +3011,18 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi, int slot
                 padLedMode.store (mode);      // 22.7: the answer to paintPadLeds' mode query
             continue;
         }
+        // 22.22: the MPK's mode reports and screen queries, on every slot whose profile has its display.
+        if (mpkDisplay)
+            if (ControllerProfiles::MpkReport report; ControllerProfiles::mpkReport (meta.data, meta.numBytes, report))
+            {
+                if (report.mode >= 0 && dc.mpkMode.exchange (report.mode) != report.mode)
+                    dc.mpkResend.store (true);   // the mode really changed: the screen again
+                if (report.resend)
+                    dc.mpkResend.store (true);
+                if (report.query)
+                    dc.mpkQuery.store (true);
+                continue;
+            }
         if (meta.numBytes < 3 || (meta.data[0] & 0xF0) != 0xB0)
             continue;
         const int ch = meta.data[0] & 0x0F;   // 0-based: 0..10 = channels 1..11
@@ -3027,6 +3041,7 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi, int slot
         dc.ccValue[at].store ((std::uint8_t) value);
         dc.ccSlotValue[held * kCcSlots + at].store ((std::uint8_t) value);
         dc.ccRelative[at].fetch_add (ControllerProfiles::relativeStep (value));
+        dc.ccTwos[held * kCcSlots + at].fetch_add (ControllerProfiles::twosDelta (value));   // 22.22
         if (ControllerProfiles::toggleOn (value))
         {
             dc.ccPresses[at].fetch_add (1);
@@ -3069,6 +3084,9 @@ void SynthyProcessor::takePads (juce::MidiBuffer& midi, int kind) noexcept
         if (isPad (meta)) { anyPad = true; break; }
     if (! anyPad)
         return;
+    // 22.22: this input's pads are copies (the MPK's DAW Port repeats its MIDI Port's pads in DAW
+    // mode): swallowed, while the input holding the profile's "padPort" is there.
+    const bool dropped = kind >= 1 && devCap[(size_t) (kind - 1)].padsDropped.load();
     auto& kept = arpKeptScratch;   // cleared again before the chord filter uses it
     kept.clear();
     for (const auto meta : midi)
@@ -3078,8 +3096,8 @@ void SynthyProcessor::takePads (juce::MidiBuffer& midi, int kind) noexcept
             kept.addEvent (meta.data, meta.numBytes, meta.samplePosition);
             continue;
         }
-        if ((meta.data[0] & 0xF0) == 0xD0)
-            continue;   // channel pressure: swallowed
+        if (dropped || (meta.data[0] & 0xF0) == 0xD0)
+            continue;   // a copy, or channel pressure: swallowed
         const int status = meta.data[0] & 0xF0;
         const int value = meta.data[2] & 0x7F;
         const int noteNo = meta.data[1] & 0x7F;
@@ -3296,6 +3314,7 @@ void SynthyProcessor::assignDeviceSlots()
     }
     publishPins();
     updatePadLedPort();
+    updateMpkPort();     // 22.22
     if (! controllerProfileSelectsModules())
         clearControllerSelection();
 }
@@ -3346,6 +3365,22 @@ void SynthyProcessor::publishShiftPeers()
                 if (o != s && key[(size_t) o] == key[(size_t) s])
                     mask |= 1u << o;
         shiftPeers[(size_t) s].store (mask);
+    }
+    // 22.22: a slot's drum-channel pads are copies when its name lacks its profile's "padPort" and
+    // a slot of the same device holds it - then only that one plays them. Without that slot the pads
+    // play as before. Names compared squashed, case ignored (as the output pick).
+    auto squash = [] (const juce::String& n) { return n.removeCharacters (" ").toLowerCase(); };
+    for (int s = 0; s < kMaxDevices; ++s)
+    {
+        bool dropped = false;
+        if (const auto* p = key[(size_t) s].isNotEmpty() ? deviceProfile (s) : nullptr; p != nullptr && p->padPort.isNotEmpty())
+        {
+            const auto port = squash (p->padPort);
+            if (! squash (deviceSlots[(size_t) s].name).contains (port))
+                for (int o = 0; o < kMaxDevices && ! dropped; ++o)
+                    dropped = o != s && key[(size_t) o] == key[(size_t) s] && squash (deviceSlots[(size_t) o].name).contains (port);
+        }
+        devCap[(size_t) s].padsDropped.store (dropped);
     }
 }
 
@@ -3413,7 +3448,11 @@ void SynthyProcessor::publishDevice (int slot)
     padsChanged = (in.oneBank.exchange (oneBank) != oneBank) || padsChanged;
     if (padsChanged)
         in.rollsReset.store (true);   // a held pad's release may now be looked up elsewhere
-    publishShiftPeers();   // 22.21: its "device" may have come, gone or changed
+    // 22.22: capture reads the MPK's SysEx on this slot; a profile without the display forgets its reports.
+    const bool mpk = profile != nullptr && profile->mpkDisplay;
+    if (dc.mpkDisplay.exchange (mpk) != mpk && ! mpk)
+        dc.mpkMode.store (-1);
+    publishShiftPeers();   // 22.21: its "device" may have come, gone or changed (22.22: and its pad copies)
 }
 
 // A device came, went or changed: a Shift that was held never sends its release — do not stay in
@@ -3428,6 +3467,8 @@ void SynthyProcessor::controllerInputsChanged (int slot)
     dc.touch.fill ({});
     dc.bankRef = -1;
     dc.bankTravel = 0.0f;
+    for (auto& t : dc.ccTwos)   // 22.22: no old relative turn reaches a new device or profile
+        t.store (0);
 }
 
 bool SynthyProcessor::controllerProfileSelectsModules() const
@@ -3596,6 +3637,7 @@ void SynthyProcessor::setKeyboardRow (const juce::String& name, const juce::Stri
         }
     publishPins();
     updatePadLedPort();
+    updateMpkPort();     // 22.22
     if (! controllerProfileSelectsModules())
         clearControllerSelection();
     ++keyboardsRevision;
@@ -3612,7 +3654,7 @@ void SynthyProcessor::removeKeyboardRow (const juce::String& name)
 }
 
 // JASS_Render --selftest seams (see the header).
-void SynthyProcessor::setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer)
+void SynthyProcessor::setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer, const juce::String& name)
 {
     if (! juce::isPositiveAndBelow (slot, kMaxDevices))
         return;
@@ -3628,7 +3670,7 @@ void SynthyProcessor::setDeviceRowForTest (int slot, const ControllerProfiles::P
     layer = juce::jlimit ((int) kFollow, (int) kPinB, layer);
     if (wasActive && (layer != ds.layer || p != ds.profile))
         slotRelease[(size_t) slot].store (true);   // as setKeyboardRow: a changed row releases its keys
-    ds.name = "test device " + juce::String (slot);
+    ds.name = name.isNotEmpty() ? name : "test device " + juce::String (slot);
     ds.freeing = false;
     ds.profile = p;
     ds.layer = layer;
@@ -3775,7 +3817,11 @@ void SynthyProcessor::applyControllerValue (juce::RangedAudioParameter& p, float
     p.setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, v01));
     p.endChangeGesture();
     // 22.13: the display shows it - read on the next tick, when the widget has the new value.
-    displayTurnedId = p.getParameterID();
+    // 22.22: on the display of the device that turned it (an MPK slot: the MPK's, else the MiniLab's).
+    const auto* polling = deviceProfile (pollingSlot);
+    auto& turn = polling != nullptr && polling->mpkDisplay ? turnMpk : turnMini;
+    turn.turnedId = p.getParameterID();
+    turn.turnedPinned = pinned;   // the MPK's row 0 names the layer it was written for
 }
 
 // Story 22.8 — soft takeover: one hardware control (`at`) moves one parameter from the value the
@@ -3877,12 +3923,14 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
     if (mc.active && ! mc.active())   // dimmed on screen: the knob is idle, its slot stays
         return;
     const bool jump = mode == CP::Takeover::Jump;
+    const bool relative = mode == CP::Takeover::Relative;   // 22.22: `now` is the summed delta, no first message
     // The control really moved (not its first message, not a repeat away from an end).
-    const bool moved = last >= 0 && (mode == CP::Takeover::Encoder ? CP::encoderDelta (last, now, 1) != 0 : now != last);
+    const bool moved = relative ? now != 0
+                     : last >= 0 && (mode == CP::Takeover::Encoder ? CP::encoderDelta (last, now, 1) != 0 : now != last);
     switch (mc.kind)
     {
         case CP::ControlKind::Knob:
-            if (mc.coarseStep > 0 && mode == CP::Takeover::Encoder)
+            if (mc.coarseStep > 0 && (mode == CP::Takeover::Encoder || relative))
             {
                 // The knob's turn in CC units (0 on its first message; a repeated end value counts
                 // kEncoderEndTravel per tick), gathered in the control's travel: every kCoarseUnits
@@ -3898,7 +3946,7 @@ void SynthyProcessor::applyModuleControl (const ControllerProfiles::ModuleContro
                     touch.travel = 0.0f;
                 touch.stepParam = p;
                 touch.stepIndex = here;
-                const int steps = CP::takeSteps (touch.travel, (float) CP::encoderDelta (last, now, CP::kEncoderEndTravel),
+                const int steps = CP::takeSteps (touch.travel, (float) (relative ? now : CP::encoderDelta (last, now, CP::kEncoderEndTravel)),
                                                  (float) CP::kCoarseUnits);
                 if (steps == 0)
                     break;
@@ -3981,6 +4029,7 @@ namespace
 void SynthyProcessor::pollDevice (int slot)
 {
     using CP = ControllerProfiles;
+    const juce::ScopedValueSetter<int> polling (pollingSlot, slot);   // 22.22: whose display a turn shows
     auto& dc = devCap[(size_t) slot];
     std::array<std::uint64_t, kCcWords * 2> dirty;
     bool any = false;
@@ -4001,9 +4050,16 @@ void SynthyProcessor::pollDevice (int slot)
     // The device changed its program: nobody knows where the controls of the program now active
     // stand - the next message of each only says so. (Like a change of the MIDI inputs.)
     if (dc.forgetPositions.exchange (false))
+    {
         dc.touch.fill ({});
+        for (auto& t : dc.ccTwos)   // 22.22: and no relative turn of the other program
+            t.store (0);
+    }
     if (! any)
         return;
+    // 22.22: the device last reported PLUGIN mode - its knobs send absolute values, which read as
+    // relative deltas would be nonsense: drained and dropped.
+    const bool dropRelative = mpkPluginModeFor (slot);
     // 22.20: a pinned keyboard's knobs act as its layer: its unpinned entries move that layer's
     // parameters (never mirrored to B by linked editing), its "@module" knobs the marked module's
     // twin on its layer. A following keyboard: the focus, as before.
@@ -4045,6 +4101,45 @@ void SynthyProcessor::pollDevice (int slot)
                 const auto& c = profile->controls[i];
                 if (c.kind != CP::Kind::Select || ! CP::matches (c, channel, cc))
                     continue;
+                if (c.takeover == CP::Takeover::Relative)
+                {
+                    // Story 22.22: a two's-complement knob (the MPK Mini IV in DAW mode) - endless,
+                    // no position, no end. The deltas summed under Shift step the bank (kBankStep
+                    // each, wrapping round as in 22.21), those without the module (kRelModuleStep
+                    // each, clamped; nothing selected: the first / last) - both in one tick.
+                    auto& touch = dc.touch[at];
+                    int heldSum = dc.ccTwos[kCcSlots + at].exchange (0);
+                    int plainSum = dc.ccTwos[at].exchange (0);
+                    if (dropRelative)
+                        heldSum = plainSum = 0;
+                    touch.last = dc.ccValue[at].load();
+                    selectorOwned.set (at);
+                    // The module first, then the bank of the module it picked: a tick that holds both
+                    // was a turn, then Shift + a turn.
+                    if (plainSum != 0)
+                    {
+                        const int steps = CP::takeSteps (touch.travel, (float) plainSum, (float) CP::kRelModuleStep);
+                        const int count = (int) controllerFrames.size();
+                        if (steps != 0 && count > 0)
+                        {
+                            int index = steps > 0 ? 0 : count - 1;
+                            if (const auto* f = selectedControllerFrame())
+                                index = (int) (f - controllerFrames.data()) + steps;
+                            const auto& f = controllerFrames[(size_t) juce::jlimit (0, count - 1, index)];
+                            if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))
+                                setControllerSelection (f.entryId, f.layerB, 0);
+                        }
+                    }
+                    if (heldSum != 0)
+                    {
+                        touch.travel = 0.0f;   // module travel does not carry across a bank turn
+                        const int steps = CP::takeSteps (dc.bankTravel, (float) heldSum, (float) CP::kBankStep);
+                        if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)
+                            if (const int banks = controllerBankCount (*f); banks > 1)
+                                setControllerSelection (f->entryId, f->layerB, ((controllerSel.bank + steps) % banks + banks) % banks);
+                    }
+                    continue;
+                }
                 if (c.takeover == CP::Takeover::Jump)
                 {
                     // Story 22.21: a knob whose ends send 0 / 127 only once (the MPK Mini IV) - as a
@@ -4157,6 +4252,12 @@ void SynthyProcessor::pollDevice (int slot)
         const bool shifted = held && (! plain || shiftNow);
         const int detents = dc.ccRelative[at].exchange (0);
         const int presses = dc.ccPresses[at].exchange (0);
+        // 22.22: both Shift slots' two's-complement sums, drained for every dirty CC whatever its
+        // takeover; a knob is not split by Shift (plain + held). Dropped while in PLUGIN mode.
+        // The selector's sums are pass 1's: a message landing between the two passes stays for the
+        // next tick (its dirty bit is set again) instead of being drained here and lost.
+        const int twos = selectorOwned.test (at) ? 0 : dc.ccTwos[at].exchange (0) + dc.ccTwos[kCcSlots + at].exchange (0);
+        const int relDelta = dropRelative ? 0 : twos;
         // 22.8: where the control stood before this message (-1 = its first one: it moves nothing)
         // and where it stands now — noted for every CC, mapped or not, it is the hardware's.
         const int value = dc.ccValue[at].load();
@@ -4166,7 +4267,9 @@ void SynthyProcessor::pollDevice (int slot)
             touch.last = value;
         // A control with ends scales from where it last really stood (one unit of flicker is no move).
         const int scaleFrom = CP::scaleReference (touch.scaleRef, value, touch.scaleDir);
-        const auto from = [&] (CP::Takeover mode) { return mode == CP::Takeover::Scale ? scaleFrom : last; };
+        const auto from = [&] (CP::Takeover mode) { return mode == CP::Takeover::Scale ? scaleFrom : mode == CP::Takeover::Relative ? 0 : last; };
+        // 22.22: under "relative" the takeover reads the summed delta where the others read the position.
+        const auto nowFor = [&] (CP::Takeover mode) { return mode == CP::Takeover::Relative ? relDelta : value; };
         const auto* profile = deviceProfile (slot);
         if (profile == nullptr)
             return;
@@ -4255,7 +4358,7 @@ void SynthyProcessor::pollDevice (int slot)
                                                 }
                                 }
                             }
-                            applyModuleControl (mc, c.takeover, touch, from (c.takeover), value, shifted, pinnedDevice);
+                            applyModuleControl (mc, c.takeover, touch, from (c.takeover), nowFor (c.takeover), shifted, pinnedDevice);
                             break;
                         }
                     continue;
@@ -4267,7 +4370,7 @@ void SynthyProcessor::pollDevice (int slot)
                 if (pinnedDevice && Modules::isLayeredParamId (c.param))
                     t.pinned = true;   // its one layer: no linked editing to B
                 if (auto* p = apvts.getParameter (t.paramId))
-                    moveControllerParam (*p, c.takeover, touch, from (c.takeover), value, t.pinned);
+                    moveControllerParam (*p, c.takeover, touch, from (c.takeover), nowFor (c.takeover), t.pinned);
             }
         }
     });
@@ -4293,6 +4396,8 @@ void SynthyProcessor::pollControllers()
         rescanControllers (false);
         if (padLedOut == nullptr && padLedsWanted())
             updatePadLedPort();   // 22.7: the port was missing or busy at the pick - try again
+        if (mpkOut == nullptr && wrapperType == wrapperType_Standalone && mpkSlot() >= 0)
+            updateMpkPort();      // 22.22: the same for the MPK's display
     }
     settlePicks();   // 22.9: every tick, also one without a message
     // 22.3: a pad hit selects its PERC lane (the grid and NOTE / AMP / PAN follow LANE). View
@@ -4309,7 +4414,16 @@ void SynthyProcessor::pollControllers()
     // lights - every tick, whatever changed the state (mouse, keys, Shift + pads, a pad).
     for (size_t t = 0; t < fnPadHits.size(); ++t)
         fnPadRequests[t] += fnPadHits[t].exchange (0);
-    paintPadLeds();
+    // 22.13 / 22.22: ONE view per tick for both displays (here, after the last tick's devices and
+    // before this tick's: a parameter written by a control is read on the next tick). No display
+    // open: a move is no turn view when one opens.
+    DisplayRows view;
+    if (padLedOut != nullptr || mpkOut != nullptr)
+        displayView (view);
+    else
+        turnMini.turnedId.clear(), turnMpk.turnedId.clear();
+    paintPadLeds (view);
+    paintMpk (view);
     // 22.20: every device through its own profile (one without profile: its bits are drained).
     for (int s = 0; s < kMaxDevices; ++s)
         if (deviceSlots[(size_t) s].name.isNotEmpty() && ! deviceSlots[(size_t) s].freeing)
@@ -4474,7 +4588,7 @@ void SynthyProcessor::sendPadLedConnect()
     padLedOut->sendMessageNow (juce::MidiMessage (hello.data(), (int) hello.size()));
 }
 
-void SynthyProcessor::paintPadLeds()
+void SynthyProcessor::paintPadLeds (const DisplayRows& view)
 {
     using CP = ControllerProfiles;
     // A program change on the device repaints its own colours (and may leave DAW-connect mode):
@@ -4489,14 +4603,10 @@ void SynthyProcessor::paintPadLeds()
     else if (padLedRepaintTicks > 0 && --padLedRepaintTicks == 0)
         reconnect = true;
     if (padLedOut == nullptr)
-    {
-        displayTurnedId.clear();   // 22.13: a move without a port is no turn view when it opens
         return;
-    }
-    // 22.13: the display's view this tick - also in the ARTURIA program, so a turn view times out
-    // there too and the DAW program comes back on the current view.
-    juce::String line1, line2;
-    displayView (line1, line2);
+    // 22.13: the display's view this tick (pollControllers made it) - also in the ARTURIA program,
+    // so a turn view times out there too and the DAW program comes back on the current view.
+    juce::String line1 = view.line1, line2 = view.line2;
     // The DAW program's own report is unreliable: ask the device its mode about once a second.
     // ARTURIA (0): colours are ignored - send none, repaint when it is back. DAW (1) newly, or
     // with colours not shown yet: connect again and repaint all eight.
@@ -4549,28 +4659,58 @@ void SynthyProcessor::paintPadLeds()
 
 // Story 22.13 — the display's view: while a control moves a parameter (and ~1.5 s after its last
 // move) that parameter's caption and value as the rack shows them, else the marked module.
-void SynthyProcessor::displayView (juce::String& line1, juce::String& line2)
+// 22.22: the same view as the MPK's three rows - turn: module / caption / value (no bar); rest:
+// module / bank / empty.
+void SynthyProcessor::displayView (DisplayRows& view)
 {
     using CP = ControllerProfiles;
     if (controllerSelRevision != displaySelRevision)
     {
         displaySelRevision = controllerSelRevision;
-        displayTurnTicks = 0;   // a module or bank change shows the new rest view at once
+        turnMini.ticks = turnMpk.ticks = 0;   // a module or bank change shows the new rest view at once
     }
-    if (displayTurnedId.isNotEmpty())
+    // Rest: the marked module, its layer letter the one the display's OWN knobs move (a keyboard
+    // pinned to B moves B's twin - maintainer 2026-12-14: "OSC 1 A" at rest, "OSC 1 B" once turned).
+    auto restTitle = [this] (juce::String title, int slot)
     {
-        displayParam = displayTurnedId;
-        displayTurnedId.clear();
-        displayTurnTicks = kDisplayTurnTicks;
+        if (juce::isPositiveAndBelow (slot, kMaxDevices))
+            if (const int pin = deviceSlots[(size_t) slot].layer; pin == kPinA || pin == kPinB)
+                for (const char* s : { " A+B", " A", " B" })
+                    if (title.endsWith (s))
+                        return title.dropLastCharacters ((int) std::strlen (s)) + (pin == kPinB ? " B" : " A");
+        return title;
+    };
+    if (const auto* f = selectedControllerFrame())
+    {
+        const auto title = f->title.isNotEmpty() ? f->title : f->entryId;
+        const int banks = controllerBankCount (*f);
+        view.line2 = banks > 1 ? "Bank " + juce::String (controllerSel.bank + 1) + "/" + juce::String (banks) : juce::String();
+        view.line1 = restTitle (title, padLedSlot());
+        view.mpk = { restTitle (title, mpkSlot()), view.line2, {} };
     }
-    if (displayTurnTicks > 0)
+    else
     {
-        --displayTurnTicks;
-        juce::String caption, text;
-        float bar01 = -1.0f;
-        bool found = controllerReadout != nullptr && controllerReadout (displayParam, caption, text, bar01);
+        view.line1 = "JASS";
+        view.line2 = "Knob 8: module";
+        view.mpk = { view.line1, view.line2, {} };
+    }
+    // Turn: each display shows only what ITS device turned (maintainer 2026-12-14: the MiniLab's
+    // display followed the MPK's knobs). ~1.5 s after the last move, then the rest view.
+    auto turned = [this] (DisplayTurn& t, juce::String& caption, juce::String& text, float& bar01)
+    {
+        if (t.turnedId.isNotEmpty())
+        {
+            t.param = t.turnedId;
+            t.pinned = t.turnedPinned;
+            t.turnedId.clear();
+            t.ticks = kDisplayTurnTicks;
+        }
+        if (t.ticks <= 0)
+            return false;
+        --t.ticks;
+        bool found = controllerReadout != nullptr && controllerReadout (t.param, caption, text, bar01);
         if (! found)
-            if (auto* p = apvts.getParameter (displayParam))
+            if (auto* p = apvts.getParameter (t.param))
             {
                 // Not on screen: the parameter's own name and text.
                 caption = p->getName (CP::kDisplayLine1Max);
@@ -4578,26 +4718,194 @@ void SynthyProcessor::displayView (juce::String& line1, juce::String& line2)
                 bar01 = (! p->isDiscrete() && ! p->isBoolean()) ? p->getValue() : -1.0f;
                 found = true;
             }
-        if (found)
+        if (! found)
         {
-            if (caption.trim().isEmpty())
-                if (auto* p = apvts.getParameter (displayParam))
-                    caption = p->getName (CP::kDisplayLine1Max);
-            line1 = caption;
-            line2 = CP::displayValueLine (text, bar01);
-            return;
+            t.ticks = 0;
+            return false;
         }
-        displayTurnTicks = 0;
-    }
-    if (const auto* f = selectedControllerFrame())
+        if (caption.trim().isEmpty())
+            if (auto* p = apvts.getParameter (t.param))
+                caption = p->getName (CP::kDisplayLine1Max);
+        return true;
+    };
     {
-        line1 = f->title.isNotEmpty() ? f->title : f->entryId;
-        const int banks = controllerBankCount (*f);
-        line2 = banks > 1 ? "Bank " + juce::String (controllerSel.bank + 1) + "/" + juce::String (banks) : juce::String();
+        juce::String caption, text;
+        float bar01 = -1.0f;
+        if (turned (turnMini, caption, text, bar01))
+        {
+            view.line1 = caption;
+            view.line2 = CP::displayValueLine (text, bar01);
+        }
+    }
+    {
+        juce::String caption, text;
+        float bar01 = -1.0f;
+        if (turned (turnMpk, caption, text, bar01))
+        {
+            const auto module = turnedModuleTitle (turnMpk.param, turnMpk.pinned);
+            view.mpk = { module.isNotEmpty() ? module : juce::String ("JASS"), caption, text };
+        }
+    }
+}
+
+// Story 22.22: the module a turned parameter belongs to, as the MPK's row 0 shows it - the marked
+// module's title (else the first frame on screen holding it, by its layer twin too), its layer
+// letter taken from the parameter: a B id = " B"; an A id written for its one layer = " A", else
+// the frame's own suffix (" A", " A+B"; " A" on a B frame). "" = no module holds it (TEMPO).
+juce::String SynthyProcessor::turnedModuleTitle (const juce::String& paramId, bool pinned) const
+{
+    const juce::String bp (Modules::kLayerBPrefix);
+    const bool isB = paramId.startsWith (bp) && Modules::isLayeredParamId (paramId.substring (bp.length()));
+    const auto base = [&bp] (const juce::String& id)
+    { return id.startsWith (bp) && Modules::isLayeredParamId (id.substring (bp.length())) ? id.substring (bp.length()) : id; };
+    const auto wanted = base (paramId);
+    const auto holds = [&] (const ControllerFrame& f)
+    {
+        if (f.enableParam.isNotEmpty() && base (f.enableParam) == wanted)
+            return true;
+        for (const auto& c : f.controls)
+            if (base (c.paramId) == wanted)
+                return true;
+        return false;
+    };
+    const ControllerFrame* hit = nullptr;
+    if (const auto* sel = selectedControllerFrame(); sel != nullptr && holds (*sel))
+        hit = sel;
+    for (size_t i = 0; hit == nullptr && i < controllerFrames.size(); ++i)
+        if (holds (controllerFrames[i]))
+            hit = &controllerFrames[i];
+    if (hit == nullptr)
+        return {};
+    auto title = hit->title.isNotEmpty() ? hit->title : hit->entryId;
+    const bool layered = isB || Modules::isLayeredParamId (paramId);
+    if (! layered)
+        return title;
+    juce::String suffix;
+    for (const char* s : { " A+B", " A", " B" })
+        if (title.endsWith (s)) { suffix = s; break; }
+    if (suffix.isEmpty())
+        return title;
+    title = title.dropLastCharacters (suffix.length());
+    if (isB)                                       return title + " B";
+    if (pinned || suffix == " B")                return title + " A";
+    return title + suffix;
+}
+
+//==================================================================================================
+// Story 22.22 — the MPK Mini IV's display (standalone only).
+
+int SynthyProcessor::mpkSlot() const
+{
+    auto squash = [] (const juce::String& s) { return s.removeCharacters (" ").toLowerCase(); };
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+            if (const auto* profile = deviceProfile (s); profile != nullptr && profile->mpkDisplay && profile->match.isNotEmpty()
+                                                         && profile->displayPort.isNotEmpty()
+                                                         && squash (deviceSlots[(size_t) s].name).contains (squash (profile->displayPort)))
+                return s;
+    return -1;
+}
+
+// Open / close as the feed slot and the outputs need; runs beside updatePadLedPort. The output is the
+// one whose name holds the profile's "match" and "displayPort" (the one named like the feed slot's
+// input first). Opening switches the device to DAW mode and takes its screen (next paint).
+void SynthyProcessor::updateMpkPort()
+{
+    if (wrapperType != wrapperType_Standalone)
+        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    const int slot = mpkSlot();
+    const auto* profile = deviceProfile (slot);
+    const auto outputs = juce::MidiOutput::getAvailableDevices();
+    juce::String want, wantName;
+    if (profile != nullptr)
+    {
+        auto squash = [] (const juce::String& s) { return s.removeCharacters (" ").toLowerCase(); };
+        const auto m = squash (profile->match), port = squash (profile->displayPort);
+        for (const auto& d : outputs)
+            if (const auto n = squash (d.name); n.contains (m) && n.contains (port))
+            {
+                if (want.isEmpty() || d.name == deviceSlots[(size_t) slot].name)
+                {
+                    want = d.identifier;
+                    wantName = d.name;
+                }
+                if (d.name == deviceSlots[(size_t) slot].name)
+                    break;
+            }
+        if (want.isEmpty())
+        { DBG ("MPK display: no MIDI output holds '" << profile->match << "' and '" << profile->displayPort << "'"); }
+    }
+    // The feed slot's input changed (a re-plug, another port): mode, owner and screen again.
+    const auto feedName = slot >= 0 ? deviceSlots[(size_t) slot].name : juce::String();
+    const bool feedChanged = slot != mpkFeedSlot || feedName != mpkFeedName;
+    mpkFeedSlot = slot;
+    mpkFeedName = feedName;
+    if (mpkOut != nullptr && want == mpkOutId)
+    {
+        if (feedChanged)
+            mpkReassert = true;
         return;
     }
-    line1 = "JASS";
-    line2 = "Knob 8: module";
+    if (mpkOut == nullptr && want.isEmpty())
+        return;
+    closeMpk();
+    if (want.isEmpty())
+        return;
+    mpkOut = juce::MidiOutput::openDevice (want);
+    if (mpkOut == nullptr)
+    {
+        DBG ("MPK display: output '" << wantName << "' did not open (another program may hold it)");
+        return;
+    }
+    DBG ("MPK display: output '" << wantName << "' opened");
+    mpkOutId = want;
+    if (! mpkIdMade)
+    {
+        auto& rnd = juce::Random::getSystemRandom();
+        for (auto& b : mpkId)
+            b = (juce::uint8) rnd.nextInt (128);
+        mpkIdMade = true;
+    }
+    mpkScreen = {};
+    mpkReassert = true;
+}
+
+// One tick: the reports capture saw on any slot with the display, then what mpkFrame says.
+void SynthyProcessor::paintMpk (const DisplayRows& view)
+{
+    if (mpkOut == nullptr)
+        return;
+    ControllerProfiles::MpkTick tick;
+    tick.assertAll = std::exchange (mpkReassert, false);
+    for (auto& dc : devCap)
+        if (dc.mpkDisplay.load())
+        {
+            tick.full = dc.mpkResend.exchange (false) || tick.full;
+            tick.query = dc.mpkQuery.exchange (false) || tick.query;
+            tick.pluginMode = tick.pluginMode || dc.mpkMode.load() == 1;
+        }
+    for (const auto& bytes : ControllerProfiles::mpkFrame (view.mpk, mpkScreen, tick, mpkId))
+        mpkOut->sendMessageNow (juce::MidiMessage (bytes.data(), (int) bytes.size()));
+}
+
+// The screen back to the device (owner 00) if its port is still there; nothing to a vanished port.
+// The device stays in DAW mode (maintainer 2026-12-14).
+void SynthyProcessor::closeMpk()
+{
+    if (mpkOut != nullptr)
+    {
+        bool stillThere = false;
+        for (const auto& d : juce::MidiOutput::getAvailableDevices())
+            stillThere = stillThere || d.identifier == mpkOutId;
+        if (stillThere)
+        {
+            const auto bye = ControllerProfiles::mpkScreenOwner (false, mpkId);
+            mpkOut->sendMessageNow (juce::MidiMessage (bye.data(), (int) bye.size()));
+        }
+    }
+    mpkOut.reset();
+    mpkOutId.clear();
+    mpkScreen = {};
 }
 
 void SynthyProcessor::closePadLeds()

@@ -65,6 +65,16 @@
 // together: slots whose profiles name the same device share Shift (the MPK Mini IV sends SHIFT on
 // its DAW port, knob 8 on its MIDI port). Without it Shift belongs to its keyboard.
 //
+// Story 22.22 (the MPK Mini IV in DAW mode), optional top-level keys:
+//
+//   "display": "mpkmini4"       JASS writes the MPK Mini IV's display (three rows) over the output
+//                               whose name holds "match" and "displayPort", and keeps the device in
+//                               DAW mode (its display takes text only there, measured 2026-12-14)
+//   "displayPort": "DAW Port"   the part of the port name that carries the display; without it no feed
+//   "padPort": "MIDI Port"      the input whose name holds it plays the pads; the drum-channel pads of
+//                               the device's other inputs (copies) are swallowed - only while an input
+//                               of the same "device" holding padPort is there
+//
 // Story 22.8: a control never writes its position, it moves the value it finds. How is the entry's
 // optional "takeover":
 //
@@ -76,6 +86,10 @@
 //              turned further - that keeps moving the value
 //   "jump"     the 22.1 behaviour, an explicit opt-out: the position is the value; on an "@select"
 //              entry (22.21): steps whose knob end jumps to the first / last module, see "@select" above
+//   "relative" (22.22) an endless knob sending two's-complement steps (1, 2, 3 = right, 127, 126 =
+//              left; the MPK Mini IV in DAW mode): the steps are added up like "encoder" travel, from
+//              the very first message; on "@select" kRelModuleStep of travel is one module (clamped),
+//              with Shift kBankStep one bank, wrapping round
 //
 // The first message of a control (its position is not known yet) moves nothing.
 //
@@ -94,8 +108,8 @@
 // does nothing. The notes come on "drumChannel"; without one there are no function pads and no
 // lights. An optional `"padLeds": "minilab3"` paints the MiniLab 3's bank-B pads - notes 44-51
 // only; a pad elsewhere acts but is never lit - with the state (padColour, over the device's DAW
-// SysEx) - and writes the MiniLab's display (Story 22.13, also without function pads) - the only
-// MIDI JASS sends. An unknown target, a
+// SysEx) - and writes the MiniLab's display (Story 22.13, also without function pads); with the
+// MPK Mini IV's "display" (22.22) the only MIDI JASS sends. An unknown target, a
 // bad note or a second entry for one note is skipped with a DBG line.
 //
 // A bank is up to seven controls ("page" is taken by the step pages of STEP SEQ / PERC); which
@@ -115,6 +129,8 @@ public:
     static constexpr int kBankStep = 12;
     // Story 22.21: a selector with "takeover": "jump" (ends sent once): this much travel is one module.
     static constexpr int kJumpModuleStep = 8;
+    // Story 22.22: a selector with "takeover": "relative": this much summed travel is one module.
+    static constexpr int kRelModuleStep = 8;
     // Story 22.9: a coarse knob (LEN) under an encoder takes one step - the next multiple, or with
     // Shift one interval - per this much travel in CC units (one unit per step was too sensitive,
     // maintainer at the MiniLab 2026-11-28).
@@ -129,7 +145,7 @@ public:
     enum class Pin { Follow, A, B };
     // Param = a fixed parameter id. Append only (22.6 added Play .. Tap, 22.21 PlayStop).
     enum class Kind { Param, Module, Select, Shift, TempoFine, Power, Play, Stop, Record, Tap, PlayStop };
-    enum class Takeover { Scale, Encoder, Jump };                         // Story 22.8, see above
+    enum class Takeover { Scale, Encoder, Jump, Relative };               // Story 22.8 (22.22 Relative), see above
     struct Control
     {
         juce::String name;
@@ -139,7 +155,7 @@ public:
         Pin layer = Pin::Follow;
         Kind kind = Kind::Param;
         int moduleSlot = 0;       // Kind::Module: 1..kBankSize
-        Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value; Kind::Select: Jump = position picks (22.21)
+        Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value; Kind::Select: Jump = steps with end jumps (22.21), Relative = two's-complement steps (22.22)
     };
     // Story 22.7: a function pad - which module a press steps (see padAction).
     enum class PadTarget { SeqA, SeqB, Perc };
@@ -159,6 +175,9 @@ public:
         std::vector<Control> controls;
         std::vector<Pad> pads;    // 22.7: function pads
         bool minilab3Leds = false; // 22.7: "padLeds": "minilab3"
+        bool mpkDisplay = false;   // 22.22: "display": "mpkmini4"
+        juce::String displayPort;  // 22.22: the port-name part that carries the display; empty = no feed
+        juce::String padPort;      // 22.22: the port-name part whose input plays the pads; empty = every input
         // Selection (and its marker) exists only while the active profile has such an entry.
         bool hasModuleTargets() const noexcept
         {
@@ -218,6 +237,9 @@ public:
     // What one message counts: its direction only. Turned fast, the MiniLab 3 accelerates to
     // +-2 / +-3 per message (measured 2026-11-27) — a fine control wants one step per message.
     static int relativeStep (int ccValue) noexcept { return ccValue > 64 ? 1 : ccValue < 64 ? -1 : 0; }
+    // Story 22.22: a relative knob in two's complement (the MPK Mini IV in DAW mode): 1, 2, 3 = right
+    // (accelerated), 127, 126, 125 = left; 64 counts -64 (as Akai's FL Studio script reads it).
+    static int twosDelta (int ccValue) noexcept { return ccValue < 64 ? ccValue : ccValue - 128; }
     //----------------------------------------------------------------------------------------------
     // Story 22.8: soft takeover. `last` / `now` are CC values 0..127, `last` < 0 = not known yet.
 
@@ -290,10 +312,13 @@ public:
         }
         return v;
     }
-    // Where a continuous value p (0..1) goes.
+    // Where a continuous value p (0..1) goes. Relative (22.22): `now` is the summed delta in CC
+    // units, `last` is not used - there is no first message to lose.
     static float takenOver (Takeover mode, float p, int last, int now) noexcept
     {
         if (mode == Takeover::Jump) return (float) now / 127.0f;
+        if (mode == Takeover::Relative)
+            return juce::jlimit (0.0f, 1.0f, p + (float) now / 127.0f);
         if (last < 0)               return p;
         if (mode == Takeover::Encoder)
             return juce::jlimit (0.0f, 1.0f, p + (float) encoderDelta (last, now, kEncoderEndTravel) / 127.0f);
@@ -303,12 +328,18 @@ public:
     // steps). -1 when there is nothing to pick. An encoder's full travel steps through all items
     // (never more than one item per CC unit); anything with exactly two steps is a switch: a clear
     // turn (kBankStep) right is on, left is off. `travel` is the control's accumulator, in CC units.
+    // Relative (22.22): `now` is the summed delta, `last` is not used (as an encoder's travel).
     static int steppedIndex (Takeover mode, int index, int count, int last, int now, float& travel) noexcept
     {
         if (count < 1) return -1;
         index = juce::jlimit (0, count - 1, index);
         if (mode == Takeover::Jump)
             return stepIndex ((float) now / 127.0f, count);   // two steps: on from CC 64
+        if (mode == Takeover::Relative)
+        {
+            const float step = count == 2 ? (float) kBankStep : juce::jmax (1.0f, 127.0f / (float) count);
+            return juce::jlimit (0, count - 1, index + takeSteps (travel, (float) now, step));
+        }
         if (last < 0 || (mode == Takeover::Scale && now == last))
             return index;
         const float step = juce::jmax (1.0f, 127.0f / (float) count);
@@ -504,6 +535,155 @@ public:
         out.insert (out.end(), { 0x00, 0xF7 });             // line 2 terminator, end of SysEx
         return out;
     }
+    //----------------------------------------------------------------------------------------------
+    // Story 22.22 - the Akai MPK Mini IV's display (measured at the device 2026-12-14, firmware 1.43;
+    // bytes as Akai's own FL Studio / Cubase scripts send them). Frame:
+    // F0 47 00 5D <cmd> <len MSB> <len LSB> <payload> F7. The display takes text only in DAW mode and
+    // only over the DAW Port. Raw bytes: the parser is safe on the audio thread.
+    static constexpr juce::uint8 kMpkPluginDawMode = 0x2D, kMpkSetScreenOwner = 0x1C, kMpkScreenStatus = 0x19,
+                                 kMpkSetDisplayString = 0x10, kMpkSetRowFormat = 0x14;
+    static constexpr int kMpkRows = 3;
+    static constexpr int kMpkRowMax = 32;          // ~14 characters show; longer text scrolls on the device
+    static constexpr int kMpkModeGapTicks = 30;    // a PLUGIN report is answered at most once a second (30 Hz poll)
+    using MpkId = std::array<juce::uint8, 16>;     // the screen id, 16 bytes 0..127, random per run
+    using MpkRowsText = std::array<juce::String, kMpkRows>;
+    using SysExList = std::vector<std::vector<juce::uint8>>;
+    static std::vector<juce::uint8> mpkSysEx (juce::uint8 cmd, const std::vector<juce::uint8>& payload)
+    {
+        const auto n = payload.size();
+        std::vector<juce::uint8> out { 0xF0, 0x47, 0x00, 0x5D, cmd, (juce::uint8) ((n >> 7) & 0x7F), (juce::uint8) (n & 0x7F) };
+        for (auto b : payload) out.push_back ((juce::uint8) (b & 0x7F));
+        out.push_back (0xF7);
+        return out;
+    }
+    // PluginDAWMode with payload 00: the device routes as in DAW mode (knobs relative on the DAW Port).
+    static std::vector<juce::uint8> mpkDawMode() { return mpkSysEx (kMpkPluginDawMode, { 0x00 }); }
+    // SetScreenOwner: 02 (DAW) takes the screen, 00 gives it back (INTERNAL); both carry the id.
+    static std::vector<juce::uint8> mpkScreenOwner (bool daw, const MpkId& id)
+    {
+        std::vector<juce::uint8> payload { (juce::uint8) (daw ? 0x02 : 0x00) };
+        payload.insert (payload.end(), id.begin(), id.end());
+        return mpkSysEx (kMpkSetScreenOwner, payload);
+    }
+    // The answer to the device's empty ScreenStatus query: owner DAW + our id (FL reportScreenStatus).
+    static std::vector<juce::uint8> mpkScreenStatusReply (const MpkId& id)
+    {
+        std::vector<juce::uint8> payload { 0x02 };
+        payload.insert (payload.end(), id.begin(), id.end());
+        return mpkSysEx (kMpkScreenStatus, payload);
+    }
+    // SetDisplayString: font 2 (Normal24), row 0..2, ASCII text, a terminating 00.
+    static std::vector<juce::uint8> mpkRowString (int row, const juce::String& text)
+    {
+        std::vector<juce::uint8> payload { 0x02, (juce::uint8) (row & 0x7F) };
+        for (auto c : displayText (text, kMpkRowMax).toStdString()) payload.push_back ((juce::uint8) (c & 0x7F));
+        payload.push_back (0x00);
+        return mpkSysEx (kMpkSetDisplayString, payload);
+    }
+    // A colour 0xRRGGBB as the display takes it: RGB565 split into three bytes (5 / 6 / 5 bits).
+    static std::array<juce::uint8, 3> mpkColour (int rgb) noexcept
+    {
+        auto part = [rgb] (int shift, int top) { return (juce::uint8) juce::roundToInt ((double) ((rgb >> shift) & 0xFF) / 255.0 * top); };
+        return { part (16, 0x1F), part (8, 0x3F), part (0, 0x1F) };
+    }
+    // SetDisplayRowFormat: font 2, row, justify 1 (centre), foreground, background.
+    static std::vector<juce::uint8> mpkRowFormat (int row, int fg, int bg)
+    {
+        std::vector<juce::uint8> payload { 0x02, (juce::uint8) (row & 0x7F), 0x01 };
+        for (auto b : mpkColour (fg)) payload.push_back (b);
+        for (auto b : mpkColour (bg)) payload.push_back (b);
+        return mpkSysEx (kMpkSetRowFormat, payload);
+    }
+    static constexpr int kMpkHeaderColour = 0x1E6EDC;   // row 0's background (blue, as the probe showed it)
+    // One MPK SysEx: its command (0..127) and payload, -1 = not one (a wrong head, length or end).
+    static int mpkSysExCommand (const juce::uint8* d, int n, const juce::uint8*& payload, int& length) noexcept
+    {
+        if (d == nullptr || n < 8 || d[0] != 0xF0 || d[1] != 0x47 || d[2] != 0x00 || d[3] != 0x5D || d[n - 1] != 0xF7)
+            return -1;
+        length = ((d[5] & 0x7F) << 7) | (d[6] & 0x7F);
+        if (n != 8 + length)
+            return -1;
+        payload = d + 7;
+        return d[4] & 0x7F;
+    }
+    // What a message from the MPK means for the feed (capture, per display slot).
+    struct MpkReport
+    {
+        int mode = -1;        // PluginDAWMode report: 1 PLUGIN routing, 0 DAW, -1 none
+        bool resend = false;  // the screen is not ours (an empty query, a status naming another owner): all again
+        bool query = false;   // an EMPTY ScreenStatus: the device asks who owns the screen
+    };
+    static bool mpkReport (const juce::uint8* d, int n, MpkReport& out) noexcept
+    {
+        const juce::uint8* payload = nullptr;
+        int length = 0;
+        const int cmd = mpkSysExCommand (d, n, payload, length);
+        if (cmd == kMpkPluginDawMode)
+        {
+            out = {};
+            out.mode = length >= 1 && payload[0] == 0x01 ? 1 : 0;
+            return true;   // the caller resends the screen only when the mode CHANGED
+        }
+        if (cmd == kMpkScreenStatus)
+        {
+            // Measured at the device (2026-12-14): every owner message JASS sends is answered with a
+            // status "02 + id" - resending on that looped at 30 Hz and the screen flickered. A status
+            // naming the DAW owner (02) is our own echo; INTERNAL / another owner means it was taken.
+            out = {};
+            out.query = length == 0;
+            out.resend = length == 0 || payload[0] != 0x02;
+            return true;
+        }
+        return false;
+    }
+    // The feed's memory of the screen (message thread): the rows as last sent, false = unknown.
+    struct MpkScreen
+    {
+        MpkRowsText shown;
+        bool known = false;
+        int modeTicks = kMpkModeGapTicks;   // ticks since the last PluginDAWMode 00
+    };
+    struct MpkTick
+    {
+        bool assertAll = false;   // the feed (re)opened: mode, owner and the whole screen
+        bool full = false;        // the device sent ScreenStatus / PluginDAWMode: the whole screen
+        bool query = false;       // ...an empty ScreenStatus: answer it
+        bool pluginMode = false;  // the device's last mode report is PLUGIN: switch it back (once a second)
+    };
+    // Pure: what one poll tick sends to the MPK. Rows are cleaned (displayText, kMpkRowMax); a row
+    // goes out (owner, string, format) when it changed, all three on a full resend. `screen` is
+    // updated to what was sent.
+    static SysExList mpkFrame (const MpkRowsText& rows, MpkScreen& screen, const MpkTick& tick, const MpkId& id)
+    {
+        SysExList out;
+        if (screen.modeTicks < kMpkModeGapTicks)
+            ++screen.modeTicks;
+        if (tick.assertAll || (tick.pluginMode && screen.modeTicks >= kMpkModeGapTicks))
+        {
+            out.push_back (mpkDawMode());
+            screen.modeTicks = 0;
+        }
+        if (tick.query)
+            out.push_back (mpkScreenStatusReply (id));
+        const bool full = tick.assertAll || tick.full || ! screen.known;
+        bool ownerSent = false;
+        for (int r = 0; r < kMpkRows; ++r)
+        {
+            const auto text = displayText (rows[(size_t) r], kMpkRowMax);
+            if (! full && text == screen.shown[(size_t) r])
+                continue;
+            if (! ownerSent)
+            {
+                out.push_back (mpkScreenOwner (true, id));   // once per tick, before the first row sent
+                ownerSent = true;
+            }
+            out.push_back (mpkRowString (r, text));
+            out.push_back (mpkRowFormat (r, 0xFFFFFF, r == 0 ? kMpkHeaderColour : 0x000000));
+            screen.shown[(size_t) r] = text;
+        }
+        screen.known = true;
+        return out;
+    }
     static bool isLitPadNote (int note) noexcept { return note >= kLedPadFirstNote && note < kLedPadFirstNote + kPadsPerBank; }
     // The colour of each bank-B pad (index 0..7 = pad id kLedFirstId + index): its declared pad's
     // state, dark when no pad is declared on it. `stateOf (PadTarget)` reads the module.
@@ -600,6 +780,16 @@ public:
             if (! p.minilab3Leds && m.isNotEmpty() && m != "none")
             { DBG ("Controller profile '" << p.name << "': unknown padLeds '" << m << "', no lights"); }
         }
+        // 22.22: the MPK Mini IV's display and its ports.
+        if (const auto& dv = obj->getProperty ("display"); ! dv.isVoid())
+        {
+            const auto m = dv.toString().trim().toLowerCase();
+            p.mpkDisplay = m == "mpkmini4";
+            if (! p.mpkDisplay && m.isNotEmpty() && m != "none")
+            { DBG ("Controller profile '" << p.name << "': unknown display '" << m << "', no display"); }
+        }
+        p.displayPort = obj->getProperty ("displayPort").toString().trim();
+        p.padPort     = obj->getProperty ("padPort").toString().trim();
         if (const auto& pads = obj->getProperty ("pads"); pads.isArray())
         {
             for (const auto& e : *pads.getArray())
@@ -663,6 +853,7 @@ public:
             const auto takeover = eo->getProperty ("takeover").toString().trim().toLowerCase();
             if      (takeover == "encoder") c.takeover = Takeover::Encoder;
             else if (takeover == "jump")    c.takeover = Takeover::Jump;
+            else if (takeover == "relative") c.takeover = Takeover::Relative;   // 22.22
             else if (takeover.isNotEmpty() && takeover != "scale")
             { DBG ("Controller profile '" << p.name << "': '" << c.name << "' unknown takeover '" << takeover << "', scale used"); }
 
@@ -840,6 +1031,7 @@ public:
         };
         static const juce::uint64 mpkMini4[] = {
             0xfac160d45e3ef08eull, // 22.21
+            0x695a38ccc4b944d8ull, // 22.22
         };
         auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
         if (fileName == "MiniLab 3.json")     return in (miniLab);

@@ -76,14 +76,18 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Akai MPK Mini IV**
 
-- **Einrichten** — PLUGIN-Modus (Taste PLUGIN/DAW; das MPK behält ihn); in Audio/MIDI Settings 'MPK mini IV' (oder 'MIDI Port') und seinen DAW-Port ('MIDIIN2' oder 'DAW Port') einschalten, nicht MIDIIN3 / MIDIIN4 oder den Plugin- / Software-Control-Port: sie wiederholen Pads und Regler
+- **Einrichten** — in Audio/MIDI Settings 'MPK mini IV MIDI Port' und 'MPK mini IV DAW Port' einschalten; Plugin- und Software-Control-Port aus lassen: sie wiederholen Pads und Regler
+- **DAW-Modus** — solange sein DAW-Port an ist, schaltet JASS das MPK in den DAW-Modus und hält es dort; nach dem Beenden von JASS bleibt es im DAW-Modus
+- **Nur der MIDI-Port an** — JASS lässt den Modus, wie er ist, und die Regler gehen nicht oder springen: beide Ports einschalten
+- **Akai-Treiber nötig** — die Ports müssen '… MIDI Port' / '… DAW Port' heißen (Akais Windows-Treiber); ohne ihn (MIDIIN2 …) kein Display, kein DAW-Modus, Pads doppelt
 - **KEYS** — beide Ports bekommen das Profil MPK Mini IV; den Layer des DAW-Ports auf Follows A / B / SPLIT lassen; eine schon vorhandene Zeile behält ihr Profil: dort einmal MPK Mini IV wählen
-- **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; Regler und Wert kommen gemeinsam am Anschlag an
-- **Regler 8** — ein kurzes Stück nach rechts / links markiert das nächste / vorige Modul; der Anschlag rechts markiert das letzte Modul, links das erste - von dort zurückdrehen
-- **Shift + Regler 8** — nächste / vorige Bank des markierten Moduls, ein kurzes Stück Drehung pro Bank; nach der letzten kommt die erste, am Anschlag also in die andere Richtung drehen
-- **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–3: STEP SEQ A, STEP SEQ B, PERC wie beim MiniLab (ohne Farben)
+- **Display** — das markierte Modul und seine Bank; beim Drehen das Modul, der Name des Reglers und sein Wert, 1,5 s später wieder das Modul; langer Text läuft durch
+- **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; endlos, der Wert wandert so weit, wie du drehst
+- **Regler 8** — wie beim MiniLab: ein kurzes Stück nach rechts / links markiert das nächste / vorige Modul, beim letzten / ersten bleibt es stehen
+- **Shift + Regler 8** — nächste / vorige Bank des markierten Moduls; nach der letzten kommt die erste
+- **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–3: STEP SEQ A, STEP SEQ B, PERC wie beim MiniLab (ohne Farben); die Pad-Kopien des DAW-Ports werden ignoriert
 - **Knöpfe** (DAW-Port) — SHIFT für Shift + Regler 8; STOP/PLAY stoppt, was läuft (eingeschaltetes PERC zählt, auch eine Aufnahme), sonst startet es; RECORD wie Record oben; TAP TEMPO: ein paarmal tippen, TEMPO folgt; PLUS schaltet das markierte Modul an oder aus
-- **DAW-Modus** — nicht unterstützt: die Regler gehen dann auf den DAW-Port, die Pads kommen doppelt an
+- **Bearbeitete MPK Mini IV.json** — eine vor dieser Version bearbeitete bleibt, wie sie ist (PLUGIN-Modus, kein Display): löschen holt die neue
 
 **Andere Keyboards**
 
@@ -96,5 +100,5 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Wo** — eine `.json` pro Controller in `%AppData%\JASS\Controllers`; dort `cc` und `param` ändern (MiniLab 3 Regler 1–7: `fallback`)
 - **Updates** — eine nie bearbeitete Werksdatei aktualisiert sich mit einem neuen JASS selbst; eine bearbeitete bleibt, wie sie ist; Datei löschen holt beim nächsten Start die Werksfassung zurück
 - **Eigene Änderungen behalten und trotzdem Updates** — deine Kopie unter anderem Dateinamen mit anderem `"name"` darin speichern; die Werksdatei kommt zurück und aktualisiert sich selbst
-- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort; bei einem `@select`-Eintrag markiert die Stellung das Modul (MPK Mini IV; vor dieser Version ignoriert); eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
+- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort (bei einem `@select`-Eintrag: Schritte, der Anschlag markiert das letzte / erste Modul - kein Werksprofil nutzt es), `"relative"` für einen Regler, der Schritte sendet (MPK Mini IV); eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
 - **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — du hast deine `MiniLab 3.json` oder `Generic (GM).json` bearbeitet, darum aktualisiert JASS sie nicht: Datei löschen, dann sind die neuen Einträge da; eine bearbeitete `MiniLab 3.json` kann auch die Pads dunkel lassen

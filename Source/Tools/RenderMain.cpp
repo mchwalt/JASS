@@ -6647,11 +6647,11 @@ namespace
         expect (mpkP != nullptr && minilabP != nullptr, "MPK Mini IV and MiniLab 3 ship");
         if (mpkP == nullptr || minilabP == nullptr)
             return;
-        const auto mpk = *mpkP;
+        const auto shippedMpk = *mpkP;
         const auto minilab = *minilabP;
         auto has = [&] (CP::Kind k, int cc, CP::Takeover t = CP::Takeover::Scale, bool checkT = false)
         {
-            for (const auto& c : mpk.controls)
+            for (const auto& c : shippedMpk.controls)
                 if (c.kind == k && c.cc == cc && c.channel == 1 && (! checkT || c.takeover == t))
                     return true;
             return false;
@@ -6660,15 +6660,27 @@ namespace
         for (int n = 1; n <= 7; ++n)
         {
             bool found = false;
-            for (const auto& c : mpk.controls)
+            for (const auto& c : shippedMpk.controls)
                 found = found || (c.kind == CP::Kind::Module && c.moduleSlot == n && c.cc == 23 + n && c.channel == 1
-                                  && c.takeover == CP::Takeover::Scale && c.param.isNotEmpty());
+                                  && c.takeover == CP::Takeover::Relative && c.param.isNotEmpty());
             knobs = knobs && found;
         }
-        expect (mpk.controls.size() == 13 && mpk.device == "MPK Mini IV" && mpk.drumChannel == 10 && mpk.pads.size() == 3 && ! mpk.minilab3Leds
-                    && knobs && has (CP::Kind::Select, 31, CP::Takeover::Jump, true) && has (CP::Kind::Shift, 17) && has (CP::Kind::PlayStop, 76)
+        expect (shippedMpk.controls.size() == 13 && shippedMpk.device == "MPK Mini IV" && shippedMpk.drumChannel == 10 && shippedMpk.pads.size() == 3
+                    && ! shippedMpk.minilab3Leds && shippedMpk.mpkDisplay && shippedMpk.displayPort == "DAW Port" && shippedMpk.padPort == "MIDI Port"
+                    && knobs && has (CP::Kind::Select, 31, CP::Takeover::Relative, true) && has (CP::Kind::Shift, 17) && has (CP::Kind::PlayStop, 76)
                     && has (CP::Kind::Record, 77) && has (CP::Kind::Power, 78) && has (CP::Kind::Tap, 82),
-                "MPK Mini IV parses whole: knobs 1-7 @module (scale, fallbacks), knob 8 jump @select, five buttons, pads, device");
+                "MPK Mini IV parses whole (22.22, DAW mode): knobs 1-7 @module relative (fallbacks), knob 8 relative @select, five buttons, pads, device, display, ports");
+        // 22.22: the shipped profile is a DAW-mode one now; the 22.21 checks below run on its PLUGIN-mode
+        // form (absolute knobs, jump select - still a profile option, no factory profile uses it).
+        auto mpk = shippedMpk;
+        for (auto& c : mpk.controls)
+        {
+            if (c.kind == CP::Kind::Module) c.takeover = CP::Takeover::Scale;
+            if (c.kind == CP::Kind::Select) c.takeover = CP::Takeover::Jump;
+        }
+        mpk.mpkDisplay = false;
+        mpk.displayPort.clear();
+        mpk.padPort.clear();
         {   // the pads' notes / targets and the knobs' fallbacks (= the MiniLab 3's of the same slot)
             bool pads = mpk.pads.size() == 3;
             const std::pair<int, CP::PadTarget> want[] = { { 44, CP::PadTarget::SeqA }, { 45, CP::PadTarget::SeqB }, { 46, CP::PadTarget::Perc } };
@@ -6882,6 +6894,280 @@ namespace
         r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
         r.block();
     }
+
+    // Story 22.22 - the MPK Mini IV in DAW mode: its SysEx (golden vectors), two's-complement knobs,
+    // the pad copies dropped by port, the display feed's frames and the view's three rows.
+    void mpkDisplayChecks()
+    {
+        using SP = SynthyProcessor;
+        using CP = ControllerProfiles;
+        using MC = CP::ModuleControl;
+        using Frame = SP::ControllerFrame;
+        using Bytes = std::vector<juce::uint8>;
+        std::cout << "MPK Mini IV display / DAW mode (22.22)" << std::endl;
+
+        // --- pure pieces --------------------------------------------------------------------------
+        expect (CP::twosDelta (1) == 1 && CP::twosDelta (63) == 63 && CP::twosDelta (64) == -64
+                    && CP::twosDelta (65) == -63 && CP::twosDelta (127) == -1,
+                "twosDelta: 1 / 63 right, 64 = -64, 65 = -63, 127 = -1");
+        CP::MpkId id {};
+        for (size_t i = 0; i < id.size(); ++i) id[i] = (juce::uint8) i;
+        auto withId = [&id] (Bytes head) { head.insert (head.end(), id.begin(), id.end()); head.push_back (0xF7); return head; };
+        expect (CP::mpkDawMode() == Bytes { 0xF0, 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x00, 0xF7 },
+                "golden: PluginDAWMode 00 = F0 47 00 5D 2D 00 01 00 F7 (as sent at the device)");
+        expect (CP::mpkScreenOwner (true, id) == withId ({ 0xF0, 0x47, 0x00, 0x5D, 0x1C, 0x00, 0x11, 0x02 })
+                    && CP::mpkScreenOwner (false, id) == withId ({ 0xF0, 0x47, 0x00, 0x5D, 0x1C, 0x00, 0x11, 0x00 }),
+                "golden: SetScreenOwner 02 (DAW) / 00 (give back) + the 16-byte id");
+        expect (CP::mpkScreenStatusReply (id) == withId ({ 0xF0, 0x47, 0x00, 0x5D, 0x19, 0x00, 0x11, 0x02 }),
+                "golden: the answer to a ScreenStatus query = 19, owner DAW + id");
+        expect (CP::mpkRowString (1, "Ab") == Bytes { 0xF0, 0x47, 0x00, 0x5D, 0x10, 0x00, 0x05, 0x02, 0x01, 0x41, 0x62, 0x00, 0xF7 },
+                "golden: SetDisplayString font 2, row 1, ASCII, 00");
+        expect (CP::mpkRowFormat (0, 0xFFFFFF, CP::kMpkHeaderColour)
+                    == Bytes { 0xF0, 0x47, 0x00, 0x5D, 0x14, 0x00, 0x09, 0x02, 0x00, 0x01, 0x1F, 0x3F, 0x1F, 0x04, 0x1B, 0x1B, 0xF7 },
+                "golden: SetDisplayRowFormat font 2, row 0, centred, white on blue (RGB565 split 5 / 6 / 5)");
+        {
+            const auto longRow = CP::mpkRowString (2, juce::String::fromUTF8 ("\xc3\xa4") + juce::String::repeatedString ("x", 40));
+            expect (longRow.size() == 8u + 2u + (size_t) CP::kMpkRowMax + 1u && longRow[9] == '?',
+                    "a row: non-ASCII becomes '?', at most kMpkRowMax characters (no cut at 14 - the device scrolls)");
+        }
+        {
+            auto report = [] (Bytes b, CP::MpkReport& out) { return CP::mpkReport (b.data(), (int) b.size(), out); };
+            CP::MpkReport plugin, daw, query, status, echo, bad;
+            const bool okPlugin = report ({ 0xF0, 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x01, 0xF7 }, plugin);
+            const bool okDaw = report ({ 0xF0, 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x00, 0xF7 }, daw);
+            const bool okQuery = report ({ 0xF0, 0x47, 0x00, 0x5D, 0x19, 0x00, 0x00, 0xF7 }, query);
+            const bool okStatus = report (withId ({ 0xF0, 0x47, 0x00, 0x5D, 0x19, 0x00, 0x11, 0x01 }), status);
+            report (withId ({ 0xF0, 0x47, 0x00, 0x5D, 0x19, 0x00, 0x11, 0x02 }), echo);   // our own owner, echoed
+            const bool okBad = report ({ 0xF0, 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x02, 0x01, 0xF7 }, bad);   // length does not fit
+            expect (okPlugin && plugin.mode == 1 && ! plugin.resend && okDaw && daw.mode == 0
+                        && okQuery && query.query && query.resend && query.mode < 0
+                        && okStatus && ! status.query && status.resend && ! echo.resend && ! echo.query && ! okBad,
+                    "MPK reports: mode 01 / 00 (the resend only on a change, at capture), an empty ScreenStatus is a query, a status naming another owner a resend, our own echo (02) nothing - it looped and flickered, a bad length nothing");
+        }
+        {   // mpkFrame: what one tick sends
+            CP::MpkScreen screen;
+            const CP::MpkRowsText rows { "FILTER A", "Bank 1/2", "" };
+            auto frame = [&] (const CP::MpkRowsText& r, CP::MpkTick t) { return CP::mpkFrame (r, screen, t, id); };
+            const auto first = frame (rows, {});
+            const bool firstFull = first.size() == 7 && first[0] == CP::mpkScreenOwner (true, id)
+                                   && first[1] == CP::mpkRowString (0, "FILTER A") && first[2] == CP::mpkRowFormat (0, 0xFFFFFF, CP::kMpkHeaderColour)
+                                   && first[3] == CP::mpkRowString (1, "Bank 1/2")
+                                   && first[5] == CP::mpkRowString (2, "") && first[6] == CP::mpkRowFormat (2, 0xFFFFFF, 0);
+            const bool sameQuiet = frame (rows, {}).empty();
+            const auto changed = frame ({ "FILTER A", "Bank 1/2", "x" }, {});
+            const bool onlyRow2 = changed.size() == 3 && changed[0] == CP::mpkScreenOwner (true, id) && changed[1] == CP::mpkRowString (2, "x");
+            expect (firstFull && sameQuiet && onlyRow2, "mpkFrame: the first tick sends the owner once and all three rows (string, format), then only a row that changed");
+            CP::MpkTick full;  full.full = true;
+            CP::MpkTick query; query.query = true;
+            const bool fullAll = frame ({ "FILTER A", "Bank 1/2", "x" }, full).size() == 7;
+            const auto answered = frame ({ "FILTER A", "Bank 1/2", "x" }, query);
+            expect (fullAll && answered.size() == 1 && answered[0] == CP::mpkScreenStatusReply (id),
+                    "mpkFrame: a report resends the whole screen; an empty query is answered with 19 02 + id");
+            CP::MpkTick assertAll; assertAll.assertAll = true;
+            const auto asserted = frame ({ "FILTER A", "Bank 1/2", "x" }, assertAll);
+            const bool assertOk = asserted.size() == 8 && asserted[0] == CP::mpkDawMode() && asserted[1] == CP::mpkScreenOwner (true, id);
+            CP::MpkTick plugin; plugin.pluginMode = true;
+            int modes = 0, modesEarly = 0;
+            for (int t = 1; t <= 2 * CP::kMpkModeGapTicks; ++t)
+                for (const auto& m : frame ({ "FILTER A", "Bank 1/2", "x" }, plugin))
+                    if (m == CP::mpkDawMode()) { ++modes; if (t < CP::kMpkModeGapTicks) ++modesEarly; }
+            CP::MpkScreen fresh;
+            const auto atOnce = CP::mpkFrame (rows, fresh, plugin, id);
+            expect (assertOk && modes == 2 && modesEarly == 0 && ! atOnce.empty() && atOnce[0] == CP::mpkDawMode(),
+                    "mpkFrame: opening sends mode 00 + owner + the screen; a PLUGIN report is answered at once, then at most once a second");
+        }
+        {   // the profile: an edited copy without "display" has no display / ports
+            CP::Profile edited;
+            CP::parseText (R"({ "name": "e", "match": "MPK mini IV", "controls": [ { "name": "k", "cc": 24, "param": "@select", "takeover": "relative" } ] })",
+                           "e", nullptr, edited);
+            expect (! edited.mpkDisplay && edited.displayPort.isEmpty() && edited.padPort.isEmpty()
+                        && edited.controls.size() == 1 && edited.controls[0].takeover == CP::Takeover::Relative,
+                    "profile: \"takeover\": \"relative\" parses; without \"display\" no MPK display, no ports");
+        }
+
+        // --- the processor ------------------------------------------------------------------------
+        Rig r;
+        r.run (0.05);
+        auto known = [&r] (const juce::String& pid) { return r.p->getAPVTS().getParameter (pid) != nullptr; };
+        CP::Profile mpk;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile p;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", known, p) && p.name == "MPK Mini IV")
+                mpk = p;
+        }
+        expect (mpk.mpkDisplay, "the shipped MPK Mini IV profile carries the display");
+        const juce::String midiPort ("MPK mini IV MIDI Port"), dawPort ("MPK mini IV DAW Port");
+        auto cc = [&r] (int slot, int num, int val) { r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::controllerEvent (1, num, val), 0); };
+        auto sysex = [&r] (int slot, Bytes body) { r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::createSysExMessage (body.data(), (int) body.size()), 0); };
+        auto tick = [&r] { r.block(); r.p->pollControllersForTest(); };
+        auto sel = [&r] { return r.p->getControllerSelection(); };
+        r.p->setDeviceRowForTest (0, &mpk, SP::kFollow, midiPort);
+        r.p->setDeviceRowForTest (1, &mpk, SP::kFollow, dawPort);
+        r.block();
+        expect (r.p->mpkFeedSlotForTest() == 1 && ! r.p->mpkFeedOpensForTest(),
+                "feed slot = the DAW Port's; JASS_Render opens no output (never MIDI out outside the standalone)");
+
+        // capture: the sums per Shift slot, drained every tick, zeroed on an input change
+        cc (1, 24, 1); cc (1, 24, 2); cc (1, 24, 127); r.block();
+        const bool burst = r.p->ccTwosForTest (1, 1, 24, false) == 2 && r.p->ccTwosForTest (1, 1, 24, true) == 0;
+        cc (1, 17, 127); cc (1, 24, 3); r.block();
+        const bool heldSlot = r.p->ccTwosForTest (1, 1, 24, true) == 3;
+        cc (1, 50, 5); tick();   // an unmapped CC, captured and drained in the same tick
+        const bool drained = r.p->ccTwosForTest (1, 1, 24, false) == 0 && r.p->ccTwosForTest (1, 1, 24, true) == 0
+                             && r.p->ccTwosForTest (1, 1, 50, false) == 0;
+        cc (1, 17, 0); tick();
+        cc (0, 50, 5); r.block();
+        const bool before = r.p->ccTwosForTest (0, 1, 50, false) == 5;
+        r.p->controllerInputsChangedForTest();   // slot 0
+        expect (burst && heldSlot && drained && before && r.p->ccTwosForTest (0, 1, 50, false) == 0,
+                "capture sums two's-complement deltas per Shift slot (a burst = its sum), drained every tick (unmapped too), zeroed on an input change");
+        r.p->pollControllersForTest();
+
+        // a relative knob: its first message moves; nothing marked = its fallback
+        r.p->clearControllerSelection();
+        r.p->setControllerFrames ({});
+        auto* cutoff = r.p->getAPVTS().getParameter ("filterCutoff");
+        cutoff->setValueNotifyingHost (0.5f);
+        cc (1, 24, 10); tick();
+        const bool firstMoves = std::abs (cutoff->getValue() - (0.5f + 10.0f / 127.0f)) < 0.002f;
+        cc (1, 24, 118); tick();
+        expect (firstMoves && std::abs (cutoff->getValue() - 0.5f) < 0.002f,
+                "relative knob: the first message moves (no reference to lose), +10 / -10 = 10 CC units each way");
+        cc (1, 24, 2); cc (1, 17, 127); r.block();   // plain +2, then under Shift +3 - one tick
+        cc (1, 24, 3); tick();
+        cc (1, 17, 0); tick();
+        expect (std::abs (cutoff->getValue() - (0.5f + 5.0f / 127.0f)) < 0.002f,
+                "relative knob: Shift does not split a knob - plain and held turns of one tick add up");
+        cutoff->setValueNotifyingHost (0.5f);
+
+        // the device reports PLUGIN mode: its relative deltas are dropped until it is back in DAW mode
+        sysex (1, { 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x01 }); r.block();
+        const bool modeSeen = r.p->mpkModeForTest (1) == 1 && r.p->mpkResendForTest (1);
+        cc (1, 24, 10); cc (0, 24, 10); tick();
+        const bool dropped = std::abs (cutoff->getValue() - 0.5f) < 0.002f;
+        sysex (1, { 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x00 }); r.block();
+        cc (1, 24, 10); tick();
+        expect (modeSeen && dropped && r.p->mpkModeForTest (1) == 0 && cutoff->getValue() > 0.55f,
+                "a PLUGIN report (2D 01): relative deltas of the device (both ports) dropped; after 2D 00 they move again");
+        sysex (1, { 0x47, 0x00, 0x5D, 0x19, 0x00, 0x00 }); r.block();
+        expect (r.p->mpkQueryForTest (1), "an empty ScreenStatus from the device is seen as a query");
+
+        // pads: the DAW Port's copies are swallowed while the MIDI Port is there
+        auto pad = [&r] (int slot) { r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::noteOn (10, 44, (juce::uint8) 100), 0);
+                                     r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::noteOff (10, 44), 1); };
+        const int seqA0 = r.p->getFunctionPadRequests (0);
+        pad (1); tick();
+        const bool copyDropped = r.p->getFunctionPadRequests (0) == seqA0 && r.p->padsDroppedForTest (1) && ! r.p->padsDroppedForTest (0);
+        pad (0); tick();
+        const bool midiPlays = r.p->getFunctionPadRequests (0) == seqA0 + 1;
+        r.p->setDeviceRowForTest (0, nullptr, SP::kFollow, midiPort);   // the MIDI Port without the profile
+        r.block();
+        pad (1); tick();
+        expect (copyDropped && midiPlays && ! r.p->padsDroppedForTest (1) && r.p->getFunctionPadRequests (0) == seqA0 + 2,
+                "pads: the DAW Port's copy is swallowed only while the MIDI Port is there; the MIDI Port's hit counts once");
+        r.p->setDeviceRowForTest (0, &mpk, SP::kFollow, midiPort);
+        r.block();
+
+        // the relative selector: kRelModuleStep per module, clamped; Shift: kBankStep per bank, wrapping
+        auto knob = [] (const char* pid, int bank) { MC m { pid, CP::ControlKind::Knob, 0 }; m.bank = bank; return m; };
+        Frame a { "a", false, { knob ("filterCutoff", 0), knob ("filterReso", 0), knob ("attack", 0), knob ("decay", 0), knob ("sustain", 0),
+                                knob ("release", 0), knob ("lfo1Rate", 0), knob ("lfo1Depth", 1) } };   // two banks
+        Frame b { "b", false, { knob ("chorusMix", 0), knob ("delayMix", 1) } }, c { "c", false, { knob ("delayMix", 0) } }, d { "d", false, { knob ("reverbMix", 0) } };
+        r.p->setControllerFrames ({ a, b, c, d });
+        r.p->selectControllerModule ("a", false);
+        cc (1, 31, CP::kRelModuleStep); tick();
+        const bool firstStep = sel().entryId == "b";
+        cc (1, 31, CP::kRelModuleStep / 2); tick();
+        const bool half = sel().entryId == "b";
+        cc (1, 31, CP::kRelModuleStep / 2); tick();
+        const bool second = sel().entryId == "c";
+        cc (1, 31, 63); tick();
+        const bool clampedRight = sel().entryId == "d";
+        cc (1, 31, 64); tick();   // -64: many steps left
+        const bool clampedLeft = sel().entryId == "a";
+        r.p->clearControllerSelection();
+        cc (1, 31, CP::kRelModuleStep); tick();
+        const bool noneRight = sel().entryId == "a";
+        r.p->clearControllerSelection();
+        cc (1, 31, 128 - CP::kRelModuleStep); tick();
+        expect (firstStep && half && second && clampedRight && clampedLeft && noneRight && sel().entryId == "d",
+                "relative selector: kRelModuleStep of summed travel = one module, clamped at both ends; nothing selected: first / last");
+        r.p->selectControllerModule ("a", false);
+        cc (1, 17, 127); tick();
+        cc (1, 31, CP::kBankStep); tick();
+        const bool bank1 = sel().entryId == "a" && sel().bank == 1;
+        cc (1, 31, CP::kBankStep); tick();
+        const bool wrapped = sel().bank == 0;
+        cc (1, 31, 128 - CP::kBankStep); tick();
+        const bool wrappedBack = sel().bank == 1;
+        cc (1, 17, 0); tick();
+        r.p->selectControllerModule ("a", false);
+        cc (1, 31, CP::kRelModuleStep); r.block();   // a turn, then Shift + a turn: one tick
+        cc (1, 17, 127); r.block();
+        cc (1, 31, CP::kBankStep); tick();
+        const bool both = sel().entryId == "b" && sel().bank == 1;
+        cc (1, 17, 0); tick();
+        expect (bank1 && wrapped && wrappedBack && both,
+                "relative selector + Shift: kBankStep per bank, wrapping round both ways; module and bank in one tick (module first)");
+
+        // the view's three rows (no editor: the caption / value come from the parameter itself)
+        {
+            Frame f { "filter", false, { knob ("filterCutoff", 0) }, {}, "FILTER A" };
+            r.p->setControllerFrames ({ f });
+            r.p->clearControllerSelection();
+            CP::MpkRowsText rows;
+            for (int i = 0; i <= SP::kDisplayTurnTicksForTest; ++i)
+                rows = r.p->mpkRowsForTest();
+            const bool nothing = rows[0] == "JASS" && rows[1] == "Knob 8: module" && rows[2].isEmpty();
+            r.p->selectControllerModule ("filter", false);
+            rows = r.p->mpkRowsForTest();
+            const bool rest = rows[0] == "FILTER A" && rows[1].isEmpty() && rows[2].isEmpty();
+            cc (1, 24, 5); tick();
+            rows = r.p->mpkRowsForTest();
+            const bool turning = rows[0] == "FILTER A" && rows[1] == cutoff->getName (CP::kDisplayLine1Max)
+                                 && rows[2] == cutoff->getCurrentValueAsText();
+            {   // the MPK's turn is not the MiniLab's (maintainer 2026-12-14: its display followed the MPK)
+                cc (1, 24, 5); tick();
+                juce::String l1, l2;
+                r.p->displayViewForTest (l1, l2);
+                expect (l1 == "FILTER A" && l2.isEmpty(), "an MPK turn shows on the MPK only - the MiniLab's display stays on the marked module");
+            }
+            expect (nothing && rest && turning, "MPK rows: nothing marked JASS / Knob 8: module; rest = module / bank; turning = module / caption / value");
+            r.p->setDeviceRowForTest (1, &mpk, SP::kPinB, dawPort);   // the MPK pinned to B moves B's twin
+            r.block();
+            auto* cutoffB = r.p->getAPVTS().getParameter ("bfilterCutoff");
+            cc (1, 24, 5); tick();
+            rows = r.p->mpkRowsForTest();
+            expect (rows[0] == "FILTER B" && rows[1] == cutoffB->getName (CP::kDisplayLine1Max) && rows[2] == cutoffB->getCurrentValueAsText(),
+                    "MPK rows while turning: the layer letter is the TURNED parameter's (pinned to B on the A frame: FILTER B)");
+            for (int i = 0; i <= SP::kDisplayTurnTicksForTest; ++i)
+                rows = r.p->mpkRowsForTest();
+            juce::String miniLine1, miniLine2;
+            r.p->displayViewForTest (miniLine1, miniLine2);
+            expect (rows[0] == "FILTER B" && miniLine1 == "FILTER A",
+                    "MPK rows at rest, pinned to B: the layer its knobs move (FILTER B); the MiniLab's line keeps the frame's (FILTER A)");
+        }
+
+        // an edited copy (no "display"): no feed, its reports are not read
+        {
+            auto edited = mpk;
+            edited.mpkDisplay = false;
+            edited.displayPort.clear();
+            r.p->setDeviceRowForTest (1, &edited, SP::kFollow, dawPort);
+            r.block();
+            sysex (1, { 0x47, 0x00, 0x5D, 0x2D, 0x00, 0x01, 0x01 }); r.block();
+            expect (r.p->mpkFeedSlotForTest() == -1 && r.p->mpkModeForTest (1) == -1,
+                    "an edited copy without \"display\": no feed slot, no mode switch, its SysEx not read");
+        }
+        r.p->setControllerFrames ({});
+        r.p->clearControllerSelection();
+        r.p->setDeviceRowForTest (0, nullptr, SP::kFollow);
+        r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+        r.block();
+    }
 }
 
 int main (int argc, char* argv[])
@@ -6905,6 +7191,7 @@ int main (int argc, char* argv[])
         padChecks();
         factorySeedChecks();
         mpkChecks();
+        mpkDisplayChecks();
         controlChecks();
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;

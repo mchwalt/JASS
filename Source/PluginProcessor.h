@@ -202,7 +202,8 @@ public:
     // JASS_Render --selftest seams (no hosted gate, nothing persisted). setDeviceRowForTest makes
     // `slot` a device: `profile` (nullptr = none) is appended to the profile list and acts for it.
     // injectDeviceMidiForTest queues a message as if that device had sent it (next processBlock).
-    void setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer);
+    // 22.22: `name` = the device's port name ("" = "test device <slot>"), for padPort / displayPort.
+    void setDeviceRowForTest (int slot, const ControllerProfiles::Profile* profile, int layer, const juce::String& name = {});
     void injectDeviceMidiForTest (int slot, const juce::MidiMessage& m, int offset);
     void releaseDeviceForTest (int slot);     // as if the device were unplugged (its slot stays free)
     // 22.20: one controller poll tick, as the timer would run it (no folder rescan).
@@ -526,7 +527,19 @@ public:
     // path's (GM's 10 - a DAW track, the selftest rig).
     int  getDrumChannel() const noexcept { return (slotActive[0].load() ? devicePads[1] : devicePads[0]).drumChannel.load(); }
     // Story 22.13, selftest only: one tick of the display's view (no port needed).
-    void displayViewForTest (juce::String& line1, juce::String& line2) { displayView (line1, line2); }
+    void displayViewForTest (juce::String& line1, juce::String& line2) { DisplayRows v; displayView (v); line1 = v.line1; line2 = v.line2; }
+    // Story 22.22, selftest only: one tick of the view as the MPK's three rows; the relative sums a
+    // device's capture holds (channel 1..11); the MPK reports capture saw; the feed slot; whether
+    // an update would open the MPK's output (never in JASS_Render).
+    ControllerProfiles::MpkRowsText mpkRowsForTest() { DisplayRows v; displayView (v); return v.mpk; }
+    int ccTwosForTest (int slot, int channel, int cc, bool held) const noexcept
+    { return devCap[(size_t) slot].ccTwos[(held ? kCcSlots : 0) + (size_t) ((channel - 1) * 128 + cc)].load(); }
+    int  mpkModeForTest (int slot) const noexcept   { return devCap[(size_t) slot].mpkMode.load(); }
+    bool mpkResendForTest (int slot) const noexcept { return devCap[(size_t) slot].mpkResend.load(); }
+    bool mpkQueryForTest (int slot) const noexcept  { return devCap[(size_t) slot].mpkQuery.load(); }
+    bool padsDroppedForTest (int slot) const noexcept { return devCap[(size_t) slot].padsDropped.load(); }
+    int  mpkFeedSlotForTest() const { return mpkSlot(); }
+    bool mpkFeedOpensForTest() { updateMpkPort(); return mpkOut != nullptr; }
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
 
     // Story 19.1 - the control channel (standalone only; %AppData%\JASS\control.json names the port).
@@ -783,18 +796,43 @@ private:
     bool padLedsWanted() const;               // standalone, a device's profile has padLeds and a match (22.13: the display uses the port too)
     bool padLightsWanted() const;             // ...and function pads on a drum channel: the pads are painted
     void sendPadLedConnect();                 // the DAW connect SysEx (padLedOut must be open)
-    void paintPadLeds();                      // from the poll: send what changed (pads and display)
+    // 22.22: one view per tick for both displays - the MiniLab's two lines, the MPK's three rows.
+    struct DisplayRows
+    {
+        juce::String line1, line2;
+        ControllerProfiles::MpkRowsText mpk;
+    };
+    void paintPadLeds (const DisplayRows& view);   // from the poll: send what changed (pads and display)
     void closePadLeds();                      // blank the display, disconnect: the device shows its own colours and screen again
     // Story 22.13 — the MiniLab's display, on the same port and mode. Message thread only.
-    // displayTurnedId = the parameter a controller wrote this tick (applyControllerValue); the
+    // DisplayTurn::turnedId = the parameter a controller wrote this tick (applyControllerValue); the
     // next tick reads its text, when the widgets show the new value. The turn view stays
     // kDisplayTurnTicks (~1.5 s) after the last move, then the rest view (the marked module).
     static constexpr int kDisplayTurnTicks = kDisplayTurnTicksForTest;
-    juce::String displayTurnedId, displayParam;
-    int displayTurnTicks = 0, displaySelRevision = -1;
+    // 22.22: one turn state per display - each shows only what its own device turned.
+    struct DisplayTurn { juce::String turnedId, param; bool turnedPinned = false, pinned = false; int ticks = 0; };
+    DisplayTurn turnMini, turnMpk;
+    int pollingSlot = -1;                     // the device pollDevice is running for (-1 outside it)
+    int displaySelRevision = -1;
     juce::String displayShown1, displayShown2;
     bool displayKnown = false;                // false = send the next view whatever it is
-    void displayView (juce::String& line1, juce::String& line2);   // the view this tick (turn or rest)
+    void displayView (DisplayRows& view);     // the view this tick (turn or rest)
+    juce::String turnedModuleTitle (const juce::String& paramId, bool pinned) const;   // 22.22: the MPK's row 0 during a turn
+    // Story 22.22 — the MPK Mini IV's display (standalone only), beside the MiniLab's. Message thread
+    // only; capture sets the per-slot report atomics (DeviceCapture::mpk*). The feed belongs to the
+    // first enabled slot whose profile has "display": "mpkmini4" and whose name holds "displayPort";
+    // its output holds "match" and "displayPort". JASS keeps the device in DAW mode while it feeds.
+    std::unique_ptr<juce::MidiOutput> mpkOut;
+    juce::String mpkOutId, mpkFeedName;
+    int mpkFeedSlot = -1;
+    ControllerProfiles::MpkId mpkId {};       // random per run (bytes 0..127), set at the first open
+    bool mpkIdMade = false;
+    ControllerProfiles::MpkScreen mpkScreen;
+    bool mpkReassert = false;                 // next paint: mode + owner + the whole screen
+    int  mpkSlot() const;                     // the feed slot (-1 none)
+    void updateMpkPort();                     // open / close / re-assert as the slots and outputs need
+    void paintMpk (const DisplayRows& view);  // from the poll: what mpkFrame says
+    void closeMpk();                          // owner 00 (the device's own screen again) if the port is still there; it stays in DAW mode
     const SampleSet* percKitForTest = nullptr; // JASS_Render --selftest only: PERC's kit without the store
     std::atomic<bool> percHeld { false };     // STOP latch: pattern paused, see holdPerc
     std::atomic<bool> percRecording { false }; // 22.10: live recording armed, see setPercRecording
@@ -1093,6 +1131,16 @@ private:
         std::array<std::atomic<std::uint8_t>, kCcSlots * 2> ccSlotValue {};             // [not held | Shift held]
         std::array<std::atomic<std::uint64_t>, kCcWords * 2> ccDirty {};                // [not held | Shift held]
         std::array<std::atomic<std::int32_t>, kCcSlots> ccRelative {};                  // summed steps (+1 / -1 per message)
+        // 22.22: summed two's-complement deltas (ControllerProfiles::twosDelta) per Shift slot, for
+        // every CC (capture cannot know the takeover); drained by the poll for every dirty CC.
+        std::array<std::atomic<std::int32_t>, kCcSlots * 2> ccTwos {};                  // [not held | Shift held]
+        // 22.22, published by the message thread: its profile has the MPK display (capture reads the
+        // MPK's SysEx), its drum-channel pads are copies of another input's (swallowed). Set at
+        // capture, taken by the poll: the device's last PluginDAWMode report (1 PLUGIN, 0 DAW, -1
+        // none), a ScreenStatus / mode message (resend the screen), an empty ScreenStatus (answer).
+        std::atomic<bool> mpkDisplay { false }, padsDropped { false };
+        std::atomic<int>  mpkMode { -1 };
+        std::atomic<bool> mpkResend { false }, mpkQuery { false };
         // Button presses (messages with value >= 64) per CC since the last poll: press and release
         // inside one tick leave the latest value at 0, the count still says "pressed once" ("@power").
         std::array<std::atomic<std::int32_t>, kCcSlots> ccPresses {};
@@ -1119,6 +1167,18 @@ private:
         const auto peers = shiftPeers[(size_t) slot].load();
         for (int s = 0; s < kMaxDevices; ++s)
             if (((peers >> s) & 1u) != 0 && devCap[(size_t) s].shiftHeld.load())
+                return true;
+        return false;
+    }
+    // Story 22.22: the device of `slot` (it or a Shift peer = the same "device") last reported PLUGIN
+    // mode - its relative deltas are absolute values then, drained and dropped.
+    bool mpkPluginModeFor (int slot) const noexcept
+    {
+        if (devCap[(size_t) slot].mpkMode.load() == 1)
+            return true;
+        const auto peers = shiftPeers[(size_t) slot].load();
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (((peers >> s) & 1u) != 0 && devCap[(size_t) s].mpkMode.load() == 1)
                 return true;
         return false;
     }

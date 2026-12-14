@@ -185,7 +185,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
 | `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
 | `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
-| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
+| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`; 22.22: `ccTwos[2 × 11 × 128]`, `mpkDisplay`, `padsDropped`, `mpkMode`, `mpkResend`, `mpkQuery`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
 
 ### 3.4 Timers
 
@@ -425,6 +425,40 @@ message-thread, checked by `JASS_Render --selftest`.
   or `JASS` / `Knob 8: module`. Sent only on a text change, never in the
   ARTURIA program, again after every reconnect; `closePadLeds` blanks the
   screen before the disconnect, so the device takes its own screen back.
+- **Controller feedback, two painters (Story 22.22).** The MiniLab 3's lights /
+  display (`padLedOut`, above) and the Akai MPK Mini IV's display (`mpkOut`)
+  are fed at the same time, from ONE view per tick: `pollControllers` calls
+  `displayView (DisplayRows&)` where `paintPadLeds` ran before (after the last
+  tick's `pollDevice`, before this one's - a write is read on the next tick)
+  when either output is open, then `paintPadLeds (view)` and `paintMpk (view)`;
+  the view carries the MiniLab's two lines and the MPK's three rows (rest:
+  module / bank / empty; turning: module - its layer letter from the turned
+  parameter, `turnedModuleTitle` - / caption / value). The MPK's display takes
+  text only in DAW mode and only over its DAW Port (measured 2026-12-14), so a
+  profile with `"display": "mpkmini4"` names `"displayPort"`: the feed slot
+  (`mpkSlot`) is the first enabled slot with that profile whose name holds it,
+  the output (`updateMpkPort`, beside `updatePadLedPort`, standalone only)
+  the one holding `match` and `displayPort`. Opening sends `PluginDAWMode 00`
+  and takes the screen (`SetScreenOwner 02` + a random 16-byte id per run);
+  capture reads the MPK's SysEx on every slot whose profile has the display
+  (`DeviceCapture::mpkDisplay`, published by `publishDevice`) into
+  `mpkMode` / `mpkResend` / `mpkQuery`; the pure `ControllerProfiles::mpkFrame`
+  decides each tick what goes out (changed rows as owner + string + format,
+  the whole screen on a device report, the answer to an empty `ScreenStatus`,
+  `PluginDAWMode 00` again at most once a second while the device reports
+  PLUGIN). `closeMpk` gives the screen back (owner 00) to a port still there;
+  the device stays in DAW mode. In DAW mode the knobs send two's-complement
+  steps: `"takeover": "relative"` - capture sums `twosDelta` per CC and Shift
+  slot into `DeviceCapture::ccTwos` (for every CC, it cannot know the
+  takeover), the poll drains both slots of every dirty CC each tick and drops
+  them while the device's last report is PLUGIN (`mpkPluginModeFor`). The
+  takeover functions read the summed delta in place of the position under
+  `Relative` (`takenOver`, `steppedIndex`, `applyModuleControl`, the fixed
+  path; no first message to lose); on `@select` kRelModuleStep per module
+  (clamped), with Shift kBankStep per bank (wrapping). DAW mode also repeats
+  the pads on the DAW Port: `"padPort"` - a slot whose name lacks it drops its
+  drum-channel pads (`DeviceCapture::padsDropped`, computed in
+  `publishShiftPeers`) while a slot of the same `device` holds it.
 - **Selection UI (Story 22.5).** One owner, three roles. The *processor* owns
   the selection and its bank. The *rack* only reports: a mouse press on a frame
   or a wheel turn over one of its controls (`ModuleFrame::onTouched` →
