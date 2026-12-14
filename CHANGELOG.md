@@ -13,6 +13,17 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [2026.12.0] – 2026-12-14
 
 ### Added
+- **LOAD says when it loads into B, and what it left out (Story 21.13).** The maintainer loaded
+  'DAF Beat' and 'Los Niños' with layer B alone selected and heard them play wrong: a load into B
+  takes only the preset's sound, so the beat ran with the old pattern and tempo - and nothing on
+  screen said the load had gone to B. Loading into B stays as it is (it is how a combination is
+  built), but with B alone lit the button now reads **LOAD B** in B's violet with a tooltip, and
+  after a load into B (LOAD, F-key / bank click, control channel) of a preset whose PERC beat
+  (PERC on with a hit) or tempo (used by its beat, STEP SEQ or ARP, and different from the current
+  one) was not taken, a one-line notice across the header's lower edge names what was left out and
+  says to select A for the whole preset. It fades after about six seconds; a click, a new load or
+  a focus change clears it. No dialog: the load itself did nothing wrong. The control channel's
+  `preset.load` reply carries the same note as `info` (not an error).
 - **One marked module per layer (Story 22.23).** With two keyboards on two layers (KEYS: the
   MiniLab following A, the MPK pinned to B) both moved the ONE mark: knob 8 on the MPK re-marked
   the module the MiniLab's knobs were working on, and back. Two keyboards on two layers now each

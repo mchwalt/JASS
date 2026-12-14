@@ -10,6 +10,6 @@ Zwei komplette Klänge gleichzeitig — Layer **A** und Layer **B**, gespielt vo
 - **SPLIT** — die Split-Taste, ein Halbton pro Bewegung.
 - **A LVL / B LVL** — Lautstärke je Layer.
 - **A PAN / B PAN** — Balance je Layer: Mitte lässt den Layer, wie er ist, eine Seite macht die andere leiser.
-- **Preset laden** (LOAD, F-Tasten) — ist **nur B** an, kommt nur der Klang des Presets nach B. Sonst lädt ein Preset mit **zwei Layern** komplett (beide Layer, sein Split und seine A / B-Auswahl); eines mit **einem Layer** (alle älteren) lädt nach A und behält deinen B.
+- **Preset laden** (LOAD, F-Tasten) — ist **nur B** an, heißt der Knopf **LOAD B** und nur der Klang des Presets kommt nach B; Beat, Tempo und MASTER bleiben, und ein kurzer Hinweis in der Kopfzeile sagt, wenn Beat oder Tempo nicht übernommen wurden (Klick blendet ihn aus) — für das ganze Preset A wählen. Sonst lädt ein Preset mit **zwei Layern** komplett (beide Layer, sein Split und seine A / B-Auswahl); eines mit **einem Layer** (alle älteren) lädt nach A und behält deinen B.
 
 Jeder Layer hat seinen eigenen **STEP SEQ** und **ARP**, die diesen Layer spielen — eine Bassfigur in B und eine zweite Figur oder ein Arpeggio in A laufen gleichzeitig. Im Split füttert jede Hand das Pattern ihres Layers; ein Layer, dessen Pattern läuft, nimmt keine Live-Tasten. RANDOM würfelt den bearbeiteten Layer (beide, wenn beide an sind); RESET in der Kopfzeile geht auf Init: A ein heller Sägezahn-Stapel, B ein knackiger Sägezahn-Bass — ein Split spielt sofort zwei verschiedene Klänge.

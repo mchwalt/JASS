@@ -553,6 +553,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Preset Save / Load (JASS .jass JSON)
     addAndMakeVisible(saveBtn);
     addAndMakeVisible(loadBtn);
+    addChildComponent(loadNotice);   // 21.13: shown after a load into B that left the beat / tempo behind
     // Presets keep their own clean dialogs (*.jass only). MIDI ⇄ STEP SEQ (15.8) enters through
     // the sequencer's OWN header buttons instead: JUCE's native chooser shows one combined
     // filter entry, so a shared dialog could not say up front whether the user means the whole
@@ -662,13 +663,14 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     {
         juce::Component::SafePointer<SynthyEditor> self (this);
         auto& h = processor.editorHooks;
-        h.loadPreset = [self] (const juce::File& f, int scope, bool& migrated) -> juce::String
+        h.loadPreset = [self] (const juce::File& f, int scope, bool& migrated, juce::String& info) -> juce::String
         {
             if (self == nullptr) return "no editor";
             std::optional<PresetIO::LoadScope> sc;
             if (scope >= 0) sc = (PresetIO::LoadScope) scope;
             const auto r = self->loadPresetFile(f, sc, true);
             migrated = r.migrated;
+            info = r.info;   // 21.13
             return r.error;
         };
         h.savePreset    = [self] (const juce::File& f) -> juce::String
@@ -724,11 +726,13 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     langBox.addItem("DE", 2);
     currentLang = loadUiLanguage();
     langBox.setSelectedId(currentLang == "DE" ? 2 : 1, juce::dontSendNotification);
+    updateLoadButton();   // 21.13
     langBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
     langBox.onChange = [this]
     {
         currentLang = (langBox.getSelectedId() == 2) ? "DE" : "EN";
         saveUiLanguage(currentLang);
+        updateLoadButton();   // 21.13: tooltip in the new language
         // Live-update an already-open panel (module OR zone help).
         if (helpPanel && helpPanel->isVisible() && currentHelpId.isNotEmpty() && rackBody)
         {
@@ -1142,6 +1146,12 @@ void SynthyEditor::timerCallback()
     // (Rack::setLayerView / viewFrameIsB).
     if (rackBody != nullptr && rackBody->layerView() != processor.getLayerFocus())
         rackBody->setLayerView (processor.getLayerFocus());   // 0 A, 1 B, 2 A+B (overall view)
+    // 21.13: LOAD says where it loads; a focus change clears the load-into-B notice.
+    if (processor.getLayerFocus() != loadBtnFocus)
+    {
+        loadNotice.dismiss();
+        updateLoadButton();
+    }
     {
         auto& a = processor.getAPVTS();
         // SPLIT shown on the keyboard whenever it is on (B's keys violet), whatever the selection.
@@ -1526,6 +1536,27 @@ void SynthyEditor::resetAll()
     syncControllerMark();
 }
 
+// 21.13: with B alone lit, LOAD loads only the sound into B - the button says so (text, B's tint,
+// tooltip). Called from the constructor, the focus watch (timerCallback) and a language change.
+void SynthyEditor::updateLoadButton()
+{
+    loadBtnFocus = processor.getLayerFocus();
+    if (loadBtnFocus == 1)
+    {
+        loadBtn.setButtonText("LOAD B");
+        loadBtn.setColour(juce::TextButton::buttonColourId, rack::kLayerBColour);
+        loadBtn.setTooltip(currentLang == "DE"
+            ? juce::String::fromUTF8("L\xc3\xa4" "dt den Klang des Presets in Layer B - Beat, Tempo und MASTER bleiben. F\xc3\xbcr das ganze Preset A w\xc3\xa4hlen.")
+            : juce::String("Loads the preset's sound into layer B - beat, tempo and MASTER stay. Select A to load the whole preset."));
+    }
+    else
+    {
+        loadBtn.setButtonText("LOAD");
+        loadBtn.removeColour(juce::TextButton::buttonColourId);
+        loadBtn.setTooltip({});
+    }
+}
+
 // Shared LOAD path: used by the LOAD button and by the preset-bank F-keys. Loads a .jass file,
 // fails loudly on a bad file, keeps the header label in sync, reflects the loaded layout, and
 // surfaces a format migration. (Was inline in loadBtn.onClick; extracted for reuse.)
@@ -1541,6 +1572,8 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
                      : focus == 1 ? PresetIO::LoadScope::IntoLayerB
                      : focus == 2 ? PresetIO::LoadScope::Whole
                                   : PresetIO::LoadScope::KeepLayerB;
+    loadNotice.dismiss();   // 21.13: a new load replaces the previous notice
+    const double tempoBefore = processor.getAPVTS().getRawParameterValue(Parameters::ID::syncTempo)->load();
     const auto res = PresetIO::loadPreset(processor.getAPVTS(), f, scope);
     PresetLoadOutcome out;
     out.ok = res.ok;
@@ -1568,6 +1601,21 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
         if (rackBody) rackBody->revealAfterLayerLoad();
         processor.clearControllerSelection();   // 22.5: a loaded sound starts with nothing selected
         syncControllerMark();
+        // 21.13: say what the file would have brought and B did not take (beat / tempo).
+        // In a DAW the host's tempo rules - a file's tempo is never 'left out' there (review 2026-12-15).
+        auto left = PresetIO::leftOutByLayerLoad(juce::JSON::parse(f), tempoBefore);
+        if (processor.isHostedByDaw())
+            left.tempo = false;
+        if (left.any())
+        {
+            const bool de = currentLang == "DE";
+            const juce::String what = left.beat && left.tempo ? "beat / tempo" : left.beat ? "beat" : "tempo";
+            const juce::String whatDe = left.beat && left.tempo ? "Beat / Tempo" : left.beat ? "Beat" : "Tempo";
+            out.info = "loaded into B: sound only - " + what + " not taken; use scope whole to load the whole preset";
+            loadNotice.show(de ? juce::String::fromUTF8("In B geladen: nur der Klang - ") + whatDe
+                                     + juce::String::fromUTF8(" nicht \xc3\xbc" "bernommen. F\xc3\xbcr das ganze Preset A w\xc3\xa4hlen und laden.")
+                               : "Loaded into B: sound only - " + what + " not taken. Select A to load the whole preset.");
+        }
         return out;
     }
     if (! res.ok)
@@ -4303,6 +4351,8 @@ void SynthyEditor::resized()
     leftGroup.removeFromLeft(10);
     presetNameLabel.setBounds(leftGroup);   // grouped with the load/save controls
     area.removeFromTop(8);
+    // 21.13: the load-into-B notice - one line across the header's lower edge, over the rack top.
+    loadNotice.setBounds(getLocalBounds().reduced(12).withTop(12 + 64).withHeight(22));
 
     // The whole body below the header row belongs to the rack — the on-screen keyboard is
     // now a rack module (INPUT zone), no longer a separate bottom band.

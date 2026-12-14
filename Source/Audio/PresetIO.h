@@ -1734,6 +1734,44 @@ namespace PresetIO
         return r;
     }
 
+    // 21.13: what a load into B (loadIntoLayer) leaves behind that the file would bring - its PERC
+    // beat (PERC on and a hit in any lane), and its tempo when the file uses it (a beat, its STEP
+    // SEQ or ARP on) and it differs from `currentTempo` (MASTER) by more than 0.05 BPM. Pure: the
+    // parsed file in, flags out. Root up to v10, "Instrument" / "LayerA" from v11 (v11 also keeps
+    // STEP SEQ and ARP in "Instrument").
+    struct LayerLoadLeftOut
+    {
+        bool beat = false, tempo = false;
+        bool any() const noexcept { return beat || tempo; }
+    };
+
+    inline LayerLoadLeftOut leftOutByLayerLoad (const juce::var& file, double currentTempo)
+    {
+        LayerLoadLeftOut r;
+        if (! file.isObject()) return r;
+        const bool grouped = file["Instrument"].isObject() && file["LayerA"].isObject();
+        const juce::var inst  = grouped ? file["Instrument"] : file;
+        const juce::var layer = grouped ? file["LayerA"]     : file;
+
+        const juce::var perc = inst["Perc"];
+        if (perc.isObject() && (bool) perc.getProperty ("Enabled", false))
+            if (auto* lanes = perc["Lanes"].getArray())
+                for (const auto& ln : *lanes)
+                    if (ln["Steps"].toString().containsAnyOf ("Xx")) { r.beat = true; break; }   // the reader takes both
+
+        auto on = [&] (const char* obj)
+        {
+            for (const auto& src : { layer, inst })
+                if (const juce::var m = src[juce::Identifier (obj)]; m.isObject() && (bool) m.getProperty ("Enabled", false))
+                    return true;
+            return false;
+        };
+        const bool usesTempo = r.beat || on ("StepSeq") || on ("Arp");
+        if (const juce::var master = inst["Master"]; usesTempo && master.isObject() && master.hasProperty ("Tempo"))
+            r.tempo = std::abs ((double) master["Tempo"] - currentTempo) > 0.05;
+        return r;
+    }
+
     // What a preset LOAD reaches (maintainer 2026-11-16, revised 2026-11-23: "das muss das Preset
     // doch mitbringen, was benoetigt wird"):
     //   a file WITH a layer B — always the whole file, both layers, the instrument and its LAYERS

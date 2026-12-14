@@ -10,6 +10,6 @@ Two complete sounds at once — layer **A** and layer **B**, played from one key
 - **SPLIT** — the split key, one semitone per move.
 - **A LVL / B LVL** — each layer's level.
 - **A PAN / B PAN** — each layer's balance: centre leaves the layer as it is, a side turns the other side down.
-- **Loading a preset** (LOAD, F-keys) — **B alone** lit: only the preset's sound goes into B. Otherwise a preset with **two layers** loads whole (both layers, its split and its A / B selection); one with **one layer** (all older ones) loads into A and keeps your B.
+- **Loading a preset** (LOAD, F-keys) — **B alone** lit: the button reads **LOAD B** and only the preset's sound goes into B; beat, tempo and MASTER stay, and a short note in the header says when a beat or tempo was left out (click it away) — select A to load the whole preset. Otherwise a preset with **two layers** loads whole (both layers, its split and its A / B selection); one with **one layer** (all older ones) loads into A and keeps your B.
 
 Each layer has its own **STEP SEQ** and **ARP**, which play that layer — a bass figure in B and a second figure or an arpeggio in A run at once. In a Split each hand feeds its own layer's pattern; a layer whose pattern runs takes no live keys. RANDOM rolls the layer you edit (both when both are lit); RESET in the header returns to Init: A a bright saw stack, B a punchy saw bass — a Split plays two different sounds right away.

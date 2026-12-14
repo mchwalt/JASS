@@ -1013,12 +1013,14 @@ void ControlCommands::registerAll (ControlChannel& ch, SynthyProcessor& proc)
         }
         if (! p.editorHooks.loadPreset) return noEditor();
         bool migrated = false;
-        if (const auto error = p.editorHooks.loadPreset (file, scope, migrated); error.isNotEmpty())
+        juce::String info;
+        if (const auto error = p.editorHooks.loadPreset (file, scope, migrated, info); error.isNotEmpty())
             return fail (error);
         auto o = object();
         put (o, "preset",   p.getCurrentPresetName());
         put (o, "modified", p.isPresetModified());
         put (o, "migrated", migrated);
+        if (info.isNotEmpty()) put (o, "info", info);   // 21.13: what a load into B left behind
         put (o, "pending",  pendingSets (p));   // sample sets still loading: sampler.wait
         return ok (o);
     });

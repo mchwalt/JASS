@@ -480,6 +480,50 @@ private:
     static constexpr float kDepth  = 9.0f;   // extrusion depth in px
 };
 
+// 21.13: the one-line notice after a load into B that left the beat / tempo behind - a band across
+// the header's lower edge in layer B's tint, ~6 s, then it fades; a click dismisses it. No dialog.
+class LoadNotice : public juce::Component, private juce::Timer
+{
+public:
+    LoadNotice() { setInterceptsMouseClicks (true, false); }
+
+    void show (const juce::String& text)
+    {
+        message = text;
+        startMs = juce::Time::getMillisecondCounter();
+        setAlpha (1.0f);
+        setVisible (true);
+        toFront (false);
+        repaint();
+        startTimerHz (30);
+    }
+    void dismiss() { stopTimer(); setVisible (false); }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (juce::Colour (0xff1e1b2e).interpolatedWith (rack::kLayerBColour, 0.35f));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (rack::kLayerBColour);
+        g.drawRoundedRectangle (r.reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.drawFittedText (message, getLocalBounds().reduced (10, 0), juce::Justification::centred, 1);
+    }
+    void mouseDown (const juce::MouseEvent&) override { dismiss(); }
+
+private:
+    void timerCallback() override
+    {
+        const auto t = (int) (juce::Time::getMillisecondCounter() - startMs);
+        if (t >= kShowMs + kFadeMs) { dismiss(); return; }
+        if (t > kShowMs) setAlpha (1.0f - (float) (t - kShowMs) / (float) kFadeMs);
+    }
+    static constexpr int kShowMs = 6000, kFadeMs = 700;
+    juce::String message;
+    juce::uint32 startMs = 0;
+};
+
 class SynthyEditor : public juce::AudioProcessorEditor,
                      private juce::Timer,
                      private juce::MidiKeyboardState::Listener   // notes played WHILE recording a
@@ -554,7 +598,11 @@ private:
     void updatePresetLabel();                    // composes "Preset: X" / "Current State"
     // Shared LOAD path (LOAD button, bank F-keys, control channel). `scope` unset = the layer
     // selection decides; `quiet` (19.1) = no dialogs, the outcome carries the error text instead.
-    struct PresetLoadOutcome { bool ok = false; bool migrated = false; juce::String error; };
+    // 21.13: `info` = what a load into B left behind (no error), for the control channel.
+    struct PresetLoadOutcome { bool ok = false; bool migrated = false; juce::String error; juce::String info; };
+    LoadNotice loadNotice;                       // 21.13: "loaded into B: sound only ..."
+    int loadBtnFocus = -1;                       // 21.13: layer focus the LOAD button was drawn for
+    void updateLoadButton();                     // 21.13: "LOAD B" in B's tint while B alone is lit
     PresetLoadOutcome loadPresetFile(const juce::File& f, std::optional<PresetIO::LoadScope> scope = std::nullopt,
                                      bool quiet = false);
     juce::String savePresetFile(const juce::File& f);   // shared SAVE path (SAVE dialog + control channel); "" or the error

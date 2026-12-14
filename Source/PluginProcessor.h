@@ -578,8 +578,9 @@ public:
     {
         // scope: -1 = what the header's LOAD would do (the layer selection decides), else
         // PresetIO::LoadScope as int (0 KeepLayerB, 1 IntoLayerB, 2 Whole). Returns "" on success
-        // or the error; `migrated` = the file was upgraded in place. Never opens a dialog.
-        std::function<juce::String (const juce::File& file, int scope, bool& migrated)> loadPreset;
+        // or the error; `migrated` = the file was upgraded in place; `info` (21.13) = a note that is
+        // no error (a load into B left the beat / tempo behind). Never opens a dialog.
+        std::function<juce::String (const juce::File& file, int scope, bool& migrated, juce::String& info)> loadPreset;
         // SAVE: file, clean flag, name label. Returns "" or the error (the file could not be written).
         std::function<juce::String (const juce::File& file)> savePreset;
         std::function<void()> resetContent;                       // the header's RESET

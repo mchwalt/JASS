@@ -1522,6 +1522,31 @@ namespace
             expect (rawOf (*r.p, b + ID::seqOn) > 0.5f, "load into B: B's STEP SEQ on, as in the file");
             tmpS.deleteFile();
         }
+        std::cout << "21.13: what a load into B leaves out (beat / tempo)" << std::endl;
+        {
+            auto left = [] (const char* json, double tempo) { return PresetIO::leftOutByLayerLoad (juce::JSON::parse (juce::String (json)), tempo); };
+            const char* v10 = R"({"FormatVersion":10,"Master":{"Tempo":156},"Perc":{"Enabled":true,"Lanes":[{"Steps":"...."},{"Steps":"X...X..."}]}})";
+            auto l = left (v10, 130.0);
+            expect (l.beat && l.tempo, "21.13 v10 root file: beat and tempo left out");
+            l = left (v10, 156.0);
+            expect (l.beat && ! l.tempo, "21.13 v10 root file at its own tempo: beat only");
+            const char* v12 = R"({"FormatVersion":12,"Instrument":{"Master":{"Tempo":156},"Perc":{"Enabled":true,"Lanes":[{"Steps":"..X."}]}},"LayerA":{"StepSeq":{"Enabled":true}}})";
+            l = left (v12, 130.0);
+            expect (l.beat && l.tempo, "21.13 v12 Instrument file: beat and tempo left out");
+            l = left (R"({"FormatVersion":12,"Instrument":{"Master":{"Tempo":156},"Perc":{"Enabled":true,"Lanes":[{"Steps":"...."}]}},"LayerA":{}})", 130.0);
+            expect (! l.any(), "21.13 PERC on without hits: nothing left out");
+            l = left (R"({"FormatVersion":12,"Instrument":{"Master":{"Tempo":156},"Perc":{"Enabled":false,"Lanes":[{"Steps":"X..."}]}},"LayerA":{}})", 130.0);
+            expect (! l.any(), "21.13 PERC off with hits: nothing left out");
+            const char* arp = R"({"FormatVersion":12,"Instrument":{"Master":{"Tempo":156}},"LayerA":{"Arp":{"Enabled":true}}})";
+            l = left (arp, 130.0);
+            expect (! l.beat && l.tempo, "21.13 ARP only: tempo only");
+            l = left (arp, 156.04);
+            expect (! l.any(), "21.13 ARP at an equal tempo: nothing left out");
+            l = left (R"({"FormatVersion":11,"Instrument":{"Master":{"Tempo":156},"StepSeq":{"Enabled":true}},"LayerA":{}})", 130.0);
+            expect (! l.beat && l.tempo, "21.13 v11 STEP SEQ in Instrument: tempo");
+            l = left (R"({"FormatVersion":12,"Instrument":{"Master":{"Tempo":156}},"LayerA":{"StepSeq":{"Enabled":false}}})", 130.0);
+            expect (! l.any(), "21.13 a plain sound at another tempo: nothing left out");
+        }
         std::cout << "A stored Dual and a develop B ON file read as no split" << std::endl;
         {
             Rig base;
