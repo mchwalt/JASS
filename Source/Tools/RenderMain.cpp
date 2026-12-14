@@ -6720,6 +6720,25 @@ namespace
                                 knob ("release", 0), knob ("lfo1Rate", 0), knob ("lfo1Depth", 1) } };   // two banks
         Frame b { "b", false, { knob ("chorusMix", 0) } }, c { "c", false, { knob ("delayMix", 0) } }, d { "d", false, { knob ("reverbMix", 0) } };
         r.p->setControllerFrames ({ a, b, c, d });
+        {   // the marked module across a restart
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("a|A|1");
+            tick();
+            const bool restored = sel().valid && sel().entryId == "a" && sel().bank == 1 && r.p->markedModuleSettingForTest() == "a|A|1";
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("gone|A|0");
+            tick();
+            const bool goneQuiet = ! sel().valid && r.p->markedModuleSettingForTest().isEmpty();
+            r.p->selectControllerModule ("b", false);
+            r.p->setMarkedRestoreForTest ("c|B|0");   // only on A here: marked there - unless the player marked one first
+            tick();
+            const bool playerFirst = sel().entryId == "b";
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("c|B|0");
+            tick();
+            expect (restored && goneQuiet && playerFirst && sel().entryId == "c" && ! sel().layerB,
+                    "marked module restored after a restart (bank too); gone = nothing; the player's own mark wins; other layer's frame");
+        }
         r.p->clearControllerSelection();
         cc (0, 31, 10); tick();
         const bool firstQuiet = ! sel().valid;

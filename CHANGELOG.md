@@ -13,6 +13,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [2026.12.0] – 2026-12-14
 
 ### Added
+- **The marked module survives a restart.** After a restart nothing was marked, so the
+  controller's knobs 1-7 fell back to their fixed mapping (Cutoff, Resonance, ...) and moved a
+  FILTER that was hidden - turning a knob changed something nobody could see (maintainer at the
+  MiniLab, 2026-12-14). The standalone now keeps the marked module, its layer and bank in
+  `Settings.json` (`MarkedModule`) and marks it again once the rack is up and a keyboard whose
+  profile follows modules is connected. A module hidden by then stays unmarked; one you mark
+  before the restore wins.
 - **A factory controller profile for the Akai MPK Mini IV (Story 22.21).** Since 22.20 every
   keyboard has its own profile, but the MPK only got Generic (GM). Measured at the device (firmware
   1.41, re-checked under 1.43 with Akai's Windows driver), it is played in **PLUGIN mode**: its MIDI

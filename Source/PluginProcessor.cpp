@@ -178,6 +178,8 @@ SynthyProcessor::SynthyProcessor()
         // A bad entry is dropped: its device comes back with the first-seen default. 22.19's
         // "LayerBChannel" and 22.1's "ControllerProfile" are no longer read (saveKeyboardRows drops them).
         keyboardRows = parseKeyboardRows (PresetIO::getSetting ("Keyboards"));
+        markedRestore = markedSaved = PresetIO::getSetting ("MarkedModule");
+        markedRestorePending = markedRestore.isNotEmpty();
         rescanControllers (true);
         // The standalone holder opens the MIDI inputs only after the processor exists (its own
         // 500 ms timer), so the rescan above sees none: the first periodic rescan comes after ~1 s
@@ -599,10 +601,46 @@ void SynthyProcessor::timerCallback()
 #endif
     // Story 19.1: not during an agent session - the player's sound survives it. session.end
     // restores the snapshot and sets the flag, so the next tick saves that.
+    if (! markedRestorePending)
+        if (const auto marked = markedModuleSetting(); marked != markedSaved)
+        {
+            PresetIO::setSetting ("MarkedModule", marked);
+            markedSaved = marked;
+        }
     if (controlSession)
         return;
     if (liveDirty.exchange(false))
         saveLiveState();
+}
+
+juce::String SynthyProcessor::markedModuleSetting() const
+{
+    if (! controllerSel.valid)
+        return {};
+    return controllerSel.entryId + (controllerSel.layerB ? "|B|" : "|A|") + juce::String (controllerSel.bank);
+}
+
+// Once: the frames are there and a keyboard's profile selects modules (the MIDI inputs open about a
+// second after start). A module no longer on screen (hidden since) stays unmarked; one shown only on
+// the other layer is marked there, as setControllerFrames keeps a selection across a swap.
+void SynthyProcessor::restoreMarkedModule()
+{
+    if (! markedRestorePending || controllerFrames.empty() || ! controllerProfileSelectsModules())
+        return;
+    markedRestorePending = false;
+    if (controllerSel.valid)
+        return;   // the player marked one first
+    const auto parts = juce::StringArray::fromTokens (markedRestore, "|", {});
+    if (parts.size() != 3)
+        return;
+    const bool layerB = parts[1] == "B";
+    const ControllerFrame* hit = nullptr;
+    for (const auto& f : controllerFrames)
+        if (f.entryId == parts[0] && (hit == nullptr || f.layerB == layerB))
+            hit = &f;
+    if (hit != nullptr)
+        setControllerSelection (hit->entryId, hit->layerB,
+                                juce::jlimit (0, juce::jmax (0, controllerBankCount (*hit) - 1), parts[2].getIntValue()));
 }
 
 int SynthyProcessor::getControlPort() const noexcept
@@ -4239,6 +4277,7 @@ void SynthyProcessor::pollControllers()
 {
     if (wrapperType == wrapperType_Standalone)
         swapMidiIntake();   // 22.20: the first tick takes the MIDI inputs over, by device
+    restoreMarkedModule();
     if (! devicesForTest)
     {
         // 22.20: a device whose keys the audio thread released frees its slot - a waiting one may take it.

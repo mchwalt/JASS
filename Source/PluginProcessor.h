@@ -514,6 +514,9 @@ public:
     // 22.21, selftest only: the Shift a slot's controls see (its own or a peer's), and its peer mask.
     bool shiftHeldForTest (int slot) const noexcept         { return shiftHeldFor (slot); }
     std::uint32_t shiftPeersForTest (int slot) const noexcept { return shiftPeers[(size_t) slot].load(); }
+    // The marked module across a restart: what the standalone reads from / writes to Settings.json.
+    void setMarkedRestoreForTest (const juce::String& s) { markedRestore = s; markedRestorePending = s.isNotEmpty(); }
+    juce::String markedModuleSettingForTest() const { return markedModuleSetting(); }
     void controllerInputsChangedForTest() { controllerInputsChanged (0); }
     // Story 22.3, selftest only: hand PERC a kit directly (nullptr = the store again), read a
     // lane's roll, and the channel the pads are read on.
@@ -1153,6 +1156,14 @@ private:
     };
     std::array<DeviceSlot, kMaxDevices> deviceSlots;
     std::vector<KeyboardRow> keyboardRows;                        // every device seen (Settings.json "Keyboards")
+    // The marked module across a restart (Settings.json "MarkedModule" = "id|A|bank" / "id|B|bank",
+    // empty = none; maintainer 2026-12-14: after a restart nothing was marked and knobs 1-7 moved the
+    // hidden FILTER). Standalone only. Restored once the rack has frames and a keyboard's profile
+    // selects modules; saved by the 1.5 s timer when it changed - not before the restore was tried.
+    juce::String markedRestore, markedSaved;
+    bool markedRestorePending = false;
+    void restoreMarkedModule();
+    juce::String markedModuleSetting() const;
     int deviceOverflowCount = 0, keyboardsRevision = 0;
     bool devicesForTest = false;                                  // a selftest seam made a device: no rescan touches the slots
     void assignDeviceSlots();                                     // enabled inputs -> slots (rows created first-seen)
