@@ -10,7 +10,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
-## [2026.12.0] – 2026-12-14
+## [2026.12.0] – 2026-12-15
 
 ### Added
 - **LOAD says when it loads into B, and what it left out (Story 21.13).** The maintainer loaded
