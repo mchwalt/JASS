@@ -2984,7 +2984,7 @@ void SynthyProcessor::captureControllers (const juce::MidiBuffer& midi, int slot
             if (const int shift = published.load(); shift >= 0 && (shift & 0x7F) == cc
                                                     && ((shift >> 8) == 0 || (shift >> 8) == ch + 1))
                 dc.shiftHeld.store (ControllerProfiles::toggleOn (value));
-        const size_t held = dc.shiftHeld.load() ? 1 : 0;
+        const size_t held = shiftHeldFor (slot) ? 1 : 0;   // 22.21: a peer input's Shift counts too
         const size_t at = (size_t) (ch * 128 + cc);
         dc.ccValue[at].store ((std::uint8_t) value);
         dc.ccSlotValue[held * kCcSlots + at].store ((std::uint8_t) value);
@@ -3288,6 +3288,27 @@ void SynthyProcessor::publishPins()
         matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
     if (! a && ! b && ! isSplitOn())
         holdSides[kHoldLeft].on.store (false);
+    publishShiftPeers();   // 22.21: a slot freed or taken changes who shares Shift
+}
+
+// Story 22.21: slots whose profiles name the same "device" share Shift. Every mask from scratch, so a
+// freed or reused slot is never a stale peer (a MiniLab taking an MPK's old slot shifts nothing).
+void SynthyProcessor::publishShiftPeers()
+{
+    std::array<juce::String, kMaxDevices> key;
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (const auto& ds = deviceSlots[(size_t) s]; ds.name.isNotEmpty() && ! ds.freeing)
+            if (const auto* p = deviceProfile (s))
+                key[(size_t) s] = p->device;
+    for (int s = 0; s < kMaxDevices; ++s)
+    {
+        std::uint32_t mask = 0;
+        if (key[(size_t) s].isNotEmpty())
+            for (int o = 0; o < kMaxDevices; ++o)
+                if (o != s && key[(size_t) o] == key[(size_t) s])
+                    mask |= 1u << o;
+        shiftPeers[(size_t) s].store (mask);
+    }
 }
 
 const ControllerProfiles::Profile* SynthyProcessor::deviceProfile (int slot) const
@@ -3354,6 +3375,7 @@ void SynthyProcessor::publishDevice (int slot)
     padsChanged = (in.oneBank.exchange (oneBank) != oneBank) || padsChanged;
     if (padsChanged)
         in.rollsReset.store (true);   // a held pad's release may now be looked up elsewhere
+    publishShiftPeers();   // 22.21: its "device" may have come, gone or changed
 }
 
 // A device came, went or changed: a Shift that was held never sends its release — do not stay in
@@ -3613,6 +3635,7 @@ void SynthyProcessor::releaseDeviceForTest (int slot)
     deviceSlots[(size_t) slot].freeing = true;
     slotRelease[(size_t) slot].store (true);
     controllerInputsChanged (slot);
+    publishShiftPeers();   // 22.21: a freeing slot is nobody's peer
 }
 
 const SynthyProcessor::ControllerFrame* SynthyProcessor::selectedControllerFrame() const
@@ -3928,9 +3951,11 @@ void SynthyProcessor::pollDevice (int slot)
         dirty[i] = dc.ccDirty[i].exchange (0);
         any = any || dirty[i] != 0;
     }
+    // 22.21: the Shift this device's controls see - its own or a peer input's - read once per tick.
+    const bool shiftNow = shiftHeldFor (slot);
     // Shift not held: the bank selector has no reference — its next message under Shift only
     // sets one. (Before the early return: a release by SysEx or an input change dirties nothing.)
-    if (! dc.shiftHeld.load())
+    if (! shiftNow)
     {
         dc.bankRef = -1;
         dc.bankTravel = 0.0f;
@@ -3982,6 +4007,48 @@ void SynthyProcessor::pollDevice (int slot)
                 const auto& c = profile->controls[i];
                 if (c.kind != CP::Kind::Select || ! CP::matches (c, channel, cc))
                     continue;
+                if (c.takeover == CP::Takeover::Jump)
+                {
+                    // Story 22.21: the knob's position picks - a knob whose ends send 0 / 127 only
+                    // once would run dry as a relative selector. One reference for both branches,
+                    // the knob's true position (`touch.last`): nothing changes until it crosses into
+                    // another segment at the CURRENT count (its first message, a selection made
+                    // elsewhere, a changed number of modules or banks: no jump). A tick with a plain
+                    // and a held value while Shift is held takes the held one; the plain is dropped.
+                    auto& touch = dc.touch[at];
+                    const bool useHeld = held && (! plain || shiftNow);
+                    const int v = useHeld ? dc.ccSlotValue[kCcSlots + at].load() : dc.ccSlotValue[at].load();
+                    const int last = touch.last;
+                    touch.last = dc.ccValue[at].load();   // the knob's newest position, whichever slot it went to
+                    touch.travel = 0.0f;
+                    selectorOwned.set (at);
+                    if (last < 0)
+                        continue;
+                    if (useHeld)
+                    {
+                        if (const auto* f = selectedControllerFrame())
+                        {
+                            const int banks = controllerBankCount (*f);
+                            const int to = CP::jumpSelectIndex (v, banks);
+                            if (banks > 1 && to != CP::jumpSelectIndex (last, banks) && to != controllerSel.bank)
+                                setControllerSelection (f->entryId, f->layerB, to);
+                        }
+                    }
+                    else
+                    {
+                        // Nothing selected: there is nothing a nudge could undo - the position picks
+                        // at once (a single module on screen would otherwise never be reachable).
+                        const int count = (int) controllerFrames.size();
+                        const int to = CP::jumpSelectIndex (v, count);
+                        if (to >= 0 && (to != CP::jumpSelectIndex (last, count) || selectedControllerFrame() == nullptr))
+                        {
+                            const auto& f = controllerFrames[(size_t) to];
+                            if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))
+                                setControllerSelection (f.entryId, f.layerB, 0);
+                        }
+                    }
+                    continue;
+                }
                 if (held)
                 {
                     // Relative (click test b, 2026-11-28): the knob's position never picks a bank
@@ -4035,7 +4102,7 @@ void SynthyProcessor::pollDevice (int slot)
     forEachDirty ([&] (int channel, int cc, size_t at, bool plain, bool held)
     {
         // 22.9: sent with Shift held (a tick with messages of both kinds: as Shift stands now).
-        const bool shifted = held && (! plain || dc.shiftHeld.load());
+        const bool shifted = held && (! plain || shiftNow);
         const int detents = dc.ccRelative[at].exchange (0);
         const int presses = dc.ccPresses[at].exchange (0);
         // 22.8: where the control stood before this message (-1 = its first one: it moves nothing)
@@ -4076,6 +4143,11 @@ void SynthyProcessor::pollDevice (int slot)
             if (c.kind == CP::Kind::Play)
             {
                 if (presses > 0) transportPlay();
+                continue;
+            }
+            if (c.kind == CP::Kind::PlayStop)   // 22.21: one STOP/PLAY button
+            {
+                if (presses > 0) { if (transportRunning()) transportStop(); else transportPlay(); }
                 continue;
             }
             if (c.kind == CP::Kind::Record)
@@ -4229,6 +4301,19 @@ void SynthyProcessor::transportPlay()
         if (const int r = l.resumeRoot.load(); r >= 0)
             startSeqLatch (l.index, r);
     }
+}
+
+// Story 22.21 — see the header. The function pads' "Playing" (getFunctionPadState) plus an armed
+// recording: STOP/PLAY then stops and ends it, as the MiniLab's STOP does. PERC live recording
+// implies PERC on and not held (setPercRecording), so it needs no term of its own.
+bool SynthyProcessor::transportRunning() const
+{
+    if (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f && ! percHeld.load())
+        return true;
+    for (const auto& l : lanes)
+        if (l.sounding() || l.recordArmed.load())
+            return true;
+    return false;
 }
 
 // Story 22.7 — see the header. Message thread.

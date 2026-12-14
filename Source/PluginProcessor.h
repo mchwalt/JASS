@@ -400,6 +400,9 @@ public:
     // until a key is played. ARP is not driven: it plays held keys.
     void transportStop();
     void transportPlay();
+    // Story 22.21 ("@playStop", one STOP/PLAY button): anything runs - PERC on and not held, a
+    // figure sounding, or a STEP SEQ step recording armed. Message thread.
+    bool transportRunning() const;
     // "@record" / "@stop" presses for the editor, which owns the write cursor (15.4): it compares
     // these counters with the values it last saw (odd record difference = toggle, any stop = off).
     int getTransportRecordRequests() const noexcept { return transportRecordRequests.load(); }
@@ -508,6 +511,9 @@ public:
     bool controllerProfileSelectsModules() const;                // a device's profile has "@module" / "@select"
     // JASS_Render --selftest only (device 0, see runControllersForTest).
     bool controllerShiftHeldForTest() const noexcept { return devCap[0].shiftHeld.load(); }
+    // 22.21, selftest only: the Shift a slot's controls see (its own or a peer's), and its peer mask.
+    bool shiftHeldForTest (int slot) const noexcept         { return shiftHeldFor (slot); }
+    std::uint32_t shiftPeersForTest (int slot) const noexcept { return shiftPeers[(size_t) slot].load(); }
     void controllerInputsChangedForTest() { controllerInputsChanged (0); }
     // Story 22.3, selftest only: hand PERC a kit directly (nullptr = the store again), read a
     // lane's roll, and the channel the pads are read on.
@@ -1098,6 +1104,21 @@ private:
         float bankTravel = 0.0f;                          // its travel since the last bank step, in CC units
     };
     std::array<DeviceCapture, kMaxDevices> devCap;
+    // Story 22.21: per slot the other slots whose profiles name the same "device" (bit s = slot s) -
+    // they share Shift. Written by publishShiftPeers (message thread), read at capture (audio thread).
+    std::array<std::atomic<std::uint32_t>, kMaxDevices> shiftPeers {};
+    void publishShiftPeers();                                     // all masks from scratch
+    // The Shift a slot's controls see: its own or a peer's (audio thread at capture, message thread).
+    bool shiftHeldFor (int slot) const noexcept
+    {
+        if (devCap[(size_t) slot].shiftHeld.load())
+            return true;
+        const auto peers = shiftPeers[(size_t) slot].load();
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (((peers >> s) & 1u) != 0 && devCap[(size_t) s].shiftHeld.load())
+                return true;
+        return false;
+    }
     // Story 22.6: tap tempo wants the press time, not the poll's — up to 33 ms of jitter per tap
     // would be a wrong tempo. Capture stamps each "@tap" press (value >= 64, any device) into one
     // small ring, the poll averages them (ControllerProfiles::tapTempo).

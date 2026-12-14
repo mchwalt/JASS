@@ -1,0 +1,26 @@
+{
+  "name": "MPK Mini IV",
+  "match": "MPK mini IV",
+  "device": "MPK Mini IV",
+  "drumChannel": 10,
+  "pads": [
+    { "name": "Pad B1 (STEP SEQ A)", "note": 44, "target": "@seqA" },
+    { "name": "Pad B2 (STEP SEQ B)", "note": 45, "target": "@seqB" },
+    { "name": "Pad B3 (PERC)",       "note": 46, "target": "@perc" }
+  ],
+  "controls": [
+    { "name": "Knob 1", "cc": 24, "channel": 1, "param": "@module:1", "fallback": "filterCutoff" },
+    { "name": "Knob 2", "cc": 25, "channel": 1, "param": "@module:2", "fallback": "filterReso" },
+    { "name": "Knob 3", "cc": 26, "channel": 1, "param": "@module:3", "fallback": "lfo1Rate" },
+    { "name": "Knob 4", "cc": 27, "channel": 1, "param": "@module:4", "fallback": "lfo1Depth" },
+    { "name": "Knob 5", "cc": 28, "channel": 1, "param": "@module:5", "fallback": "chorusMix" },
+    { "name": "Knob 6", "cc": 29, "channel": 1, "param": "@module:6", "fallback": "delayMix" },
+    { "name": "Knob 7", "cc": 30, "channel": 1, "param": "@module:7", "fallback": "reverbMix" },
+    { "name": "Knob 8", "cc": 31, "channel": 1, "param": "@select", "takeover": "jump" },
+    { "name": "Shift (DAW port)",     "cc": 17, "channel": 1, "param": "@shift" },
+    { "name": "Stop/Play (DAW port)", "cc": 76, "channel": 1, "param": "@playStop" },
+    { "name": "Record (DAW port)",    "cc": 77, "channel": 1, "param": "@record" },
+    { "name": "Plus (DAW port)",      "cc": 78, "channel": 1, "param": "@power" },
+    { "name": "Tap Tempo (DAW port)", "cc": 82, "channel": 1, "param": "@tap" }
+  ]
+}

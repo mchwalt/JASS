@@ -184,6 +184,33 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   pages); since 2026.09.0 both run up to 768 steps on sixteen pages of 48.
 
 ### Added
+- **A factory controller profile for the Akai MPK Mini IV (Story 22.21).** Since 22.20 every
+  keyboard has its own profile, but the MPK only got Generic (GM). Measured at the device (firmware
+  1.41, re-checked under 1.43 with Akai's Windows driver), it is played in **PLUGIN mode**: its MIDI
+  port then carries keys, wheels, pads and the eight knobs as absolute CCs, and its DAW port the
+  buttons only. One profile, `MPK Mini IV`, matches every MPK port name (with or without Akai's
+  driver), so both ports get it. Mapped like the MiniLab 3 where the hardware allows: knobs 1-7 the
+  marked module (nothing marked: Cutoff, Resonance, LFO 1 Rate / Depth, Chorus, Delay, Reverb), pads
+  bank A PERC's tracks, bank B pads 1-3 STEP SEQ A / B and PERC; on the DAW port STOP/PLAY, RECORD,
+  TAP TEMPO, SHIFT and PLUS (module on / off). DAW mode is not supported - it moves the knobs to the
+  DAW port as relative values and repeats the pads there.
+  - **Knob 8 marks the module by its position** (`"takeover": "jump"` on an `@select` entry, new).
+    The MPK's knobs are endless but in PLUGIN mode they send 0 / 127 only once at their ends and
+    nothing while turned further, so the relative selector of the MiniLab runs dry with modules left
+    over. The knob's travel is split over the modules on screen; the module changes only when the
+    knob crosses into another one's stretch, so its first message moves nothing, and a click
+    elsewhere, a bank turn or a changed number of modules is not undone by a nudge. With Shift it picks the marked module's
+    bank the same way (relative bank steps would run dry too). The MiniLab stays relative. An
+    edited profile that already carried `"takeover": "jump"` on `@select` (ignored until now)
+    changes behaviour with it.
+  - **Shift shared by one device's inputs** (new top-level `"device"`): the MPK sends SHIFT on its
+    DAW port but knob 8 on its MIDI port; ports whose profiles name the same device share Shift.
+    Profiles without the key keep their own Shift; two MPKs connected at once share one. KEYS rows
+    seen before this version keep their profile - pick MPK Mini IV once for each port.
+  - **`@playStop`** (new target): the MPK has one STOP/PLAY button with one message per press. It
+    stops while anything runs - PERC on and not stopped, a figure sounding, a recording armed (which
+    it ends, as Stop does on the MiniLab) - and plays otherwise; Akai's own DAW scripts treat the
+    button the same way.
 - **PERC's grid from the keyboard: a writing ring (Story 16.6).** PERC was mouse-only - STEP SEQ
   has had a ring the keys drive since 15.4 / 15.6 / 15.9, PERC had no keyboard path at all beyond
   recording the pads (maintainer 2026-12-14: "bei PERC haben wir gar keine Auswahl per Pfeiltasten

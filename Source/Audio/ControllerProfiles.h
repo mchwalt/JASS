@@ -33,7 +33,14 @@
 //                               "fallback": "<param id>" is what the entry moves while no module is
 //                               selected (the fixed 22.1 mapping)
 //   "@select"                   turning it right / left selects the next / previous module; while
-//                               Shift is held, the next / previous bank. Always relative.
+//                               Shift is held, the next / previous bank. Relative - unless the entry
+//                               says "takeover": "jump" (Story 22.21, for a knob whose ends send
+//                               0 / 127 only once, the MPK Mini IV): then the knob's position picks
+//                               the module (with Shift: the selected module's bank), its travel split
+//                               into equal segments; nothing changes until the knob crosses into
+//                               another segment (its first message, a selection made elsewhere, a
+//                               changed number of modules: no jump; with nothing selected a
+//                               nudge picks at once)
 //   "@shift"                    the controller's momentary Shift (CC >= 64 = held); several entries
 //                               are the same Shift (a device may use one CC per program)
 //   "@tempoFine"                a relative encoder (binary offset 64): TEMPO +-1 BPM per message
@@ -52,6 +59,13 @@
 //                               of the focused layer's STEP SEQ (A+B: A), or away again
 //   "@tap"                      tap tempo: the average of the last taps sets MASTER TEMPO (whole
 //                               BPM, 40..250); a pause of kTapGapMs starts a new count
+//   "@playStop"                 Story 22.21: one STOP/PLAY button - "@stop" while anything runs
+//                               (PERC on and not held, a figure sounding, a recording armed), else
+//                               "@play"
+//
+// Story 22.21: an optional top-level `"device": "<name>"` ties the profiles of one device's inputs
+// together: slots whose profiles name the same device share Shift (the MPK Mini IV sends SHIFT on
+// its DAW port, knob 8 on its MIDI port). Without it Shift belongs to its keyboard.
 //
 // Story 22.8: a control never writes its position, it moves the value it finds. How is the entry's
 // optional "takeover":
@@ -62,7 +76,8 @@
 //   "encoder"  an endless knob: what it was turned by is added to the value; its full travel (127
 //              steps) is the parameter's full range. At its end it keeps sending 127 / 0 while
 //              turned further - that keeps moving the value
-//   "jump"     the 22.1 behaviour, an explicit opt-out: the position is the value
+//   "jump"     the 22.1 behaviour, an explicit opt-out: the position is the value; on an "@select"
+//              entry (22.21): the position picks the module / bank, see "@select" above
 //
 // The first message of a control (its position is not known yet) moves nothing.
 //
@@ -112,8 +127,8 @@ public:
     static constexpr int kEncoderEndTravel = 2;
 
     enum class Pin { Follow, A, B };
-    // Param = a fixed parameter id. Append only (22.6 added Play .. Tap).
-    enum class Kind { Param, Module, Select, Shift, TempoFine, Power, Play, Stop, Record, Tap };
+    // Param = a fixed parameter id. Append only (22.6 added Play .. Tap, 22.21 PlayStop).
+    enum class Kind { Param, Module, Select, Shift, TempoFine, Power, Play, Stop, Record, Tap, PlayStop };
     enum class Takeover { Scale, Encoder, Jump };                         // Story 22.8, see above
     struct Control
     {
@@ -124,7 +139,7 @@ public:
         Pin layer = Pin::Follow;
         Kind kind = Kind::Param;
         int moduleSlot = 0;       // Kind::Module: 1..kBankSize
-        Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value
+        Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value; Kind::Select: Jump = position picks (22.21)
     };
     // Story 22.7: a function pad - which module a press steps (see padAction).
     enum class PadTarget { SeqA, SeqB, Perc };
@@ -138,6 +153,7 @@ public:
     struct Profile
     {
         juce::String name, match;
+        juce::String device;      // 22.21: inputs whose profiles name the same device share Shift; empty = none
         int drumChannel = 0;      // 22.3: the pads' note channel, 1..11; 0 = none
         bool padByNote = false;   // 22.3: "padMap": "note" - a note fires the lane whose NOTE it is
         std::vector<Control> controls;
@@ -196,6 +212,9 @@ public:
         return juce::jlimit (0, count - 1, (int) std::floor (juce::jlimit (0.0f, 1.0f, v01) * (float) count));
     }
     static int bankCount (int controls) noexcept { return controls <= 0 ? 0 : (controls + kBankSize - 1) / kBankSize; }
+    // Story 22.21: which of `count` segments a jump selector at CC value `ccValue` stands in (-1 when
+    // count < 1 - then nothing changes).
+    static int jumpSelectIndex (int ccValue, int count) noexcept { return stepIndex ((float) ccValue / 127.0f, count); }
     static bool toggleOn (int ccValue) noexcept { return ccValue >= 64; }
     // A relative encoder in binary offset: 65 = one detent up, 63 = one down, 66 = two up (accelerated).
     static int relativeDelta (int ccValue) noexcept { return ccValue - 64; }
@@ -553,6 +572,7 @@ public:
         Profile p;
         p.name  = obj->getProperty ("name").toString().trim();
         p.match = obj->getProperty ("match").toString().trim();
+        p.device = obj->getProperty ("device").toString().trim();   // 22.21
         if (p.name.isEmpty())
             p.name = fallbackName;
         if (p.name.isEmpty())
@@ -665,6 +685,7 @@ public:
                 else if (target == "@stop")      c.kind = Kind::Stop;
                 else if (target == "@record")    c.kind = Kind::Record;
                 else if (target == "@tap")       c.kind = Kind::Tap;
+                else if (target == "@playStop")  c.kind = Kind::PlayStop; // 22.21
                 else if (target.startsWith ("@module:") && target.length() == 9
                          && target[8] >= '1' && target[8] < '1' + kBankSize)
                 {
@@ -727,8 +748,8 @@ public:
     // `param`, or for an "@module:n" entry its fallback. A layered parameter follows the focus (B:
     // the "b" id; A+B: A's id — linked editing moves B by the same knob distance), unless the entry
     // is pinned; anything else is set by its own id. False = the entry has no fixed parameter
-    // ("@select", "@shift", "@tempoFine", "@power", the 22.6 transport targets, an "@module:n"
-    // without fallback).
+    // ("@select", "@shift", "@tempoFine", "@power", the 22.6 transport targets, "@playStop", an
+    // "@module:n" without fallback).
     static bool fixedTarget (const Control& c, int focus, Target& out,
                              const IdPredicate& isLayered = Modules::isLayeredParamId)
     {
@@ -820,9 +841,13 @@ public:
             0x1607ab03ef961911ull, // d14fcc2 22.3
             0x9bde6eba7358ce40ull, // 4e20f52
         };
+        static const juce::uint64 mpkMini4[] = {
+            0xfac160d45e3ef08eull, // 22.21
+        };
         auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
         if (fileName == "MiniLab 3.json")     return in (miniLab);
         if (fileName == "Generic (GM).json")  return in (generic);
+        if (fileName == "MPK Mini IV.json")   return in (mpkMini4);
         return false;
     }
 

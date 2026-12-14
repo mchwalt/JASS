@@ -2327,7 +2327,7 @@ namespace
             if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", exists, p))
                 shipped.push_back (p);
         }
-        expect (shipped.size() == 2, "both factory profiles parse");
+        expect (shipped.size() == 3, "every factory profile parses (MiniLab 3, MPK Mini IV, Generic (GM))");
         for (const auto& p : shipped)
         {
             if (p.name == "MiniLab 3") expect (p.controls.size() == 34, "MiniLab 3: all 34 controls known (ARTURIA + DAW program, each with Shift, Shift + encoder and the encoder click; Stop, Play, Record, Tap)");
@@ -6611,6 +6611,238 @@ namespace
             juce::ignoreUnused (ch2);
         }
     }
+
+    // Story 22.21 - the MPK Mini IV: one profile on both of its ports, Shift shared by "device",
+    // knob 8 picks by position ("takeover": "jump" on @select), STOP/PLAY as one button.
+    void mpkChecks()
+    {
+        using namespace Parameters;
+        using SP = SynthyProcessor;
+        using CP = ControllerProfiles;
+        using MC = CP::ModuleControl;
+        using Frame = SP::ControllerFrame;
+        std::cout << "MPK Mini IV profile (22.21)" << std::endl;
+        Rig r;
+        r.run (0.05);
+        auto known = [&r] (const juce::String& id) { return r.p->getAPVTS().getParameter (id) != nullptr; };
+
+        // --- the shipped file ----------------------------------------------------------------
+        std::vector<CP::Profile> shipped;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile p;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", known, p))
+                shipped.push_back (std::move (p));
+        }
+        std::sort (shipped.begin(), shipped.end(), [] (const CP::Profile& a, const CP::Profile& b) { return a.name.compareIgnoreCase (b.name) < 0; });
+        const CP::Profile* mpkP = nullptr;
+        const CP::Profile* minilabP = nullptr;
+        for (const auto& p : shipped)
+        {
+            if (p.name == "MPK Mini IV") mpkP = &p;
+            if (p.name == "MiniLab 3")   minilabP = &p;
+        }
+        expect (mpkP != nullptr && minilabP != nullptr, "MPK Mini IV and MiniLab 3 ship");
+        if (mpkP == nullptr || minilabP == nullptr)
+            return;
+        const auto mpk = *mpkP;
+        const auto minilab = *minilabP;
+        auto has = [&] (CP::Kind k, int cc, CP::Takeover t = CP::Takeover::Scale, bool checkT = false)
+        {
+            for (const auto& c : mpk.controls)
+                if (c.kind == k && c.cc == cc && c.channel == 1 && (! checkT || c.takeover == t))
+                    return true;
+            return false;
+        };
+        bool knobs = true;
+        for (int n = 1; n <= 7; ++n)
+        {
+            bool found = false;
+            for (const auto& c : mpk.controls)
+                found = found || (c.kind == CP::Kind::Module && c.moduleSlot == n && c.cc == 23 + n && c.channel == 1
+                                  && c.takeover == CP::Takeover::Scale && c.param.isNotEmpty());
+            knobs = knobs && found;
+        }
+        expect (mpk.controls.size() == 13 && mpk.device == "MPK Mini IV" && mpk.drumChannel == 10 && mpk.pads.size() == 3 && ! mpk.minilab3Leds
+                    && knobs && has (CP::Kind::Select, 31, CP::Takeover::Jump, true) && has (CP::Kind::Shift, 17) && has (CP::Kind::PlayStop, 76)
+                    && has (CP::Kind::Record, 77) && has (CP::Kind::Power, 78) && has (CP::Kind::Tap, 82),
+                "MPK Mini IV parses whole: knobs 1-7 @module (scale, fallbacks), knob 8 jump @select, five buttons, pads, device");
+        {   // the pads' notes / targets and the knobs' fallbacks (= the MiniLab 3's of the same slot)
+            bool pads = mpk.pads.size() == 3;
+            const std::pair<int, CP::PadTarget> want[] = { { 44, CP::PadTarget::SeqA }, { 45, CP::PadTarget::SeqB }, { 46, CP::PadTarget::Perc } };
+            for (size_t i = 0; pads && i < 3; ++i)
+                pads = mpk.pads[i].note == want[i].first && mpk.pads[i].target == want[i].second;
+            bool fallbacks = true;
+            for (const auto& m : mpk.controls)
+                if (m.kind == CP::Kind::Module)
+                {
+                    bool same = false;
+                    for (const auto& l : minilab.controls)
+                        same = same || (l.kind == CP::Kind::Module && l.moduleSlot == m.moduleSlot && l.param == m.param);
+                    fallbacks = fallbacks && same;
+                }
+            expect (pads && fallbacks, "MPK Mini IV: pads 44 / 45 / 46 = STEP SEQ A / B, PERC; knob fallbacks as the MiniLab 3's");
+        }
+        bool minilabRelative = true;
+        for (const auto& c : minilab.controls)
+            if (c.kind == CP::Kind::Select)
+                minilabRelative = minilabRelative && c.takeover != CP::Takeover::Jump;
+        expect (minilabRelative && minilab.device.isEmpty(), "MiniLab 3: its selector stays relative, no device key");
+        auto picked = [&] (const char* port)
+        {
+            const int i = CP::pick (shipped, juce::StringArray (port), {});
+            return i >= 0 ? shipped[(size_t) i].name : juce::String();
+        };
+        expect (picked ("MPK mini IV") == "MPK Mini IV" && picked ("MIDIIN2 (MPK mini IV)") == "MPK Mini IV"
+                    && picked ("MPK mini IV MIDI Port") == "MPK Mini IV" && picked ("MPK mini IV DAW Port") == "MPK Mini IV"
+                    && picked ("2 - MPK mini IV DAW Port") == "MPK Mini IV" && picked ("MIDIIN3 (MPK mini IV)") == "MPK Mini IV"
+                    && picked ("Minilab3 MIDI") == "MiniLab 3" && picked ("Some Synth") == CP::kGenericName,
+                "pick: every MPK port name (with and without Akai's driver) gets MPK Mini IV; MiniLab and Generic unchanged");
+        {
+            CP::Profile ps;
+            const bool ok = CP::parseText (R"({ "name": "ps", "device": "  Box  ", "controls": [ { "name": "b", "cc": 5, "param": "@playStop" } ] })", "ps", nullptr, ps);
+            CP::Target t;
+            expect (ok && ps.controls.size() == 1 && ps.controls[0].kind == CP::Kind::PlayStop && ps.device == "Box"
+                        && ! CP::fixedTarget (ps.controls[0], 0, t),
+                    "@playStop parses to Kind::PlayStop (no fixed parameter); device is trimmed");
+        }
+        expect (CP::jumpSelectIndex (0, 4) == 0 && CP::jumpSelectIndex (127, 4) == 3 && CP::jumpSelectIndex (31, 4) == 0
+                    && CP::jumpSelectIndex (32, 4) == 1 && CP::jumpSelectIndex (64, 2) == 1 && CP::jumpSelectIndex (63, 2) == 0
+                    && CP::jumpSelectIndex (64, 0) == -1 && CP::jumpSelectIndex (127, 1) == 0,
+                "jumpSelectIndex: equal segments, 127 = the last, no count = -1");
+
+        // --- two slots, one device ---------------------------------------------------------------
+        auto cc = [&r] (int slot, int num, int val) { r.p->injectDeviceMidiForTest (slot, juce::MidiMessage::controllerEvent (1, num, val), 0); };
+        auto tick = [&r] { r.block(); r.p->pollControllersForTest(); };
+        auto sel = [&r] { return r.p->getControllerSelection(); };
+        r.p->setDeviceRowForTest (0, &mpk, SP::kFollow);   // the MIDI port
+        r.p->setDeviceRowForTest (1, &mpk, SP::kFollow);   // the DAW port
+        r.block();   // the row changes release the slots first
+        expect (r.p->shiftPeersForTest (0) == 0b10u && r.p->shiftPeersForTest (1) == 0b01u, "two slots on one device: each is the other's Shift peer");
+        auto knob = [] (const char* id, int bank) { MC m { id, CP::ControlKind::Knob, 0 }; m.bank = bank; return m; };
+        Frame a { "a", false, { knob ("filterCutoff", 0), knob ("filterReso", 0), knob ("attack", 0), knob ("decay", 0), knob ("sustain", 0),
+                                knob ("release", 0), knob ("lfo1Rate", 0), knob ("lfo1Depth", 1) } };   // two banks
+        Frame b { "b", false, { knob ("chorusMix", 0) } }, c { "c", false, { knob ("delayMix", 0) } }, d { "d", false, { knob ("reverbMix", 0) } };
+        r.p->setControllerFrames ({ a, b, c, d });   // four segments: 0-31, 32-63, 64-95, 96-127
+        r.p->clearControllerSelection();
+        cc (0, 31, 10); tick();
+        const bool firstQuiet = ! sel().valid;
+        cc (0, 31, 40); tick();
+        const bool crossed = sel().valid && sel().entryId == "b";
+        cc (0, 31, 45); tick();
+        const bool sameSegment = sel().entryId == "b";
+        expect (firstQuiet && crossed && sameSegment, "jump select: the first message picks nothing, crossing into a segment picks its module, inside it nothing");
+        r.p->clearControllerSelection();
+        cc (0, 31, 47); tick();
+        expect (sel().valid && sel().entryId == "b", "jump select, nothing selected: a nudge inside a segment picks its module at once");
+        r.p->selectControllerModule ("a", false);
+        cc (0, 31, 50); tick();
+        expect (sel().entryId == "a" && sel().bank == 0, "jump select: after a click elsewhere the knob changes nothing until it crosses a segment");
+
+        cc (1, 17, 127); tick();   // SHIFT on the DAW port
+        const bool peerShift = r.p->shiftHeldForTest (0) && r.p->shiftHeldForTest (1);
+        cc (0, 31, 52); tick();    // under Shift: the bank by position (A has two) - 52 is still in the first half, as 50 was
+        const bool bankQuiet = sel().entryId == "a" && sel().bank == 0;
+        cc (0, 31, 100); tick();   // a second tick under Shift: crosses into the second half = bank 2
+        const bool bankPicked = sel().entryId == "a" && sel().bank == 1;
+        cc (1, 17, 0); tick();
+        expect (peerShift && bankQuiet && bankPicked && ! r.p->shiftHeldForTest (0),
+                "shared Shift: SHIFT on the DAW port makes knob 8 on the MIDI port pick the bank by position, across ticks");
+        cc (0, 31, 105); tick();   // Shift released, same module segment (3) as at 100: no jump
+        const bool noJumpAfterShift = sel().entryId == "a" && sel().bank == 1;
+        cc (0, 31, 60); tick();
+        expect (noJumpAfterShift && sel().entryId == "b", "after Shift the first nudge does not jump; crossing a segment picks by position");
+        r.p->setControllerFrames ({ a, b });   // two modules now: knob at 60 stands in A's half
+        cc (0, 31, 62); tick();
+        expect (sel().entryId == "b", "jump select: a changed module count moves nothing until a segment is crossed");
+        r.p->setControllerFrames ({ a, b, c, d });
+
+        // A tick with a plain and a held value while Shift is held (plain knob, then SHIFT, then the
+        // knob under Shift - three blocks, one poll): the held one only, the plain is dropped.
+        r.p->selectControllerModule ("a", false);
+        cc (0, 31, 20); tick();   // reference: module segment 0, bank half 0
+        cc (0, 31, 120); r.block();   // plain: alone it would pick "d"
+        cc (1, 17, 127); r.block();
+        cc (0, 31, 121); tick();      // held: bank half 1
+        const bool mixedHeld = sel().entryId == "a" && sel().bank == 1;
+        cc (1, 17, 0); tick();
+        expect (mixedHeld, "a tick with a plain and a held knob value under Shift takes the held one - no module jump");
+
+        // The relative selector (a MiniLab-like profile with a device key) under a peer's Shift: the
+        // bank reference must survive from one tick to the next (it is reset while Shift is up -
+        // read as the device's Shift, not the slot's own).
+        {
+            CP::Profile rel;
+            CP::parseText (R"({ "name": "rel", "device": "X", "controls": [ { "name": "sel", "cc": 40, "channel": 1, "param": "@select" },
+                                                                          { "name": "sh", "cc": 17, "channel": 1, "param": "@shift" } ] })", "rel", nullptr, rel);
+            r.p->setDeviceRowForTest (0, &rel, SP::kFollow);
+            r.p->setDeviceRowForTest (1, &rel, SP::kFollow);
+            r.block();
+            r.p->setControllerFrames ({ a, b, c, d });
+            r.p->selectControllerModule ("a", false);
+            cc (1, 17, 127); tick();
+            cc (0, 40, 60); tick();                        // under Shift: only the reference
+            cc (0, 40, 60 + CP::kBankStep); tick();        // a later tick: one bank step
+            const bool relBank = sel().entryId == "a" && sel().bank == 1;
+            cc (1, 17, 0); tick();
+            expect (relBank, "relative selector, Shift held on a peer input: the bank steps across ticks");
+            r.p->setDeviceRowForTest (0, &mpk, SP::kFollow);
+            r.p->setDeviceRowForTest (1, &mpk, SP::kFollow);
+            r.block();
+        }
+
+        // Another device's keyboard on the DAW port's slot: no device key, no peer, its Shift is its own.
+        CP::Profile other;
+        CP::parseText (R"({ "name": "other", "controls": [ { "name": "Shift", "cc": 9, "param": "@shift" } ] })", "other", nullptr, other);
+        r.p->setDeviceRowForTest (1, &other, SP::kFollow);
+        r.block();
+        cc (1, 9, 127); tick();
+        expect (r.p->shiftPeersForTest (0) == 0u && r.p->shiftPeersForTest (1) == 0u && r.p->shiftHeldForTest (1) && ! r.p->shiftHeldForTest (0),
+                "another device's profile on the slot: no peers - its Shift shifts nothing of the MPK");
+        cc (1, 9, 0); tick();
+        r.p->setDeviceRowForTest (1, &mpk, SP::kFollow);
+        r.block();
+        const bool rePeered = r.p->shiftPeersForTest (0) == 0b10u;
+        r.p->releaseDeviceForTest (1);   // the DAW port unplugged
+        expect (rePeered && r.p->shiftPeersForTest (0) == 0u, "a peer slot freed is nobody's peer any more");
+        r.block();
+        r.p->releaseDeviceForTest (-1);
+
+        // --- STOP/PLAY -----------------------------------------------------------------------------
+        r.p->setDeviceRowForTest (1, &mpk, SP::kFollow);
+        r.block();
+        r.set (ID::percOn, 0.0f);
+        r.p->holdPerc (true);
+        const int stops0 = r.p->getTransportStops();
+        cc (1, 76, 127); tick();
+        const bool played = ! r.p->isPercHeld() && r.p->getTransportStops() == stops0;
+        r.set (ID::percOn, 1.0f);   // PERC on, not held: runs (also when nothing is audible)
+        cc (1, 76, 127); tick();
+        const bool stopped = r.p->isPercHeld() && r.p->getTransportStops() == stops0 + 1;
+        r.set (ID::percOn, 0.0f);
+        r.p->setSeqRecordArmed (0, true);   // only a step recording armed: counts as running
+        cc (1, 76, 127); tick();
+        const bool stoppedRec = r.p->getTransportStops() == stops0 + 2;
+        r.p->setSeqRecordArmed (0, false);   // the editor would end the cursor; there is none here
+        r.set (ID::seqOn, 1.0f);             // PERC off, only a STEP SEQ figure sounding: runs
+        r.p->startSeqLatch (0, 60);
+        cc (1, 76, 127); tick();
+        const bool stoppedSeq = r.p->getTransportStops() == stops0 + 3 && r.p->getSeqResumeRoot (0) == 60;
+        r.set (ID::seqOn, 0.0f);
+        r.set (ID::percOn, 1.0f);            // PERC on and held: one press plays, a second would stop again
+        cc (1, 76, 127); cc (1, 76, 0); cc (1, 76, 127); tick();   // two presses in one tick: one Play
+        expect (played && stopped && stoppedRec && stoppedSeq && ! r.p->isPercHeld() && r.p->getTransportStops() == stops0 + 3,
+                "STOP/PLAY: stopped -> plays, PERC on -> stops, an armed recording -> stops, a sounding figure -> stops, two presses in a tick = one");
+
+        r.set (ID::percOn, 0.0f);
+        r.p->setControllerFrames ({});
+        r.p->clearControllerSelection();
+        r.p->setDeviceRowForTest (0, nullptr, SP::kFollow);
+        r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+        r.block();
+    }
 }
 
 int main (int argc, char* argv[])
@@ -6633,6 +6865,7 @@ int main (int argc, char* argv[])
         percMidiChecks();
         padChecks();
         factorySeedChecks();
+        mpkChecks();
         controlChecks();
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;

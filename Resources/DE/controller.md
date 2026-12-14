@@ -1,10 +1,10 @@
-Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone-App; in einer DAW Drehregler und Fader dort zuweisen, Noten auf Kanal 10 trommeln weiter PERC. Geschrieben für das Arturia MiniLab 3; andere Keyboards siehe unten.
+Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone-App; in einer DAW Drehregler und Fader dort zuweisen, Noten auf Kanal 10 trommeln weiter PERC. Geschrieben für das Arturia MiniLab 3; das MPK Mini IV und andere Keyboards siehe unten.
 
-- **Zuerst einschalten** — das MiniLab vor dem Start von JASS einschalten: die Standalone-App öffnet MIDI-Eingänge nur beim Start
+- **Zuerst einschalten** — das Keyboard (MiniLab, MPK) vor dem Start von JASS einschalten: die Standalone-App öffnet MIDI-Eingänge nur beim Start
 
 **Profil**
 
-- **KEYS** (Titelleiste, neben Options; rechts davon die angeschlossenen Keyboards mit ihrem Layer) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3), sonst Generic (GM)
+- **KEYS** (Titelleiste, neben Options; rechts davon die angeschlossenen Keyboards mit ihrem Layer) — eine Zeile pro MIDI-Eingang: sein Profil und sein Layer; ein neuer Eingang bekommt das Profil, dessen Name passt (MiniLab 3, MPK Mini IV), sonst Generic (GM)
 - **Layer** — die Regler eines folgenden Keyboards bewegen den Layer, den du bearbeitest: A, B oder beide bei A+B; ein Keyboard auf Always A / B bewegt seinen eigenen Layer
 - **Display** — im DAW-Programm, nur Standalone: das markierte Modul (und seine Bank); beim Drehen eines Reglers oder Faders dessen Name und Wert, bei Drehregler und Fader mit Balken (eine Liste oder ein Schalter zeigt ihren Text); 1,5 s danach wieder das Modul
 
@@ -62,22 +62,33 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 **Mehrere Keyboards (KEYS)**
 
 - **Einmal einrichten** — KEYS in der Titelleiste: pro Eingang ein Profil (oder No profile) und ein Layer; Änderungen wirken sofort und bleiben gespeichert
-- **Nur den Haupt-Port einschalten** — in Options > Audio/MIDI Settings den Haupt-MIDI-Port jedes Keyboards einschalten (MPK mini: 'MIDI Port'), nicht seine DAW- oder Plug-in-Ports
+- **Den Haupt-Port einschalten** — in Options > Audio/MIDI Settings den Haupt-MIDI-Port jedes Keyboards einschalten, nicht seine DAW- oder Plug-in-Ports; MPK Mini IV: seinen MIDI-Port und seinen DAW-Port (siehe unten)
 - **Follows A / B / SPLIT** — das Keyboard spielt wie das Hauptkeyboard
 - **Always A / Always B** — seine Tasten spielen diesen Layer an jeder Stelle, mit und ohne SPLIT, wie ein zweites Manual; dieser Layer läuft dann immer
 - **Bend, Mod** — bewegen nur die Layer, die dieses Keyboard spielt
 - **Drehregler** — ein Keyboard mit festem Layer bewegt diesen Layer, auch den Zwilling des markierten Moduls dort; ein Modul ohne Zwilling bewegt es nicht
 - **HOLD** — mit einem Keyboard auf festem Layer hat HOLD zwei Seiten: B links (Enter), A rechts (Shift+Enter); siehe Hilfe von KEYBOARD
-- **Pads, Transport, Shift** — Pads und Stop / Play / Record / Tap von jedem Keyboard wirken auf dasselbe PERC und denselben STEP SEQ; Shift gehört zu seinem Keyboard
+- **Pads, Transport, Shift** — Pads und Stop / Play / Record / Tap von jedem Keyboard wirken auf dasselbe PERC und denselben STEP SEQ; Shift gehört zu seinem Keyboard (die zwei Ports des MPK Mini IV teilen sich eins)
 - **No profile** — seine Noten auf Kanal 10 sind Tasten, seine Drehregler tun nichts
 - **Nicht verbunden** — die Zeile bleibt grau; Remove löscht sie
 - **Erkannt am Port-Namen** — eine andere USB-Buchse kann dem Keyboard einen neuen Namen geben und damit eine neue Zeile: diese einrichten und die alte mit Remove löschen
 - **Mehr als 8 Eingänge** — die übrigen folgen A / B / SPLIT ohne Profil
 
+**Akai MPK Mini IV**
+
+- **Einrichten** — PLUGIN-Modus (Taste PLUGIN/DAW; das MPK behält ihn); in Audio/MIDI Settings 'MPK mini IV' (oder 'MIDI Port') und seinen DAW-Port ('MIDIIN2' oder 'DAW Port') einschalten, nicht MIDIIN3 / MIDIIN4 oder den Plugin- / Software-Control-Port: sie wiederholen Pads und Regler
+- **KEYS** — beide Ports bekommen das Profil MPK Mini IV; den Layer des DAW-Ports auf Follows A / B / SPLIT lassen; eine schon vorhandene Zeile behält ihr Profil: dort einmal MPK Mini IV wählen
+- **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; Regler und Wert kommen gemeinsam am Anschlag an
+- **Regler 8** — seine Stellung markiert das Modul: das Rack in Leserichtung über seinen Drehweg verteilt; das Modul wechselt erst, wenn der Regler in den Abschnitt eines anderen kommt; ein Klick anderswo oder ein Bankwechsel wird also nicht durch ein Antippen zurückgenommen; nichts markiert: ein Dreh markiert sofort
+- **Shift + Regler 8** — die Bank des markierten Moduls, ebenso über die Stellung; danach markiert Regler 8 das Modul seiner Stellung (nicht den Nachbarn), sobald er in einen neuen Abschnitt kommt; für den Abschnitt, in dem er schon steht, einmal heraus- und zurückdrehen
+- **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–3: STEP SEQ A, STEP SEQ B, PERC wie beim MiniLab (ohne Farben)
+- **Knöpfe** (DAW-Port) — SHIFT für Shift + Regler 8; STOP/PLAY stoppt, was läuft (eingeschaltetes PERC zählt, auch eine Aufnahme), sonst startet es; RECORD wie Record oben; TAP TEMPO: ein paarmal tippen, TEMPO folgt; PLUS schaltet das markierte Modul an oder aus
+- **DAW-Modus** — nicht unterstützt: die Regler gehen dann auf den DAW-Port, die Pads kommen doppelt an
+
 **Andere Keyboards**
 
 - **Generic (GM)** — CC 74 Cutoff, 71 Resonance, 73 Attack, 72 Release, 91 Reverb, 93 Chorus
-- **Beide Pad-Bänke** — die Noten 36-51 auf Kanal 10 trommeln PERC aus beiden Bänken; Funktions-Pads auf Bank B gibt es nur am MiniLab 3
+- **Beide Pad-Bänke** — die Noten 36-51 auf Kanal 10 trommeln PERC aus beiden Bänken; Funktions-Pads auf Bank B gibt es nur am MiniLab 3 und am MPK Mini IV
 - **Drum-Pads** — Noten auf Kanal 10 spielen die PERC-Spur, deren NOTE sie sind (`"padMap": "note"`): ein GM-Snare-Pad (38) spielt die Snare-Spur
 
 **Dateien**
@@ -85,5 +96,5 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Wo** — eine `.json` pro Controller in `%AppData%\JASS\Controllers`; dort `cc` und `param` ändern (MiniLab 3 Regler 1–7: `fallback`)
 - **Updates** — eine nie bearbeitete Werksdatei aktualisiert sich mit einem neuen JASS selbst; eine bearbeitete bleibt, wie sie ist; Datei löschen holt beim nächsten Start die Werksfassung zurück
 - **Eigene Änderungen behalten und trotzdem Updates** — deine Kopie unter anderem Dateinamen mit anderem `"name"` darin speichern; die Werksdatei kommt zurück und aktualisiert sich selbst
-- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort; eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
+- **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort; bei einem `@select`-Eintrag markiert die Stellung das Modul (MPK Mini IV; vor dieser Version ignoriert); eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
 - **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — du hast deine `MiniLab 3.json` oder `Generic (GM).json` bearbeitet, darum aktualisiert JASS sie nicht: Datei löschen, dann sind die neuen Einträge da; eine bearbeitete `MiniLab 3.json` kann auch die Pads dunkel lassen

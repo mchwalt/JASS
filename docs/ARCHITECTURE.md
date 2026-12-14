@@ -185,7 +185,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
 | `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
 | `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
-| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)) |
+| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
 
 ### 3.4 Timers
 
@@ -214,7 +214,8 @@ for the F-keys while a modal call-out or combo popup owns the focus (guarded by
 Hardware knobs and faders reach parameters through **controller profiles**:
 JSON files in `%AppData%\JASS\Controllers\` (`name`, `match`, `controls[]` of
 `name`, `cc`, `channel` (0 = any), `param` = layer-A id, optional
-`layer: "A" | "B"`). `MiniLab 3.json` and `Generic (GM).json` ship as binary
+`layer: "A" | "B"`; Story 22.21: an optional top-level `device`). `MiniLab 3.json`,
+`MPK Mini IV.json` (22.21) and `Generic (GM).json` ship as binary
 data (`JASS_ControllerProfiles`) and are copied in when missing or **unedited**
 (Story 22.12), standalone only: at startup `seedFactoryProfiles` replaces a copy
 whose content (FNV-1a 64; a leading UTF-8 BOM, trailing whitespace and CR bytes
@@ -253,7 +254,15 @@ message-thread, checked by `JASS_Render --selftest`.
   first going right, the last going left), or with Shift held the next /
   previous bank; the knob's position never names a module or a bank, pass 1
   owns its reference and takes the position reached under Shift as the
-  reference of the plain branch; its `"takeover"` is not read), `@shift`,
+  reference of the plain branch; Story 22.21: with `"takeover": "jump"` the
+  position picks instead - `jumpSelectIndex` splits the travel over the frames
+  (with Shift: over the selected frame's banks), both branches compare against
+  `touch.last` (no `bankRef` / `bankTravel`), and the target changes only when
+  the segment at the current count differs from the previous message's, so a
+  first message, a selection made elsewhere or a changed count moves nothing (with
+  nothing selected any later message picks at once); a
+  tick with plain and held values while Shift is held takes the held one; any
+  other `"takeover"` keeps the relative selector), `@shift`,
   `@tempoFine` (relative encoder,
   TEMPO ±1 BPM per message), or `@power` (a button: each press toggles the
   selected frame's enable parameter, pushed as `ControllerFrame::enableParam`;
@@ -266,7 +275,9 @@ message-thread, checked by `JASS_Render --selftest`.
   laneInput's quantised entry (16.1) puts it on the drums' downbeat — no
   `requantize`, which set after the root could restart it a pattern late; it
   never switches a module on, and a lane with no root stays silent until a
-  key). `PatternLane::resumeRoot` is written on the message thread
+  key), `@playStop` (22.21, one STOP/PLAY button: `transportRunning()` - PERC
+  on and not held, a lane `sounding()`, or a lane `recordArmed` - picks
+  `transportStop`, else `transportPlay`). `PatternLane::resumeRoot` is written on the message thread
   (`stopSeqLatch`, a preset's latch via `applySeqLatchRoot`, `setStateInformation`,
   `transposeSeqLatch` while stopped) and on the audio thread when `seqOn`
   goes off with a root latched; `transportPlay` reads it. `@record` (the
@@ -285,7 +296,12 @@ message-thread, checked by `JASS_Render --selftest`.
   program and CC 9 in the ARTURIA one) are published by the message thread on
   every profile re-pick — and files each
   value under the Shift state it was sent with, so a short Shift press inside
-  one tick cannot turn a bank move into a module jump; the MiniLab's
+  one tick cannot turn a bank move into a module jump. Story 22.21: slots whose
+  profiles name the same `device` share Shift - `publishShiftPeers` writes a
+  per-slot atomic peer mask from scratch (called from `publishDevice`,
+  `publishPins` (which also covers a freed slot) and the selftest's
+  `releaseDeviceForTest`), `shiftHeldFor (slot)` is own-or-peer,
+  read per message at capture and once per poll tick; the MiniLab's
   program-change SysEx and a change of the MIDI inputs release Shift. A
   relative encoder counts one step per message, by its direction only (turned
   fast, the MiniLab accelerates to ±2 / ±3 per message), summed per CC so no
@@ -296,7 +312,7 @@ message-thread, checked by `JASS_Render --selftest`.
   `@module` / `@select` entries. Without a frame list (no editor) nothing can
   be selected and the knobs run on their fallback.
 - **Pads play PERC (Story 22.3).** A profile's top-level `drumChannel` (1..11,
-  0 / missing = none; both factory profiles: 10) names the pads' note channel.
+  0 / missing = none; every factory profile: 10) names the pads' note channel.
   `publishDevice` publishes it as that keyboard's atomic `drumChannel` (22.20:
   per device, `devicePads[1 + slot]`; a keyboard without profile has none); the
   no-device path (a DAW track, agent renders) keeps GM's 10 by position, so a
