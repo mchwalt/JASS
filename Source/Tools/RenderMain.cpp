@@ -2624,7 +2624,7 @@ namespace
         run (mod, { Ev { 1, 40, 0 } });
         expect (! sel().valid, "knob 8, first message (at 0): only the reference - not the first module");
         run (mod, { Ev { 1, 40, CP::kBankStep } });
-        expect (sel().valid && sel().entryId == "filter" && ! sel().layerB && sel().bank == 0 && sel().bankCount == 2,
+        expect (sel().valid && sel().entryId == "filter" && ! sel().frameLayerB && sel().bank == 0 && sel().bankCount == 2,
                 "nothing selected, knob 8 a step right: the first module, bank 1 of 2");
         run (mod, { Ev { 1, 40, CP::kBankStep + 1 } });
         const bool lessThanAStep = sel().entryId == "filter";
@@ -2702,8 +2702,10 @@ namespace
                 forget();
             }
             r.p->selectControllerModule ("filter", false);
-            expect (! r.p->selectControllerModule ("nowhere", false) && ! r.p->selectControllerModule ("filter", true) && sel().entryId == "filter",
-                    "a frame that is not on screen cannot be selected");
+            // 22.23 (R13): an entry is marked wherever it is on screen - a press reported for its B
+            // frame while only A's is shown still marks it (a B mark on an A frame is legal).
+            expect (! r.p->selectControllerModule ("nowhere", false) && r.p->selectControllerModule ("filter", true) && sel().entryId == "filter",
+                    "an entry that is not on screen cannot be selected; one shown on the other layer's frame can");
         }
 
         // Knobs 1..7 on the selected module: knob, combo, toggle; no fallback while selected.
@@ -2814,7 +2816,7 @@ namespace
             auto frames = sixFrames();
             frames[0] = filterFrame (true);
             r.p->setControllerFrames (frames);
-            expect (sel().valid && sel().entryId == "filter" && sel().layerB && sel().bank == 1, "frame swap A -> B: FILTER stays selected, bank kept");
+            expect (sel().valid && sel().entryId == "filter" && sel().frameLayerB && sel().bank == 1, "frame swap A -> B: FILTER stays selected, bank kept");
             r.set ((bp + "release").toRawUTF8(), 0.0f);
             r.set ("release", 0.0f);
             run (mod, { Ev { 1, 30, 127 } });
@@ -2824,10 +2826,11 @@ namespace
             expect (sel().valid && sel().bank == 0 && sel().bankCount == 1, "fewer controls: the bank is clamped");
             frames.erase (frames.begin());
             r.p->setControllerFrames (frames);
-            expect (! sel().valid, "module no longer shown: selection dropped");
+            expect (sel().valid && ! sel().active && sel().entryId == "filter",
+                    "22.23: module no longer shown: the mark stays remembered, inactive");
             setup (0.3f, 0.2f, 0);
             run (mod, { Ev { 1, 30, 127 } });
-            expect (cutoff->getValue() == 1.0f, "selection dropped: knob 1 is back on its fallback");
+            expect (cutoff->getValue() == 1.0f, "mark inactive: knob 1 is back on its fallback");
         }
         r.p->setControllerFrames (sixFrames());
         r.p->selectControllerModule ("filter", false);
@@ -3343,9 +3346,10 @@ namespace
             run (*minilab, { Ev { 1, 107, 127 } });
             expect (! r.p->isSeqLatched (0) && pa.getRawParameterValue (seqOnA)->load() < 0.5f && ! r.p->isPercHeld(),
                     "Play never switches a STEP SEQ on");
-            const int rec0 = r.p->getTransportRecordRequests();
+            const int rec0 = r.p->getTransportRecordRequests (0), recB0 = r.p->getTransportRecordRequests (1);
             run (*minilab, { Ev { 1, 108, 127 }, Ev { 1, 108, 0 } });
-            expect (r.p->getTransportRecordRequests() == rec0 + 1, "Record (CC 108): one request for the editor's write cursor");
+            expect (r.p->getTransportRecordRequests (0) == rec0 + 1 && r.p->getTransportRecordRequests (1) == recB0,
+                    "Record (CC 108): one request for the editor's write cursor, on the follower's mark layer (A)");
 
             // Where Play goes back to: a preset's root, none after a preset without one, the root a
             // switch-off left; and a press sent under Shift (the MiniLab sends them that way).
@@ -3514,10 +3518,10 @@ namespace
             r.p->setControllerFrames ({ frameOf ("filter", true, makeModuleDescriptor (layerB (Modules::filter()))), frameOf ("stepseq", false, seqDesc) });
             r.set ("bfilterType", 0.0f);
             run (mod, { Ev { 1, 30, 127 } });
-            expect (sel().valid && sel().layerB && raw ("bfilterType") == 1.0f && raw ("filterType") == 0.0f,
+            expect (sel().valid && sel().frameLayerB && raw ("bfilterType") == 1.0f && raw ("filterType") == 0.0f,
                     "the rack now shows B's FILTER frame: still selected, knob 1 moves the b id");
             r.p->setControllerFrames ({ frameOf ("stepseq", false, seqDesc) });
-            expect (! sel().valid, "FILTER no longer shown: selection dropped");
+            expect (sel().valid && ! sel().active, "FILTER no longer shown: the mark stays, inactive (22.23)");
             r.set ("filterType", 0.0f);
             r.set ("bfilterType", 0.0f);
 
@@ -6499,7 +6503,7 @@ namespace
             expect (latched && bBefore > 1.0e-3f && bAfter < bBefore * 0.01f && aAfter > 1.0e-3f,
                     "pinned-B keyboard's All-Notes-Off: B's figure voices end, A's (latched from ch 1) keep sounding");
         }
-        {   // (b) pinned-B keyboard, @module:1, FILTER (A) marked: B's CUTOFF moves; an instrument module without twin: nothing.
+        {   // (b) pinned-B keyboard, @module:1, FILTER (A) marked: B's CUTOFF moves; an instrument module without twin: itself (22.23).
             CP::Profile modP;
             CP::parseText (R"({ "name": "modP", "controls": [ { "name": "k1", "cc": 30, "param": "@module:1", "takeover": "jump" } ] })",
                            "modP", nullptr, modP);
@@ -6517,12 +6521,35 @@ namespace
             dev (2, { juce::MidiMessage::controllerEvent (1, 30, 127) });
             r.p->pollControllersForTest();
             const float a1 = cutA->getValue(), b1 = cutB->getValue();
+            vol->setValueNotifyingHost (0.8f);   // 22.23: the turn to 0 below moves MASTER
             const float volBefore = vol->getValue();
+            // 22.23: the pinned keyboard plays mark B (seeded from A's FILTER on its first tick);
+            // both cleared, MASTER marked: B seeds MASTER again.
+            r.p->clearControllerSelection();
             r.p->selectControllerModule ("master", false);
             dev (2, { juce::MidiMessage::controllerEvent (1, 30, 0) });
             r.p->pollControllersForTest();
-            expect (marked && std::abs (a1 - 0.5f) < 1.0e-3f && b1 > 0.99f && vol->getValue() == volBefore,
-                    "pinned B, FILTER (A) marked: @module:1 moves bfilterCutoff, not filterCutoff; MASTER (no twin): nothing moves");
+            expect (marked && std::abs (a1 - 0.5f) < 1.0e-3f && b1 > 0.99f && vol->getValue() < volBefore - 0.01f && cutB->getValue() > 0.99f
+                        && r.p->getControllerSelection (1).entryId == "master",
+                    "pinned B, FILTER (A) marked, mark B seeded: @module:1 moves bfilterCutoff, not filterCutoff; MASTER (no twin): moves itself, the same for every keyboard (22.23)");
+            r.p->clearControllerSelection();
+            // 22.23 (maintainer 2026-12-15): FILTER hidden in A, B's FILTER marked, view A - the frame
+            // the view hides keeps mark B active: knob 1 moves bfilterCutoff, knob 8 never walks it.
+            r.p->setControllerFramesOffView ({});
+            setParam (*r.p, ID::layerFocus, 1.0f);
+            r.p->setControllerFrames ({ Frame { "filter", true, { MC { b + ID::filterCutoff, CP::ControlKind::Knob, 0 } } } });
+            r.p->selectControllerModule ("filter", true);
+            setParam (*r.p, ID::layerFocus, 0.0f);
+            r.p->setControllerFramesOffView ({ Frame { "filter", true, { MC { b + ID::filterCutoff, CP::ControlKind::Knob, 0 } } } });
+            r.p->setControllerFrames ({ Frame { "master", false, { MC { ID::masterVol, CP::ControlKind::Knob, 0 } } } });
+            r.p->pollControllersForTest();
+            const auto offSel = r.p->getControllerSelection (1);
+            cutB->setValueNotifyingHost (0.5f);
+            dev (2, { juce::MidiMessage::controllerEvent (1, 30, 127) });
+            r.p->pollControllersForTest();
+            expect (offSel.active && offSel.entryId == "filter" && offSel.frameLayerB && cutB->getValue() > 0.99f,
+                    "a mark on a frame the view hides (FILTER hidden in A, B's FILTER marked, view A) stays active: knob 1 moves bfilterCutoff");
+            r.p->setControllerFramesOffView ({});
             r.p->clearControllerSelection();
             r.p->setControllerFrames ({});
             r.p->setDeviceRowForTest (2, nullptr, SP::kPinB);
@@ -6740,7 +6767,8 @@ namespace
             r.p->clearControllerSelection();
             r.p->setMarkedRestoreForTest ("gone|A|0");
             tick();
-            const bool goneQuiet = ! sel().valid && r.p->markedModuleSettingForTest().isEmpty();
+            // 22.23 (R7): a module on no frame is restored all the same - inactive, remembered.
+            const bool goneQuiet = sel().valid && ! sel().active && r.p->markedModuleSettingForTest() == "gone|A|0";
             r.p->selectControllerModule ("b", false);
             r.p->setMarkedRestoreForTest ("c|B|0");   // only on A here: marked there - unless the player marked one first
             tick();
@@ -6748,8 +6776,9 @@ namespace
             r.p->clearControllerSelection();
             r.p->setMarkedRestoreForTest ("c|B|0");
             tick();
-            expect (restored && goneQuiet && playerFirst && sel().entryId == "c" && ! sel().layerB,
-                    "marked module restored after a restart (bank too); gone = nothing; the player's own mark wins; other layer's frame");
+            expect (restored && goneQuiet && playerFirst && sel().entryId == "c" && ! sel().frameLayerB
+                        && r.p->getControllerSelection (1).entryId == "c",
+                    "marked module restored after a restart (bank too); gone = inactive; the player's own mark wins; an old file seeds both marks");
         }
         r.p->clearControllerSelection();
         cc (0, 31, 10); tick();
@@ -7149,6 +7178,264 @@ namespace
             r.p->displayViewForTest (miniLine1, miniLine2);
             expect (rows[0] == "FILTER B" && miniLine1 == "FILTER A",
                     "MPK rows at rest, pinned to B: the layer its knobs move (FILTER B); the MiniLab's line keeps the frame's (FILTER A)");
+        }
+
+        // Story 22.23 - one mark per layer: the follower (MIDI port) plays mark A in view A, the MPK's
+        // DAW port pinned to B plays mark B. Each knob 8 moves its own mark only.
+        {
+            auto titled = [] (Frame f, const char* title) { f.title = title; return f; };
+            auto aP = titled (a, "AA A");
+            aP.enableParam = "filterOn";
+            const auto bT = titled (b, "BB"), cT = titled (c, "CC"), dT = titled (d, "DD");
+            auto selL = [&r] (int l) { return r.p->getControllerSelection (l); };
+            auto raw = [&r] (const char* pid) { return r.p->getAPVTS().getRawParameterValue (pid)->load(); };
+            r.set (Parameters::ID::layerFocus, 0.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            r.p->clearControllerSelection();
+            r.p->setDeviceRowForTest (0, &mpk, SP::kFollow, midiPort);
+            r.p->setDeviceRowForTest (1, &mpk, SP::kPinB, dawPort);
+            r.block();
+            tick();
+            const bool slotLayers = r.p->markLayerFor (0) == 0 && r.p->markLayerFor (1) == 1 && r.p->markLayerFor (-1) == 0;
+            r.p->selectControllerModule ("b", false);   // view A: a click marks A
+            tick();                                     // the pinned slot's never-set mark B is seeded
+            const bool seeded = selL (0).entryId == "b" && selL (1).entryId == "b" && selL (1).active;
+            cc (1, 31, CP::kRelModuleStep); tick();     // the MPK's knob 8
+            const bool onlyB = selL (0).entryId == "b" && selL (1).entryId == "c";
+            cc (0, 31, CP::kRelModuleStep); tick();     // the follower's knob 8
+            const bool onlyA = selL (0).entryId == "c" && selL (1).entryId == "c";
+            expect (slotLayers && seeded && onlyB && onlyA,
+                    "22.23: a slot's mark layer = its pin, else the focus; a never-set B is seeded from A; each knob 8 moves only its own mark");
+
+            // knobs 1-7: the follower reaches A's module, the pinned keyboard B's twin on its module
+            r.p->selectControllerModule ("b", false);                       // A = b (chorusMix)
+            cc (1, 31, 128 - 2 * CP::kRelModuleStep); tick();               // B: c -> a
+            auto* cutA = r.p->getAPVTS().getParameter ("filterCutoff");
+            auto* cutB = r.p->getAPVTS().getParameter ("bfilterCutoff");
+            auto* chorus = r.p->getAPVTS().getParameter ("chorusMix");
+            cutA->setValueNotifyingHost (0.5f); cutB->setValueNotifyingHost (0.5f); chorus->setValueNotifyingHost (0.5f);
+            cc (1, 24, 5); tick();
+            const bool pinnedTwin = selL (1).entryId == "a" && cutB->getValue() > 0.52f && std::abs (cutA->getValue() - 0.5f) < 0.002f
+                                    && std::abs (chorus->getValue() - 0.5f) < 0.002f;
+            cc (0, 24, 5); tick();
+            expect (pinnedTwin && chorus->getValue() > 0.52f && std::abs (cutA->getValue() - 0.5f) < 0.002f,
+                    "22.23: knob 1 on the pinned-B MPK moves B's twin on mark B's module; the follower's knob 1 moves mark A's module");
+
+            // "@power" on the pinned keyboard switches B's twin of mark B's module
+            r.set ("filterOn", 0.0f);
+            r.set ("bfilterOn", 0.0f);
+            cc (1, 78, 127); cc (1, 78, 0); tick();
+            expect (raw ("bfilterOn") > 0.5f && raw ("filterOn") < 0.5f, "22.23: @power on the pinned-B keyboard switches bfilterOn, A's stays off");
+            r.set ("bfilterOn", 0.0f);
+
+            // Record counts for the pressing keyboard's mark layer
+            const int recA = r.p->getTransportRecordRequests (0), recB = r.p->getTransportRecordRequests (1);
+            cc (1, 77, 127); cc (1, 77, 0); tick();
+            const bool recOnB = r.p->getTransportRecordRequests (1) == recB + 1 && r.p->getTransportRecordRequests (0) == recA;
+            cc (0, 77, 127); cc (0, 77, 0); tick();
+            expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB + 1,
+                    "22.23: Record from the pinned-B keyboard counts for layer B, from the follower for layer A");
+
+            // displays: each at rest shows its slot's mark; a turn is not cut by the other knob 8
+            CP::MpkRowsText rows;
+            juce::String l1, l2;
+            for (int i = 0; i <= SP::kDisplayTurnTicksForTest; ++i)
+                rows = r.p->mpkRowsForTest();
+            r.p->displayViewForTest (l1, l2);
+            const bool restPerSlot = rows[0] == "AA B" && rows[1] == "Bank 1/2" && l1 == "BB";   // the MiniLab line: no MiniLab = the focus's mark
+            cc (1, 24, 1); tick();
+            rows = r.p->mpkRowsForTest();
+            const bool turning = rows[1] == cutB->getName (CP::kDisplayLine1Max);
+            cc (0, 31, CP::kRelModuleStep); tick();     // the follower's knob 8: A b -> c
+            rows = r.p->mpkRowsForTest();
+            r.p->displayViewForTest (l1, l2);
+            const bool notCut = rows[1] == cutB->getName (CP::kDisplayLine1Max) && l1 == "CC";
+            cc (1, 31, CP::kRelModuleStep); tick();     // the MPK's own knob 8: B a -> b
+            rows = r.p->mpkRowsForTest();
+            expect (restPerSlot && turning && notCut && rows[0] == "BB" && rows[1] == "Bank 1/2" && rows[2].isEmpty(),
+                    "22.23: each display rests on its slot's mark; the MPK's turn view outlasts the other keyboard's knob 8, its own cuts it");
+
+            // a mark whose module is gone: inactive, its keyboard on the fallbacks, remembered
+            r.p->setControllerFrames ({ aP, cT, dT });
+            cutB->setValueNotifyingHost (0.5f);
+            cc (1, 24, 5); tick();
+            for (int i = 0; i <= SP::kDisplayTurnTicksForTest; ++i)
+                rows = r.p->mpkRowsForTest();
+            const bool inactive = selL (1).valid && ! selL (1).active && selL (1).entryId == "b" && cutB->getValue() > 0.52f
+                                  && rows[0] == "JASS" && rows[1] == "Knob 8: module";
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            expect (inactive && selL (1).active && selL (1).entryId == "b",
+                    "22.23: mark B's module hidden: inactive (fallback bfilterCutoff, display JASS / Knob 8: module); shown again: active");
+
+            // a pin change redraws: the revision bumps (B's mark is drawn in view A only while pinned)
+            {
+                const int rev = r.p->getControllerSelectionRevision();
+                const bool shownPinned = r.p->controllerMarkShown (1);
+                r.p->setDeviceRowForTest (1, &mpk, SP::kFollow, dawPort);
+                r.block();
+                const int revAfterPins = r.p->getControllerSelectionRevision();   // publishPins alone, before any poll tick
+                tick();
+                expect (shownPinned && ! r.p->controllerMarkShown (1) && revAfterPins != rev,
+                        "22.23: B's mark is drawn in view A while a keyboard is pinned to B; the pin let go bumps the revision");
+                r.p->setDeviceRowForTest (1, &mpk, SP::kPinB, dawPort);
+                r.block();
+                tick();
+            }
+
+            // clicks (M1 / R10): view A+B marks A, a B frame B while a B-pinned keyboard is there;
+            // view B marks B; a title bar unmarks the click's mark only, and it is not seeded again
+            r.set (Parameters::ID::layerFocus, 2.0f);
+            auto cB = cT;
+            cB.layerB = true;
+            r.p->setControllerFrames ({ aP, bT, cB, dT });
+            r.p->selectControllerModule ("d", false);
+            const bool abA = selL (0).entryId == "d";
+            r.p->selectControllerModule ("c", true);
+            const bool abB = selL (1).entryId == "c" && selL (1).frameLayerB && selL (0).entryId == "d";
+            r.set (Parameters::ID::layerFocus, 1.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            r.p->selectControllerModule ("a", false);
+            const bool viewB = selL (1).entryId == "a" && selL (0).entryId == "d";
+            const bool sharedB = r.p->markLayerFor (0) == 1 && r.p->markLayerFor (1) == 1;
+            cc (0, 31, CP::kRelModuleStep); tick();      // view B: the follower moves mark B too (R1)
+            const bool followerOnB = selL (1).entryId == "b" && selL (0).entryId == "d";
+            r.set (Parameters::ID::layerFocus, 0.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            r.p->controllerModuleTouched ("d", false, true);   // title bar of A's module
+            cc (0, 24, 1); tick();
+            expect (abA && abB && viewB && sharedB && followerOnB && ! selL (0).valid && selL (1).entryId == "b",
+                    "22.23: clicks per M1 (A+B: A, a B frame with a B-pinned keyboard: B; view B: B); view B shares mark B; a title-bar unmark is not reseeded");
+
+            // one following keyboard: the first focus switch carries the module (seeding), after that
+            // each layer keeps its own (R9)
+            r.p->setDeviceRowForTest (1, &mpk, SP::kFollow, dawPort);
+            r.block();
+            r.p->clearControllerSelection();
+            r.p->selectControllerModule ("b", false);
+            r.set (Parameters::ID::layerFocus, 1.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            const bool carried = selL (1).entryId == "b";
+            cc (0, 31, CP::kRelModuleStep); tick();      // B: b -> c
+            r.set (Parameters::ID::layerFocus, 0.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            expect (carried && selL (1).entryId == "c" && selL (0).entryId == "b",
+                    "22.23: one follower, focus A -> B: the module is carried over; B -> A: back on A's own mark");
+
+            // Settings: two keys; the restore runs before any seeding (a seeded B would block it)
+            r.p->setDeviceRowForTest (1, &mpk, SP::kPinB, dawPort);
+            r.block();
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("a|A|0", "d|B|1");
+            r.p->selectControllerModule ("b", false);   // the player marks A first
+            r.set (Parameters::ID::layerFocus, 1.0f);   // focus B: setControllerFrames would seed B - but not while the restore is pending
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            tick();
+            r.set (Parameters::ID::layerFocus, 0.0f);
+            const bool twoKeys = selL (0).entryId == "b" && selL (1).entryId == "d" && r.p->markedModuleSettingForTest (1) == "d|B|1"
+                                 && r.p->markedModuleSettingForTest (0) == "b|A|0";
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("c|B|1");   // an older build's file: one key, its letter not read
+            tick();
+            expect (twoKeys && selL (0).entryId == "c" && selL (1).entryId == "c" && r.p->markedModuleSettingForTest (1) == "c|B|1",
+                    "22.23: MarkedModule / MarkedModuleB restore each mark (the player's own wins); an old file seeds both");
+
+            // a cleared mark is saved as "-" and stays cleared after a restart (not seeded)
+            r.p->selectControllerModule ("b", false);
+            r.p->controllerModuleTouched ("b", false, true);   // title bar: A cleared
+            const bool savedDash = ! selL (0).valid && r.p->markedModuleSettingForTest (0) == "-";
+            r.p->clearControllerSelection();
+            r.p->setMarkedRestoreForTest ("a|A|0", "-");
+            tick();
+            cc (1, 24, 1); tick();                             // the B-pinned keyboard needs its mark
+            expect (savedDash && selL (0).entryId == "a" && ! selL (1).valid && r.p->markedModuleSettingForTest (1) == "-",
+                    "22.23: a title-bar-cleared mark is saved as '-'; restored as cleared it is not seeded");
+
+            // knob 8 from an inactive mark starts at the first / last frame
+            r.p->clearControllerSelection();
+            r.p->selectControllerModule ("b", false);
+            tick();                                            // B seeded: b
+            r.p->setControllerFrames ({ aP, cT, dT });         // b hidden: both inactive
+            cc (1, 31, CP::kRelModuleStep); tick();
+            const bool fromInactiveRight = selL (1).entryId == "a" && selL (0).entryId == "b";
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            r.p->clearControllerSelection();
+            r.p->selectControllerModule ("b", false);
+            tick();
+            r.p->setControllerFrames ({ aP, cT, dT });
+            cc (1, 31, 128 - CP::kRelModuleStep); tick();
+            expect (fromInactiveRight && selL (1).entryId == "d", "22.23: knob 8 from an inactive mark: right = the first frame, left = the last");
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+
+            // AC1 in A+B: the follower writes the frame's ids, the B-pinned keyboard B's twin
+            {
+                r.set (Parameters::ID::layerFocus, 2.0f);
+                r.p->setControllerFrames ({ aP, bT, cT, dT });
+                r.p->clearControllerSelection();
+                r.p->selectControllerModule ("a", false);
+                tick();                                        // B seeded: a
+                auto* cA = r.p->getAPVTS().getParameter ("filterCutoff");
+                auto* cBp = r.p->getAPVTS().getParameter ("bfilterCutoff");
+                cA->setValueNotifyingHost (0.5f); cBp->setValueNotifyingHost (0.5f);
+                cc (1, 24, 5); tick();
+                const bool pinnedTwinAB = cBp->getValue() > 0.52f && std::abs (cA->getValue() - 0.5f) < 0.002f;
+                cc (0, 24, 5); tick();
+                expect (pinnedTwinAB && cA->getValue() > 0.52f,
+                        "22.23: view A+B, both marks on A's frame: the pinned-B knob 1 writes bfilterCutoff only, the follower the frame's filterCutoff");
+                r.set (Parameters::ID::layerFocus, 0.0f);
+                r.p->setControllerFrames ({ aP, bT, cT, dT });
+            }
+
+            // R10: in view A a title-bar click on the frame carrying B's mark marks A there, B stays
+            r.p->clearControllerSelection();
+            r.p->selectControllerModule ("b", false);
+            tick();                                            // B seeded: b
+            r.p->selectControllerModule ("c", false);          // A moves on: B's mark alone on b
+            r.p->controllerModuleTouched ("b", false, true);
+            expect (selL (1).valid && selL (1).entryId == "b" && selL (0).entryId == "b",
+                    "22.23 (R10): a title-bar click on a frame carrying only B's mark in view A marks A, B's mark stays");
+
+            // a keys-only keyboard pinned to B (no @module / @select) has no mark: none drawn, clicks stay A
+            {
+                r.p->setDeviceRowForTest (1, &mpk, SP::kFollow, dawPort);
+                r.p->setDeviceRowForTest (2, nullptr, SP::kPinB);
+                r.block();
+                tick();
+                const bool notShown = ! r.p->controllerMarkShown (1);
+                r.set (Parameters::ID::layerFocus, 2.0f);
+                auto cB2 = cT;
+                cB2.layerB = true;
+                r.p->setControllerFrames ({ aP, bT, cB2, dT });
+                r.p->clearControllerSelection();
+                r.p->selectControllerModule ("c", true);
+                expect (notShown && selL (0).entryId == "c" && ! selL (1).valid,
+                        "22.23 (M1): with no B-pinned keyboard that marks modules (keys-only pinned B), no B mark is drawn in view A and a click on a B frame in A+B marks A");
+                r.set (Parameters::ID::layerFocus, 0.0f);
+                r.p->setControllerFrames ({ aP, bT, cT, dT });
+                r.p->setDeviceRowForTest (2, nullptr, SP::kFollow);
+                r.block();
+                r.p->releaseDeviceForTest (2);
+                r.block();
+                r.p->releaseDeviceForTest (-1);
+            }
+
+            // one follower: the seeded mark carries the bank too
+            r.p->clearControllerSelection();
+            r.p->selectControllerModule ("a", false);
+            cc (1, 17, 127); tick();
+            cc (1, 31, CP::kBankStep); tick();                 // Shift + knob 8: bank 2 of a
+            cc (1, 17, 0); tick();
+            const bool bank2 = selL (0).bank == 1;
+            r.set (Parameters::ID::layerFocus, 1.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            expect (bank2 && selL (1).entryId == "a" && selL (1).bank == 1, "22.23: focus A -> B seeds B with A's module AND bank");
+            r.set (Parameters::ID::layerFocus, 0.0f);
+            r.p->setControllerFrames ({ aP, bT, cT, dT });
+            // AC7 (Record from the B-pinned MPK with STEP SEQ marked records into B's STEP SEQ) needs the
+            // editor's write cursor: the maintainer's test at the instrument; here only the counters.
+            r.p->clearControllerSelection();
+            r.p->setDeviceRowForTest (1, &mpk, SP::kFollow, dawPort);
+            r.block();
+            r.set (Parameters::ID::layerFocus, 0.0f);
         }
 
         // an edited copy (no "display"): no feed, its reports are not read

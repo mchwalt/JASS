@@ -406,7 +406,8 @@ public:
     bool transportRunning() const;
     // "@record" / "@stop" presses for the editor, which owns the write cursor (15.4): it compares
     // these counters with the values it last saw (odd record difference = toggle, any stop = off).
-    int getTransportRecordRequests() const noexcept { return transportRecordRequests.load(); }
+    // 22.23: one Record counter per mark layer - a press counts for its device's mark layer.
+    int getTransportRecordRequests (int markLayer) const noexcept { return transportRecordRequests[(size_t) (markLayer & 1)].load(); }
     int getTransportStops() const noexcept          { return transportStops.load(); }
 
     // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
@@ -492,32 +493,58 @@ public:
     // and, for a knob, its 0..1 position (bar01 < 0 = no bar). False = not on screen. Set and
     // cleared by the editor; called on the message thread only.
     std::function<bool (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01)> controllerReadout;
+    // Story 22.23 - ONE MARK PER LAYER (0 = A, 1 = B): entry id + raw bank each. A device slot uses
+    // the mark of the layer it plays (markLayerFor). A mark resolves to the on-screen frame of its
+    // entry - its own layer's frame if shown, else the entry's other-layer frame; none = inactive
+    // (remembered, its keyboard's knobs fall to their fallbacks).
     struct ControllerSelection
     {
-        bool valid = false;
+        bool valid = false;                                      // the mark is set (it may be inactive)
+        bool active = false;                                     // ...and resolves to a frame on screen
         juce::String entryId;
-        bool layerB = false;
-        int bank = 0, bankCount = 0;                             // bank is 0-based; the marker shows bank + 1 "/" bankCount
+        bool frameLayerB = false;                                // the frame it resolves to is B's
+        int bank = 0, bankCount = 0;                             // 0-based, clamped to the frame; the marker shows bank + 1 "/" bankCount
     };
     // The selectable frames on screen in reading order (frames without a countable control are
-    // dropped). Keeps the selection while its module is still shown — on the other layer's frame
-    // too (a swap: flag flips, bank kept and clamped) — and drops it when the module is gone.
+    // dropped). 22.23: never drops or rewrites a mark - a mark whose entry is gone turns inactive.
     void setControllerFrames (std::vector<ControllerFrame> frames);
-    // A click / touch. False = refused: the active profile has no "@module" / "@select" entry, or
-    // the frame is not in the list. Selecting the selected module again keeps its bank.
+    // 22.23: the frames the view hides although their own layer shows them (view A: B's modules).
+    // A mark whose module is on no shown frame resolves to these last (knobs and display keep it;
+    // knob 8 never walks them). Call before setControllerFrames.
+    void setControllerFramesOffView (std::vector<ControllerFrame> frames) { controllerFramesOffView = std::move (frames); }
+    // A click / touch on a frame (`layerB` = the frame's layer): marks the entry for the click's
+    // mark layer (clickMarkLayer). False = refused: the active profile has no "@module" / "@select"
+    // entry, or the entry is on no frame in the list. Selecting the marked module again keeps its bank.
     bool selectControllerModule (const juce::String& entryId, bool layerB);
-    void clearControllerSelection();                             // the editor calls it on a preset load: nothing selected afterwards
-    ControllerSelection getControllerSelection() const;
-    int  getControllerSelectionRevision() const noexcept { return controllerSelRevision; }   // bumps on every change
+    // 22.23: what a press on a frame does - its title bar on a frame carrying a drawn mark unmarks
+    // that mark (the click's layer's first), anything else selects (selectControllerModule).
+    void controllerModuleTouched (const juce::String& entryId, bool layerB, bool titleBar);
+    void clearControllerSelection();                             // BOTH marks; the editor calls it on a preset load
+    ControllerSelection getControllerSelection (int markLayer) const;
+    ControllerSelection getControllerSelection() const { return getControllerSelection (0); }   // mark A (one-follower selftests)
+    int  getMarkRevision (int markLayer) const noexcept { return markRevision[(size_t) (markLayer & 1)]; }   // R8: that mark or its frame changed
+    int  getControllerSelectionRevision() const noexcept { return controllerSelRevision; }   // bumps when a drawn mark or its frame changes
     bool controllerProfileSelectsModules() const;                // a device's profile has "@module" / "@select"
+    // 22.23: the mark layer of a device slot - pinned A / B, else the focus (A+B -> A); -1 / no
+    // device = the focus's. clickMarkLayer: a click on a frame (M1) - the focus (A+B -> A), in A+B
+    // a B frame marks B while a keyboard pinned to B is connected.
+    int  markLayerFor (int slot) const;
+    int  focusMarkLayer() const { return getLayerFocus() == 1 ? 1 : 0; }
+    int  clickMarkLayer (bool frameB) const;
+    // 22.23: a mark is drawn - the focused layer's always (A+B: both), the other layer's in view A /
+    // B only while a keyboard pinned to that layer is connected. (Valid and active still apply.)
+    bool controllerMarkShown (int markLayer) const;
     // JASS_Render --selftest only (device 0, see runControllersForTest).
     bool controllerShiftHeldForTest() const noexcept { return devCap[0].shiftHeld.load(); }
     // 22.21, selftest only: the Shift a slot's controls see (its own or a peer's), and its peer mask.
     bool shiftHeldForTest (int slot) const noexcept         { return shiftHeldFor (slot); }
     std::uint32_t shiftPeersForTest (int slot) const noexcept { return shiftPeers[(size_t) slot].load(); }
     // The marked module across a restart: what the standalone reads from / writes to Settings.json.
-    void setMarkedRestoreForTest (const juce::String& s) { markedRestore = s; markedRestorePending = s.isNotEmpty(); }
-    juce::String markedModuleSettingForTest() const { return markedModuleSetting(); }
+    // 22.23: one value = an old file (only "MarkedModule": it seeds both marks); two = both keys.
+    void setMarkedRestoreForTest (const juce::String& s) { markedRestore = { s, s }; markedRestorePending = s.isNotEmpty(); }
+    void setMarkedRestoreForTest (const juce::String& a, const juce::String& b)
+    { markedRestore = { a, b }; markedRestorePending = a.isNotEmpty() || b.isNotEmpty(); }
+    juce::String markedModuleSettingForTest (int markLayer = 0) const { return markedModuleSetting (markLayer); }
     void controllerInputsChangedForTest() { controllerInputsChanged (0); }
     // Story 22.3, selftest only: hand PERC a kit directly (nullptr = the store again), read a
     // lane's roll, and the channel the pads are read on.
@@ -813,11 +840,14 @@ private:
     struct DisplayTurn { juce::String turnedId, param; bool turnedPinned = false, pinned = false; int ticks = 0; };
     DisplayTurn turnMini, turnMpk;
     int pollingSlot = -1;                     // the device pollDevice is running for (-1 outside it)
-    int displaySelRevision = -1;
+    // 22.23: each display's slot's mark layer and that layer's revision last tick - a turn view is cut
+    // only when ITS mark changes, not by the other keyboard's knob 8.
+    std::array<int, 2> displayMarkMini { -1, -1 }, displayMarkMpk { -1, -1 };   // { mark layer, its revision }
     juce::String displayShown1, displayShown2;
     bool displayKnown = false;                // false = send the next view whatever it is
     void displayView (DisplayRows& view);     // the view this tick (turn or rest)
-    juce::String turnedModuleTitle (const juce::String& paramId, bool pinned) const;   // 22.22: the MPK's row 0 during a turn
+    // 22.22: the MPK's row 0 during a turn; 22.23: `slot` = the display's device (its mark first).
+    juce::String turnedModuleTitle (const juce::String& paramId, bool pinned, int slot) const;
     // Story 22.22 — the MPK Mini IV's display (standalone only), beside the MiniLab's. Message thread
     // only; capture sets the per-slot report atomics (DeviceCapture::mpk*). The feed belongs to the
     // first enabled slot whose profile has "display": "mpkmini4" and whose name holds "displayPort";
@@ -1190,7 +1220,8 @@ private:
     std::atomic<std::uint32_t> tapWritten { 0 };                                       // audio thread writes
     std::uint32_t tapRead = 0;                                                         // message thread
     std::vector<double> tapCount;                                                      // message thread: the taps of the current count
-    std::atomic<int> transportRecordRequests { 0 }, transportStops { 0 };              // 22.6, see getTransportStops
+    std::array<std::atomic<int>, 2> transportRecordRequests {};                        // 22.23: per mark layer
+    std::atomic<int> transportStops { 0 };                                             // 22.6, see getTransportStops
     void captureControllers (const juce::MidiBuffer& midi, int slot) noexcept;         // audio thread, one device's messages
     struct ControllerPoll : juce::Timer
     {
@@ -1216,14 +1247,16 @@ private:
     };
     std::array<DeviceSlot, kMaxDevices> deviceSlots;
     std::vector<KeyboardRow> keyboardRows;                        // every device seen (Settings.json "Keyboards")
-    // The marked module across a restart (Settings.json "MarkedModule" = "id|A|bank" / "id|B|bank",
-    // empty = none; maintainer 2026-12-14: after a restart nothing was marked and knobs 1-7 moved the
-    // hidden FILTER). Standalone only. Restored once the rack has frames and a keyboard's profile
-    // selects modules; saved by the 1.5 s timer when it changed - not before the restore was tried.
-    juce::String markedRestore, markedSaved;
+    // The marked module across a restart (Settings.json "MarkedModule" = "id|A|bank", empty = none;
+    // maintainer 2026-12-14: after a restart nothing was marked and knobs 1-7 moved the hidden
+    // FILTER). 22.23: "MarkedModuleB" = "id|B|bank" holds mark B; a file without it (an older
+    // build's) seeds both marks from "MarkedModule", whatever its letter. Standalone only. Restored
+    // once the rack has frames and a keyboard's profile selects modules (a mark the player set
+    // first is kept); saved by the 1.5 s timer when it changed - not before the restore was tried.
+    std::array<juce::String, 2> markedRestore, markedSaved;
     bool markedRestorePending = false;
     void restoreMarkedModule();
-    juce::String markedModuleSetting() const;
+    juce::String markedModuleSetting (int markLayer) const;
     int deviceOverflowCount = 0, keyboardsRevision = 0;
     bool devicesForTest = false;                                  // a selftest seam made a device: no rescan touches the slots
     void assignDeviceSlots();                                     // enabled inputs -> slots (rows created first-seen)
@@ -1240,6 +1273,9 @@ private:
     std::array<std::atomic<int>,  kMaxDevices> slotPin {};
     std::array<std::atomic<bool>, kMaxDevices> slotRelease {};
     std::atomic<bool> anyPinnedA { false }, anyPinnedB { false };
+    // 22.23: a pinned slot whose profile selects modules ("@module" / "@select") - only such a
+    // keyboard has a mark of its own to draw or click for (a keys-only one does not). Message thread.
+    bool markPinA = false, markPinB = false;
     // The MIDI thread's view: slot names (compared there, written under the lock), one collector per
     // slot and one for the devices beyond kMaxDevices (merged as the no-device path, channel 1).
     juce::SpinLock slotNameLock;
@@ -1295,10 +1331,25 @@ private:
     // `shifted`: the message came with the device's Shift held (22.9: a coarse knob moves in ones).
     void applyModuleControl (const ControllerProfiles::ModuleControl& mc, ControllerProfiles::Takeover mode, ControllerTouch& touch, int last, int now,
                              bool shifted = false, bool pinned = false);
-    const ControllerFrame* selectedControllerFrame() const;
-    void setControllerSelection (const juce::String& entryId, bool layerB, int bank);
+    // 22.23: per mark layer. The frame a mark resolves to (nullptr = unset or inactive), its bank
+    // clamped to that frame, a write (raw bank, never clamped back), seeding (an unset mark takes
+    // the other one's entry and bank - not one the player unmarked by its title bar).
+    const ControllerFrame* selectedControllerFrame (int markLayer) const;
+    int shownFrameIndex (int markLayer) const;                    // 22.23: index in controllerFrames, -1 = none / off view
+    int  selectedControllerBank (int markLayer, const ControllerFrame& f) const;
+    void setControllerSelection (int markLayer, const juce::String& entryId, int bank);
+    void seedControllerMark (int markLayer);
+    juce::String markSignature (int markLayer) const;            // set / entry / bank / resolved frame
+    void noteControllerMarks();                                   // bumps the revision when a signature changed
     std::vector<ControllerFrame> controllerFrames;                // selectable frames on screen, reading order
-    ControllerSelection controllerSel;                            // bankCount is filled by the getter
+    std::vector<ControllerFrame> controllerFramesOffView;         // 22.23: hidden by the view only
+    std::array<ControllerSelection, 2> controllerSel;             // valid, entryId, raw bank (the rest filled by the getter)
+    // R2: three states per mark - never (not valid, not unmarked: may be seeded), set (valid),
+    // cleared (unmarked by a title-bar click: not seeded until marked again).
+    std::array<bool, 2> markUnmarked { false, false };
+    juce::String controllerMarksSeen;                             // both signatures (and drawn flags) as of the last revision
+    std::array<juce::String, 2> markSeen;                         // each layer's signature as of its markRevision
+    std::array<int, 2> markRevision { 0, 0 };
     int controllerSelRevision = 0;
     static int controllerBankCount (const ControllerFrame& f);    // highest bank of its controls + 1
 

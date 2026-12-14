@@ -1236,12 +1236,30 @@ namespace rack
         return out;
     }
 
-    void Rack::setControllerMark (bool valid, const juce::String& entryId, bool layerB, const juce::String& bankText, int bank)
+    std::vector<Rack::ShownFrame> Rack::viewHiddenFrames() const
     {
-        for (const auto& p : placed)
-            if (p.frame != nullptr) p.frame->setControllerMark (valid && ! layerB && p.id == entryId, bankText, bank);
-        for (const auto& p : placedB)
-            if (p.frame != nullptr) p.frame->setControllerMark (valid && layerB && p.id == entryId, bankText, bank);
+        std::vector<ShownFrame> out;
+        for (const auto& e : layoutModel)
+            for (const bool b : { false, true })
+                if ((! b || hasLayerB (e.id)) && shownIn (e, b))
+                    if (const auto* p = placedIn (e.id, b); p != nullptr && p->frame != nullptr && ! p->frame->isVisible())
+                        out.push_back ({ e.id, b, p->frame });
+        return out;
+    }
+
+    void Rack::setControllerMarks (const ControllerMark& a, const ControllerMark& b)
+    {
+        // The knob numbers follow the frame's own layer's mark, else the other one on it.
+        auto apply = [&] (const juce::String& id, bool frameB, ModuleFrame* frame)
+        {
+            if (frame == nullptr) return;
+            const bool onA = a.shown && a.frameB == frameB && a.entryId == id;
+            const bool onB = b.shown && b.frameB == frameB && b.entryId == id;
+            const int bank = (frameB ? (onB ? b.bank : a.bank) : (onA ? a.bank : b.bank));
+            frame->setControllerMark ((onA ? 1 : 0) | (onB ? 2 : 0), a.bankText, b.bankText, bank);
+        };
+        for (const auto& p : placed)  apply (p.id, false, p.frame);
+        for (const auto& p : placedB) apply (p.id, true, p.frame);
     }
 
     int Rack::zoneRowsIn (Zone zone, int view) const

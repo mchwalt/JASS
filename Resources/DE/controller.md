@@ -14,10 +14,10 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **SET per Regler** — ein gemapptes Piano-Set schaltet auch MODE, STRETCH, REL, ENVELOPE und OUTPUT um wie ein Mausklick, sobald der Regler ruht
 - **BANK, SET** — Regler 1 in WAVETABLE und SAMPLER; die übrigen Regler rücken eine Stelle nach rechts (WAVETABLEs letzter Regler liegt auf Bank 2)
 - **LEN** — an den Endlos-Reglern des MiniLab: ein kurzes Stück Drehung ist das nächste Vielfache von 8 (1, 8, 16 …), schnell gedreht springt es weiter; mit Shift in Einzelschritten
-- **Nichts markiert** — Regler 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb; das markierte Modul bleibt über einen Neustart erhalten, außer es ist dann ausgeblendet
-- **Modul markieren** — mit dem MiniLab-3-Profil: auf die Titelleiste oder einen seiner Regler klicken, oder Regler 8 nach rechts / links drehen für das nächste / vorige Modul; das markierte Modul hat einen weißen Rahmen, seine Regler tragen die Nummer ihres Drehreglers; ein ausgegrauter Regler hat keine und wird nicht bewegt
-- **Markierung aufheben** — noch einmal auf die Titelleiste des markierten Moduls klicken; ein Preset laden oder RESET hebt sie ebenfalls auf
-- **Bänke** — ein Modul mit mehr als 7 Reglern: Shift halten und Regler 8 nach rechts / links drehen für die nächste / vorige Bank; die Titelleiste zeigt sie, z. B. 2/3; MOD MATRIX: eine Bank pro Slot
+- **Nichts markiert** — Regler 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb; ebenso, solange das markierte Modul in seinem eigenen Layer ausgeblendet ist (ein B-Modul, das nur die Ansicht A verbirgt, bleibt markiert); die Markierungen bleiben über einen Neustart erhalten
+- **Modul markieren** — mit dem MiniLab-3-Profil: auf die Titelleiste oder einen seiner Regler klicken, oder Regler 8 nach rechts / links drehen für das nächste / vorige Modul; das markierte Modul hat einen Rahmen in der Farbe seines Layers (A cyan, B violett), seine Regler tragen die Nummer ihres Drehreglers; ein ausgegrauter Regler hat keine und wird nicht bewegt
+- **Markierung aufheben** — noch einmal auf die Titelleiste des markierten Moduls klicken (nur die Markierung dieses Layers); ein Preset laden oder RESET hebt beide Layer auf
+- **Bänke** — ein Modul mit mehr als 7 Reglern: Shift halten und Regler 8 nach rechts / links drehen für die nächste / vorige Bank; die Titelleiste zeigt sie, z. B. A 2/3; MOD MATRIX: eine Bank pro Slot
 - **An / aus** — Hauptencoder drücken: schaltet das markierte Modul an oder aus
 - **Tempo fein** — Shift + Hauptencoder bewegt TEMPO um 1 BPM pro Raste
 - **Keine Sprünge** — ein Drehregler bewegt den Wert von dort, wo er steht, um so viel, wie du drehst
@@ -53,8 +53,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 - **Stop** — Shift + Pad 5: stoppt STEP SEQ (beide Layer) und PERC, wie SPACE plus PERCs STOP; beendet auch eine Step-Aufnahme und PERCs Live-Aufnahme
 - **Play** — Shift + Pad 6: PERC startet auf Step 1, jeder eingeschaltete STEP SEQ startet wieder auf seinem letzten Grundton; ein STEP SEQ, der noch keinen hatte, wartet auf eine Taste
-- **Record, PERC markiert** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
-- **Record, sonst** — Shift + Pad 7: Step-Aufnahme im Layer des markierten STEP SEQ, bei einem anderen oder keinem markierten Modul im Layer, den du bearbeitest (A+B: A)
+- **Record, PERC markiert (im Layer dieses Keyboards)** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
+- **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); eine B-Aufnahme ist in Ansicht A nicht zu sehen
 - **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ist dieser STEP SEQ aus, passiert nichts
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
@@ -66,7 +66,11 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Follows A / B / SPLIT** — das Keyboard spielt wie das Hauptkeyboard
 - **Always A / Always B** — seine Tasten spielen diesen Layer an jeder Stelle, mit und ohne SPLIT, wie ein zweites Manual; dieser Layer läuft dann immer
 - **Bend, Mod** — bewegen nur die Layer, die dieses Keyboard spielt
-- **Drehregler** — ein Keyboard mit festem Layer bewegt diesen Layer, auch den Zwilling des markierten Moduls dort; ein Modul ohne Zwilling bewegt es nicht
+- **Drehregler** — ein Keyboard mit festem Layer bewegt diesen Layer, auch den Zwilling des markierten Moduls dort; ein Modul ohne Zwilling (LAYERS, MASTER, PERC) ist für jedes Keyboard dasselbe und bewegt sich selbst
+- **Eine Markierung pro Layer** — A und B behalten je ihr eigenes markiertes Modul; Regler, Regler 8, Shift + Regler 8, Encoder-Druck, Record und Display eines Keyboards nutzen die Markierung seines Layers (Always A / B, sonst der Layer, den du bearbeitest; A+B: A)
+- **Zwei Rahmen** — Ansicht A+B zeigt beide Markierungen; Ansicht A oder B zeigt die des anderen Layers nur, solange ein Keyboard mit Profil auf diesem Layer steht; beide auf einem Modul: zwei Rahmen, A außen; die Farbe ist der Layer der Markierung, auch auf einem B-Modul in A+B
+- **Erster Wechsel** — ein Layer, dessen Markierung nie gesetzt war, übernimmt beim ersten Gebrauch das Modul des anderen Layers; danach behält jeder Layer seine eigene
+- **Klick** — markiert für den Layer, den du bearbeitest (A+B: A); in A+B markiert ein Klick auf ein B-Modul B, solange ein Keyboard mit Profil auf Always B steht; eine in Ansicht A gezeigte B-Markierung ändert nur ihr Keyboard
 - **HOLD** — mit einem Keyboard auf festem Layer hat HOLD zwei Seiten: B links (Enter), A rechts (Shift+Enter); siehe Hilfe von KEYBOARD
 - **Pads, Transport, Shift** — Pads und Stop / Play / Record / Tap von jedem Keyboard wirken auf dasselbe PERC und denselben STEP SEQ; Shift gehört zu seinem Keyboard (die zwei Ports des MPK Mini IV teilen sich eins)
 - **No profile** — seine Noten auf Kanal 10 sind Tasten, seine Drehregler tun nichts
@@ -80,8 +84,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **DAW-Modus** — solange sein DAW-Port an ist, schaltet JASS das MPK in den DAW-Modus und hält es dort; nach dem Beenden von JASS bleibt es im DAW-Modus
 - **Nur der MIDI-Port an** — JASS lässt den Modus, wie er ist, und die Regler gehen nicht oder springen: beide Ports einschalten
 - **Akai-Treiber nötig** — die Ports müssen '… MIDI Port' / '… DAW Port' heißen (Akais Windows-Treiber); ohne ihn (MIDIIN2 …) kein Display, kein DAW-Modus, Pads doppelt
-- **KEYS** — beide Ports bekommen das Profil MPK Mini IV; den Layer des DAW-Ports auf Follows A / B / SPLIT lassen; eine schon vorhandene Zeile behält ihr Profil: dort einmal MPK Mini IV wählen
-- **Display** — das markierte Modul und seine Bank; beim Drehen das Modul, der Name des Reglers und sein Wert, 1,5 s später wieder das Modul; langer Text läuft durch
+- **KEYS** — beide Ports bekommen das Profil MPK Mini IV; beide Zeilen auf denselben Layer stellen: die Tasten spielen die Zeile des MIDI-Ports, Regler und Display folgen der des DAW-Ports; eine schon vorhandene Zeile behält ihr Profil: dort einmal MPK Mini IV wählen
+- **Display** — das markierte Modul seines Layers und seine Bank; beim Drehen das Modul, der Name des Reglers und sein Wert, 1,5 s später wieder das Modul; langer Text läuft durch
 - **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; endlos, der Wert wandert so weit, wie du drehst
 - **Regler 8** — wie beim MiniLab: ein kurzes Stück nach rechts / links markiert das nächste / vorige Modul, beim letzten / ersten bleibt es stehen
 - **Shift + Regler 8** — nächste / vorige Bank des markierten Moduls; nach der letzten kommt die erste

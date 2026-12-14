@@ -14,10 +14,10 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **SET by knob** — a mapped piano set also switches MODE, STRETCH, REL, ENVELOPE and OUTPUT like a mouse pick, once the knob rests
 - **BANK, SET** — knob 1 in WAVETABLE and SAMPLER; the other knobs follow one place right (WAVETABLE's last knob is on bank 2)
 - **LEN** — on the MiniLab's endless knobs: a short turn is the next multiple of 8 (1, 8, 16 …), a fast turn skips further; hold Shift for single steps
-- **Nothing marked** — knobs 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb; the marked module is kept across a restart, unless it is hidden by then
-- **Mark a module** — with the MiniLab 3 profile: click its title bar or one of its controls, or turn knob 8 right / left for the next / previous module; the marked module has a white frame and its controls carry the number of their knob; a greyed-out control has none and is not moved
-- **Unmark** — click the marked module's title bar again; loading a preset or RESET unmarks too
-- **Banks** — a module with more than 7 controls: hold Shift and turn knob 8 right / left for the next / previous bank; the title bar shows it, e.g. 2/3; MOD MATRIX: one bank per slot
+- **Nothing marked** — knobs 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb; the same while the marked module is hidden in its own layer (a B module the view A merely hides stays marked); the marks are kept across a restart
+- **Mark a module** — with the MiniLab 3 profile: click its title bar or one of its controls, or turn knob 8 right / left for the next / previous module; the marked module has a frame in its layer's colour (A cyan, B violet) and its controls carry the number of their knob; a greyed-out control has none and is not moved
+- **Unmark** — click the marked module's title bar again (that layer's mark only); loading a preset or RESET unmarks both layers
+- **Banks** — a module with more than 7 controls: hold Shift and turn knob 8 right / left for the next / previous bank; the title bar shows it, e.g. A 2/3; MOD MATRIX: one bank per slot
 - **On / off** — press the main encoder: switches the marked module on or off
 - **Fine tempo** — Shift + main encoder moves TEMPO by 1 BPM per click
 - **No jumps** — a knob moves the value from where it is, by as much as you turn it
@@ -53,8 +53,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 - **Stop** — Shift + Pad 5: stops STEP SEQ (both layers) and PERC, like SPACE plus PERC's STOP; also ends a step recording and PERC's live recording
 - **Play** — Shift + Pad 6: PERC starts on step 1, each STEP SEQ that is on starts again on its last root; a STEP SEQ that never had one waits for a key
-- **Record, PERC marked** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
-- **Record, otherwise** — Shift + Pad 7: step recording in the marked STEP SEQ's layer, or with any other module or none marked in the layer you edit (A+B: A)
+- **Record, PERC marked (on this keyboard's layer)** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
+- **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); a B recording is not visible in view A
 - **Step recording** — starts on step 1 and stops the playback like Stop; press again or Stop to end it, Play to hear it; nothing happens while that STEP SEQ is off
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
@@ -66,7 +66,11 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Follows A / B / SPLIT** — the keyboard plays like the main keyboard
 - **Always A / Always B** — its keys play that layer at any position, SPLIT or not, like a second manual; that layer then always runs
 - **Bend, mod** — move only the layers that keyboard plays
-- **Knobs** — a keyboard set to a layer moves that layer, also the marked module's twin there; a module without twin is not moved
+- **Knobs** — a keyboard set to a layer moves that layer, also the marked module's twin there; a module without twin (LAYERS, MASTER, PERC) is the same for every keyboard and moves itself
+- **One mark per layer** — A and B each keep their own marked module; a keyboard's knobs, knob 8, Shift + knob 8, encoder press, Record and display use the mark of its layer (Always A / B, else the layer you edit; A+B: A)
+- **Two frames** — view A+B shows both marks; view A or B shows the other layer's mark only while a keyboard with a profile is set to that layer; both on one module: two frames, A outside; the colour is the mark's layer, also on a B module in A+B
+- **First switch** — a layer whose mark was never set takes the other layer's module the first time it is needed; after that each layer keeps its own
+- **Click** — marks for the layer you edit (A+B: A); in A+B a click on a B module marks B while a keyboard with a profile is set to Always B; only its keyboard changes a B mark shown in view A
 - **HOLD** — with a keyboard set to a layer HOLD has two sides: B left (Enter), A right (Shift+Enter); see KEYBOARD's help
 - **Pads, transport, Shift** — pads and Stop / Play / Record / Tap from any keyboard act on the same PERC and STEP SEQ; Shift belongs to its keyboard (the MPK Mini IV's two ports share one)
 - **No profile** — its channel-10 notes are keys, its knobs do nothing
@@ -80,8 +84,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **DAW mode** — while its DAW Port is on, JASS switches the MPK to DAW mode and keeps it there; it stays in DAW mode after you quit JASS
 - **Only the MIDI Port on** — JASS leaves the mode alone and the knobs do not work or jump: switch on both ports
 - **Akai's driver needed** — the ports must be named '… MIDI Port' / '… DAW Port' (Akai's Windows driver); without it (MIDIIN2 …) no display, no DAW mode, pads twice
-- **KEYS** — both ports get the MPK Mini IV profile; leave the DAW port's layer on Follows A / B / SPLIT; a row you had before keeps its profile: pick MPK Mini IV there once
-- **Display** — the marked module and its bank; while you turn a knob the module, the knob's name and its value, back 1.5 s later; long text scrolls
+- **KEYS** — both ports get the MPK Mini IV profile; set both rows to the same layer: the keys play the MIDI port's row, knobs and display follow the DAW port's; a row you had before keeps its profile: pick MPK Mini IV there once
+- **Display** — the marked module of its layer and its bank; while you turn a knob the module, the knob's name and its value, back 1.5 s later; long text scrolls
 - **Knobs 1–7** — the marked module, nothing marked: as on the MiniLab; endless, the value moves by as much as you turn
 - **Knob 8** — as on the MiniLab: a short turn right / left marks the next / previous module, it stops at the last / first
 - **Shift + knob 8** — the next / previous bank of the marked module; after the last comes the first

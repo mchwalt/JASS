@@ -178,8 +178,15 @@ SynthyProcessor::SynthyProcessor()
         // A bad entry is dropped: its device comes back with the first-seen default. 22.19's
         // "LayerBChannel" and 22.1's "ControllerProfile" are no longer read (saveKeyboardRows drops them).
         keyboardRows = parseKeyboardRows (PresetIO::getSetting ("Keyboards"));
-        markedRestore = markedSaved = PresetIO::getSetting ("MarkedModule");
-        markedRestorePending = markedRestore.isNotEmpty();
+        {
+            // 22.23: no "MarkedModuleB" (an older build's file): "MarkedModule" seeds both marks.
+            const auto a = PresetIO::getSetting ("MarkedModule");
+            const bool hasB = PresetIO::hasSetting ("MarkedModuleB");
+            const auto b = hasB ? PresetIO::getSetting ("MarkedModuleB") : a;
+            markedRestore = { a, b };
+            markedSaved = { a, hasB ? b : juce::String() };
+            markedRestorePending = a.isNotEmpty() || b.isNotEmpty();
+        }
         rescanControllers (true);
         // The standalone holder opens the MIDI inputs only after the processor exists (its own
         // 500 ms timer), so the rescan above sees none: the first periodic rescan comes after ~1 s
@@ -603,45 +610,47 @@ void SynthyProcessor::timerCallback()
     // Story 19.1: not during an agent session - the player's sound survives it. session.end
     // restores the snapshot and sets the flag, so the next tick saves that.
     if (! markedRestorePending)
-        if (const auto marked = markedModuleSetting(); marked != markedSaved)
-        {
-            PresetIO::setSetting ("MarkedModule", marked);
-            markedSaved = marked;
-        }
+        for (int l = 0; l < 2; ++l)
+            if (const auto marked = markedModuleSetting (l); marked != markedSaved[(size_t) l])
+            {
+                PresetIO::setSetting (l == 0 ? "MarkedModule" : "MarkedModuleB", marked);
+                markedSaved[(size_t) l] = marked;
+            }
     if (controlSession)
         return;
     if (liveDirty.exchange(false))
         saveLiveState();
 }
 
-juce::String SynthyProcessor::markedModuleSetting() const
+juce::String SynthyProcessor::markedModuleSetting (int markLayer) const
 {
-    if (! controllerSel.valid)
-        return {};
-    return controllerSel.entryId + (controllerSel.layerB ? "|B|" : "|A|") + juce::String (controllerSel.bank);
+    const auto& m = controllerSel[(size_t) (markLayer & 1)];
+    if (! m.valid)
+        return markUnmarked[(size_t) (markLayer & 1)] ? "-" : juce::String();   // 22.23: "-" = cleared (an old build reads nothing)
+    return m.entryId + (markLayer == 1 ? "|B|" : "|A|") + juce::String (m.bank);
 }
 
 // Once: the frames are there and a keyboard's profile selects modules (the MIDI inputs open about a
-// second after start). A module no longer on screen (hidden since) stays unmarked; one shown only on
-// the other layer is marked there, as setControllerFrames keeps a selection across a swap.
+// second after start). 22.23: each mark by its own value (the letter is not read: an old "id|B|n"
+// seeds both); a module no longer on screen (hidden since) is restored inactive, as remembered.
 void SynthyProcessor::restoreMarkedModule()
 {
     if (! markedRestorePending || controllerFrames.empty() || ! controllerProfileSelectsModules())
         return;
     markedRestorePending = false;
-    if (controllerSel.valid)
-        return;   // the player marked one first
-    const auto parts = juce::StringArray::fromTokens (markedRestore, "|", {});
-    if (parts.size() != 3)
-        return;
-    const bool layerB = parts[1] == "B";
-    const ControllerFrame* hit = nullptr;
-    for (const auto& f : controllerFrames)
-        if (f.entryId == parts[0] && (hit == nullptr || f.layerB == layerB))
-            hit = &f;
-    if (hit != nullptr)
-        setControllerSelection (hit->entryId, hit->layerB,
-                                juce::jlimit (0, juce::jmax (0, controllerBankCount (*hit) - 1), parts[2].getIntValue()));
+    for (int l = 0; l < 2; ++l)
+    {
+        if (controllerSel[(size_t) l].valid || markUnmarked[(size_t) l])
+            continue;   // the player marked or unmarked one first
+        if (markedRestore[(size_t) l] == "-")
+        {
+            markUnmarked[(size_t) l] = true;   // cleared before the restart: stays unmarked, not seeded
+            continue;
+        }
+        const auto parts = juce::StringArray::fromTokens (markedRestore[(size_t) l], "|", {});
+        if (parts.size() == 3 && parts[0].isNotEmpty())
+            setControllerSelection (l, parts[0], juce::jmax (0, parts[2].getIntValue()));
+    }
 }
 
 int SynthyProcessor::getControlPort() const noexcept
@@ -3323,7 +3332,7 @@ void SynthyProcessor::assignDeviceSlots()
 // reads the pin first): the keys played under the old pin end before the new one applies.
 void SynthyProcessor::publishPins()
 {
-    bool a = false, b = false;
+    bool a = false, b = false, ma = false, mb = false;
     for (int s = 0; s < kMaxDevices; ++s)
     {
         const auto& ds = deviceSlots[(size_t) s];
@@ -3338,14 +3347,22 @@ void SynthyProcessor::publishPins()
         {
             a = a || pin == kPinA;
             b = b || pin == kPinB;
+            if (const auto* profile = deviceProfile (s); profile != nullptr && profile->hasModuleTargets())
+            {
+                ma = ma || pin == kPinA;
+                mb = mb || pin == kPinB;
+            }
         }
     }
+    markPinA = ma;
+    markPinB = mb;
     anyPinnedA.store (a);
     if (anyPinnedB.exchange (b) != b)
         matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
     if (! a && ! b && ! isSplitOn())
         holdSides[kHoldLeft].on.store (false);
     publishShiftPeers();   // 22.21: a slot freed or taken changes who shares Shift
+    noteControllerMarks(); // 22.23: a pin changed which marks are drawn and which frame a mark sits on
 }
 
 // Story 22.21: slots whose profiles name the same "device" share Shift. Every mask from scratch, so a
@@ -3718,39 +3735,148 @@ void SynthyProcessor::releaseDeviceForTest (int slot)
     publishShiftPeers();   // 22.21: a freeing slot is nobody's peer
 }
 
-const SynthyProcessor::ControllerFrame* SynthyProcessor::selectedControllerFrame() const
+// Story 22.23 - one mark per layer (see the header).
+int SynthyProcessor::markLayerFor (int slot) const
 {
-    if (controllerSel.valid)
-        for (const auto& f : controllerFrames)
-            if (f.entryId == controllerSel.entryId && f.layerB == controllerSel.layerB)
-                return &f;
-    return nullptr;
+    if (juce::isPositiveAndBelow (slot, kMaxDevices) && deviceSlots[(size_t) slot].name.isNotEmpty())
+    {
+        if (const int pin = deviceSlots[(size_t) slot].layer; pin == kPinA) return 0;
+        else if (pin == kPinB)                                               return 1;
+    }
+    return focusMarkLayer();
 }
 
-void SynthyProcessor::setControllerSelection (const juce::String& entryId, bool layerB, int bank)
+int SynthyProcessor::clickMarkLayer (bool frameB) const
 {
-    if (controllerSel.valid && controllerSel.entryId == entryId && controllerSel.layerB == layerB && controllerSel.bank == bank)
+    const int focus = getLayerFocus();
+    if (focus == 2)
+        return frameB && markPinB ? 1 : 0;
+    return focus == 1 ? 1 : 0;
+}
+
+bool SynthyProcessor::controllerMarkShown (int markLayer) const
+{
+    const int focus = getLayerFocus();
+    if (focus == 2 || focus == markLayer)
+        return true;
+    return markLayer == 1 ? markPinB : markPinA;
+}
+
+// Its own layer's frame of the entry if shown, else the entry's other-layer frame (A+B: the one
+// frame there is). Entry ids are shared by both layers.
+// 22.23: the mark's frame as an index into the frames on screen (knob 8 walks those); -1 = none,
+// also for a frame the view hides (controllerFramesOffView): knob 8 then starts at first / last.
+int SynthyProcessor::shownFrameIndex (int markLayer) const
+{
+    if (const auto* f = selectedControllerFrame (markLayer); f != nullptr && ! controllerFrames.empty()
+            && f >= controllerFrames.data() && f < controllerFrames.data() + controllerFrames.size())
+        return (int) (f - controllerFrames.data());
+    return -1;
+}
+
+const SynthyProcessor::ControllerFrame* SynthyProcessor::selectedControllerFrame (int markLayer) const
+{
+    const auto& m = controllerSel[(size_t) (markLayer & 1)];
+    if (! m.valid)
+        return nullptr;
+    const ControllerFrame* other = nullptr;
+    for (const auto& f : controllerFrames)
+        if (f.entryId == m.entryId)
+        {
+            if (f.layerB == (markLayer == 1))
+                return &f;
+            if (other == nullptr)
+                other = &f;
+        }
+    if (other == nullptr)   // not on screen: its own layer's frame the view hides (maintainer 2026-12-15:
+        for (const auto& f : controllerFramesOffView)   // FILTER hidden in A, MPK on B's FILTER, view A)
+            if (f.entryId == m.entryId && f.layerB == (markLayer == 1))
+                return &f;
+    return other;
+}
+
+int SynthyProcessor::selectedControllerBank (int markLayer, const ControllerFrame& f) const
+{
+    return juce::jlimit (0, juce::jmax (0, controllerBankCount (f) - 1), controllerSel[(size_t) (markLayer & 1)].bank);
+}
+
+void SynthyProcessor::setControllerSelection (int markLayer, const juce::String& entryId, int bank)
+{
+    auto& m = controllerSel[(size_t) (markLayer & 1)];
+    markUnmarked[(size_t) (markLayer & 1)] = false;
+    if (m.valid && m.entryId == entryId && m.bank == bank)
         return;
-    controllerSel.valid = true;
-    controllerSel.entryId = entryId;
-    controllerSel.layerB = layerB;
-    controllerSel.bank = bank;
-    ++controllerSelRevision;
+    m.valid = true;
+    m.entryId = entryId;
+    m.bank = bank;
+    noteControllerMarks();
 }
 
 void SynthyProcessor::clearControllerSelection()
 {
-    if (! controllerSel.valid)
+    markUnmarked = { false, false };
+    if (! controllerSel[0].valid && ! controllerSel[1].valid)
         return;
     controllerSel = {};
+    noteControllerMarks();
+}
+
+// A never-set mark takes the other one's entry and bank: one keyboard's first focus switch A -> B
+// keeps its module (R2: not a mark the player unmarked, not while the restore is pending).
+void SynthyProcessor::seedControllerMark (int markLayer)
+{
+    const auto l = (size_t) (markLayer & 1);
+    if (markedRestorePending || controllerSel[l].valid || markUnmarked[l] || ! controllerSel[1 - l].valid)
+        return;
+    setControllerSelection ((int) l, controllerSel[1 - l].entryId, controllerSel[1 - l].bank);
+}
+
+juce::String SynthyProcessor::markSignature (int markLayer) const
+{
+    const auto& m = controllerSel[(size_t) (markLayer & 1)];
+    if (! m.valid)
+        return "-";
+    juce::String s = m.entryId + "|" + juce::String (m.bank);
+    if (const auto* f = selectedControllerFrame (markLayer))
+        s << (f->layerB ? "|B|" : "|A|") << controllerBankCount (*f);
+    return s;
+}
+
+// One revision for everything the marker shows: a mark changed, or a drawn mark's frame did (focus
+// change, frames pushed, a pin changed, a device came or went). Per layer (R8): the mark and its
+// frame only - a display's turn view is cut by its own mark layer's revision.
+void SynthyProcessor::noteControllerMarks()
+{
+    juce::String now;
+    for (int l = 0; l < 2; ++l)
+    {
+        const auto sig = markSignature (l);
+        if (sig != markSeen[(size_t) l])
+        {
+            markSeen[(size_t) l] = sig;
+            ++markRevision[(size_t) l];
+        }
+        now << sig << (controllerMarkShown (l) ? "|s#" : "|h#");
+    }
+    if (now == controllerMarksSeen)
+        return;
+    controllerMarksSeen = now;
     ++controllerSelRevision;
 }
 
-SynthyProcessor::ControllerSelection SynthyProcessor::getControllerSelection() const
+SynthyProcessor::ControllerSelection SynthyProcessor::getControllerSelection (int markLayer) const
 {
-    auto s = controllerSel;
-    if (const auto* f = selectedControllerFrame())
+    auto s = controllerSel[(size_t) (markLayer & 1)];
+    s.active = false;
+    s.frameLayerB = false;
+    s.bankCount = 0;
+    if (const auto* f = selectedControllerFrame (markLayer))
+    {
+        s.active = true;
+        s.frameLayerB = f->layerB;
         s.bankCount = controllerBankCount (*f);
+        s.bank = selectedControllerBank (markLayer, *f);
+    }
     return s;
 }
 
@@ -3766,14 +3892,35 @@ bool SynthyProcessor::selectControllerModule (const juce::String& entryId, bool 
 {
     if (! controllerProfileSelectsModules())
         return false;
+    // 22.23: the entry anywhere on screen (a mark is an entry, its frame resolved per layer).
     for (const auto& f : controllerFrames)
-        if (f.entryId == entryId && f.layerB == layerB)
+        if (f.entryId == entryId)
         {
-            if (! (controllerSel.valid && controllerSel.entryId == entryId && controllerSel.layerB == layerB))
-                setControllerSelection (entryId, layerB, 0);   // a new selection starts at bank 1
+            const int l = clickMarkLayer (layerB);
+            if (! (controllerSel[(size_t) l].valid && controllerSel[(size_t) l].entryId == entryId))
+                setControllerSelection (l, entryId, 0);   // a new selection starts at bank 1
+            markUnmarked[(size_t) l] = false;
             return true;
         }
     return false;
+}
+
+void SynthyProcessor::controllerModuleTouched (const juce::String& entryId, bool layerB, bool titleBar)
+{
+    // The title bar of the module the click's mark sits on unmarks that mark (R10: a B mark drawn in
+    // view A only from its device); one of its controls keeps it (maintainer 2026-11-27).
+    if (titleBar)
+    {
+        const int l = clickMarkLayer (layerB);
+        if (const auto* f = selectedControllerFrame (l); f != nullptr && f->entryId == entryId && f->layerB == layerB)
+        {
+            controllerSel[(size_t) l] = {};
+            markUnmarked[(size_t) l] = true;   // cleared: not seeded again until marked
+            noteControllerMarks();
+            return;
+        }
+    }
+    selectControllerModule (entryId, layerB);
 }
 
 void SynthyProcessor::setControllerFrames (std::vector<ControllerFrame> frames)
@@ -3781,31 +3928,14 @@ void SynthyProcessor::setControllerFrames (std::vector<ControllerFrame> frames)
     // A module without a countable control is not selectable.
     frames.erase (std::remove_if (frames.begin(), frames.end(), [] (const ControllerFrame& f) { return f.controls.empty(); }),
                   frames.end());
-    const int revisionBefore = controllerSelRevision;
-    const auto* before = selectedControllerFrame();
-    const int banksBefore = before != nullptr ? controllerBankCount (*before) : 0;
     controllerFrames = std::move (frames);
     if (controllerFrames.empty())
         pendingPicks.clear();   // 22.9: the hooks may capture the editor, which pushes {} as it goes
-    if (! controllerSel.valid)
-        return;
-    // One rule for every change of what the rack shows: the selection stays while the same module
-    // is still on screen — on the other layer's frame too (a swap: the flag flips, the bank is
-    // kept) — and is dropped only when the module is gone.
-    const ControllerFrame* same = nullptr;
-    const ControllerFrame* other = nullptr;
-    for (const auto& f : controllerFrames)
-        if (f.entryId == controllerSel.entryId)
-            (f.layerB == controllerSel.layerB ? same : other) = &f;
-    if (const auto* f = same != nullptr ? same : other)
-    {
-        const int banks = controllerBankCount (*f);
-        setControllerSelection (f->entryId, f->layerB, juce::jlimit (0, juce::jmax (0, banks - 1), controllerSel.bank));
-        if (controllerSelRevision == revisionBefore && banks != banksBefore)
-            ++controllerSelRevision;   // same module, layer and bank, but the marker's "n/m" changed
-    }
-    else
-        clearControllerSelection();
+    // 22.23: the marks stay as they are - each resolves to the frames now shown (a module gone:
+    // inactive, remembered); the revision says when what the marker shows changed. The focus
+    // layer's never-set mark takes the other one (one keyboard's first focus switch).
+    seedControllerMark (focusMarkLayer());
+    noteControllerMarks();
 }
 
 void SynthyProcessor::applyControllerValue (juce::RangedAudioParameter& p, float v01, bool pinned)
@@ -4066,6 +4196,9 @@ void SynthyProcessor::pollDevice (int slot)
     const int pin = deviceSlots[(size_t) slot].layer;
     const bool pinnedDevice = pin != kFollow;
     const int focus = pin == kPinA ? 0 : pin == kPinB ? 1 : getLayerFocus();
+    // 22.23: knob 8, Shift + knob 8, knobs 1-7, "@power" and Record use the mark of this slot's layer.
+    const int ml = markLayerFor (slot);
+    auto& mark = controllerSel[(size_t) ml];
 
     // fn (channel 1..11, cc, at, dirty in the not-held slot, dirty in the Shift-held slot), in
     // channel / CC order.
@@ -4123,20 +4256,20 @@ void SynthyProcessor::pollDevice (int slot)
                         if (steps != 0 && count > 0)
                         {
                             int index = steps > 0 ? 0 : count - 1;
-                            if (const auto* f = selectedControllerFrame())
-                                index = (int) (f - controllerFrames.data()) + steps;
+                            if (const int at = shownFrameIndex (ml); at >= 0)
+                                index = at + steps;
                             const auto& f = controllerFrames[(size_t) juce::jlimit (0, count - 1, index)];
-                            if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))
-                                setControllerSelection (f.entryId, f.layerB, 0);
+                            if (! (mark.valid && mark.entryId == f.entryId))
+                                setControllerSelection (ml, f.entryId, 0);
                         }
                     }
                     if (heldSum != 0)
                     {
                         touch.travel = 0.0f;   // module travel does not carry across a bank turn
                         const int steps = CP::takeSteps (dc.bankTravel, (float) heldSum, (float) CP::kBankStep);
-                        if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)
+                        if (const auto* f = selectedControllerFrame (ml); f != nullptr && steps != 0)
                             if (const int banks = controllerBankCount (*f); banks > 1)
-                                setControllerSelection (f->entryId, f->layerB, ((controllerSel.bank + steps) % banks + banks) % banks);
+                                setControllerSelection (ml, f->entryId, ((selectedControllerBank (ml, *f) + steps) % banks + banks) % banks);
                     }
                     continue;
                 }
@@ -4166,9 +4299,9 @@ void SynthyProcessor::pollDevice (int slot)
                         // pick had left the knob). Every kBankStep of travel is one bank, either
                         // way; past the last comes the first, so at an end the other way reaches all.
                         const int steps = CP::takeSteps (dc.bankTravel, (float) (v - last), (float) CP::kBankStep);
-                        if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)
+                        if (const auto* f = selectedControllerFrame (ml); f != nullptr && steps != 0)
                             if (const int banks = controllerBankCount (*f); banks > 1)
-                                setControllerSelection (f->entryId, f->layerB, ((controllerSel.bank + steps) % banks + banks) % banks);
+                                setControllerSelection (ml, f->entryId, ((selectedControllerBank (ml, *f) + steps) % banks + banks) % banks);
                     }
                     else
                     {
@@ -4183,15 +4316,15 @@ void SynthyProcessor::pollDevice (int slot)
                             {
                                 // Nothing selected: exactly the first / last module, however fast the turn.
                                 to = steps > 0 ? 0 : count - 1;
-                                if (const auto* f = selectedControllerFrame())
-                                    to = juce::jlimit (0, count - 1, (int) (f - controllerFrames.data()) + steps);
+                                if (const int at = shownFrameIndex (ml); at >= 0)
+                                    to = juce::jlimit (0, count - 1, at + steps);
                             }
                         }
                         if (to >= 0)
                         {
                             const auto& f = controllerFrames[(size_t) to];
-                            if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))
-                                setControllerSelection (f.entryId, f.layerB, 0);
+                            if (! (mark.valid && mark.entryId == f.entryId))
+                                setControllerSelection (ml, f.entryId, 0);
                         }
                     }
                     continue;
@@ -4207,9 +4340,9 @@ void SynthyProcessor::pollDevice (int slot)
                     const int steps = CP::takeSteps (dc.bankTravel, (float) CP::encoderDelta (dc.bankRef, v, CP::kBankEndTravel),
                                                      (float) CP::kBankStep);
                     dc.bankRef = v;
-                    if (const auto* f = selectedControllerFrame(); f != nullptr && steps != 0)   // ignored with nothing selected
-                        setControllerSelection (f->entryId, f->layerB,
-                                                juce::jlimit (0, juce::jmax (0, controllerBankCount (*f) - 1), controllerSel.bank + steps));
+                    if (const auto* f = selectedControllerFrame (ml); f != nullptr && steps != 0)   // ignored with nothing selected
+                        setControllerSelection (ml, f->entryId,
+                                                juce::jlimit (0, juce::jmax (0, controllerBankCount (*f) - 1), selectedControllerBank (ml, *f) + steps));
                     // The knob stands somewhere else now: that position is the module selector's
                     // reference too, so neither the first message after Shift is released nor a
                     // plain value of this same tick counts the travel made under Shift.
@@ -4234,11 +4367,11 @@ void SynthyProcessor::pollDevice (int slot)
                     {
                         // Nothing selected: exactly the first / last module, however fast the turn.
                         int index = steps > 0 ? 0 : count - 1;
-                        if (const auto* f = selectedControllerFrame())
-                            index = (int) (f - controllerFrames.data()) + steps;
+                        if (const int at = shownFrameIndex (ml); at >= 0)
+                            index = at + steps;
                         const auto& f = controllerFrames[(size_t) juce::jlimit (0, count - 1, index)];
-                        if (! (controllerSel.valid && controllerSel.entryId == f.entryId && controllerSel.layerB == f.layerB))
-                            setControllerSelection (f.entryId, f.layerB, 0);
+                        if (! (mark.valid && mark.entryId == f.entryId))
+                            setControllerSelection (ml, f.entryId, 0);
                     }
                 }
             }
@@ -4308,7 +4441,8 @@ void SynthyProcessor::pollDevice (int slot)
             if (c.kind == CP::Kind::Record)
             {
                 // The write cursor is the editor's (15.4): it takes the count and toggles.
-                if (presses > 0) transportRecordRequests.fetch_add (presses);
+                // 22.23: counted for this slot's mark layer (its STEP SEQ lane, its marked PERC).
+                if (presses > 0) transportRecordRequests[(size_t) ml].fetch_add (presses);
                 continue;
             }
             if (c.kind == CP::Kind::Tap)
@@ -4317,28 +4451,38 @@ void SynthyProcessor::pollDevice (int slot)
             {
                 // Each press switches the selected module on or off; two presses inside one tick
                 // cancel out. Nothing selected, or a module without an enable switch: nothing.
+                // 22.23: a pinned keyboard switches its layer's twin, as its knobs move (a module
+                // without twins - an instrument module - itself, as before).
                 if ((presses & 1) != 0)
-                    if (const auto* f = selectedControllerFrame(); f != nullptr && f->enableParam.isNotEmpty())
-                        if (auto* p = apvts.getParameter (f->enableParam))
-                            applyControllerValue (*p, p->getValue() >= 0.5f ? 0.0f : 1.0f, false);
+                    if (const auto* f = selectedControllerFrame (ml); f != nullptr && f->enableParam.isNotEmpty())
+                    {
+                        auto id = f->enableParam;
+                        if (pinnedDevice)
+                            if (const auto twin = layerTwinOf (id, f->layerB, pin == kPinB); twin.isNotEmpty())
+                                id = twin;
+                        if (auto* p = apvts.getParameter (id))
+                            applyControllerValue (*p, p->getValue() >= 0.5f ? 0.0f : 1.0f, pinnedDevice);
+                    }
                 continue;
             }
             if (c.kind == CP::Kind::Module)
-                if (const auto* f = selectedControllerFrame())
+                if (const auto* f = selectedControllerFrame (ml))
                 {
                     // The n-th control of the current bank; a knob beyond the bank moves nothing.
                     int inBank = 0;
+                    const int bank = selectedControllerBank (ml, *f);
                     for (const auto& control : f->controls)
-                        if (control.bank == controllerSel.bank && ++inBank == c.moduleSlot)
+                        if (control.bank == bank && ++inBank == c.moduleSlot)
                         {
                             auto mc = control;   // a copy: a parameter write may relayout the rack
-                            // 22.20: a pinned keyboard moves the twin on its layer - nothing for a
-                            // module without one (an instrument module).
-                            if (pinnedDevice)
+                            // 22.20: a pinned keyboard moves the twin on its layer. 22.23: a control
+                            // without one (an instrument module: LAYERS, MASTER, PERC) is the same for
+                            // every keyboard - it moves itself (maintainer 2026-12-15: a MiniLab pinned
+                            // to A turned nothing on LAYERS).
+                            if (const auto twin = pinnedDevice ? layerTwinOf (control.paramId, f->layerB, pin == kPinB) : juce::String();
+                                twin.isNotEmpty())
                             {
-                                mc.paramId = layerTwinOf (control.paramId, f->layerB, pin == kPinB);
-                                if (mc.paramId.isEmpty())
-                                    break;
+                                mc.paramId = twin;
                                 if ((pin == kPinB) != f->layerB)
                                 {
                                     // The twin's own control - its pick hook (SAMPLER SET: MODE, STRETCH,
@@ -4381,6 +4525,13 @@ void SynthyProcessor::pollControllers()
     if (wrapperType == wrapperType_Standalone)
         swapMidiIntake();   // 22.20: the first tick takes the MIDI inputs over, by device
     restoreMarkedModule();
+    // 22.23 (R2): a never-set mark a keyboard plays takes the other one's module - the one place
+    // that seeds besides setControllerFrames (focus layer); not while the restore is pending.
+    for (int s = 0; s < kMaxDevices; ++s)
+        if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+            if (const auto* profile = deviceProfile (s); profile != nullptr && profile->hasModuleTargets())
+                seedControllerMark (markLayerFor (s));
+    noteControllerMarks();   // a focus change moves which marks are drawn and where
     if (! devicesForTest)
     {
         // 22.20: a device whose keys the audio thread released frees its slot - a waiting one may take it.
@@ -4664,11 +4815,19 @@ void SynthyProcessor::paintPadLeds (const DisplayRows& view)
 void SynthyProcessor::displayView (DisplayRows& view)
 {
     using CP = ControllerProfiles;
-    if (controllerSelRevision != displaySelRevision)
+    const int miniSlot = padLedSlot(), mpkS = mpkSlot();
+    // 22.23: a module or bank change of a display's OWN mark (its slot's mark layer, R8) shows the
+    // new rest view at once; the other keyboard's knob 8 does not cut its turn view.
+    auto markChanged = [this] (std::array<int, 2>& seen, int slot)
     {
-        displaySelRevision = controllerSelRevision;
-        turnMini.ticks = turnMpk.ticks = 0;   // a module or bank change shows the new rest view at once
-    }
+        const int l = markLayerFor (slot);
+        const std::array<int, 2> now { l, markRevision[(size_t) l] };
+        const bool changed = now != seen;
+        seen = now;
+        return changed;
+    };
+    if (markChanged (displayMarkMini, miniSlot)) turnMini.ticks = 0;
+    if (markChanged (displayMarkMpk, mpkS))      turnMpk.ticks = 0;
     // Rest: the marked module, its layer letter the one the display's OWN knobs move (a keyboard
     // pinned to B moves B's twin - maintainer 2026-12-14: "OSC 1 A" at rest, "OSC 1 B" once turned).
     auto restTitle = [this] (juce::String title, int slot)
@@ -4680,19 +4839,27 @@ void SynthyProcessor::displayView (DisplayRows& view)
                         return title.dropLastCharacters ((int) std::strlen (s)) + (pin == kPinB ? " B" : " A");
         return title;
     };
-    if (const auto* f = selectedControllerFrame())
+    // 22.23: each display at rest shows ITS slot's mark (inactive / unset: the hint).
+    auto rest = [&] (int slot, juce::String& line1, juce::String& line2)
     {
-        const auto title = f->title.isNotEmpty() ? f->title : f->entryId;
-        const int banks = controllerBankCount (*f);
-        view.line2 = banks > 1 ? "Bank " + juce::String (controllerSel.bank + 1) + "/" + juce::String (banks) : juce::String();
-        view.line1 = restTitle (title, padLedSlot());
-        view.mpk = { restTitle (title, mpkSlot()), view.line2, {} };
-    }
-    else
+        const int ml = markLayerFor (slot);
+        if (const auto* f = selectedControllerFrame (ml))
+        {
+            const int banks = controllerBankCount (*f);
+            line1 = restTitle (f->title.isNotEmpty() ? f->title : f->entryId, slot);
+            line2 = banks > 1 ? "Bank " + juce::String (selectedControllerBank (ml, *f) + 1) + "/" + juce::String (banks) : juce::String();
+        }
+        else
+        {
+            line1 = "JASS";
+            line2 = "Knob 8: module";
+        }
+    };
+    rest (miniSlot, view.line1, view.line2);
     {
-        view.line1 = "JASS";
-        view.line2 = "Knob 8: module";
-        view.mpk = { view.line1, view.line2, {} };
+        juce::String r0, r1;
+        rest (mpkS, r0, r1);
+        view.mpk = { r0, r1, {} };
     }
     // Turn: each display shows only what ITS device turned (maintainer 2026-12-14: the MiniLab's
     // display followed the MPK's knobs). ~1.5 s after the last move, then the rest view.
@@ -4742,7 +4909,7 @@ void SynthyProcessor::displayView (DisplayRows& view)
         float bar01 = -1.0f;
         if (turned (turnMpk, caption, text, bar01))
         {
-            const auto module = turnedModuleTitle (turnMpk.param, turnMpk.pinned);
+            const auto module = turnedModuleTitle (turnMpk.param, turnMpk.pinned, mpkS);
             view.mpk = { module.isNotEmpty() ? module : juce::String ("JASS"), caption, text };
         }
     }
@@ -4752,7 +4919,7 @@ void SynthyProcessor::displayView (DisplayRows& view)
 // module's title (else the first frame on screen holding it, by its layer twin too), its layer
 // letter taken from the parameter: a B id = " B"; an A id written for its one layer = " A", else
 // the frame's own suffix (" A", " A+B"; " A" on a B frame). "" = no module holds it (TEMPO).
-juce::String SynthyProcessor::turnedModuleTitle (const juce::String& paramId, bool pinned) const
+juce::String SynthyProcessor::turnedModuleTitle (const juce::String& paramId, bool pinned, int slot) const
 {
     const juce::String bp (Modules::kLayerBPrefix);
     const bool isB = paramId.startsWith (bp) && Modules::isLayeredParamId (paramId.substring (bp.length()));
@@ -4769,7 +4936,7 @@ juce::String SynthyProcessor::turnedModuleTitle (const juce::String& paramId, bo
         return false;
     };
     const ControllerFrame* hit = nullptr;
-    if (const auto* sel = selectedControllerFrame(); sel != nullptr && holds (*sel))
+    if (const auto* sel = selectedControllerFrame (markLayerFor (slot)); sel != nullptr && holds (*sel))
         hit = sel;
     for (size_t i = 0; hit == nullptr && i < controllerFrames.size(); ++i)
         if (holds (controllerFrames[i]))

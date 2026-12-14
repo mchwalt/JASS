@@ -466,21 +466,59 @@ message-thread, checked by `JASS_Render --selftest`.
   member, except the A | B switch and the help icon), and at the end of every
   applied `layout()` that the frames on screen may have changed
   (`onShownFramesChanged`). The *editor* turns that into
-  `selectControllerModule` and `setControllerFrames` — the visible frames in
+  `selectControllerModule` (since 22.23 `controllerModuleTouched`) and `setControllerFrames` — the visible frames in
   reading order (`Rack::shownFramesInReadingOrder`, by top-left corner), each
   with its countable controls — and reads the selection back on its timer
   (`getControllerSelectionRevision`) to draw the marker
-  (`Rack::setControllerMark`: a white outline, the bank as "2/3" in the
+  (`Rack::setControllerMark`, since 22.23 `setControllerMarks`: an outline, the bank as "A 2/3" in the
   title bar when there is more than one, and the knob's number 1–7 on each
-  control of the current bank — found through `CountableControl::bodyIndex`). `setControllerFrames` reconciles:
-  the selection stays while its layout entry is still in the list — on the
+  control of the current bank — found through `CountableControl::bodyIndex`). Until 22.23 (below) `setControllerFrames` reconciled:
+  the selection stayed while its layout entry was still in the list — on the
   other layer's frame too (focus switch, A | B swap; the layer flag flips, the
-  bank is kept and clamped) — and is dropped when it is gone. The touch
+  bank is kept and clamped) — and was dropped when it was gone. The touch
   carries whether it was on the title bar: there, on the module already
-  selected, the editor calls `clearControllerSelection` instead (the way to
-  unselect); a control, the power switch, ↺ or the wheel keeps the selection.
+  selected, the editor called `clearControllerSelection` instead (the way to
+  unselect; since 22.23 `controllerModuleTouched` clears only the click's mark,
+  see below); a control, the power switch, ↺ or the wheel keeps the selection.
   A preset load and the header RESET call `clearControllerSelection` too; the
   editor's destructor pushes an empty list. None of it is wired in a DAW.
+- **One mark per layer (Story 22.23).** `controllerSel[2]` (0 = A, 1 = B), each
+  an entry id plus a raw bank (clamped at use, never written back) in one of
+  three states: never set, set, cleared (unmarked by a title-bar click). A slot
+  uses the mark of `markLayerFor (slot)`: its KEYS pin, else the focus (A+B ->
+  A) - knob 8, Shift + knob 8, knobs 1-7, `@power` (a pinned slot switches
+  `layerTwinOf (enableParam)`, a module without twins itself; knobs 1-7 the
+  same: a control without twin moves itself for every keyboard), Record
+  (`transportRecordRequests[2]`; the editor takes A first, the lane is the mark
+  layer, PERC only while it is that layer's *active* mark) and the display of
+  that slot (`displayView`, `turnedModuleTitle (..., slot)`). A mark resolves to
+  the on-screen frame of its entry - its own layer's if shown, else the other
+  layer's (entry ids are shared); none = *inactive*: remembered, the slot's
+  knobs fall to `fixedTarget`, knob 8 starts at the first / last frame.
+  `setControllerFrames` no longer swaps or drops marks. Seeding replaces the old
+  swap rule: a never-set mark takes the other mark's entry and bank, only in
+  `pollControllers` (after `restoreMarkedModule`, not while it is pending) for
+  every active slot whose profile selects modules, and for the focus layer in
+  `setControllerFrames`; const readers never seed. Clicks
+  (`controllerModuleTouched`, `clickMarkLayer`): the focus's mark (A+B -> A; a
+  B frame in A+B marks B while a keyboard is pinned to B); a title bar on the
+  frame that mark resolves to clears it. `controllerSelRevision` bumps when a
+  mark, its resolved frame or its drawn flag changes (`noteControllerMarks`,
+  also from `publishPins` and every poll tick); `markRevision[2]` per layer cuts
+  a display's turn view only for its own slot's mark layer. Drawn
+  (`controllerMarkShown`): the focus's mark always, A+B both, the other layer's
+  in view A / B only while a keyboard is pinned to it. `Rack::setControllerMarks`
+  takes both marks with their resolved frame; `ModuleFrame` draws A in
+  `kLayerAColour` and B in `kLayerBColour`, 2 px each, the outer one at the frame's edge and
+  the second outline (B when both) inset 4 px, a pill
+  each ("A 2/3", "B 1/2", side by side), knob badges by the frame's own layer's
+  mark if it is there, else the one that is. Settings.json: `MarkedModule` =
+  "id|A|bank" (read by older builds), `MarkedModuleB` = "id|B|bank"; no
+  `MarkedModuleB` key = an older file, its value seeds both; a mark is restored
+  even when its entry is on no frame (inactive); a cleared mark is saved as "-"
+  and restored cleared. Drawing and click routing count only pinned slots whose
+  profile selects modules (`markPinA / markPinB`, set in `publishPins`; a
+  keys-only pinned keyboard has no mark), not `anyPinnedA / B`.
 - **Countable controls are derived, not written.**
   `rack::countableControls (ModuleDescriptor)` (`ModuleDescriptor.h`) lists a
   module's knobs, combos and toggles in display order, from the descriptor the

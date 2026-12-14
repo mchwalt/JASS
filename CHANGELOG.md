@@ -13,12 +13,31 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [2026.12.0] – 2026-12-14
 
 ### Added
+- **One marked module per layer (Story 22.23).** With two keyboards on two layers (KEYS: the
+  MiniLab following A, the MPK pinned to B) both moved the ONE mark: knob 8 on the MPK re-marked
+  the module the MiniLab's knobs were working on, and back. Two keyboards on two layers now each
+  keep their own mark - layer A and layer B have one marked module and bank each, and a keyboard's
+  knobs 1-8, Shift + knob 8, encoder press (a pinned keyboard switches its layer's twin; a module without twin - LAYERS, MASTER, PERC - is the same for every keyboard and now moves for a pinned one too, where its knobs did nothing), Record
+  (STEP SEQ of its layer; PERC only while PERC is that mark) and display use the mark of the layer
+  it plays (its KEYS pin, else the focus; A+B: A). The frames are drawn in the layer colours
+  (cyan A, violet B - in A+B both marks are on screen at once, so white could not tell them
+  apart), two outlines with A outside when both sit on one module, the bank pill carries the
+  letter ("A 2/3"); view A / B shows the other layer's mark only while a keyboard is pinned to
+  it. A mark whose module is hidden is no longer dropped but kept inactive (knobs on their
+  fallbacks until it is shown again); a layer's never-set mark takes the other's module the first
+  time it is needed, so one keyboard switching focus keeps its module. `Settings.json` gains
+  `MarkedModuleB`; a file without it seeds both marks from `MarkedModule`; a mark you unmarked is
+  saved as `-` and stays unmarked after a restart. A keyboard pinned to a layer without a profile
+  that marks modules (keys only) draws no mark and does not steer clicks. A mark stays active on a
+  module the VIEW hides while its own layer shows it (FILTER hidden in A, the MPK on B's FILTER,
+  view A: its display kept saying 'JASS / Knob 8: module'); hidden in its own layer it is inactive.
+  The A / B buttons in LAYERS mark nothing (a double-click on A had marked LAYERS for both layers).
 - **The marked module survives a restart.** After a restart nothing was marked, so the
   controller's knobs 1-7 fell back to their fixed mapping (Cutoff, Resonance, ...) and moved a
   FILTER that was hidden - turning a knob changed something nobody could see (maintainer at the
   MiniLab, 2026-12-14). The standalone now keeps the marked module, its layer and bank in
   `Settings.json` (`MarkedModule`) and marks it again once the rack is up and a keyboard whose
-  profile follows modules is connected. A module hidden by then stays unmarked; one you mark
+  profile follows modules is connected. A module hidden by then is restored inactive (marked again once shown); one you mark
   before the restore wins.
 - **A factory controller profile for the Akai MPK Mini IV (Story 22.21).** Since 22.20 every
   keyboard has its own profile, but the MPK only got Generic (GM). Measured at the device (firmware
@@ -622,7 +641,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   no number - at first the knobs turned those too, which changed values nobody could see acting
   (click test, 2026-11-27); the other numbers stay where they are. The mark is a white frame,
   and the
-  bank stands in the title bar ('2/3') - a fixed mark, no tooltip. One rule decides what happens
+  bank stands in the title bar ('2/3'; since 22.23 in the layer colours, pill 'A 2/3') - a fixed mark, no tooltip. One rule decides what happens
   when the rack changes: the module stays marked as long as it is still on screen, on whichever
   layer's frame is now shown (a switch between A, B and A+B, or the A | B switch of a module in
   A+B - the knobs then move that frame's values), and the mark is dropped only when the module is
@@ -816,7 +835,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   A keyboard seen for the first time gets the profile whose `match` is in its name, otherwise
   **Generic (GM)** - now per device, so a MiniLab and an MPK each get their own. A pinned keyboard
   plays its layer at any key, SPLIT or not; its bend and wheel move only that layer, its knobs that
-  layer's parameters (the marked module's twin there, nothing for a module without one), and HOLD
+  layer's parameters (the marked module's twin there; since 22.23 a module without one moves itself), and HOLD
   holds its keys on its layer's side (B left, A right) - two HOLD sides exist while SPLIT is on or
   any keyboard is pinned. A following keyboard's bend and wheel move only the layers it plays now.
   Pads, Stop / Play / Record / Tap from any keyboard act on the one PERC and STEP SEQ; Shift and

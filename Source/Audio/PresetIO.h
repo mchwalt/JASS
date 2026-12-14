@@ -244,6 +244,15 @@ namespace PresetIO
         return {};
     }
 
+    // 22.23: the key is in the file at all (an empty value counts) - tells an older build's file apart.
+    inline bool hasSetting(const juce::String& key)
+    {
+        if (! settingsFile().existsAsFile()) return false;
+        auto v = juce::JSON::parse(settingsFile().loadFileAsString());
+        auto* obj = v.getDynamicObject();
+        return obj != nullptr && obj->hasProperty(key);
+    }
+
     inline void setSetting(const juce::String& key, const juce::String& value)
     {
         juce::var v;

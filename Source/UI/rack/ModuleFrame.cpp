@@ -230,6 +230,11 @@ namespace rack
         };
         if (within (layerABtn.get()) || within (layerBBtn.get()) || within (infoBtn.get()))
             return;
+        // 22.23: a control flagged "noControllerTouch" (LAYERS' A / B selector) is no touch either -
+        // a double-click on A in view B marked LAYERS for B, then for A (maintainer 2026-12-14).
+        for (auto* c = e.originalComponent; c != nullptr && c != this; c = c->getParentComponent())
+            if (c->getProperties()["noControllerTouch"])
+                return;
         // The title bar: the header strip of the frame itself, or the title label.
         const bool onFrame  = e.originalComponent == this;
         const bool titleBar = within (&titleLabel) || (onFrame && e.y < kHeaderH);
@@ -238,13 +243,16 @@ namespace rack
         if (onTouched) onTouched (titleBar);
     }
 
-    void ModuleFrame::setControllerMark (bool selected, const juce::String& bankText, int bank)
+    void ModuleFrame::setControllerMark (int marks, const juce::String& bankTextA, const juce::String& bankTextB, int bank)
     {
-        const auto text = selected ? bankText : juce::String();
+        marks &= 3;
+        const bool selected = marks != 0;
+        const std::array<juce::String, 2> text { (marks & 1) != 0 ? bankTextA : juce::String(),
+                                                 (marks & 2) != 0 ? bankTextB : juce::String() };
         if (! selected) bank = 0;
-        if (selected == controllerSelected && text == controllerBankText && bank == controllerBank)
+        if (marks == controllerMarks && text == controllerBankText && bank == controllerBank)
             return;
-        controllerSelected = selected;
+        controllerMarks = marks;
         controllerBankText = text;
         controllerBank = bank;
         // Where each countable control sits: buildBody makes one cell per body element, in body
@@ -1753,26 +1761,37 @@ namespace rack
             }
         }
 
-        // Controller selection (22.5): this module has the hardware knobs. A white outline — a
-        // shape, not a colour code, and unlike every other mark in the rack (green dot, grey ring,
-        // the type-coloured write cursor) — painted last, so it stays bright on a module that is
-        // off (an off module can be selected). With more than one bank of seven the bank stands
-        // in the title bar, at the right end of the title: "2/3".
-        if (controllerSelected)
+        // Controller selection (22.5): this module has the hardware knobs. An outline, painted
+        // last, so it stays bright on a module that is off (an off module can be selected). With
+        // more than one bank of seven the bank stands in the title bar, at the right end: "A 2/3".
+        // 22.23: one mark per layer, in the layer's colour (cyan A, violet B - the pair the whole UI
+        // uses; in A+B both marks are on screen at once). Both on this frame: A's outline outside,
+        // B's inside it. The bank pills carry the letter as a second cue ("A 2/3"), side by side.
+        if (controllerMarks != 0)
         {
-            g.setColour (juce::Colours::white.withAlpha (0.92f));
-            g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f), 6.0f, 2.0f);
-            if (controllerBankText.isNotEmpty())
-            {
-                const auto tb = titleLabel.getBounds();
-                const int w = juce::jmin (34, tb.getWidth());
-                const juce::Rectangle<int> pill (tb.getRight() - w, tb.getY() + 1, w, tb.getHeight() - 2);
-                g.setColour (juce::Colours::white.withAlpha (0.92f));
-                g.fillRoundedRectangle (pill.toFloat(), 3.0f);
-                g.setColour (juce::Colour (0xff15181d));
-                g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                g.drawFittedText (controllerBankText, pill, juce::Justification::centred, 1, 0.7f);
-            }
+            const juce::Colour markColour[2] { rack::kLayerAColour, rack::kLayerBColour };
+            float inset = 1.0f;
+            for (int m = 0; m < 2; ++m)
+                if ((controllerMarks >> m) & 1)
+                {
+                    g.setColour (markColour[m]);
+                    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (inset), 6.0f, 2.0f);
+                    inset += 3.0f;
+                }
+            const auto tb = titleLabel.getBounds();
+            int right = tb.getRight();
+            for (int m = 1; m >= 0; --m)   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
+                if (controllerBankText[(size_t) m].isNotEmpty())
+                {
+                    const int w = juce::jmin (46, juce::jmax (0, right - tb.getX()));
+                    const juce::Rectangle<int> pill (right - w, tb.getY() + 1, w, tb.getHeight() - 2);
+                    right -= w + 3;
+                    g.setColour (markColour[m]);
+                    g.fillRoundedRectangle (pill.toFloat(), 3.0f);
+                    g.setColour (juce::Colour (0xff15181d));
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawFittedText (controllerBankText[(size_t) m], pill, juce::Justification::centred, 1, 0.7f);
+                }
             // The knob numbers: control n of the current bank carries the number of the hardware
             // knob that moves it, at the top-left corner of its cell — after Shift + knob 8 the
             // bank text alone did not say WHICH seven controls the knobs now reach (click test b,
@@ -2031,7 +2050,7 @@ namespace rack
             const char want = ck.predicate() ? (char) 1 : (char) 0;
             if (ck.active == want) continue;
             ck.active = want;
-            if (controllerSelected) repaint();   // 22.5: the knob-number badge comes or goes
+            if (controllerMarks != 0) repaint();   // 22.5: the knob-number badge comes or goes
             const bool on = (want == 1);
             if (ck.widget != nullptr)
             {

@@ -100,9 +100,11 @@ namespace rack
         // the title, no child control): on the module that is already selected it unselects.
         std::function<void(bool titleBar)> onTouched;
         // The marker: an outline around the frame, with more than one bank of seven the bank as
-        // "2/3" in the title bar, and on each control of bank `bank` (0-based) the number of the
+        // "A 2/3" in the title bar, and on each control of bank `bank` (0-based) the number of the
         // hardware knob that moves it ("1" .. "7"). Fixed marks, no tooltip; only painted.
-        void setControllerMark (bool selected, const juce::String& bankText, int bank);
+        // 22.23: one mark per layer - `marks` bit 0 = layer A's mark is on this frame (cyan
+        // outline), bit 1 = B's (violet; inside A's when both are here); 0 = unmarked.
+        void setControllerMark (int marks, const juce::String& bankTextA, const juce::String& bankTextB, int bank);
         // What the knobs reach here, in display order (see rack::countableControls).
         std::vector<CountableControl> countableControls() const { return rack::countableControls (desc); }
         // Story 22.13: `paramId` as this frame shows it, for the MiniLab's display - the caption
@@ -191,7 +193,7 @@ namespace rack
         std::atomic<float>* enableValue = nullptr;   // raw value of the enable param (nullptr => always-on)
         bool dimmed = false;
         bool hostLocked = false;   // lockForHost() — see there
-        bool controllerSelected = false;      // 22.5: this module has the hardware knobs
+        int controllerMarks = 0;              // 22.5 / 22.23: the marks on this frame (bit 0 = A's, bit 1 = B's)
         // 22.5: the touch hook. A listener of its own (registered nested on this frame), so the
         // children's mouse events do not run through the frame's Component handlers; it hears
         // presses and wheel turns only.
@@ -204,7 +206,7 @@ namespace rack
         };
         TouchListener touchListener { *this };
         void touched (const juce::MouseEvent&, bool wheel);
-        juce::String controllerBankText;      // "2/3"; empty with a single bank
+        std::array<juce::String, 2> controllerBankText;   // per mark (A, B): "A 2/3"; empty with a single bank
         int controllerBank = 0;               // the bank whose controls carry the knob numbers
         std::vector<int> controllerCells;     // cell index per countable control, in countable order
         std::vector<int> controllerCellBanks; // ...and the bank each of them lies in

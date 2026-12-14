@@ -658,7 +658,7 @@ private:
     bool percRingKey (const juce::KeyPress& key);   // the ring's keys other than ENTER; true = taken
     // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
-    int  transportRecordSeen = -1, transportStopSeen = -1;
+    int  transportRecordSeen[2] { -1, -1 }, transportStopSeen = -1;   // 22.23: Record per mark layer
     void applyTransportRequests();
     void setPercRecording (bool on);         // 22.10: PERC live recording (ends a STEP SEQ cursor)
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:

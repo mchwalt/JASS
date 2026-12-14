@@ -840,12 +840,9 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             rackBody->onModuleTouched = [this] (const juce::String& entryId, bool layerB, bool titleBar)
             {
                 // The title bar of the module that is already selected unselects it; one of its
-                // controls keeps it (maintainer 2026-11-27).
-                const auto sel = processor.getControllerSelection();
-                if (titleBar && sel.valid && sel.entryId == entryId && sel.layerB == layerB)
-                    processor.clearControllerSelection();
-                else
-                    processor.selectControllerModule (entryId, layerB);
+                // controls keeps it (maintainer 2026-11-27). 22.23: which mark a press sets or
+                // unmarks is the processor's (one mark per layer).
+                processor.controllerModuleTouched (entryId, layerB, titleBar);
                 syncControllerMark();
             };
             rackBody->onShownFramesChanged = [this] { pushControllerFrames(); };
@@ -1042,10 +1039,16 @@ void SynthyEditor::pushControllerFrames()
 {
     if (rackBody == nullptr || processor.isHostedByDaw())
         return;
-    std::vector<SynthyProcessor::ControllerFrame> frames;
+    std::vector<SynthyProcessor::ControllerFrame> frames, offView;
     const int focus = processor.getLayerFocus();
-    for (const auto& shown : rackBody->shownFramesInReadingOrder())
+    auto shownList = rackBody->shownFramesInReadingOrder();
+    const auto shownCount = shownList.size();
+    for (const auto& h : rackBody->viewHiddenFrames())   // 22.23: a pinned keyboard's mark stays on these
+        shownList.push_back (h);
+    for (size_t i = 0; i < shownList.size(); ++i)
     {
+        const auto& shown = shownList[i];
+        auto& into = i < shownCount ? frames : offView;
         SynthyProcessor::ControllerFrame f { shown.entryId, shown.layerB, {} };
         f.enableParam = shown.frame->enableParamId();   // "@power": the encoder press switches it
         for (const auto& c : shown.frame->countableControls())
@@ -1056,9 +1059,10 @@ void SynthyEditor::pushControllerFrames()
                                          [] (const auto& c) { return Modules::isLayeredParamId (c.paramId); }))
             f.title << (focus == 2 ? " A+B" : shown.layerB ? " B" : " A");
         if (! f.controls.empty())   // nothing to turn: not selectable
-            frames.push_back (std::move (f));
+            into.push_back (std::move (f));
     }
     controllerFocusPushed = focus;
+    processor.setControllerFramesOffView (std::move (offView));
     processor.setControllerFrames (std::move (frames));
     syncControllerMark();
 }
@@ -1093,11 +1097,21 @@ void SynthyEditor::syncControllerMark()
     if (revision == controllerMarkRevision)
         return;
     controllerMarkRevision = revision;
-    const auto sel = processor.getControllerSelection();
-    rackBody->setControllerMark (sel.valid, sel.entryId, sel.layerB,
-                                 sel.bankCount > 1 ? juce::String (sel.bank + 1) + "/" + juce::String (sel.bankCount)
-                                                   : juce::String(),
-                                 sel.bank);
+    // 22.23: both marks, each where it resolves and only while drawn (the focused layer's always,
+    // the other one's with a keyboard pinned to it); the pill carries the layer letter.
+    rack::Rack::ControllerMark marks[2];
+    for (int l = 0; l < 2; ++l)
+    {
+        const auto sel = processor.getControllerSelection (l);
+        auto& m = marks[l];
+        m.shown = sel.valid && sel.active && processor.controllerMarkShown (l);
+        m.entryId = sel.entryId;
+        m.frameB = sel.frameLayerB;
+        m.bank = sel.bank;
+        if (sel.bankCount > 1)
+            m.bankText = juce::String (l == 0 ? "A " : "B ") + juce::String (sel.bank + 1) + "/" + juce::String (sel.bankCount);
+    }
+    rackBody->setControllerMarks (marks[0], marks[1]);
 }
 
 void SynthyEditor::timerCallback()
@@ -2164,11 +2178,13 @@ void SynthyEditor::applyTransportRequests()
         seen = requests;
     }
 
-    const int stops = processor.getTransportStops(), records = processor.getTransportRecordRequests();
-    if (transportStopSeen < 0 || transportRecordSeen < 0)
+    const int stops = processor.getTransportStops();
+    const int records[2] { processor.getTransportRecordRequests (0), processor.getTransportRecordRequests (1) };
+    if (transportStopSeen < 0 || transportRecordSeen[0] < 0)
     {
         transportStopSeen = stops;
-        transportRecordSeen = records;
+        transportRecordSeen[0] = records[0];
+        transportRecordSeen[1] = records[1];
         return;
     }
     if (stops != transportStopSeen)
@@ -2177,23 +2193,26 @@ void SynthyEditor::applyTransportRequests()
         if (seqCursor >= 0)
             seqStopCursor();
     }
-    if (records != transportRecordSeen)
+    // 22.23: one counter per mark layer, A first (one cursor: B's press then acts on what A's left).
+    for (int layer = 0; layer < 2; ++layer)
     {
-        const bool toggle = ((records - transportRecordSeen) & 1) != 0;
-        transportRecordSeen = records;
+        if (records[layer] == transportRecordSeen[layer])
+            continue;
+        const bool toggle = ((records[layer] - transportRecordSeen[layer]) & 1) != 0;
+        transportRecordSeen[layer] = records[layer];
         // 22.10 (maintainer 2026-11-28): Record acts on the MARKED module - PERC marked: live
-        // recording; STEP SEQ marked: step recording in that frame's layer; any other module or
-        // none marked: the focused layer's STEP SEQ as before. Never both at once.
-        const auto sel = processor.getControllerSelection();
-        if (toggle && sel.valid && sel.entryId == "perc")
+        // recording; otherwise step recording in STEP SEQ. 22.23: the mark is the pressing
+        // keyboard's layer's, and the lane that layer (STEP SEQ, another module or none marked);
+        // PERC only while it is that mark's ACTIVE module (a hidden PERC never records). Never both.
+        const auto sel = processor.getControllerSelection (layer);
+        if (toggle && sel.valid && sel.active && sel.entryId == "perc")
         {
             setPercRecording(! processor.isPercRecording());
-            return;
+            continue;
         }
         if (toggle)
         {
-            const int lane = (sel.valid && sel.entryId == "stepseq") ? (sel.layerB ? 1 : 0)
-                                                                      : (processor.getLayerFocus() == 1 ? 1 : 0);
+            const int lane = layer;
             const juce::String pre = lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
             const bool seqOn = *processor.getAPVTS().getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
             if (seqCursor >= 0 && seqCursorLane == lane)
@@ -3374,6 +3393,7 @@ void SynthyEditor::buildRack()
         d.sizeClass = SizeClass::W10H1; d.type = ModuleType::Processor;
         d.defaultZone = Rack::Zone::MasterBus;
         auto* selector = new LayerSelector (apvts);
+        selector->getProperties().set ("noControllerTouch", true);   // 22.23: switching the view marks nothing
         rackOwned.add (selector);
         layerSelector = selector;   // keys 1 / 2 press its buttons
         Knob split = K (P::splitNote, "SPLIT");
