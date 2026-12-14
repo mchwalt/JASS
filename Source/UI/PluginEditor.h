@@ -638,7 +638,8 @@ private:
     // --- Writing a figure by playing it (Story 15.4) ------------------------------------------
     // The write cursor is the ONE step the next played note goes into: 0-based, -1 = not recording.
     // Pure UI state — nothing about it belongs in a preset (AC9). Reset (↺) arms it at step 0, a
-    // click on any step knob moves it there, and it clears itself past LEN or when STEP SEQ goes off.
+    // click on any step knob moves it there; past LEN it wraps to step 0 (16.6 maintainer test), and
+    // ESC or STEP SEQ going off clears it.
     // One cursor for the whole rack (21.8): it sits in ONE lane's figure at a time.
     int  seqCursor = -1;
     int  seqCursorLane = 0;
@@ -683,7 +684,7 @@ private:
     void setSeqPage  (int lane, int page, bool manual);   // manual = a page-button pick (pauses FOLLOW)
     void setPercPage (int page, bool manual);
     void seqWriteNote (int midiNote);        // write the cursor's step from a played note, advance
-    void seqAdvanceCursor();                 // next step, or stop past LEN
+    void seqAdvanceCursor();                 // next step, past LEN back to step 0
     void seqSkipStep();                      // SPACE: switch this step OFF (a rest) and move on
     void seqKeepStep (bool accent);          // ENTER / Shift+ENTER: switch this step ON (plain / accented) and move on (15.9)
     // handleNoteOn runs on the AUDIO thread for hardware MIDI (MidiKeyboardState is pumped in

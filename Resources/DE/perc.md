@@ -11,10 +11,10 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
 - **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 
-**Per Tastatur.** **Shift + Klick** auf einen Schritt: ein Ring markiert ihn; die angeklickte Spur wird gewählt, der Schlag bleibt, wie er ist, nichts klingt. Bei gerastetem COPY kopiert Shift + Klick stattdessen. Die Tasten schreiben dann ins Raster:
+**Per Tastatur.** **Shift + Klick** oder **Doppelklick** auf einen Schritt: ein Ring markiert ihn; die angeklickte Spur wird gewählt, der Schlag bleibt, wie er ist (Shift + Klick spielt nichts, der Doppelklick einmal den Schlag). Bei gerastetem COPY kopieren beide stattdessen. Die Tasten schreiben dann ins Raster:
 
 - **Enter** — Schlag an, voll, und spielt ihn; **Shift+Enter** — ein leiser Schlag (leiser zu hören nur mit VEL an); der Ring rückt weiter
-- **Leertaste** — Schlag aus, der Ring rückt weiter; hinter LEN endet der Ring
+- **Leertaste** — Schlag aus, der Ring rückt weiter; hinter LEN springt er auf Schritt 1
 - **Rücktaste** — einen Schritt zurück, dieser Schlag aus
 - **← / →** — über die Schritte
 - **↑ / ↓** — wählen die Spur darüber / darunter (die Regler darunter folgen); nur solange der Ring zu sehen ist, sonst verschieben sie die Oktave

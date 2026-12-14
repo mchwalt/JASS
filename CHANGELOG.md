@@ -12,6 +12,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Changed
 
+- **STEP SEQ's writing ring jumps back to step 1 after LEN instead of ending.** Since 15.4 the
+  ring stopped writing once it passed the pattern's end, so a second pass over a figure meant
+  arming it again. A figure is a loop, and PERC's new ring (16.6) showed in the maintainer's test
+  that ending there reads as a mistake (2026-12-14); both rings now wrap and run on until **ESC**
+  (or the other usual ends: module off / on, a PERC ring, controller Stop or Record).
+
 - **Keyboards are told apart by their MIDI input, set up once: KEYS (Story 22.20).** With two or
   three keyboards on JASS (MiniLab 3, an MPK mini, a UM-ONE interface) both 22.1 and 22.19 went by
   the MIDI channel: one controller profile for all inputs, and the B CH keyboard had to be
@@ -45,7 +51,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ### Fixed
 
 - **A held SPACE no longer runs past the end of writing.** Holding SPACE to type rests let the
-  writing ring stop after LEN, and the very next auto-repeat then found no ring and stopped the
+  writing ring stop after LEN (since 16.6 it wraps instead, but ESC or a touched step can still end
+  it under a held SPACE), and the very next auto-repeat then found no ring and stopped the
   latched STEP SEQ figure or plucked the KARPLUS string (in a DAW: reached the host transport).
   SPACE taken by a writing ring (STEP SEQ's or, since 16.6, PERC's) is now ignored on repeat
   until the key is let go.
@@ -180,12 +187,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **PERC's grid from the keyboard: a writing ring (Story 16.6).** PERC was mouse-only - STEP SEQ
   has had a ring the keys drive since 15.4 / 15.6 / 15.9, PERC had no keyboard path at all beyond
   recording the pads (maintainer 2026-12-14: "bei PERC haben wir gar keine Auswahl per Pfeiltasten
-  bzw. Tastatur - alles ist Maus gesteuert"). **Shift + click** on a step sets a ring there (the
-  hit stays as it is, nothing sounds, the lane is selected); no new button, and a plain left /
-  right click still sets / clears. While the ring shows: **ENTER** sets the hit at full strength
+  bzw. Tastatur - alles ist Maus gesteuert"). **Shift + click** or a **double-click** on a step
+  sets a ring there (the hit stays as it is, the lane is selected; Shift + click is silent, the
+  double-click's first click sounds the hit once and the cell then gets back what it had); no new
+  button, and a plain left / right click still sets / clears. The double-click came from the
+  maintainer's first test - it is the gesture a hand tries first, while Shift + click stays for
+  arming without a sound. While the ring shows: **ENTER** sets the hit at full strength
   and sounds it, **Shift + ENTER** a soft one (64 - heard and shown softer only with VEL on, so its
   preview plays as the step will), **SPACE** clears it; all three move the ring one step on, so a
-  lane is typed in one pass, and past LEN the ring ends, as in STEP SEQ. **BACKSPACE** steps back
+  lane is typed in one pass, and past LEN the ring jumps back to step 1 - a beat is a loop, the
+  second pass adds the hats or accents (maintainer test: ending there felt like a mistake). **BACKSPACE** steps back
   and clears, **← / →** move along the steps, **ESC** ends it. **↑ / ↓** move it to the lane above /
   below and select that lane (the knobs below follow, the grid switches to 1-4 / 5-8) - the one
   exception to the maintainer's rule that ↑ / ↓ shift the octave globally and always: only while

@@ -317,23 +317,35 @@ public:
                 return;
             }
         pressOnSteps = true;
-        if (copyMode) { copyAt (e); return; }   // 16.6: Shift + click stamps here as a plain click
+        if (copyMode) { copyAt (e); return; }   // 16.6: Shift + click / double-click stamp as plain clicks
         // 16.6: Shift + click (either button) sets the keyboard's writing ring on the cell - the
         // hit stays as it is, nothing sounds, no paint gesture follows. Beyond LEN it is ignored.
         if (e.mods.isShiftDown())
         {
             pressOnSteps = false;
-            const int s = stepAt (e.position);
-            const int len = (int) *apvts.getRawParameterValue (Parameters::ID::percLength);
-            if (s >= 0 && s < len && arm)
-            {
-                const auto gm2 = geometry();
-                const int row = (int) ((e.position.y - gm2.r.getY()) / gm2.ch) - 1;
-                arm (shownOffset + row, s);
-                repaint();
-            }
+            armAt (e.position);
             return;
         }
+        // 16.6 (maintainer test 2026-12-14): a double-click sets the ring too. Its first click has
+        // already set (or, right, cleared) the hit and sounded it; the cell gets back the strength it
+        // had before that click, so arming leaves the beat as it was. Beyond LEN the double-click is
+        // two plain clicks.
+        if (e.getNumberOfClicks() >= 2 && cellAt (e.position) == dblCell && dblCell >= 0)
+        {
+            pressOnSteps = false;
+            const int s = stepAt (e.position);
+            const int len = (int) *apvts.getRawParameterValue (Parameters::ID::percLength);
+            if (s < len && arm)
+            {
+                pattern.setVelocity (dblCell / PercSequencer::kMaxSteps, s, dblPrevVelocity);
+                armAt (e.position);
+                dblCell = -1;
+                return;
+            }
+        }
+        dblCell = cellAt (e.position);
+        if (dblCell >= 0)
+            dblPrevVelocity = pattern.velocity (dblCell / PercSequencer::kMaxSteps, dblCell % PercSequencer::kMaxSteps);
         lastCell = -1; setAt (e);
     }
     void mouseDrag (const juce::MouseEvent& e) override
@@ -404,6 +416,29 @@ private:
                 && row >= 0 && row < kShownLanes) ? s : -1;
     }
 
+    // The cell under the pointer as lane*kMaxSteps+step (lane of the shown half), or -1.
+    int cellAt (juce::Point<float> p) const
+    {
+        const int s = stepAt (p);
+        if (s < 0)
+            return -1;
+        const auto gm = geometry();
+        const int row = (int) ((p.y - gm.r.getY()) / gm.ch) - 1;
+        return (shownOffset + row) * PercSequencer::kMaxSteps + s;
+    }
+
+    // 16.6: set the keyboard's writing ring on the cell under the pointer (Shift + click or a
+    // double-click); a step at or beyond LEN is ignored.
+    void armAt (juce::Point<float> p)
+    {
+        const int cell = cellAt (p);
+        const int len = (int) *apvts.getRawParameterValue (Parameters::ID::percLength);
+        if (cell < 0 || cell % PercSequencer::kMaxSteps >= len || ! arm)
+            return;
+        arm (cell / PercSequencer::kMaxSteps, cell % PercSequencer::kMaxSteps);
+        repaint();
+    }
+
     void copyAt (const juce::MouseEvent& e)
     {
         const int s = stepAt (e.position);
@@ -469,8 +504,10 @@ private:
     std::function<void (int lane)> audition;
     std::function<bool()> recording;   // 22.10: live recording on (REC shown); may be empty
     std::function<int()> ringStep;     // 16.6: the writing ring's step, -1 = none; may be empty
-    std::function<void (int lane, int step)> arm;   // 16.6: Shift + click sets the ring; may be empty
+    std::function<void (int lane, int step)> arm;   // 16.6: Shift + click or a double-click sets the ring; may be empty
     int lastCell = -1;   // lane*kMaxSteps+step the pointer last previewed (one sound per cell)
+    int dblCell = -1;          // 16.6: the cell a plain click last pressed - a double-click arms the ring there
+    int dblPrevVelocity = 0;   // 16.6: that cell's strength before the click, restored by the double-click
     bool copyMode = false;   // COPY latch state (header button)
     int copySource = -1;     // picked source column (ABSOLUTE step), -1 = next click picks it
     int pageOffset = 0;      // 16.3: first step of the shown page (0/48/96/144)

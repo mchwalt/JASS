@@ -11,10 +11,10 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
 - **VEL** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
 
-**From the keyboard.** **Shift + click** a step: a ring marks it; the clicked track is selected, the hit stays as it is, nothing plays. With COPY latched, Shift + click copies instead. The keys then write the grid:
+**From the keyboard.** **Shift + click** or **double-click** a step: a ring marks it; the clicked track is selected, the hit stays as it is (Shift + click plays nothing, the double-click sounds the hit once). With COPY latched, both copy instead. The keys then write the grid:
 
 - **Enter** — hit on, full, and sounds it; **Shift+Enter** — a soft hit (heard softer only with VEL on); the ring moves on
-- **Space** — hit off, the ring moves on; past LEN the ring ends
+- **Space** — hit off, the ring moves on; past LEN it jumps back to step 1
 - **Backspace** — one step back, that hit off
 - **← / →** — along the steps
 - **↑ / ↓** — select the track above / below (the knobs below follow); only while the ring shows, otherwise they shift the octave

@@ -2339,7 +2339,8 @@ void SynthyEditor::seqKeepStep(bool accent)
     seqAdvanceCursor();
 }
 
-// Next step — or stop, once the step after LEN would be reached (AC6).
+// Next step — past LEN back to step 1 (maintainer test 2026-12-14: a figure is a loop, the second
+// pass writes on; ESC ends the writing). Before, it stopped after LEN (15.4 AC6).
 void SynthyEditor::seqAdvanceCursor()
 {
     if (seqCursor < 0)
@@ -2347,7 +2348,7 @@ void SynthyEditor::seqAdvanceCursor()
     const juce::String pre = seqCursorLane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
     const int len  = (int) *processor.getAPVTS().getRawParameterValue(pre + Parameters::ID::seqLength);
     const int next = seqCursor + 1;
-    seqSetCursor(seqCursorLane, (next >= len || next >= StepSequencer::kMaxSteps) ? -1 : next);
+    seqSetCursor(seqCursorLane, (next >= len || next >= StepSequencer::kMaxSteps) ? 0 : next);
 }
 
 // --- PERC's writing ring (Story 16.6) -------------------------------------------------------------
@@ -2387,8 +2388,8 @@ void SynthyEditor::percRingReveal()
 }
 
 // ENTER (127), Shift + ENTER (64) or SPACE (0): the ring's cell gets that strength and the ring moves
-// one step on; past LEN it ends (STEP SEQ's rule). A hit set is heard as it will play - the soft one
-// softer only while VEL plays strengths; a rest is silent.
+// one step on; past LEN back to step 1 (STEP SEQ's rule; ESC ends it). A hit set is heard as it will
+// play - the soft one softer only while VEL plays strengths; a rest is silent.
 void SynthyEditor::percRingWrite(int velocity)
 {
     if (percRing < 0)
@@ -2402,7 +2403,7 @@ void SynthyEditor::percRingWrite(int velocity)
     }
     const int len  = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
     const int next = percRing + 1;
-    percSetRing((next >= len || next >= PercSequencer::kMaxSteps) ? -1 : next);
+    percSetRing((next >= len || next >= PercSequencer::kMaxSteps) ? 0 : next);
     if (percGrid != nullptr)
         percGrid->repaint();
 }
@@ -2447,7 +2448,7 @@ bool SynthyEditor::percRingKey(const juce::KeyPress& key)
     }
     if (key == juce::KeyPress::spaceKey)
     {
-        spaceKeyDown = true;   // a held SPACE past LEN must not stop a latch or pluck on the next repeat
+        spaceKeyDown = true;   // a SPACE held on after the ring ends must not stop a latch or pluck
         percRingWrite(0);
         return true;
     }
@@ -2687,7 +2688,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         seqSkipStep();
         return true;
     }
-    // 16.6: a SPACE held while a ring wrote rests runs on past LEN, where the ring ends - its
+    // 16.6: a SPACE still held after its ring ended (ESC, a STEP SEQ knob touch ...) - its
     // auto-repeat must not then stop a latched figure, pluck the string or reach the host.
     if (key == juce::KeyPress::spaceKey && spaceKeyDown)
         return true;
