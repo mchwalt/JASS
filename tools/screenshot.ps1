@@ -59,6 +59,11 @@ public class JassWin {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    // PW_RENDERFULLCONTENT = 2: the window draws itself into our bitmap - whatever lies on top of it
+    // on screen (a browser, a mail) never ends up in the picture.
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    // Per-monitor physical pixels for every call below - else GetWindowRect is DPI-virtualised.
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     // DWMWA_EXTENDED_FRAME_BOUNDS = 9: the frame as DRAWN, without the invisible resize border.
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
 
@@ -80,6 +85,8 @@ public class JassWin {
     }
 }
 '@
+
+[void][JassWin]::SetProcessDPIAware()
 
 # ---- find (or start) the window ----
 $started = $null
@@ -110,9 +117,11 @@ Write-Host ''
 # The MODULES panel is a separate top-level window of the same process. Shooting that instead of a
 # hand-measured crop keeps the picture right when the panel changes size.
 if ($Popup) {
-    $others = [JassWin]::VisibleWindowsOf([uint32] $proc.Id) | Where-Object { $_ -ne $hwnd }
-    if (-not $others) { throw "No panel is open - nothing but the main window belongs to JASS." }
-    $hwnd = $others | Select-Object -First 1
+    # The smallest visible window of the process is the panel - MainWindowHandle may already BE the
+    # panel while it has the focus, so "not the main handle" picked the rack instead (2026-12-15).
+    $all = @([JassWin]::VisibleWindowsOf([uint32] $proc.Id))
+    if ($all.Count -lt 2) { throw "No panel is open - nothing but the main window belongs to JASS." }
+    $hwnd = $all | Sort-Object { $rr = New-Object JassWin+RECT; [void][JassWin]::GetWindowRect($_, [ref] $rr); ($rr.R - $rr.L) * ($rr.B - $rr.T) } | Select-Object -First 1
 }
 
 # ---- measure ----
@@ -130,10 +139,28 @@ if ($Region) {
 if ($w -le 0 -or $h -le 0) { throw ("Nothing to capture: {0} by {1}" -f $w, $h) }
 
 # ---- shoot ----
+# The window renders itself (PrintWindow), never a copy of the screen: a window lying on top of JASS
+# went into the picture with CopyFromScreen (2026-12-15). PrintWindow draws the whole window rect,
+# so the extended frame / region is cropped out of it afterwards.
+$wr = New-Object JassWin+RECT
+[void][JassWin]::GetWindowRect($hwnd, [ref] $wr)
+$full = New-Object System.Drawing.Bitmap ($wr.R - $wr.L), ($wr.B - $wr.T)
+$gf   = [System.Drawing.Graphics]::FromImage($full)
+$hdc  = $gf.GetHdc()
+$okPw = [JassWin]::PrintWindow($hwnd, $hdc, 2)
+$gf.ReleaseHdc($hdc)
+$gf.Dispose()
+if (-not $okPw) { $full.Dispose(); throw "PrintWindow failed - nothing captured" }
+# DWM's frame and GetWindowRect can disagree (DPI scaling): clamp the crop into the bitmap.
+$cx = [Math]::Max(0, [Math]::Min($x - $wr.L, $full.Width  - 1))
+$cy = [Math]::Max(0, [Math]::Min($y - $wr.T, $full.Height - 1))
+$w  = [Math]::Min($w, $full.Width  - $cx)
+$h  = [Math]::Min($h, $full.Height - $cy)
 $bmp = New-Object System.Drawing.Bitmap $w, $h
 $g   = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($x, $y, 0, 0, (New-Object System.Drawing.Size $w, $h))
+$g.DrawImage($full, (New-Object System.Drawing.Rectangle 0, 0, $w, $h), (New-Object System.Drawing.Rectangle $cx, $cy, $w, $h), [System.Drawing.GraphicsUnit]::Pixel)
 $g.Dispose()
+$full.Dispose()
 
 $null = New-Item -ItemType Directory -Force -Path $OutDir
 $out  = Join-Path (Resolve-Path $OutDir) ($Name + '.png')
