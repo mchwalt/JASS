@@ -20,6 +20,10 @@ struct ModuleSpec
     rack::SizeClass  size {};
     bool defaultVisible = true;
     bool alignRight = false;     // pack right within the zone row (MASTER BUS: STEREO/MASTER/COMPRESSOR)
+    // AD-16 (Story 21.5): a PATCH module — it exists once per layer. Layer A keeps the ids as written,
+    // layer B gets the same params with every id prefixed "b" (createParameterLayout's second walk).
+    // false = an INSTRUMENT module (master bus, sequencers, boxes, displays, keyboard): one for both.
+    bool layered = false;
     std::vector<ParamSpec> params;
 
     // Optional hooks for the few non-pure modules (CROSS MOD, STRING, WAVETABLE, displays):
@@ -61,6 +65,8 @@ inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
         {
             rack::Knob k { p.id, p.uiLabel };
             k.modTarget = p.modTarget;   // same type now (rack::ModTarget is an alias for LFOTarget)
+            k.textFromValue = p.textFromValue;   // optional spec-level read-out (LFO RATE in seconds)
+            k.valueFromText = p.valueFromText;   // ...and its inverse for the editable value box
             if (p.freqDisplay)
             {
                 k.toDisplay   = [] (double base,  double ratio) { return base  * ratio; };
@@ -81,7 +87,7 @@ inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
         for (const auto& id : m.bodyOrder)
         {
             if (id.isEmpty()) { d.body.push_back (rack::Caption { {} }); continue; }
-            // "step:<n>" (AD-14): a PATTERN cell — a knob bound to PatternStore::step, no
+            // "step:<n>" (AD-14): a PATTERN cell — a knob bound to a PatternStore figure (steps[lane]), no
             // parameter behind it. Captioned with its number, like the step knobs always were.
             if (id.startsWith ("step:"))
             {

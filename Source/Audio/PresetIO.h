@@ -17,7 +17,7 @@
 // canonical (no-space) names the old format used, so old presets keep loading after the rename.
 namespace PresetIO
 {
-    inline const juce::StringArray kWaveform   { "Sine", "Sawtooth", "Square", "Triangle" };
+    inline const juce::StringArray kWaveform   { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" };   // append-only (21.10)
     inline const juce::StringArray kMixMode    { "Additive", "RingMod", "FM" };
     inline const juce::StringArray kMixSrc     { "OSC 1", "OSC 2", "OSC 3" };   // Epic 5
     inline const juce::StringArray kFilterType { "Off", "Lowpass", "Highpass" };
@@ -31,7 +31,9 @@ namespace PresetIO
     inline const juce::StringArray kArpMode     { "Up", "Down", "UpDown", "Random" };
     inline const juce::StringArray kPhaserType  { "Phaser", "Flanger" };   // Feature 2 (append-only; C# ignores)
     inline const juce::StringArray kGlideMode   { "Mono", "Poly" };        // Feature 4 (append-only; C# ignores)
-    inline const juce::StringArray kModSource   { "LFO1", "Envelope", "Velocity", "LFO2", "LFO3", "LFO4", "ChaosX", "ChaosY" };   // Epic 8 (append-only)
+    inline constexpr const char* kModSourceNames[] { "LFO1", "Envelope", "Velocity", "LFO2", "LFO3", "LFO4", "ChaosX", "ChaosY", "ModWheel" };   // Epic 8 (append-only; == ModSource)
+    static_assert (std::size (kModSourceNames) == (size_t) ModMatrixConfig::kNumSources, "kModSource must list every ModSource");
+    inline const juce::StringArray kModSource   (kModSourceNames, (int) std::size (kModSourceNames));
     // Mod-matrix MODULE names — generated from the single source (ModMatrixCatalog.h). Index == ModDest.
     inline const juce::StringArray kModModule = [] { juce::StringArray a;
         for (int i = 0; i < ModDest::kNumModules; ++i) a.add (ModDest::moduleLabel (i)); return a; }();
@@ -40,7 +42,17 @@ namespace PresetIO
     // Bumped to 2 in the layout era (Story 4.3: RackLayout added). Loading is version-tolerant:
     // applyVar always factory-resets first, so older files (v1 / no version) load safely and
     // missing fields fall back to factory. The number is for future *value* migrations.
-    constexpr int kFormatVersion = 10;  // v10 = every field is ALWAYS written, defaults included
+    constexpr int kFormatVersion = 12;  // v12 (Story 21.8, 2026-11-23) = STEP SEQ and ARP are patch
+                                        //       modules: "StepSeq" (with its "Steps" and "LatchRoot")
+                                        //       and "Arp" move from "Instrument" into "LayerA" /
+                                        //       "LayerB"; their TARGET is gone. A v11 file's
+                                        //       "Instrument.StepSeq" / ".Arp" is read into the layer(s)
+                                        //       its "LayerTarget" named (Auto / A: layer A).
+                                        // v11 (AD-16, 2026-11-16) = grouped by layer: "Instrument",
+                                        //       "LayerA", "LayerB" (maintainer: "das .jass-Format um eine
+                                        //       Gruppierung nach Layer aufbohren"). v10 kept everything
+                                        //       but layer B on the root; readers take both.
+                                        // v10 = every field is ALWAYS written, defaults included
                                         //       (maintainer 2026-08-29: "beim Lesen kenne ich die
                                         //       Defaults nicht" — a terse file is only terse for the
                                         //       writer). Readers still accept omissions (missing ⇒
@@ -148,7 +160,8 @@ namespace PresetIO
         // presets that introduced the STEP SEQ — both retired 2026-08-11: `DAF Beat` plays the same
         // bass figure with PERC underneath it, which is the better demonstration of either, and a
         // drum map driven through the STEP SEQ was the workaround PERC replaced. F9 was taken by
-        // `Grain Cloud` on 2026-09-21.
+        // `Grain Cloud` on 2026-09-21; F10 by `SuperSawDemo` on 2026-12-04.
+        slots[9]  = "SuperSawDemo";     // 21.10: two SuperSaws an octave apart over a sine sub, Pseudo-Stereo (user-authored)
         slots[10] = "DAF Beat";         // 16.1: the bass figure with PERC underneath it
         slots[11] = "Los Ninos";        // Liaisons Dangereuses: 24-step polymetric bass over 4/4 PERC
         return slots;
@@ -231,6 +244,15 @@ namespace PresetIO
         return {};
     }
 
+    // 22.23: the key is in the file at all (an empty value counts) - tells an older build's file apart.
+    inline bool hasSetting(const juce::String& key)
+    {
+        if (! settingsFile().existsAsFile()) return false;
+        auto v = juce::JSON::parse(settingsFile().loadFileAsString());
+        auto* obj = v.getDynamicObject();
+        return obj != nullptr && obj->hasProperty(key);
+    }
+
     inline void setSetting(const juce::String& key, const juce::String& value)
     {
         juce::var v;
@@ -239,6 +261,18 @@ namespace PresetIO
         if (v.getDynamicObject() == nullptr)
             v = juce::var(new juce::DynamicObject());
         v.getDynamicObject()->setProperty(key, value);
+        settingsFile().replaceWithText(juce::JSON::toString(v, false));
+    }
+
+    // Story 22.20: a key that is no longer read (22.19's "LayerBChannel", 22.1's "ControllerProfile")
+    // leaves the file on the next write of the keyboards. Missing file or key: nothing to do.
+    inline void removeSetting(const juce::String& key)
+    {
+        if (! settingsFile().existsAsFile()) return;
+        auto v = juce::JSON::parse(settingsFile().loadFileAsString());
+        auto* obj = v.getDynamicObject();
+        if (obj == nullptr || ! obj->hasProperty(key)) return;
+        obj->removeProperty(key);
         settingsFile().replaceWithText(juce::JSON::toString(v, false));
     }
 
@@ -485,12 +519,28 @@ namespace PresetIO
     struct InstanceHooks
     {
         std::function<void(const juce::String& setName, const juce::String& targetParamId)> requestSamplerSet;
+        // Withdraw whatever set is still being fetched for that selector (review 2026-11-18): a
+        // request outlives the load that issued it, and must not land on a layer reset since.
+        std::function<void(const juce::String& targetParamId)> cancelSamplerSet;
         juce::String pendingSamplerSetName;
         juce::String pendingPercKitName;      // the same guard for PERC's kit (Story 16.1)
-        std::function<int()>     seqLatchRoot;
-        std::function<void(int)> applySeqLatchRoot;
+        juce::String pendingBSamplerSetName;  // ...and for layer B's SAMPLER (AD-16, Story 21.5)
+        // The pending name that belongs to a set selector (samplerSet, bsamplerSet, percKit).
+        juce::String& pendingFor (const juce::String& paramId)
+        {
+            if (paramId == Parameters::ID::percKit) return pendingPercKitName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return pendingBSamplerSetName;
+            return pendingSamplerSetName;
+        }
+        // STEP SEQ latch per lane (Story 21.8: lane = layer, 0 = A, 1 = B).
+        std::function<int(int lane)>            seqLatchRoot;
+        std::function<void(int lane, int note)> applySeqLatchRoot;
         std::function<float(const juce::String& paramId)> presetBaseline01;
+        std::function<float(const juce::String& paramId)> factoryValue01;   // the Init value (normalised), -1 = the declared default
         std::function<void(bool)> setPresetLoading;
+        // A single-layer LOAD keeps layer B (loadPreset): the processor then spares B's voices from
+        // the load's voice kill. Set around loadFromFile, message thread.
+        std::function<void(bool)> setLoadKeepsLayerB;
         PatternStore* patterns = nullptr;
     };
     inline juce::CriticalSection& hooksLock() { static juce::CriticalSection l; return l; }
@@ -596,55 +646,31 @@ namespace PresetIO
     // ── Export ──
     // `modified` flags an unsaved working state (only meaningful for LiveState;
     // a freshly saved named preset is by definition unmodified).
-    inline juce::var toVar(APVTS& a, const juce::String& name, bool modified = false)
+    // The NAME of the set a selector points at (or is still fetching): what a patch persists
+    // beside the session-local index (toVar), and since 2026-10-19 what a DAW project persists
+    // too. An index into a store whose contents and ORDER depend on what is installed, and on
+    // what has finished loading, is no identity for a drum kit.
+    inline juce::String currentSetName (APVTS& a, const char* paramId)
+    {
+        const bool perc = (juce::String (paramId) == Parameters::ID::percKit);
+        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - (perc ? 1 : 0);   // KIT counts from 1
+        const auto& pending = hooks(a).pendingFor (paramId);
+        if (pending.isNotEmpty())
+            return pending;   // a set still being fetched for this patch wins over the index
+        const auto* set = SampleBankStore::instance().getSet (idx);
+        return set != nullptr ? set->getName() : juce::String();
+    }
+
+    // The lane (= layer) an id prefix belongs to: "" = A (0), "b" = B (1). Story 21.8.
+    inline int laneOfPrefix (const juce::String& prefix) { return prefix.isEmpty() ? 0 : 1; }
+    inline juce::String prefixOfLane (int lane) { return lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix); }
+
+    // The STEP SEQ's content inside a layer's "StepSeq" object (Story 21.8: STEP SEQ is a patch
+    // module, so its figure and latch travel with the layer): "LatchRoot" and the "Steps" array.
+    inline void writeStepSeqContent (APVTS& a, const juce::String& prefix, juce::DynamicObject& root)
     {
         using namespace detail;
-        auto* root = new juce::DynamicObject();
-        root->setProperty("FormatVersion", kFormatVersion);
-        root->setProperty("Name", name);
-        root->setProperty("Modified", modified);
-
-        // Every module writes its own nested object (spec-driven; Source/Modules/*Specs.h).
-        Modules::writeState(a, *root);
-
-        // Rack layout (Story 4.3, AD-11): append-only. The editor's Rack stores the custom
-        // layout as a JSON string on apvts.state ("rackLayout"); mirror it into the preset as
-        // a nested, readable "RackLayout" field. Absent when the layout is the default ⇒ field
-        // omitted (clean preset, missing⇒default on load; the C# app ignores the unknown field).
-        if (auto s = a.state.getProperty(juce::Identifier("rackLayout")).toString(); s.isNotEmpty())
-            root->setProperty("RackLayout", juce::JSON::parse(s));
-
-        // SAMPLER (Story 12.1): persist the selected sample's NAME alongside the session-local SET
-        // index, so applyVar can re-resolve it from the Samples folder across sessions.
-        {
-            const int idx = static_cast<int>(*a.getRawParameterValue(ID::samplerSet));
-            const auto* set = SampleBankStore::instance().getSet(idx);
-            // A set still being fetched for this patch wins over whatever the index points at
-            // right now (see pendingSamplerSetName) — otherwise a save during the load would
-            // rewrite the patch to a different instrument.
-            const juce::String setName = hooks(a).pendingSamplerSetName.isNotEmpty() ? hooks(a).pendingSamplerSetName
-                                       : (set != nullptr ? set->getName() : juce::String());
-            if (setName.isNotEmpty())
-                if (auto* mod = root->getProperty("Sampler").getDynamicObject())
-                    mod->setProperty("File", setName);
-        }
-
-        // PERC (Story 16.1): the same treatment for the drum kit, and for the same reason — KIT is
-        // an index into a store whose contents depend on what is installed locally. A preset that
-        // carried only the index would point at whatever set happens to sit there on another
-        // machine, which for a drum pattern means a piano.
-        {
-            const int idx = static_cast<int>(*a.getRawParameterValue(ID::percKit)) - 1;   // 0 = no kit
-            const auto* set = SampleBankStore::instance().getSet(idx);
-            const juce::String kitName = hooks(a).pendingPercKitName.isNotEmpty() ? hooks(a).pendingPercKitName
-                                       : (set != nullptr ? set->getName() : juce::String());
-            // "File", not "Kit": the module's own writeState already puts the session-local INDEX
-            // under "Kit". The name goes beside it, exactly as the SAMPLER stores "Set" + "File".
-            if (kitName.isNotEmpty())
-                if (auto* mod = root->getProperty("Perc").getDynamicObject())
-                    mod->setProperty("File", kitName);
-        }
-
+        const int lane = juce::jlimit (0, PatternStore::kStepLanes - 1, laneOfPrefix (prefix));
         // STEP SEQ (Story 15.5): the root the figure is LATCHED to. Since the latch outlives the key
         // that started it, a patch can be saved while a figure is running — and then it should come
         // back running, on the same note. That is what makes a sequencer patch play itself when it
@@ -652,8 +678,8 @@ namespace PresetIO
         // state, it has no knob, and automating it would be meaningless. Absent / -1 ⇒ the patch
         // loads silent, which is every preset written before this field existed.
         if (hooks(a).seqLatchRoot)
-            if (const int n = hooks(a).seqLatchRoot(); n >= 0)
-                if (auto* mod = root->getProperty("StepSeq").getDynamicObject())
+            if (const int n = hooks(a).seqLatchRoot(lane); n >= 0)
+                if (auto* mod = root.getProperty("StepSeq").getDynamicObject())
                     mod->setProperty("LatchRoot", n);
 
         // STEP SEQ steps as an ARRAY of note objects (FormatVersion 7, story 15.2) — a figure in
@@ -661,12 +687,12 @@ namespace PresetIO
         // keys the spec pass wrote above. Per step: "On", "Note" — the ABSOLUTE MIDI note,
         // canonical (maintainer's design 2026-08-24; the key name was reserved when the Comment
         // field landed) — "Name", its spelled form, generated purely for the reader's eyes (the
-        // loader ignores it, so number and name can never diverge), and "Accent" (15.2, omitted
-        // when plain so the common case stays terse). Absolute pitch is resolved against the
-        // latch root written just above — or C3 (48), the keyboard's default C, for a patch saved
-        // without a running figure. applyVar reverses the same rule, so offsets round-trip
+        // loader ignores it, so number and name can never diverge), "Accent" (15.2) and "Gate" (15.7),
+        // both always written since v10. Absolute pitch is resolved against the latch root written
+        // just above — or C3 (48), the keyboard's default C, for a patch saved without a running
+        // figure. applyVar reverses the same rule, so offsets round-trip
         // exactly and the figure still transposes with the played key.
-        if (auto* mod = root->getProperty("StepSeq").getDynamicObject())
+        if (auto* mod = root.getProperty("StepSeq").getDynamicObject())
         {
             const int ref = mod->hasProperty("LatchRoot") ? (int) mod->getProperty("LatchRoot") : 48;
             // The figure comes from the PatternStore (AD-14), not from parameters. Only the USED
@@ -675,9 +701,9 @@ namespace PresetIO
             // differs from factory default (OFF, pitch 0, plain, gate 100) so material parked
             // beyond the LEN line survives the round-trip. The reader has always tolerated a
             // short array: it factory-resets first, so a missing step IS the default.
-            const StepPattern* fig = hooks(a).patterns != nullptr ? &hooks(a).patterns->step : nullptr;
+            const StepPattern* fig = hooks(a).patterns != nullptr ? &hooks(a).patterns->steps[(size_t) lane] : nullptr;
             int used = juce::jlimit(1, (int) StepPattern::kMaxSteps,
-                                    (int) *a.getRawParameterValue(ID::seqLength));
+                                    (int) *a.getRawParameterValue(prefix + ID::seqLength));
             if (fig != nullptr)
                 used = juce::jmax(used, fig->lastUsed() + 1);
             // …rounded UP to a full 16-step bar (maintainer 2026-09-02, the Laufindex formula
@@ -714,44 +740,26 @@ namespace PresetIO
             mod->setProperty("Steps", juce::var(steps));
         }
 
-        // PERC lanes as an ARRAY of lane objects (FormatVersion 9) — the same cure the v7 pass
-        // above applied to STEP SEQ: a drum pattern in the file reads as a groove, not as 140
-        // flat keys. Per lane: "Note" (the kit key, canonical), "Name" (the GM drum name,
-        // generated purely for the reader — the loader ignores it, so number and name can never
-        // diverge), "Amp", "Pan", and "Steps" — the step row as one string, 'X' = hit,
-        // '.' = rest, exactly the row the PERC grid shows.
-        if (auto* mod = root->getProperty("Perc").getDynamicObject())
+    }
+
+    // ── The patch part of a preset (AD-16, Story 21.5) ──────────────────────────────────────
+    // What a PATCH writes beyond its spec-driven module objects: the SAMPLER set's name and the
+    // MOD MATRIX routings as an array. One routine for both layers — layer A on the preset root
+    // (prefix ""), layer B inside "LayerB" (prefix "b"), under the same object and field names.
+    inline void writePatchExtras (APVTS& a, const juce::String& prefix, juce::DynamicObject& root)
+    {
+        using namespace detail;
+        // SAMPLER (Story 12.1): persist the selected sample's NAME alongside the session-local SET
+        // index, so applyVar can re-resolve it from the Samples folder across sessions. A set
+        // still being fetched for this patch wins over whatever the index points at right now
+        // (see pendingSamplerSetName) — otherwise a save during the load would rewrite the patch
+        // to a different instrument.
         {
-            int nLanes = 0;   // counted, not assumed — the spec is the single source
-            while (mod->hasProperty("Note" + juce::String(nLanes + 1))) ++nLanes;
-            // The rows come from the PatternStore (AD-14), not from parameters. Only the used
-            // cells are written (same cure as the STEP SEQ array above — 16 pages would be four
-            // 768-dot rows in every file): up to LENGTH, extended to the last hit in any lane so
-            // hits parked beyond it survive. All rows share one width — the grid alignment is
-            // what makes the file readable. Reading pads with rests, as ever.
-            const PercPattern* grid = hooks(a).patterns != nullptr ? &hooks(a).patterns->perc : nullptr;
-            int used = juce::jlimit(1, (int) PercPattern::kMaxSteps, (int) mod->getProperty("Length"));
-            if (grid != nullptr)
-                used = juce::jmax(used, grid->lastHit() + 1);
-            juce::Array<juce::var> lanes;
-            for (int l = 1; l <= nLanes; ++l)
-            {
-                const juce::String L((l));
-                auto* ln = new juce::DynamicObject();
-                const int note = (int) mod->getProperty("Note" + L);
-                ln->setProperty("Note", note);
-                if (const juce::String gm (juce::MidiMessage::getRhythmInstrumentName(note)); gm.isNotEmpty())
-                    ln->setProperty("Name", gm);
-                ln->setProperty("Amp", mod->getProperty("Amp" + L));
-                ln->setProperty("Pan", mod->getProperty("Pan" + L));
-                ln->setProperty("Steps", grid != nullptr ? grid->laneString(l - 1, used)
-                                                         : juce::String::repeatedString(".", used));
-                lanes.add(juce::var(ln));
-                mod->removeProperty("Note" + L);
-                mod->removeProperty("Amp" + L);
-                mod->removeProperty("Pan" + L);
-            }
-            mod->setProperty("Lanes", juce::var(lanes));
+            const juce::String setParam = prefix + ID::samplerSet;
+            const juce::String setName = currentSetName (a, setParam.toRawUTF8());
+            if (setName.isNotEmpty())
+                if (auto* mod = root.getProperty("Sampler").getDynamicObject())
+                    mod->setProperty("File", setName);
         }
 
         // MOD MATRIX routings as an ARRAY of slot objects (FormatVersion 9), same reasoning. The
@@ -760,7 +768,7 @@ namespace PresetIO
         // stays the persisted INT index into the module's param list — "ParamName" spells it out
         // for the reader and is ignored by the loader, like the STEP SEQ "Name" — then "Amount"
         // and "Quant".
-        if (auto* mod = root->getProperty("ModMatrix").getDynamicObject())
+        if (auto* mod = root.getProperty("ModMatrix").getDynamicObject())
         {
             int nSlots = 0;
             while (mod->hasProperty("Slot" + juce::String(nSlots + 1) + "Source")) ++nSlots;
@@ -793,6 +801,135 @@ namespace PresetIO
             mod->setProperty("Slots", juce::var(slots));
         }
 
+        writeStepSeqContent(a, prefix, root);   // 21.8: the layer's own STEP SEQ figure + latch
+    }
+
+    // Layer B differs from a fresh layer? (Then it is written even while it does not play — a parked
+    // second sound survives a save.) "Fresh" is B's Init — RESET gives B its own bass since
+    // 2026-11-18, and applyVar puts that Init back when a file has no LayerB — so a single-layer
+    // sound saved after RESET stays a single-layer file, and an A+B load of it keeps the player's
+    // B (review 2026-11-18). A B at the bare declared defaults (an older state) differs from Init
+    // and is written as it is, so it round-trips exactly.
+    inline bool layerBIsDefault (APVTS& a)
+    {
+        // 21.8: B's STEP SEQ figure and latch are part of the layer — a B with a figure is in use.
+        if (hooks (a).patterns != nullptr && hooks (a).patterns->steps[1].lastUsed() >= 0)
+            return false;
+        if (hooks (a).seqLatchRoot && hooks (a).seqLatchRoot (1) >= 0)
+            return false;
+        for (const auto& id : Modules::layeredParamIds())
+        {
+            const juce::String bid = juce::String (Modules::kLayerBPrefix) + id;
+            if (auto* p = a.getParameter (bid))
+            {
+                float init = p->getDefaultValue();
+                if (hooks (a).factoryValue01)
+                    if (const float f = hooks (a).factoryValue01 (bid); f >= 0.0f) init = f;
+                if (std::abs (p->getValue() - init) > 1.0e-6f)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    inline juce::var toVar(APVTS& a, const juce::String& name, bool modified = false)
+    {
+        using namespace detail;
+        auto* root = new juce::DynamicObject();
+        root->setProperty("FormatVersion", kFormatVersion);
+        root->setProperty("Name", name);
+        root->setProperty("Modified", modified);
+
+        // Every module writes its own nested object (spec-driven; Source/Modules/*Specs.h), grouped
+        // by what it belongs to (v11): the instrument, layer A's patch, layer B's patch (below).
+        auto* inst = new juce::DynamicObject();
+        auto* layerA = new juce::DynamicObject();
+        Modules::writeInstrumentState(a, *inst);
+        Modules::writeLayerState(a, {}, *layerA);
+        root->setProperty("Instrument", juce::var(inst));
+        root->setProperty("LayerA", juce::var(layerA));
+
+        // Rack layout (Story 4.3, AD-11): append-only. The editor's Rack stores the custom
+        // layout as a JSON string on apvts.state ("rackLayout"); mirror it into the preset as
+        // a nested, readable "RackLayout" field. Absent when the layout is the default ⇒ field
+        // omitted (clean preset, missing⇒default on load; the C# app ignores the unknown field).
+        if (auto s = a.state.getProperty(juce::Identifier("rackLayout")).toString(); s.isNotEmpty())
+            root->setProperty("RackLayout", juce::JSON::parse(s));
+
+        // PERC (Story 16.1): the same treatment for the drum kit, and for the same reason — KIT is
+        // an index into a store whose contents depend on what is installed locally. A preset that
+        // carried only the index would point at whatever set happens to sit there on another
+        // machine, which for a drum pattern means a piano.
+        {
+            const int idx = static_cast<int>(*a.getRawParameterValue(ID::percKit)) - 1;   // 0 = no kit
+            const auto* set = SampleBankStore::instance().getSet(idx);
+            const juce::String kitName = hooks(a).pendingPercKitName.isNotEmpty() ? hooks(a).pendingPercKitName
+                                       : (set != nullptr ? set->getName() : juce::String());
+            // "File", not "Kit": the module's own writeState already puts the session-local INDEX
+            // under "Kit". The name goes beside it, exactly as the SAMPLER stores "Set" + "File".
+            if (kitName.isNotEmpty())
+                if (auto* mod = inst->getProperty("Perc").getDynamicObject())
+                    mod->setProperty("File", kitName);
+        }
+
+        // PERC lanes as an ARRAY of lane objects (FormatVersion 9) — the same cure the v7 pass
+        // above applied to STEP SEQ: a drum pattern in the file reads as a groove, not as 140
+        // flat keys. Per lane: "Note" (the kit key, canonical), "Name" (the GM drum name,
+        // generated purely for the reader — the loader ignores it, so number and name can never
+        // diverge), "Amp", "Pan", and "Steps" — the step row as one string, 'X' = hit,
+        // '.' = rest, exactly the row the PERC grid shows.
+        if (auto* mod = inst->getProperty("Perc").getDynamicObject())
+        {
+            int nLanes = 0;   // counted, not assumed — the spec is the single source
+            while (mod->hasProperty("Note" + juce::String(nLanes + 1))) ++nLanes;
+            // The rows come from the PatternStore (AD-14), not from parameters. Only the used
+            // cells are written (same cure as the STEP SEQ array above — 16 pages would be four
+            // 768-dot rows in every file): up to LENGTH, extended to the last hit in any lane so
+            // hits parked beyond it survive. All rows share one width — the grid alignment is
+            // what makes the file readable. Reading pads with rests, as ever.
+            const PercPattern* grid = hooks(a).patterns != nullptr ? &hooks(a).patterns->perc : nullptr;
+            int used = juce::jlimit(1, (int) PercPattern::kMaxSteps, (int) mod->getProperty("Length"));
+            if (grid != nullptr)
+                used = juce::jmax(used, grid->lastHit() + 1);
+            juce::Array<juce::var> lanes;
+            for (int l = 1; l <= nLanes; ++l)
+            {
+                const juce::String L((l));
+                auto* ln = new juce::DynamicObject();
+                const int note = (int) mod->getProperty("Note" + L);
+                ln->setProperty("Note", note);
+                if (const juce::String gm (juce::MidiMessage::getRhythmInstrumentName(note)); gm.isNotEmpty())
+                    ln->setProperty("Name", gm);
+                ln->setProperty("Amp", mod->getProperty("Amp" + L));
+                ln->setProperty("Pan", mod->getProperty("Pan" + L));
+                ln->setProperty("Steps", grid != nullptr ? grid->laneString(l - 1, used)
+                                                         : juce::String::repeatedString(".", used));
+                // 22.10: "Vel" (two hex digits per step, 00 = rest) only when the lane holds a
+                // hit below full strength - a pattern without one writes exactly what it did.
+                if (grid != nullptr)
+                    if (const auto vel = grid->laneVelString(l - 1, used); vel.isNotEmpty())
+                        ln->setProperty("Vel", vel);
+                lanes.add(juce::var(ln));
+                mod->removeProperty("Note" + L);
+                mod->removeProperty("Amp" + L);
+                mod->removeProperty("Pan" + L);
+            }
+            mod->setProperty("Lanes", juce::var(lanes));
+            mod->removeProperty("Lane");   // 16.4: LANE is view state - a preset neither carries nor moves it
+        }
+
+        writePatchExtras(a, {}, *layerA);   // layer A: sampler name + matrix slots
+
+        // Layer B (AD-16): the patch modules once more, same object/field names, inside "LayerB".
+        // Omitted while B is off AND untouched — a single-layer preset stays the file it was.
+        if (juce::roundToInt (a.getRawParameterValue(ID::layerMode)->load()) != 0 || ! layerBIsDefault(a))
+        {
+            auto* lb = new juce::DynamicObject();
+            Modules::writeLayerState(a, Modules::kLayerBPrefix, *lb);
+            writePatchExtras(a, Modules::kLayerBPrefix, *lb);
+            root->setProperty("LayerB", juce::var(lb));
+        }
+
         return juce::var(root);
     }
 
@@ -807,21 +944,6 @@ namespace PresetIO
     // ── Import (LEGACY FLAT reader, v<3) ──
     // Reads the OLD flat .synthy format. Retained ONLY to convert existing presets to v3 once
     // (see convertLegacyPresetsToV3). New code uses applyVar (nested) below.
-    // The NAME of the set a selector points at (or is still fetching): what a patch persists
-    // beside the session-local index (toVar), and since 2026-10-19 what a DAW project persists
-    // too. An index into a store whose contents and ORDER depend on what is installed, and on
-    // what has finished loading, is no identity for a drum kit.
-    inline juce::String currentSetName (APVTS& a, const char* paramId)
-    {
-        const bool perc = (juce::String (paramId) == Parameters::ID::percKit);
-        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - (perc ? 1 : 0);   // KIT counts from 1
-        const auto& pending = perc ? hooks(a).pendingPercKitName : hooks(a).pendingSamplerSetName;
-        if (pending.isNotEmpty())
-            return pending;   // a set still being fetched for this patch wins over the index
-        const auto* set = SampleBankStore::instance().getSet (idx);
-        return set != nullptr ? set->getName() : juce::String();
-    }
-
     // Re-resolve a set by NAME into `paramId` — the body of applyVar's resolveSet, shared with the
     // DAW-state restore (setStateInformation). Already loaded ⇒ select it; otherwise the background
     // loader (12.6) fetches it first and selects it when it lands, `pending` guarding the LiveState
@@ -840,6 +962,8 @@ namespace PresetIO
             return;
         }
         pending.clear();
+        if (hooks(a).cancelSamplerSet)
+            hooks(a).cancelSamplerSet (paramId);   // an older request for this selector must not land on top
         if (idx < 0)
         {
             auto matches = samplesFolder().findChildFiles (juce::File::findFiles, false, name + ".*");
@@ -875,7 +999,8 @@ namespace PresetIO
         // falls back to factory instead of inheriting the previously loaded patch. (Per-field
         // readers below use the now-default current value as their "missing key" fallback.)
         for (auto* p : a.processor.getParameters())
-            p->setValueNotifyingHost(p->getDefaultValue());
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp == nullptr || rp->paramID != ID::percLane)   // 16.4: view state
+                p->setValueNotifyingHost(p->getDefaultValue());
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);   // factory layout baseline
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
@@ -1049,32 +1174,56 @@ namespace PresetIO
     }
 
     // ── Import (nested v3 — the live reader) ──
-    inline void applyVar(APVTS& a, const juce::var& v)
+    // MOD MATRIX "Slots" from the v9 ARRAY (see writePatchExtras): rebuild the flat keys the spec
+    // pass understands and run it on just that module — the label → index mapping keeps living in
+    // ModuleRegistry. `prefix` picks the layer (AD-16): "" = A, "b" = B. Older files carry the flat
+    // keys directly and were read by the spec pass already.
+    inline void readMatrixSlots (APVTS& a, const juce::String& prefix, const juce::var& src)
     {
-        if (! v.isObject())
+        auto* mod = src["ModMatrix"].getDynamicObject();
+        if (mod == nullptr)
             return;
-        // Couplings off while the snapshot lands (see setPresetLoading) — the writes below would
-        // otherwise fire them hundreds of times against half-applied intermediate states.
-        if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(true);
-        // A preset is a COMPLETE snapshot: factory-reset every parameter first, then layer the
-        // file's values on top (missing field => factory default). Clear the rack-layout baseline.
-        for (auto* p : a.processor.getParameters())
-            p->setValueNotifyingHost(p->getDefaultValue());
-        a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);
-        if (hooks(a).patterns) { hooks(a).patterns->perc.clear(); hooks(a).patterns->step.clear(); }   // AD-14: part of the snapshot too
+        auto* slots = mod->getProperty("Slots").getArray();
+        if (slots == nullptr)
+            return;
+        auto* flat = new juce::DynamicObject();
+        for (int n = 0; n < slots->size(); ++n)
+        {
+            const auto& sl = slots->getReference(n);
+            if (! sl.isObject()) continue;
+            const juce::String k = "Slot" + juce::String(n + 1);
+            flat->setProperty(k + "Source", sl["Source"]);
+            flat->setProperty(k + "Module", sl["Module"]);
+            flat->setProperty(k + "Param",  sl["Param"]);   // "ParamName" is reader-only
+            flat->setProperty(k + "Amount", sl["Amount"]);
+            if (! sl["Quant"].isVoid())
+                flat->setProperty(k + "Quant", sl["Quant"]);   // omitted = "Off" (default)
+        }
+        auto* rt = new juce::DynamicObject();
+        rt->setProperty("ModMatrix", juce::var(flat));
+        if (prefix.isEmpty()) Modules::readState(a, juce::var(rt));
+        else                  Modules::readLayerState(a, prefix, juce::var(rt));
+    }
 
-        Modules::readState(a, v);   // each module reads its own nested object (spec-driven)
-
+    // The STEP SEQ content of one layer's "StepSeq" object into lane `lane`'s figure (Story 21.8;
+    // the reader half of writeStepSeqContent). Returns the stored latch root, -1 = none.
+    inline int readStepSeqContent (APVTS& a, int lane, const juce::var& seqObj)
+    {
+        jassert (lane >= 0 && lane < PatternStore::kStepLanes);
+        lane = juce::jlimit (0, PatternStore::kStepLanes - 1, lane);
         // STEP SEQ steps into the PatternStore (AD-14). A v7+ file carries the ARRAY of note
         // objects (see toVar): the absolute "Note" minus the file's latch root (C3 = 48 when
         // none) restores the engine's offset; "Name" is readability only and deliberately
         // ignored — the number is canonical. A pre-v7 file carries flat Pitch<n>/Step<n> keys —
         // until 18.5 the spec pass read those as parameters; now this is their one reader.
-        if (auto* seq = v["StepSeq"].getDynamicObject())
+        int latch = -1;
+        if (auto* seq = seqObj.getDynamicObject())
         {
+            if (seq->hasProperty ("LatchRoot"))
+                latch = (int) seq->getProperty ("LatchRoot");
             const int ref = seq->hasProperty("LatchRoot")
                                 ? juce::jlimit(0, 127, (int) seq->getProperty("LatchRoot")) : 48;
-            StepPattern* fig = hooks(a).patterns != nullptr ? &hooks(a).patterns->step : nullptr;
+            StepPattern* fig = hooks(a).patterns != nullptr ? &hooks(a).patterns->steps[(size_t) lane] : nullptr;
             if (auto* steps = seq->getProperty("Steps").getArray())
             {
                 for (int s = 0; fig != nullptr && s < juce::jmin((int) StepPattern::kMaxSteps, steps->size()); ++s)
@@ -1112,6 +1261,99 @@ namespace PresetIO
             }
         }
 
+        return latch;
+    }
+
+    // `keepLayerB` (a single-layer LOAD, see loadPreset): layer B is left exactly as it is - its
+    // parameters are not reset, its figure and latch not touched - so a figure running in B keeps
+    // running through the load instead of being stopped and re-latched (review 2026-11-24).
+    inline void applyVar(APVTS& a, const juce::var& v, bool keepLayerB = false)
+    {
+        if (! v.isObject())
+            return;
+        const int fileVersion = (int) v.getProperty("FormatVersion", 1);
+        const juce::String bp (Modules::kLayerBPrefix);
+        const int laneB = laneOfPrefix(bp);
+        auto isLayerBParam = [&bp] (const juce::String& id)
+        { return id.startsWith(bp) && Modules::isLayeredParamId(id.substring(bp.length())); };
+        // Couplings off while the snapshot lands (see setPresetLoading) — the writes below would
+        // otherwise fire them hundreds of times against half-applied intermediate states.
+        if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(true);
+        // A preset is a COMPLETE snapshot: factory-reset every parameter first, then layer the
+        // file's values on top (missing field => factory default). Clear the rack-layout baseline.
+        for (auto* p : a.processor.getParameters())
+        {
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp != nullptr
+                && ((keepLayerB && isLayerBParam(rp->paramID)) || rp->paramID == ID::percLane))
+                continue;   // 16.4: PERC's selected lane is view state, a load does not move it
+            p->setValueNotifyingHost(p->getDefaultValue());
+        }
+        a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);
+        if (hooks(a).patterns)   // AD-14: part of the snapshot too
+        {
+            hooks(a).patterns->perc.clear();
+            for (int lane = 0; lane < PatternStore::kStepLanes; ++lane)
+                if (! (keepLayerB && lane == laneB))
+                    hooks(a).patterns->steps[(size_t) lane].clear();
+        }
+
+        // v11 groups the file by layer ("Instrument", "LayerA", "LayerB"); up to v10 the instrument
+        // AND layer A sat on the root. Everything below reads from `instSrc` / `layerASrc`, which
+        // are the root itself for an older file.
+        const bool grouped = v["Instrument"].isObject() && v["LayerA"].isObject();
+        const juce::var instSrc   = grouped ? v["Instrument"] : v;
+        const juce::var layerASrc = grouped ? v["LayerA"]     : v;
+        if (grouped)
+        {
+            Modules::readInstrumentState(a, instSrc);
+            Modules::readLayerState(a, {}, layerASrc);
+        }
+        else
+            Modules::readState(a, v);   // each module reads its own nested object (spec-driven)
+        // v11 (Story 21.8): STEP SEQ and ARP were instrument modules with a TARGET. A patch module
+        // a v11 file still keeps in "Instrument" is read into the layer(s) its "LayerTarget" named —
+        // Auto / A / none: layer A; B: layer B; A+B: both — once, here. Generic over the layered
+        // modules; only those two ever lived there. Gated on the file version (house rule for
+        // migration passes): only a v11 file has them there.
+        std::vector<int> legacyLanes;   // the lanes the v11 STEP SEQ goes to (content, below)
+        if (grouped && fileVersion == 11)
+            for (const auto& obj : Modules::layeredPersistObjects())
+                if (! layerASrc[juce::Identifier (obj)].isObject() && instSrc[juce::Identifier (obj)].isObject())
+                {
+                    const juce::String target = instSrc[juce::Identifier (obj)]["LayerTarget"].toString();
+                    std::vector<int> lanes;
+                    if (target == "B")        lanes = { 1 };
+                    else if (target == "A+B") lanes = { 0, 1 };
+                    else                      lanes = { 0 };
+                    if (keepLayerB) lanes.erase(std::remove(lanes.begin(), lanes.end(), laneB), lanes.end());
+                    for (const int lane : lanes)
+                        Modules::readLayerModule(a, prefixOfLane(lane), obj, instSrc);
+                    if (obj == "StepSeq") legacyLanes = lanes;
+                }
+        // Files written while LAYERS had a B ON switch (develop, 2026-11-16 only): B ON + "Split" is
+        // SPLIT, anything else is no split (the read above matched "Split" in the new list already —
+        // B off must undo that).
+        if (auto* lay = instSrc["Layers"].getDynamicObject(); fileVersion == 11 && lay != nullptr && lay->hasProperty("BOn"))
+            if (auto* p = a.getParameter(ID::layerMode))
+            {
+                const bool split = (bool) lay->getProperty("BOn") && lay->getProperty("Mode").toString() == "Split";
+                p->setValueNotifyingHost(p->convertTo0to1(split ? 2.0f : 0.0f));
+            }
+        // MODE is only Split on / off since 2026-11-23: what plays outside a Split is the A / B
+        // selection, so a stored "Dual" reads as no split (the selection survives every load).
+        if (auto* p = a.getParameter(ID::layerMode); p != nullptr && juce::roundToInt(p->convertFrom0to1(p->getValue())) == 1)
+            p->setValueNotifyingHost(p->convertTo0to1(0.0f));
+
+        // STEP SEQ content per lane (Story 21.8): a v12 file carries it in each layer's "StepSeq";
+        // a v11 file in "Instrument" — moved to the layer(s) its TARGET named, just above; a file up
+        // to v10 on the root, which is layer A's source. See readStepSeqContent.
+        int laneLatch[PatternStore::kStepLanes];
+        for (auto& l : laneLatch) l = -1;
+        if (const auto seqA = layerASrc["StepSeq"]; seqA.isObject())
+            laneLatch[0] = readStepSeqContent(a, 0, seqA);
+        for (const int lane : legacyLanes)
+            laneLatch[lane] = readStepSeqContent(a, lane, instSrc["StepSeq"]);
+
         // PERC "Lanes" / MOD MATRIX "Slots" from the v9 ARRAYS (see toVar): rebuild the flat keys
         // the spec pass understands and run it again on just that one module — so the mapping
         // (choice label → index, clamping, legacyPersistKey) keeps living in exactly one place,
@@ -1124,7 +1366,7 @@ namespace PresetIO
                 rt->setProperty(object, juce::var(flat));
                 Modules::readState(a, juce::var(rt));
             };
-            if (auto* mod = v["Perc"].getDynamicObject())
+            if (auto* mod = instSrc["Perc"].getDynamicObject())
             {
                 if (auto* lanes = mod->getProperty("Lanes").getArray())
                 {
@@ -1141,7 +1383,11 @@ namespace PresetIO
                         // The row goes to the PatternStore (AD-14), not through the spec pass:
                         // the cells are no parameters any more.
                         if (hooks(a).patterns)
+                        {
                             hooks(a).patterns->perc.setLaneString(l, ln["Steps"].toString());
+                            // 22.10: missing "Vel" = every hit at full strength.
+                            hooks(a).patterns->perc.setLaneVelString(l, ln["Vel"].toString());
+                        }
                     }
                     respell("Perc", flat);
                 }
@@ -1159,24 +1405,7 @@ namespace PresetIO
                         }
                 }
             }
-            if (auto* mod = v["ModMatrix"].getDynamicObject())
-                if (auto* slots = mod->getProperty("Slots").getArray())
-                {
-                    auto* flat = new juce::DynamicObject();
-                    for (int n = 0; n < slots->size(); ++n)
-                    {
-                        const auto& sl = slots->getReference(n);
-                        if (! sl.isObject()) continue;
-                        const juce::String k = "Slot" + juce::String(n + 1);
-                        flat->setProperty(k + "Source", sl["Source"]);
-                        flat->setProperty(k + "Module", sl["Module"]);
-                        flat->setProperty(k + "Param",  sl["Param"]);   // "ParamName" is reader-only
-                        flat->setProperty(k + "Amount", sl["Amount"]);
-                        if (! sl["Quant"].isVoid())
-                            flat->setProperty(k + "Quant", sl["Quant"]);   // omitted = "Off" (default)
-                    }
-                    respell("ModMatrix", flat);
-                }
+            readMatrixSlots(a, {}, layerASrc);   // layer A
         }
 
         if (v.hasProperty("RackLayout"))
@@ -1204,21 +1433,47 @@ namespace PresetIO
             // is what kept the window from appearing for ten seconds. See resolveSetByName.
             resolveSetByName (a, mod->getProperty (field).toString(), paramId, pending, valueOffset);
         };
-        resolveSet (v, "Sampler", "File", ID::samplerSet, hooks(a).pendingSamplerSetName);
-        resolveSet (v, "Perc",    "File", ID::percKit,    hooks(a).pendingPercKitName, 1);
+        resolveSet (layerASrc, "Sampler", "File", ID::samplerSet, hooks(a).pendingSamplerSetName);
+        resolveSet (instSrc,   "Perc",    "File", ID::percKit,    hooks(a).pendingPercKitName, 1);
+
+        // Layer B (AD-16, Story 21.5): the patch modules under "LayerB", same names as on the root.
+        // Missing ⇒ B is a fresh layer: its Init sound (RESET's bass, 2026-11-18), not the bare
+        // declared defaults — toVar leaves an untouched Init B out of the file, so this is what
+        // brings it back (a LiveState after a restart, a DAW-less round trip). A LOAD from the
+        // header keeps the player's B instead (loadPreset), whatever this sets.
+        if (keepLayerB)
+        {
+            // the player's B stays as it is (loadPreset, single-layer file)
+        }
+        else if (const auto lb = v["LayerB"]; lb.isObject())
+        {
+            Modules::readLayerState(a, Modules::kLayerBPrefix, lb);
+            readMatrixSlots(a, Modules::kLayerBPrefix, lb);
+            if (const auto seqB = lb["StepSeq"]; seqB.isObject())
+                laneLatch[1] = readStepSeqContent(a, 1, seqB);   // 21.8
+            resolveSet (lb, "Sampler", "File", (juce::String (Modules::kLayerBPrefix) + ID::samplerSet).toRawUTF8(),
+                        hooks(a).pendingBSamplerSetName);
+        }
+        else if (hooks(a).factoryValue01)
+        {
+            for (const auto& id : Modules::layeredParamIds())
+            {
+                const juce::String bid = juce::String (Modules::kLayerBPrefix) + id;
+                if (const float f = hooks(a).factoryValue01 (bid); f >= 0.0f)
+                    if (auto* p = a.getParameter (bid))
+                        p->setValueNotifyingHost (f);
+            }
+        }
 
         // STEP SEQ latch (15.5): a patch saved with a figure running comes back running, on the note
         // it was running on. Missing field ⇒ -1 ⇒ no latch, which also CLEARS whatever the previous
         // patch left playing — switching presets must never leave a figure sounding under the new
         // patch. Presets written before this field behave exactly as they did.
+        // 21.8: per lane — each layer's figure comes back running (or stopped) on its own.
         if (hooks(a).applySeqLatchRoot)
-        {
-            int latch = -1;
-            if (auto* seq = v["StepSeq"].getDynamicObject())
-                if (seq->hasProperty ("LatchRoot"))
-                    latch = (int) seq->getProperty ("LatchRoot");
-            hooks(a).applySeqLatchRoot (latch);
-        }
+            for (int lane = 0; lane < PatternStore::kStepLanes; ++lane)
+                if (! (keepLayerB && lane == laneB))   // a kept B keeps its running figure
+                    hooks(a).applySeqLatchRoot (lane, laneLatch[lane]);
 
         if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(false);   // couplings live again — for GESTURES
     }
@@ -1378,7 +1633,7 @@ namespace PresetIO
         bool migrated = false;
     };
 
-    inline LoadResult loadFromFile(APVTS& a, const juce::File& file)
+    inline LoadResult loadFromFile(APVTS& a, const juce::File& file, bool keepLayerB = false)
     {
         LoadResult r;
         if (! file.existsAsFile())
@@ -1400,7 +1655,7 @@ namespace PresetIO
             file.copyFileTo(backupDir.getChildFile(file.getFileName()));
 
             if (r.fileVersion < 3) applyVarFlatLegacy(a, v);   // flat legacy → apvts
-            else                   applyVar(a, v);             // nested v3 → apvts
+            else                   applyVar(a, v, keepLayerB); // nested v3 → apvts
             // Version-gated like convertOldPresets (see the note there): re-running the v5 remap
             // on a v6+ file rotates the matrix param indices.
             if (r.fileVersion < 5) migrateSlotTargetsToModuleParam(a, v);   // v4 files only
@@ -1414,12 +1669,159 @@ namespace PresetIO
         }
         else
         {
-            applyVar(a, v);
+            applyVar(a, v, keepLayerB);
         }
 
         r.ok = true;
         return r;
     }
+
+    // ── AD-16: a preset's SOUND into one layer (Story 21.5/21.6) ─────────────────────────────
+    // The file's layer A ("LayerA" in v11, the root up to v10) — patch modules, SAMPLER set name,
+    // matrix slots, since 21.8 its STEP SEQ figure and latch and its ARP — lands in the layer `prefix`
+    // names; the instrument (master bus, PERC, LAYERS) and the other layer stay as they are, so any single-layer
+    // preset is layer material. The header's LOAD uses it with B selected. v10 and later only:
+    // older files need the migration pass, which rewrites the file (every file in the Presets
+    // folder is converted at startup anyway). Message thread.
+    inline LoadResult loadIntoLayer(APVTS& a, const juce::File& file, const juce::String& prefix)
+    {
+        LoadResult r;
+        if (! file.existsAsFile())
+            return r;
+        const auto v = juce::JSON::parse(file.loadFileAsString());
+        if (! v.isObject())
+            return r;
+        r.fileVersion = (int) v.getProperty("FormatVersion", 1);
+        if (r.fileVersion < 10)
+            return r;   // ok = false: the caller says "open and save it once"
+        const juce::var src = (v["Instrument"].isObject() && v["LayerA"].isObject()) ? v["LayerA"] : v;
+
+        if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(true);   // couplings off + voices stopped
+        for (const auto& id : Modules::layeredParamIds())   // a layer is a complete snapshot too: defaults first
+            if (auto* p = a.getParameter(prefix + id))
+                p->setValueNotifyingHost(p->getDefaultValue());
+        Modules::readLayerState(a, prefix, src);
+        // 21.8: a v11 file keeps STEP SEQ and ARP in "Instrument" — they are part of the sound now.
+        const juce::var inst = r.fileVersion == 11 ? v["Instrument"] : juce::var();   // v11 only (gated)
+        if (inst.isObject())
+            for (const auto& obj : Modules::layeredPersistObjects())
+                if (! src[juce::Identifier (obj)].isObject() && inst[juce::Identifier (obj)].isObject())
+                    Modules::readLayerModule(a, prefix, obj, inst);
+        readMatrixSlots(a, prefix, src);
+        // ...and the figure with its latch, into this layer's lane.
+        {
+            const int lane = laneOfPrefix(prefix);
+            const juce::var seqSrc = src["StepSeq"].isObject() ? src["StepSeq"] : inst["StepSeq"];
+            if (hooks(a).patterns) hooks(a).patterns->steps[(size_t) lane].clear();
+            const int latch = seqSrc.isObject() ? readStepSeqContent(a, lane, seqSrc) : -1;
+            if (hooks(a).applySeqLatchRoot) hooks(a).applySeqLatchRoot(lane, latch);
+        }
+        const juce::String setParam = prefix + ID::samplerSet;
+        juce::String setName;
+        if (auto* mod = src["Sampler"].getDynamicObject())
+            setName = mod->getProperty("File").toString();
+        if (setName.isNotEmpty())
+            resolveSetByName(a, setName, setParam.toRawUTF8(), hooks(a).pendingFor(setParam), 0);
+        else
+        {
+            // The file names no set: a set still being fetched for this layer's PREVIOUS sound
+            // must not land on the new one (review 2026-11-18).
+            hooks(a).pendingFor(setParam).clear();
+            if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet(setParam);
+        }
+        if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(false);
+        r.ok = true;
+        return r;
+    }
+
+    // 21.13: what a load into B (loadIntoLayer) leaves behind that the file would bring - its PERC
+    // beat (PERC on and a hit in any lane), and its tempo when the file uses it (a beat, its STEP
+    // SEQ or ARP on) and it differs from `currentTempo` (MASTER) by more than 0.05 BPM. Pure: the
+    // parsed file in, flags out. Root up to v10, "Instrument" / "LayerA" from v11 (v11 also keeps
+    // STEP SEQ and ARP in "Instrument").
+    struct LayerLoadLeftOut
+    {
+        bool beat = false, tempo = false;
+        bool any() const noexcept { return beat || tempo; }
+    };
+
+    inline LayerLoadLeftOut leftOutByLayerLoad (const juce::var& file, double currentTempo)
+    {
+        LayerLoadLeftOut r;
+        if (! file.isObject()) return r;
+        const bool grouped = file["Instrument"].isObject() && file["LayerA"].isObject();
+        const juce::var inst  = grouped ? file["Instrument"] : file;
+        const juce::var layer = grouped ? file["LayerA"]     : file;
+
+        const juce::var perc = inst["Perc"];
+        if (perc.isObject() && (bool) perc.getProperty ("Enabled", false))
+            if (auto* lanes = perc["Lanes"].getArray())
+                for (const auto& ln : *lanes)
+                    if (ln["Steps"].toString().containsAnyOf ("Xx")) { r.beat = true; break; }   // the reader takes both
+
+        auto on = [&] (const char* obj)
+        {
+            for (const auto& src : { layer, inst })
+                if (const juce::var m = src[juce::Identifier (obj)]; m.isObject() && (bool) m.getProperty ("Enabled", false))
+                    return true;
+            return false;
+        };
+        const bool usesTempo = r.beat || on ("StepSeq") || on ("Arp");
+        if (const juce::var master = inst["Master"]; usesTempo && master.isObject() && master.hasProperty ("Tempo"))
+            r.tempo = std::abs ((double) master["Tempo"] - currentTempo) > 0.05;
+        return r;
+    }
+
+    // What a preset LOAD reaches (maintainer 2026-11-16, revised 2026-11-23: "das muss das Preset
+    // doch mitbringen, was benoetigt wird"):
+    //   a file WITH a layer B — always the whole file, both layers, the instrument and its LAYERS
+    //             settings including the A / B selection it was saved with (unless B alone is lit);
+    //   a file without B (every older one) — the file's instrument and layer A; layer B stays as it
+    //             is (and B's LAYERS settings with it), so a single-layer preset never wipes a B;
+    //   B only lit — just the file's sound, into layer B (loadIntoLayer), to build a combination.
+    // So the caller only chooses IntoLayerB or not: KeepLayerB and Whole both mean "a normal load",
+    // and the FILE decides between them (it has a LayerB or not). They stay two names so a caller
+    // can say what it expects - the value itself is not honoured.
+    enum class LoadScope { KeepLayerB, IntoLayerB, Whole };
+
+    inline LoadResult loadPreset(APVTS& a, const juce::File& file, LoadScope scope)
+    {
+        if (scope == LoadScope::IntoLayerB)
+            return loadIntoLayer(a, file, Modules::kLayerBPrefix);
+
+        // A file without a layer B (every preset from before AD-16, and one saved with B off and
+        // untouched) says nothing about B — so even "the whole file" leaves B as it is, exactly
+        // like A only (maintainer 2026-11-18: "alte Presets ueberschreiben immer nur Layer A").
+        // Before, A + B reset B to the declared defaults: no oscillators, a silent B in a Split.
+        // A two-layer file is a sound made of both layers: it loads whole whatever is lit (2026-11-23).
+        scope = juce::JSON::parse(file)["LayerB"].isObject() ? LoadScope::Whole : LoadScope::KeepLayerB;
+
+        // What survives a single-layer load: the selection and every LAYERS setting (split, levels,
+        // balance) - restored after the load. Layer B itself is never touched (applyVar's keepLayerB):
+        // its parameters, figure and latch stay, so a figure running in B runs on, and its voices are
+        // spared the load's voice kill (setLoadKeepsLayerB). A two-layer file brings all of it itself.
+        const bool keepB = (scope == LoadScope::KeepLayerB);
+        std::vector<std::pair<juce::String, float>> keep;
+        auto keepId = [&] (const juce::String& id) { if (auto* p = a.getParameter(id)) keep.push_back({ id, p->getValue() }); };
+        if (keepB)
+            for (const char* id : { ID::layerFocus, ID::layerMode, ID::splitNote, ID::layerALevel, ID::layerBLevel,
+                                    ID::layerAPan, ID::layerBPan })
+                keepId(id);
+
+        if (hooks(a).setLoadKeepsLayerB) hooks(a).setLoadKeepsLayerB(keepB);
+        const auto r = loadFromFile(a, file, keepB);
+        if (r.ok && ! keep.empty())
+        {
+            if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(true);   // the restore is no gesture either
+            for (const auto& [id, v01] : keep)
+                if (auto* p = a.getParameter(id))
+                    p->setValueNotifyingHost(v01);
+            if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(false);
+        }
+        if (hooks(a).setLoadKeepsLayerB) hooks(a).setLoadKeepsLayerB(false);
+        return r;
+    }
+    inline LoadResult loadIntoLayerB(APVTS& a, const juce::File& file) { return loadIntoLayer(a, file, Modules::kLayerBPrefix); }
 
     // Reads just the "Name" field of a preset file (empty if absent/unreadable).
     inline juce::String nameFromFile(const juce::File& file)

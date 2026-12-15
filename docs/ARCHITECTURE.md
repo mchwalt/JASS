@@ -116,7 +116,12 @@ The rules that keep this true:
 Two threads matter: the **[audio thread](Glossary.md#audio-thread)** (all of
 [`processBlock`](Glossary.md#processblock) and everything it calls, including
 `applyToVoice` and `SynthVoice::renderNextBlock`) and the **message thread**
-(UI, timers, preset load/save). Rules, all enforced in code
+(UI, timers, preset load/save). In the standalone a third one delivers
+hardware MIDI: the **MIDI thread** runs `handleIncomingMidiMessage` (Story
+22.20) - it looks the device name up in `slotNameRT` under `slotNameLock` (a
+spin lock the message thread holds only while it rewrites the table) and queues
+the message into that slot's `MidiMessageCollector` (or the overflow one); it
+stays within the collector's reserved storage and touches no engine. Rules, all enforced in code
 ([RT-safety](Glossary.md#rt)):
 
 ### 3.1 No allocation / locking / logging on the audio thread
@@ -173,16 +178,22 @@ encodes the parameter as a small int precisely to avoid constructing a
 |---|---|
 | `WaveformCapture::writePos` | scope ring index; audio writes release, GUI reads acquire |
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
-| `currentNoteRatio`, `heldNotesLo/Hi` | played-note ratio for the FREQ knob display |
+| `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[kKeyIds]`, `keyDownBits[18]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches. 22.20: a key id is kind * 128 + note - kind 0 the no-device path (channel 1), 1 + slot a keyboard (its carrier channel 2 + slot) - 1152 ids; `keyDownBits` = every key down |
+| `slotActive[8]`, `slotPin[8]`, `slotRelease[8]`, `anyPinnedA/B`, `blockDeviceMask`, `blockPinMaskA/B`, `padLedSlotRT` | keyboards by device (Story 22.20): the message thread fills a slot (name, profile, layer: `deviceSlots`, `rowFor`, `assignDeviceSlots`) and publishes it; a changed or vanished keyboard sets `slotRelease` before its new pin, the audio thread ends its keys / pads / bend and clears the flag (the acknowledgement frees the slot). The MIDI thread queues each message into its slot's `MidiMessageCollector` by device name (`slotNameRT` under a spin lock); the block masks are the audio thread's reading, for the keyboard listeners |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
-| `autoPlayEnabled`, `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
+| `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or a pinned keyboard only: the keys below the split and those of keyboards pinned to B, on B). 22.20: a key of a keyboard pinned to A goes to the main side and sounds on A; the main side's drone is A's then (`holdPinnedA`), its following keys keep the old rule (`holdKeysAreB`). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - `KeySet`s over the 1152 key ids (22.20; a held key's note-off goes out on its kind's channel) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
+| `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
+| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
+| `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
+| `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`; 22.22: `ccTwos[2 × 11 × 128]`, `mpkDisplay`, `padsDropped`, `mpkMode`, `mpkResend`, `mpkQuery`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
 
 ### 3.4 Timers
 
 | Timer | Rate | Job |
 |---|---|---|
-| `SynthyProcessor` (Standalone only) | 1.5 s debounce | LiveState auto-save when `liveDirty` |
-| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate |
+| `SynthyProcessor` (Standalone only) | 1.5 s debounce | LiveState auto-save when `liveDirty` (paused during a control-channel session, 19.1) |
+| `SynthyProcessor::controllerPoll` (Standalone only) | 30 Hz | first tick: take the MIDI inputs over (`swapMidiIntake`, 22.20); each keyboard slot's CCs → parameters through its own profile (`pollDevice`); every ~2 s re-read enabled MIDI inputs + the Controllers folder and reassign slots (Stories 22.1 / 22.20) |
+| `SynthyEditor` | 30 Hz | mod rings, FREQ displays, zone-header sync, coupling drain, F-key poll, keyboard enable gate, HOLD sides / keyboard key display (22.20), controller selection marker (22.5), standalone title tag (19.1) |
 | `ModuleFrame` | 20 Hz (only if the module has dynamic state) | dim state, conditional knobs, combo dependencies, slot LEDs |
 | Displays (`WaveformDisplay`, `SpectrumDisplay`, `SpinningTitle3D`) | 30 Hz | repaint |
 | `EnvelopeDisplay` | 20 Hz | ADSR curve |
@@ -198,6 +209,418 @@ arrow-key octave switch, Space = PLUCK), with a polled physical-key fallback
 for the F-keys while a modal call-out or combo popup owns the focus (guarded by
 `juce::Process::isForegroundProcess()`).
 
+### 3.6 Controller input (Story 22.1)
+
+Hardware knobs and faders reach parameters through **controller profiles**:
+JSON files in `%AppData%\JASS\Controllers\` (`name`, `match`, `controls[]` of
+`name`, `cc`, `channel` (0 = any), `param` = layer-A id, optional
+`layer: "A" | "B"`; Story 22.21: an optional top-level `device`). `MiniLab 3.json`,
+`MPK Mini IV.json` (22.21) and `Generic (GM).json` ship as binary
+data (`JASS_ControllerProfiles`) and are copied in when missing or **unedited**
+(Story 22.12), standalone only: at startup `seedFactoryProfiles` replaces a copy
+whose content (FNV-1a 64; a leading UTF-8 BOM, trailing whitespace and CR bytes
+skipped) is unedited. With a record in the sidecar `.factory`
+(`<hash hex><TAB><file name>` per line; missing or garbage = no record) only the
+recorded version — what this JASS last wrote — counts as unedited, so an older
+factory layout the player put back is kept; without a record, any hash listed in
+`isHistoricalFactoryHash` counts. **Rule:** whenever a factory JSON changes, append
+the contentHash of its new content to that list — `JASS_Render --selftest` fails
+while an embedded file's hash is missing. An edited copy is kept (DBG line), a
+profile with no shipped file of its name is never looked at; no dialog, no backup.
+Parsing,
+matching and resolution live in `Source/Audio/ControllerProfiles.h` — pure,
+message-thread, checked by `JASS_Render --selftest`.
+
+- **Standalone only.** In a DAW the host maps controllers to parameters itself;
+  reading CCs as well would move a parameter twice. `processBlock` does not
+  even capture them when `isHostedByDaw()`.
+- **The CC path is queued, not direct.** The audio thread only stores the latest
+  value per (channel, CC) into its keyboard's `ccValue` and sets a bit in `ccDirty` (one
+  `DeviceCapture` per device slot, Story 22.20) — raw
+  bytes, no `MidiMessage`, no `String`, no profile lookup, no parameter write.
+  A 30 Hz message-thread timer (`controllerPoll`) drains the bits, resolves
+  them through that keyboard's profile (`pollDevice`) and calls `begin/setValueNotifyingHost/
+  endChangeGesture`. Chosen over a direct write so the profile table needs no
+  lock-free swap and linked editing (`mirrorToLayerB`, a message-thread
+  gesture) works unchanged; the cost is up to ~33 ms of latency on a knob,
+  and intermediate values inside one tick collapse to the last one.
+- **Special targets (Story 22.5, processor side).** `param` may be `@module:1..7`
+  (the n-th control of the selected module's current bank, with an optional
+  `fallback` id used while nothing is selected), `@select` (relative, Story
+  22.8: the first message only sets a reference, every `kBankStep` CC units of
+  travel is one step, clamped, a repeated 127 / 0 at the knob's end counts as
+  travel, a turn back starts counting afresh — a step is the next / previous
+  module in reading order from the selected one (nothing selected: exactly the
+  first going right, the last going left), or with Shift held the next /
+  previous bank; the knob's position never names a module or a bank, pass 1
+  owns its reference and takes the position reached under Shift as the
+  reference of the plain branch; Story 22.21: with `"takeover": "jump"` the
+  module steps by `kJumpModuleStep` of travel (`touch.travel`), and reaching
+  127 / 0 picks the last / first frame (the knob sends its ends once and nothing
+  beyond); with Shift held the bank steps by `kBankStep` (`bankTravel`), wrapping
+  round past the last / first bank; reference `touch.last` = the knob's newest
+  value, the first message only sets it; a
+  tick with plain and held values while Shift is held takes the held one; any
+  other `"takeover"` keeps the relative selector), `@shift`,
+  `@tempoFine` (relative encoder,
+  TEMPO ±1 BPM per message), or `@power` (a button: each press toggles the
+  selected frame's enable parameter, pushed as `ControllerFrame::enableParam`;
+  presses are counted per CC in `ccPresses`, so press and release inside one
+  tick are not lost and two presses cancel). Story 22.6 adds the transport
+  presses: `@stop` (`transportStop`: what SPACE does, `stopSeqLatch`, plus
+  PERC's STOP latch `holdPerc (true)`), `@play` (`transportPlay`: the latch
+  released, and every STEP SEQ lane whose `seqOn` is on and that stands still
+  re-latched on `PatternLane::resumeRoot`; it enters from silence, so
+  laneInput's quantised entry (16.1) puts it on the drums' downbeat — no
+  `requantize`, which set after the root could restart it a pattern late; it
+  never switches a module on, and a lane with no root stays silent until a
+  key), `@playStop` (22.21, one STOP/PLAY button: `transportRunning()` - PERC
+  on and not held, a lane `sounding()`, or a lane `recordArmed` - picks
+  `transportStop`, else `transportPlay`). `PatternLane::resumeRoot` is written on the message thread
+  (`stopSeqLatch`, a preset's latch via `applySeqLatchRoot`, `setStateInformation`,
+  `transposeSeqLatch` while stopped) and on the audio thread when `seqOn`
+  goes off with a root latched; `transportPlay` reads it. `@record` (the
+  processor only counts it in `transportRecordRequests`; the editor owns the
+  15.4 write cursor and puts it on step 1 of the focused layer's STEP SEQ,
+  A+B → A, handing it over from the other layer, not when that STEP SEQ is
+  off; a second press in the same lane or `transportStops` takes it away),
+  and `@tap` (its CCs are published like Shift's in the keyboard's `tapCc`; capture
+  stamps each press with the block's clock plus the message's offset into
+  the `tapTimes` ring, and the poll averages the last taps through
+  `ControllerProfiles::tapTempo` into MASTER TEMPO — a pause over
+  `kTapGapMs` starts a new count; a change of a keyboard's tap CCs drops the count). PERC's STOP header button polls
+  `isPercHeld` (`HeaderAction::isOn`), so it shows what a pad set.
+  Capture tracks Shift on the audio thread — its CCs
+  (every `@shift` entry is the same Shift: the MiniLab 3 uses CC 27 in its DAW
+  program and CC 9 in the ARTURIA one) are published by the message thread on
+  every profile re-pick — and files each
+  value under the Shift state it was sent with, so a short Shift press inside
+  one tick cannot turn a bank move into a module jump. Story 22.21: slots whose
+  profiles name the same `device` share Shift - `publishShiftPeers` writes a
+  per-slot atomic peer mask from scratch (called from `publishDevice`,
+  `publishPins` (which also covers a freed slot) and the selftest's
+  `releaseDeviceForTest`), `shiftHeldFor (slot)` is own-or-peer,
+  read per message at capture and once per poll tick; the MiniLab's
+  program-change SysEx and a change of the MIDI inputs release Shift. A
+  relative encoder counts one step per message, by its direction only (turned
+  fast, the MiniLab accelerates to ±2 / ±3 per message), summed per CC so no
+  step is lost between ticks. The poll runs two passes: `@select` first, then everything else
+  (dirty CCs drain in CC order, and the selector's CC may come last). The
+  processor owns the selection, keyed by the rack's layout-entry id plus the
+  layer of the frame on screen; it exists only while the active profile has
+  `@module` / `@select` entries. Without a frame list (no editor) nothing can
+  be selected and the knobs run on their fallback.
+- **Pads play PERC (Story 22.3).** A profile's top-level `drumChannel` (1..11,
+  0 / missing = none; every factory profile: 10) names the pads' note channel.
+  `publishDevice` publishes it as that keyboard's atomic `drumChannel` (22.20:
+  per device, `devicePads[1 + slot]`; a keyboard without profile has none); the
+  no-device path (a DAW track, agent renders) keeps GM's 10 by position, so a
+  track's channel-10 notes are pads there too. `processBlock` takes every note-on, note-off and poly
+  pressure on that channel out of the buffer *before* `keyboardState` sees it
+  (so no voice, router, 15.4 record cursor, split LEARN or drone switch-off),
+  maps the note to a lane by position (`ControllerProfiles::padLane`: 36-43
+  and 44-51 are lanes 1-8, other notes are swallowed; a profile with
+  `"padMap": "note"` - Generic (GM) - takes the first lane whose `percNote` is
+  the note instead, `padLaneByNote`, remembered per note in the input's `noteLane` so
+  pressure and release reach the lane the hit picked) and queues it into
+  `PercSequencer::addPadEvent` at its sample offset — a fixed queue of
+  `kMaxPadEvents`, so several hits in one block all sound, sample-accurately,
+  in the same block. `PercSequencer::padsLive` is `percOn` alone: the STOP
+  latch and a host's STOP hold the pattern, not the pads. A hit fires its lane
+  at `level × velocity / 127` (the sample itself still at velocity 127, the
+  same drum, quieter), with chokes as for a step. Pad pressure rolls: from
+  `kRollOn` (20) until release or below `kRollOff` (10), each repeat at
+  `pressure / 127`, on the step grid while the pattern runs (a lane whose own
+  step fires is not hit twice), else every step length from the roll's start.
+  The hit's lane goes to `padLaneShown`; the 30 Hz poll writes it to `percLane`
+  (view state; standalone only, the poll does not run in a DAW).
+- **Keyboards by device (Story 22.20; replaces 22.19's B CH and 22.1's one
+  active profile).** Standalone only: on its first poll tick the processor takes
+  the MIDI inputs over from the holder's player (`swapMidiIntake`: the player's
+  callback out, the processor's own `MidiInputCallback` in, plus a change
+  listener on the device manager; the destructor removes both - JUCE is not
+  patched). Each enabled input gets one of 8 slots (`deviceSlots`, keyed by the
+  device name) and a row in `Settings.json` `Keyboards` (a JSON array of
+  `{name, profile, layer}`; `profile` "none" = no profile, "" = the first-seen
+  default: `match`, else Generic (GM); `layer` "A" / "B" / "follow"). The MIDI
+  thread queues a message into its slot's `MidiMessageCollector`; more than 8
+  inputs share an overflow collector merged into the block as the no-device
+  path (channel 1, no profile). Per block each slot is handled on its own:
+  `captureControllers (midi, slot)` (its own `DeviceCapture`: CC values, dirty
+  bits, Shift, touch state; the tap ring is shared), `takePads` (its own
+  `InputPads`: drum channel, by-note map, function pads; PERC rolls count their
+  holders, so the same pad held on two keyboards ends at the last release), its
+  bend / wheel into the layers it plays (pinned: its layer; following: what the
+  selection plays, or both while nothing is pinned - the old rule, bit-exact),
+  then its note on / off and CC 120 / 123 join the block on its **carrier
+  channel** 2 + slot. The router (`LayerRouter::Settings::liveMask / pinAMask /
+  pinBMask`) and `PatternLane::KeyScope` read the carriers; the no-device path
+  (DAW, agent renders, screen and computer keys) stays channel 1 with the old
+  pads (GM channel 10 by position) and no CC capture. `pollDevice (slot)` maps a
+  slot's CCs through its own profile; a pinned slot moves its layer (unpinned
+  entries never mirror to B; `@module` knobs move the marked module's twin on
+  its layer, nothing without one). Pad lights / display / mode SysEx belong to
+  `padLedSlot()`, the first enabled slot whose profile has `padLeds`. A row
+  change or an unplug sets `slotRelease`: the audio thread releases that slot's
+  keys (HOLD-latched included) and pads and recentres the bend / wheel it moved
+  last (`bendMover` / `wheelMover`), then acknowledges. With no pinned slot B
+  takes A's bend and wheel, bit-exact as before.
+- **Function pads and pad lights (Story 22.7).** A profile's top-level
+  `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc`; a bad
+  entry is skipped) makes those drum-channel notes function pads, and a profile
+  with any (and a `drumChannel`; without one there are neither function pads nor
+  lights) plays PERC from bank A only (`padLane (note, oneBank)`: 44-51 are
+  swallowed; with `"padMap": "note"` no note from 44 up gets a lane). `publishDevice` publishes note → target in
+  `fnPadOfNote[128]` and the bank split in `padOneBank`; the drum-channel
+  filter swallows a function pad's notes before the lane lookup and counts its
+  note-ons in `fnPadHits` (audio thread). The poll adds them into
+  `fnPadRequests`, which the editor compares with what it last saw
+  (`applyTransportRequests` → `stepFunctionPad`), because the STEP SEQ write
+  cursor is editor state. Each press reads the module's actual state
+  (`getFunctionPadState`: off / recording = `recordArmed` or `percRecording` /
+  playing = `PatternLane::sounding()` or PERC not held / stopped) and steps
+  on through the pure `ControllerProfiles::padAction`: STEP SEQ stopped → write
+  cursor on step 1 of that lane; recording → cursor away and the lane latched
+  on `seqPlayRoot` (its running root, else `resumeRoot`, else the editor's
+  pitch reference); playing → `stopSeqLatch (lane)`, which stops that lane
+  only and keeps its `resumeRoot`. PERC: `setPercRecording (true / false)`,
+  then `holdPerc (true)`. `"padLeds": "minilab3"` opens the one MIDI output
+  JASS has (`padLedOut`, standalone only): on every re-pick
+  `updatePadLedPort` looks for the output whose name holds the profile's
+  `match` (preferring the one named like an enabled input; which port and why
+  is logged), sends the MiniLab's DAW connect SysEx, and the poll
+  (`paintPadLeds`, 30 Hz) sends a pad-colour SysEx for each bank-B pad whose
+  colour changed (pure: `ledColours` maps the pads' states onto pads 1-8,
+  `ledsToSend` picks the changed ones) — so the lights follow whatever
+  changed the state. A pad outside notes 44-51 acts but is never lit (DBG at
+  parse). A port that was missing or busy is tried again on every ~2 s rescan
+  while lights are wanted. The device's program-change report sets
+  `padLedRepaint` in capture: connect is sent again and everything repainted
+  at once and ~0.3 s later. That report is unreliable for the DAW program
+  (measured 2026-11-27: seen once, missing once), so while the port is open the
+  poll also sends the mode query (`minilab3ModeQuery`) about once a second;
+  capture parses the reply (`minilab3ModeReply`: 1 = DAW, colours shown; 0 =
+  ARTURIA, colours ignored) into the atomic `padLedMode`. Mode 0: nothing is
+  sent and the shown colours are marked unknown; mode 1 newly, or with colours
+  unknown: connect again and repaint all eight. Mode unknown (no reply yet):
+  paint as usual. In the ARTURIA program connect does not switch the device. The destructor sends the disconnect
+  SysEx, which gives the pads back to the device. No output port: nothing is
+  painted, the pads still act. The SysEx is undocumented by Arturia (taken
+  from the Bitwig extension and the Ableton script, checked at the device).
+  The same port carries the MiniLab's display (Story 22.13, a profile with
+  `"padLeds"` and a `match` opens it even without function pads; the pads are
+  then not painted). Text only: screen `1F 07`
+  (`ControllerProfiles::minilab3Screen`, two zero-terminated lines, 7-bit
+  ASCII through `displayText`, at most 16 / 19 characters) is the only screen
+  firmware 1.20 shows - the knob / fader graphic screens are ignored (measured
+  2026-12-04), and the Ableton connect drops the host screen, so it is never
+  sent. `applyControllerValue`, the one write path of every controller move,
+  notes the parameter id; on the next poll tick (when the widget shows the new
+  value) `displayView` asks the editor's `controllerReadout` hook for the
+  caption and value text as the rack shows them (`ModuleFrame::readoutFor`;
+  not on screen: the parameter's name and `getCurrentValueAsText`), a knob
+  adding an 8-character bar (`valueBar`). ~1.5 s (45 ticks) after the last
+  move, or at once on a module / bank change, the rest view returns: the
+  marked frame's `title` (module + layer, built by the editor) and its bank,
+  or `JASS` / `Knob 8: module`. Sent only on a text change, never in the
+  ARTURIA program, again after every reconnect; `closePadLeds` blanks the
+  screen before the disconnect, so the device takes its own screen back.
+- **Controller feedback, two painters (Story 22.22).** The MiniLab 3's lights /
+  display (`padLedOut`, above) and the Akai MPK Mini IV's display (`mpkOut`)
+  are fed at the same time, from ONE view per tick: `pollControllers` calls
+  `displayView (DisplayRows&)` where `paintPadLeds` ran before (after the last
+  tick's `pollDevice`, before this one's - a write is read on the next tick)
+  when either output is open, then `paintPadLeds (view)` and `paintMpk (view)`;
+  the view carries the MiniLab's two lines and the MPK's three rows (rest:
+  module / bank / empty; turning: module - its layer letter from the turned
+  parameter, `turnedModuleTitle` - / caption / value). The MPK's display takes
+  text only in DAW mode and only over its DAW Port (measured 2026-12-14), so a
+  profile with `"display": "mpkmini4"` names `"displayPort"`: the feed slot
+  (`mpkSlot`) is the first enabled slot with that profile whose name holds it,
+  the output (`updateMpkPort`, beside `updatePadLedPort`, standalone only)
+  the one holding `match` and `displayPort`. Opening sends `PluginDAWMode 00`
+  and takes the screen (`SetScreenOwner 02` + a random 16-byte id per run);
+  capture reads the MPK's SysEx on every slot whose profile has the display
+  (`DeviceCapture::mpkDisplay`, published by `publishDevice`) into
+  `mpkMode` / `mpkResend` / `mpkQuery`; the pure `ControllerProfiles::mpkFrame`
+  decides each tick what goes out (changed rows as owner + string + format,
+  the whole screen on a device report, the answer to an empty `ScreenStatus`,
+  `PluginDAWMode 00` again at most once a second while the device reports
+  PLUGIN). `closeMpk` gives the screen back (owner 00) to a port still there;
+  the device stays in DAW mode. In DAW mode the knobs send two's-complement
+  steps: `"takeover": "relative"` - capture sums `twosDelta` per CC and Shift
+  slot into `DeviceCapture::ccTwos` (for every CC, it cannot know the
+  takeover), the poll drains both slots of every dirty CC each tick and drops
+  them while the device's last report is PLUGIN (`mpkPluginModeFor`). The
+  takeover functions read the summed delta in place of the position under
+  `Relative` (`takenOver`, `steppedIndex`, `applyModuleControl`, the fixed
+  path; no first message to lose); on `@select` kRelModuleStep per module
+  (clamped), with Shift kBankStep per bank (wrapping). DAW mode also repeats
+  the pads on the DAW Port: `"padPort"` - a slot whose name lacks it drops its
+  drum-channel pads (`DeviceCapture::padsDropped`, computed in
+  `publishShiftPeers`) while a slot of the same `device` holds it.
+- **Selection UI (Story 22.5).** One owner, three roles. The *processor* owns
+  the selection and its bank. The *rack* only reports: a mouse press on a frame
+  or a wheel turn over one of its controls (`ModuleFrame::onTouched` →
+  `Rack::onModuleTouched` — every child through a nested `MouseListener`
+  member, except the A | B switch and the help icon), and at the end of every
+  applied `layout()` that the frames on screen may have changed
+  (`onShownFramesChanged`). The *editor* turns that into
+  `selectControllerModule` (since 22.23 `controllerModuleTouched`) and `setControllerFrames` — the visible frames in
+  reading order (`Rack::shownFramesInReadingOrder`, by top-left corner), each
+  with its countable controls — and reads the selection back on its timer
+  (`getControllerSelectionRevision`) to draw the marker
+  (`Rack::setControllerMark`, since 22.23 `setControllerMarks`: an outline, the bank as "A 2/3" in the
+  title bar when there is more than one, and the knob's number 1–7 on each
+  control of the current bank — found through `CountableControl::bodyIndex`). Until 22.23 (below) `setControllerFrames` reconciled:
+  the selection stayed while its layout entry was still in the list — on the
+  other layer's frame too (focus switch, A | B swap; the layer flag flips, the
+  bank is kept and clamped) — and was dropped when it was gone. The touch
+  carries whether it was on the title bar: there, on the module already
+  selected, the editor called `clearControllerSelection` instead (the way to
+  unselect; since 22.23 `controllerModuleTouched` clears only the click's mark,
+  see below); a control, the power switch, ↺ or the wheel keeps the selection.
+  A preset load and the header RESET call `clearControllerSelection` too; the
+  editor's destructor pushes an empty list. None of it is wired in a DAW.
+- **One mark per layer (Story 22.23).** `controllerSel[2]` (0 = A, 1 = B), each
+  an entry id plus a raw bank (clamped at use, never written back) in one of
+  three states: never set, set, cleared (unmarked by a title-bar click). A slot
+  uses the mark of `markLayerFor (slot)`: its KEYS pin, else the focus (A+B ->
+  A) - knob 8, Shift + knob 8, knobs 1-7, `@power` (a pinned slot switches
+  `layerTwinOf (enableParam)`, a module without twins itself; knobs 1-7 the
+  same: a control without twin moves itself for every keyboard), Record
+  (`transportRecordRequests[2]`; the editor takes A first, the lane is the mark
+  layer, PERC only while it is that layer's *active* mark) and the display of
+  that slot (`displayView`, `turnedModuleTitle (..., slot)`). A mark resolves to
+  the on-screen frame of its entry - its own layer's if shown, else the other
+  layer's (entry ids are shared); none = *inactive*: remembered, the slot's
+  knobs fall to `fixedTarget`, knob 8 starts at the first / last frame.
+  `setControllerFrames` no longer swaps or drops marks. Seeding replaces the old
+  swap rule: a never-set mark takes the other mark's entry and bank, only in
+  `pollControllers` (after `restoreMarkedModule`, not while it is pending) for
+  every active slot whose profile selects modules, and for the focus layer in
+  `setControllerFrames`; const readers never seed. Clicks
+  (`controllerModuleTouched`, `clickMarkLayer`): the focus's mark (A+B -> A; a
+  B frame in A+B marks B while a keyboard is pinned to B); a title bar on the
+  frame that mark resolves to clears it. `controllerSelRevision` bumps when a
+  mark, its resolved frame or its drawn flag changes (`noteControllerMarks`,
+  also from `publishPins` and every poll tick); `markRevision[2]` per layer cuts
+  a display's turn view only for its own slot's mark layer. Drawn
+  (`controllerMarkShown`): the focus's mark always, A+B both, the other layer's
+  in view A / B only while a keyboard is pinned to it. `Rack::setControllerMarks`
+  takes both marks with their resolved frame; `ModuleFrame` draws A in
+  `kLayerAColour` and B in `kLayerBColour`, 2 px each, the outer one at the frame's edge and
+  the second outline (B when both) inset 4 px, a pill
+  each ("A 2/3", "B 1/2", side by side), knob badges by the frame's own layer's
+  mark if it is there, else the one that is. Settings.json: `MarkedModule` =
+  "id|A|bank" (read by older builds), `MarkedModuleB` = "id|B|bank"; no
+  `MarkedModuleB` key = an older file, its value seeds both; a mark is restored
+  even when its entry is on no frame (inactive); a cleared mark is saved as "-"
+  and restored cleared. Drawing and click routing count only pinned slots whose
+  profile selects modules (`markPinA / markPinB`, set in `publishPins`; a
+  keys-only pinned keyboard has no mark), not `anyPinnedA / B`.
+- **Countable controls are derived, not written.**
+  `rack::countableControls (ModuleDescriptor)` (`ModuleDescriptor.h`) lists a
+  module's knobs, combos and toggles in display order, from the descriptor the
+  frame was built with (so the editor's adjustments after
+  `makeModuleDescriptor` are in it). Skipped: captions, displays, actions,
+  pattern cells and paged step knobs, combos flagged `noController` (none
+  since 22.9: SET, BANK and KIT were, but their lists hold only what is
+  already in memory, so a step loads nothing) and plain combos without items; a cell's
+  corner switch and alt row are not controls of their own. An `indexIsValue` /
+  `itemValues` combo is a *list* control: it carries its item count and value
+  list as providers, asked when a value arrives (a dependent list such as MOD
+  MATRIX PARAM is current), and the parameter gets the item's own value. Each
+  control carries its bank: one bank per group where the descriptor has
+  `slotActivity.groupSize` (the MOD MATRIX's slots), banks of seven otherwise;
+  in every bank the knobs start at 1. A control dimmed by `activeWhen` keeps its slot (the knob
+  numbers of the others must not shift when a module's state changes) but is
+  not moved while inactive: the predicate travels with the pushed control
+  (`ModuleControl::active`), `applyModuleControl` asks it when a value arrives,
+  and the frame leaves out its number badge. Pure — the selftest runs it
+  on real specs with and without `bodyOrder` and on layer-B ids.
+- **Channels 12..16 are never captured** (drone 16, previews 15 / 12, pattern
+  channels 14 / 13).
+- **Layer:** an unpinned entry follows the focus — A sets the id, B the `b` id,
+  A+B sets A and linked editing moves B by the same knob distance. A pinned
+  entry sets its layer only (in A+B with `linkSuspended`, so it is not
+  mirrored). A non-layered id is set as it is.
+- **Which profile (Story 22.20):** per keyboard - its row in KEYS
+  (`Settings.json` key `Keyboards`): the named profile, "none", or "" / a name
+  no longer loaded = the first profile whose `match` occurs in that input's name
+  (case and spaces ignored), else `Generic (GM)`. Every keyboard has its own
+  profile at the same time: the processor receives each input with its device
+  (its own `MidiInputCallback`, see the keyboards-by-device bullet below).
+- **Values — soft takeover (Story 22.8).** A control never writes its
+  position; it moves the value the parameter has at that moment (so a mouse
+  edit, a preset load, RESET, a module / bank change or a layer switch in
+  between needs no special case). The entry's `"takeover"` says how:
+  `"encoder"` adds the knob's turn (`now - last`, 127 CC units = the full
+  normalised range; a repeated 127 / 0 at its end counts as
+  `kEncoderEndTravel` per poll tick, so the value stays reachable);
+  `"scale"` (the default, safe for unknown hardware) moves the value by the
+  same share of its remaining way as the control moved of its own, so both
+  meet at the ends; `"jump"` is the 22.1 absolute `v / 127`. The message
+  thread keeps, per (channel, CC), `ControllerTouch`: the last value seen
+  (`-1` = unknown — after a start or a change of the MIDI inputs the first
+  message only sets it), a travel accumulator, and what the control last asked
+  of a parameter that snapped. A parameter with 2..128 steps (a choice, an
+  integer, a switch, a float with a coarse interval) would snap back on every
+  CC unit, so it is stepped by travel (`steppedIndex`: the full travel covers
+  all items, at most one item per CC unit; anything with exactly two steps is
+  a switch and flips after `kBankStep`, on either path); combos and lists of a
+  module go the same way by their item index. A `scale` fader on a switch
+  switches it on at its top and off at its bottom, and in between once it has
+  gone two thirds of its remaining way towards that end. The travel belongs to
+  one target in one state (`stepParam` / `stepIndex`): another module, bank,
+  layer or an index changed elsewhere starts it afresh. A list whose parameter
+  holds a value it does not show counts as on its first item and is written
+  by the first real move. `scale` has a hysteresis of one CC unit
+  (`scaleReference`): scaling up and down are not inverse, so a resting fader
+  that flickers would otherwise drag the value towards its own position.
+  The MiniLab's program-change SysEx forgets all positions like an input
+  change does - each program has its own CCs. A finer-snapping parameter continues
+  from the unsnapped value the control asked for, as long as nobody else moved
+  it. The math is pure (`encoderDelta`, `scaledValue`, `takeSteps`,
+  `takenOver`, `steppedIndex` in `ControllerProfiles.h`) and selftest-covered;
+  `applyControllerValue` stays the single write (gesture, `linkSuspended`).
+  No pickup dead zone, no smoothing, no feedback to the device. Not part of
+  presets.
+- **Coarse knobs and list picks (Story 22.9).** A knob with
+  `Knob::coarseStep` (LEN: 8) carries it into `ModuleControl::coarseStep`;
+  under `"encoder"` the turn (`encoderDelta`, end repeat = `kEncoderEndTravel`
+  per tick) is gathered in the control's travel and every `kCoarseUnits` (4)
+  CC units (`takeSteps`) goes to the next / previous multiple, like
+  `SynthySlider::mouseWheelMove` (`coarseStepped`, pure, selftest-covered);
+  with the device's Shift held (the message's Shift slot, passed through
+  pass 2) one interval per unit. Other knobs ignore Shift; `scale` / `jump`
+  on a coarse knob are unchanged. A list combo carries the descriptor's
+  `onUserSelect` as `ModuleControl::onPick`, so SAMPLER SET's mapped-set
+  switches follow a knob as they follow the mouse. The write is immediate,
+  the hook is not: `notePick` keeps per parameter the value the sweep started
+  from and the latest pick, `settlePicks` (every poll tick) runs the hook once
+  after `kPickSettleTicks` (~0.3 s) without a new pick, and only if the final
+  value differs from the start — a sweep past a piano set must not leave a
+  loop set in One-Shot, and `jump` repeats fire nothing. The hook may capture
+  the editor: the editor's destructor pushes an empty frame list, which also
+  drops pending picks.
+
+### 3.7 Control channel thread (Story 19.1)
+
+A third thread exists only in the standalone with `%AppData%\JASS\control.json`:
+the **control channel** (Story 19.1, `Source/Control/`). It accepts, frames and
+parses request lines and then *waits*; every command runs on the message thread
+(`callAsync` + a shared request + `WaitableEvent`, 10 s limit, a timed-out
+command is abandoned and never runs late). It never touches the engine or the
+processor directly - with one exception, `render` (stage 2): it suspends the
+processor (`suspendProcessing(true)`, the audio callback then plays silence and
+skips `processBlock`) and calls `processBlock` itself, each block under the
+processor's callback lock, so the two threads never overlap; the engine is not
+re-prepared and plays on from the rendered state. Nothing is added to
+`processBlock`. The processor stops
+it first in its destructor; a command posted after that finds a cleared "alive"
+flag and does nothing ([DEVELOPER_GUIDE](DEVELOPER_GUIDE.md) §7.4).
+
 ---
 
 ## 4. Audio signal flow
@@ -209,11 +632,20 @@ for the F-keys while a modal call-out or combo popup owns the focus (guarded by
 - **Pitch model**: all FREQ knobs describe the sound at **C4 (MIDI 60)**; the
   played note transposes every generator via
   `transposeRatio = f(note)/f(60)`.
-- **[Auto-play drone](Glossary.md#drone)**: while any generator is enabled and no key is held, a
-  drone note (C4) plays on **MIDI channel 16** (`kDroneChannel`) so it never
-  collides with played notes (channel 1). The first real key press silences it;
-  a rising generator-enable edge re-arms it. The drone deliberately does not
-  pluck the Karplus string.
+- **[HOLD drone](Glossary.md#drone)** (Story 22.14): while KEYBOARD's **HOLD** switch is on
+  (standalone only, UI state in the processor: `holdSides`, off at start, never saved) and a
+  generator of the edited layer is on, held notes play (Stories 22.15/22.16): keys played on
+  channel 1 with HOLD on sound and are kept past their release - `latchHeldKey` drops their
+  note-offs; keys down together are one chord, the next key after all were let go replaces it; a
+  layer switch hands them to the drone - and otherwise the drone, the last chord or key played
+  (C4 before any), on **MIDI channel 16** (`kDroneChannel`) so it never collides
+  with played notes. A step preview, a started STEP SEQ latch (also the one a preset load starts) or KEYBOARD switched off
+  or hidden switches HOLD off; a render steps the drone aside and puts HOLD back when it ends.
+  PLUCK with STRING on, nothing held and no latched figure switches it on. Nothing else starts
+  it: a preset load without a latch, RESET, RANDOM, generator switch-on and layer switch leave
+  HOLD as it is (until 22.14 the drone started by itself on each of them; the latch exception
+  is the maintainer's rule of 2026-12-10). A layer switch restarts a sounding drone on the new layer. The drone
+  deliberately does not pluck the Karplus string.
 - The **[arpeggiator](Glossary.md#arp)** works by *MIDI rewriting* in `processBlock`: raw channel-1
   note on/offs are filtered out of the block's MIDI buffer and replaced by the
   arp's sample-accurate step sequence (the drone on channel 16 passes through).
@@ -222,6 +654,29 @@ for the F-keys while a modal call-out or combo popup owns the focus (guarded by
   position-wise (pitch-sorted); Mono/Legato mode rebuilds the buffer with
   explicit note-offs for the previously sounding note. Voices consume the
   shared `GlideInfo` in `startNote` via a multiplicative `SmoothedValue`.
+- **Pitch bend** (Story 22.2) is held per layer in the engine, not left to JUCE's per-channel
+  `pitchWheelMoved` (which stays empty): `processBlock` reads the last 14-bit bend of the block
+  (channels 1–11) into −1..1, each `PatchEngine` multiplies it by its layer's `bendRange`
+  (0–24 semitones, default 2, read whether GLIDE is on or off) and pushes the
+  semitones into its voices with the block push. So held and sequenced notes (pattern channels
+  13 / 14) bend alike, and A and B may bend by different amounts. The voice ramps there over
+  20 ms (`bendSemis`) and applies `bendMul` as one more factor beside `pitchEnvMul` on OSC 1–3,
+  WAVETABLE, SUB and GRAIN, and hands it to the SAMPLER as a rate factor (tape: on the step;
+  STRETCH: in the transpose factor). It never enters `transposeRatio`, which SLIDE and the filter
+  keytracking read. At rest in the centre `bendMul` is exactly 1 — the null test stays
+  bit-identical. Not bent: PERC, KARPLUS (pitch fixed at pluck time), and notes on the drone and
+  step-preview channels (decided per note in `startNote`). A note starts at the standing bend,
+  without a ramp. Standalone in practice: with `JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0` a
+  DAW delivers neither bend nor CC 1.
+  **On screen** (22.2 addendum): `bendRange` stays a parameter of the layered GLIDE spec
+  (persisted as `Glide.BendRange`, B's copy, layer presets, RANDOM's keep-rule) but is hidden
+  from GLIDE's body (`showInBody = false`); the non-layered KEYBOARD module shows it as two fixed
+  knobs, BEND A (`bendRange`) and BEND B (`bbendRange`), exempt from A+B linked editing. Left of
+  them `PitchModWheels` (editor-owned Display) shows `getPitchBendShown()` (the bend each block
+  ends with) and `getModWheelValue()` at 30 Hz. Its mouse path is no MIDI: the pitch wheel writes
+  `setScreenPitchBend` (an atomic inlet `processBlock` takes before reading the MIDI buffer, so
+  hardware in the same block wins), the mod wheel `setScreenModWheel` straight into `modWheel`.
+  So the on-screen wheels work in a DAW too, and nothing reaches the STEP SEQ recorder.
 - **[ADSR](Glossary.md#adsr)-off behaviour**: when the ADSR module is disabled, a 10 ms
   `SmoothedValue` gate (`bypassGate`) replaces the envelope both as gain and as
   the voice-free trigger — no clicks, no stuck voices.
@@ -285,12 +740,18 @@ compile against channel 0. Delay and reverb are **per voice**, not bus sends.
 
 ### 4.3 Bus processing (`SynthyProcessor::processBlock`)
 
-Stage order after the housekeeping (auto-play/drone, tempo resolve from host
+Stage order after the housekeeping (HOLD drone, tempo resolve from host
 BPM or the MASTER TEMPO knob, arp MIDI rewrite, glide):
 
-1. `synth.renderNextBlock(...)` — all voices mix into the buffer.
-2. Advance the four display-only `uiLfos` → `lfoDisplayValues[]` (these feed
-   both the mod rings and the global mod path — "ring == audio").
+1. `synth.renderNextBlock(...)` — all voices mix into the buffer. Then the **box**
+   (AD-15) renders dry into the same buffer: `perc.processBlock` (the drums). It
+   does not pass through a voice or its effects. (The BASS box, the second one,
+   was removed 2026-11-23 — layer B plays the bass.)
+2. Advance the four `uiLfos` → `lfoDisplayValues[]` (these feed the mod rings
+   and the global mod path — "ring == audio"). Since Story 20.1 a `uiLfos[i]`
+   is also THE instance of LFO i when its GLOBAL latch is on: every voice reads
+   its value (handed over before step 1, so one block behind, and ramped across
+   the block inside the voice) instead of its own per-voice LFO.
 3. **Compressor** (feed-forward, stereo-linked peak detector) on the summed mix.
 4. **StereoWidth** (Lauridsen complementary comb, mono-compatible) — only in
    **Pseudo-Stereo** mode.
@@ -337,9 +798,15 @@ voice** (`binaural[kNumPanGenerators]`, `hrtf[kNumPanGenerators]`).
 ### 5.1 Sources, slots, targets
 
 - **Sources** (`DSP/ModMatrix.h`, append-only):
-  `ModSource { LFO1, Envelope, Velocity, LFO2, LFO3, LFO4 }` — `kNumSources = 6`.
-  The envelope source is gated by the ADSR module enable;
-  [velocity](Glossary.md#velocity) is captured in `startNote`.
+  `ModSource { LFO1, Envelope, Velocity, LFO2, LFO3, LFO4, ChaosX, ChaosY, ModWheel }` —
+  `kNumSources = 9`. The envelope source is gated by the ADSR module enable;
+  [velocity](Glossary.md#velocity) is captured in `startNote`. `ChaosX` / `ChaosY` are the one
+  global Lorenz attractor; `ModWheel` (Story 22.2) is MIDI CC 1 as 0..1, read from the block's
+  buffer in `processBlock` (channels 1–11), global like Chaos, smoothed by time inside the
+  voice (20 ms, not per render call — the wheel's own CCs split the block into several) and by
+  one pole for the master-bus targets, not reset by a preset load and tied to no module. RANDOM
+  never rolls it. CC 121 zeroes it and recentres the bend; a change of the enabled MIDI inputs
+  recentres the bend.
   [LFOs](Glossary.md#lfo) have **no built-in target** anymore — they modulate
   exclusively through [matrix](Glossary.md#modmatrix) slots (`kNumLFOs = 4`,
   `DSP/LFO.h`).
@@ -370,8 +837,8 @@ byte-identical: inactive targets are never touched.
 STEREO / MASTER / COMPRESSOR run on the summed bus, so their routings cannot
 be applied per voice. `processBlock` accumulates them into a `gMod[]` array
 from the previous block's `lfoDisplayValues` (one-block latency, deliberately
-matching the ring feed). **Only LFO sources** drive global targets — velocity
-and envelope have no single global value. Consumers: master volume (ramped),
+matching the ring feed). **Only global sources** drive global targets — the LFOs, Chaos X / Y
+and Mod Wheel; velocity and envelope have no single global value. Consumers: master volume (ramped),
 master tempo (±90 BPM), compressor parameters, stereo width/time.
 
 ### 5.4 Auto-enable coupling
@@ -388,8 +855,8 @@ the message thread only (see [§3.2](#32-parameterchanged-deferral)).
 
 `rack::LiveModFeed` carries one value per target (`byTarget[kCount]`) plus a
 per-OSC matrix (`osc[3][kOscRingSlots]`). The editor's 30 Hz timer builds the
-feed from `lfoDisplayValues` (only LFO sources animate — Env/Vel need a
-sounding note) and fans it out through `Rack::updateLiveFeed` →
+feed from `lfoDisplayValues`, the Chaos snapshot and the Mod Wheel value (Env/Vel need a
+sounding note and light no idle ring) and fans it out through `Rack::updateLiveFeed` →
 `ModuleFrame::updateLiveFeed` → `SynthySlider::setModAmount`. Per-OSC routings
 light only the targeted oscillator's knob.
 
@@ -433,12 +900,14 @@ light only the targeted oscillator's knob.
   hides non-automatable parameters or shows units as folders is the host's
   call (Cubase does both; Bitwig flattens the list).
 - **Preset format**: nested JSON per module,
-  [`PresetIO::kFormatVersion = 6`](Glossary.md#formatversion),
+  [`PresetIO::kFormatVersion = 10`](Glossary.md#formatversion),
   load = *factory-reset everything first, then layer the file on top* —
   missing fields land on factory defaults. [Migration](Glossary.md#migration) chain v<3 (flat) → v3
   (nested) → v4 (LFO target folded into slots) → v5 (DEST split
   MODULE + PARAM) → v6 (catalog A→Z param remap), with backups to
-  `%AppData%\JASS\PresetsBackup`. Details: [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
+  `%AppData%\JASS\PresetsBackup`; v7–v10 changed the *spelling* of the
+  step, lane and slot arrays and write every field, and need no value
+  migration. Details: [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
 
 Side channels the module specs deliberately do not cover: `RackLayout`
 (above), `Sampler.File` (sample set referenced **by name**, re-resolved on
@@ -593,7 +1062,7 @@ its viewport only if it is still taller than the window.
 
 The formal architecture spine lives at
 `_bmad-output/planning-artifacts/architecture/architecture-JASS-2026-06-28/ARCHITECTURE-SPINE.md`
-(AD-1…AD-14). One-line summaries:
+(AD-1…AD-16). One-line summaries:
 
 | AD | Decision |
 |---|---|
@@ -609,13 +1078,16 @@ The formal architecture spine lives at
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
 | AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels |
-| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS stays a monotimbral instrument; several voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is a family of single-purpose sound modules under their own names; **JASS** is the name of the standalone only |
+| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is a family of single-purpose sound modules under their own names; **JASS** is the name of the standalone only |
 
-| AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (4 × 192) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
+| AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
+| AD-15 | **Partly superseded 2026-11-23:** the BASS box is removed — layer B, played by its own STEP SEQ, is the bass (AD-16); PERC stays the one box and the rule below still describes it. **A fixed box may play beside the patch — PERC's rule, generalised (decided 2026-11-08, Story 20.2).** The keyboard plays the patch (two layers since AD-16). Besides it, a *box* may sound if it has its own small engine at processor level, no part selector, sums dry into the master bus at PERC's point, and runs from its own sequencer (or, since Story 22.3, the controller's pads), never from the keyboard. ~~Two boxes are the limit: PERC and BASS~~ — since 2026-11-23 PERC (drums) is the one box. A further box or matrix targets into a box stay out, and so does a third layer (AD-16) — that music is DAW tracks |
+| AD-16 | **JASS is bitimbral (decided 2026-11-11, Story 21.3): two identical layers, one rack.** Every patch module exists twice, layer A (today's ids, untouched) and layer B (the same specs, ids prefixed `b`), each with its own voice pool; the A / B / A+B selection (LAYERS) decides which layer the rack shows, edits and hears; A+B shows every module either layer uses. STEP SEQ and ARP are patch modules too — each layer its own, playing that layer (Story 21.8). Instrument modules (MASTER bus, PERC, CHAOS, displays, keyboard, preset bank) stay single and serve both. SPLIT (on/off at the keyboard) from one keyboard. A preset is instrument + layer A + an optional `LayerB` object; old presets are layer A with B off. Supersedes AD-13 (a) for two layers; songs with more voices stay DAW tracks |
 
 ### AD-13 in more detail (decided 2026-10-05)
 
-- **What was rejected.** (a) Parts inside one JASS: N engines behind one APVTS, prefixed
+- **What was rejected.** (a) Parts inside one JASS (*superseded for exactly two identical layers by
+  AD-16, 2026-11-11*): N engines behind one APVTS, prefixed
   parameter ids, a part selector in a 1920 px rack, a global ARP/SEQ/PERC/GLIDE made per-part.
   (b) JASS as a plugin host: a small DAW of our own (scanning, editor windows, latency, routing).
   Both buy with the simplicity of JASS what a DAW already has.
@@ -706,10 +1178,255 @@ The formal architecture spine lives at
   every parameter, cells included, which nobody asked for; it now leaves the pattern alone.
   Module ↺ and the header RESET clear the pattern explicitly (an `onReset` on both modules)
   instead of through the parameter loop. The preset-modified flag compares the store too.
-  MIDI import/export (`SeqMidiIO`) and the latch read the store.
+  MIDI import/export (`SeqMidiIO`) and the latch read the store; since Story 16.5 that covers
+  PERC too (`importPerc` / `exportPerc`, drum MIDI, lane by NOTE, written without the preset-loading bracket).
+- **One audio-thread writer (Story 22.10, 2026-11-28).** PERC live recording quantises pad hits
+  inside `PercSequencer` (audio thread) and queues them (lane, step, velocity, fixed 256 per
+  block); the processor drains the queue right after PERC's block straight into
+  `PatternStore::perc` - the same relaxed `exchange` plus `revision` bump a grid click uses, so
+  the grid's 30 Hz repaint and the preset-modified check see the hits without a notification
+  path. A message-thread write to the same cell at the same moment simply wins or loses, as two
+  clicks would; no lock, no allocation. Since then a PERC cell holds the hit's velocity (0 =
+  rest, 127 = a click), not a bool.
 - **Why now.** AD-13's family cuts start from PERC (a drum machine) and from STEP SEQ (a
   sequenced bass); a cut inherits whatever the pattern is. Cutting with the pattern as content
   gives every cut the same small, honest parameter list from day one.
+
+### AD-15 in more detail (decided 2026-11-08, Story 20.2; BASS removed 2026-11-23)
+
+> **Note 2026-11-23:** the BASS box described below no longer exists (maintainer: replace it with
+> layer B). Its code, help and ids are gone; the ids `bass*` and `seqToBass` stay retired so an old
+> DAW project can never hit a new parameter. The text is kept as the record of the decision.
+
+- **The problem.** JASS is monotimbral (AD-13): the STEP SEQ takes over the held chord, so a
+  pad on the keyboard and a sequenced figure from the same instance are mutually exclusive.
+  The DAW route works (two instances on two tracks) but the sound-design focus of 2026-11 is
+  the standalone, and the reference piece ("Light in transit", 2026-11-07) is exactly that: a
+  pad under the hands and a straight-8ths bass line underneath. PERC already breaks the
+  monotimbral rule once, by construction: its own engine, dry into the bus, its own clock,
+  nothing of it in the voice. The maintainer's question (2026-11-07): the bass line is the
+  same kind of thing — can the two be connected?
+- **The rule.** A *box* may play beside the patch if, and only if, all of this holds:
+  1. **Own engine at processor level**, rendered after `synth.renderNextBlock` and summed into
+     the buffer where PERC is summed — before the compressor, width, room and master gain, so
+     the bus stages and the one master fader cover it as they cover the drums.
+  2. **No part selector, no second voice pool.** A box is a handful of its own module
+     parameters (`<Box>Specs.h`, one place), not a second JASS: no OSC trio, no FX chain of its
+     own, no routing into the patch. Dry is the construction, as in PERC.
+  3. **Driven by a sequencer or the pads, never by the keyboard** (the pads since Story 22.3,
+     2026-11-28: notes on the controller profile's `drumChannel` fire PERC lanes, see §3.6). The keyboard is the patch's. A box gets
+     its notes from an existing sequencer through a switch on that sequencer (STEP SEQ: the Bool
+     `seqToBass`, captioned BASS, default off, append-only — one cell, and since this AD closes
+     the list of boxes a PATCH|BASS combo would never grow a third entry). Off: nothing changes
+     anywhere.
+  4. **Two boxes, named.** PERC (drums) and BASS (one monophonic sequenced bass). The list is
+     closed: a third box, a second BASS or a polyphonic box stays out (since AD-16 the patch itself
+     has two layers; a third layer is out as well),
+     and the answer to "I need more" stays the DAW.
+  5. **No matrix targets into a box at first.** The MOD MATRIX modulates the patch. A box's
+     knobs are knobs; if a routing into the bass ever proves musically necessary it is a
+     separate decision, not a drift.
+- **BASS, concretely.** An SH-101-sized module: `bassOn`, WAVE (Saw | Square), SUB (level,
+  one octave down), CUTOFF, RESO, ENV (the filter envelope's decay — the amplitude is a gate
+  shaped by the step's GATE, 2 ms in, 30 ms out), ENV>CUT (filter envelope amount), GLIDE (seconds; a SLIDE step glides, a plain step does not), LEVEL, PAN.
+  One rack unit in the GENERATORS zone with the other sound sources (the first cut sat beside
+  the sequencer and read as a modulation of OSC 1; moved 2026-11-08), hidden by default (the
+  stock rack is the Init set), help in both languages. About ten host parameters in one unit.
+- **How the notes get there.** `StepSequencer::processBlock` already writes its note-ons and
+  note-offs into a MIDI buffer and records TIE/SLIDE as legato events that the processor applies
+  to the sounding voice (`slideTo`). With the BASS switch on the sequencer writes into a scratch
+  buffer the bass voice consumes (note-on with velocity → accent, note-off → release, legato
+  event → slide or retune), and the keyboard's own MIDI reaches the synth untouched. Root,
+  latch, the PERC-quantised entry from silence and the 18.6 host clock are the sequencer's and
+  stay exactly as they are; only the consumer of its output changes. ACCENT's cutoff share is
+  the bass's own filter envelope depth, not the patch's.
+- **State.** Ordinary APVTS parameters, generic persistence (`Bass` object in the preset, missing
+  ⇒ off). Nothing new in the PatternStore: the figure is still the STEP SEQ's, so LOAD MIDI /
+  SAVE MIDI, paging and the GATE row are untouched. The preset-modified flag sees the new
+  parameters through the normal path.
+- **What was rejected.** (a) A second `SynthVoice` pool with prefixed parameter ids and a part
+  switch: that is AD-13's rejected design in miniature, and it would drag the whole FX chain and
+  matrix along. (b) Routing the figure out as MIDI to a DAW track: already possible by hand
+  (SAVE MIDI) and the DAW route stays the answer for anything beyond two boxes, but it does not
+  give the standalone a bass under a pad. (c) A "BASS" preset mode that re-purposes OSC 3 +
+  a second filter inside the voice: the bass would still live per voice, be retriggered by the
+  chord and pass through the patch's effects — the very thing PERC was built to avoid.
+- **What it costs.** One always-on mono voice while enabled (two oscillators, one biquad, a
+  one-pole filter envelope and an ADSR gate): negligible next to 16 voices. Rack width: one unit. Documentation: the
+  README's "monotimbral" sentence becomes "one patch plus two fixed boxes"; this section; help.
+- **Relation to AD-13's family cuts.** The sequenced-bass cut named there is this engine with
+  the STEP SEQ in front of it; building BASS inside JASS first means the cut inherits a voice
+  that has been played, not designed on paper.
+
+### AD-16 in more detail (decided 2026-11-11, Story 21.3)
+
+- **The problem.** AD-13 sent every second voice of music to the DAW, and AD-15 allowed two
+  fixed boxes beside the patch and closed the list. On 2026-11-11 the maintainer listened
+  through 40 hardware demos and named the UDO Super 6 / Super Gemini his target ("wir bauen
+  JASS zu einem UDO Gemini aus" — "21.3 ist ab heute ganz klar, wir müssen JASS bitimbral neu
+  aufsetzen"). The Super Gemini is a *dual-layer* instrument: "two identical synthesis strands
+  with direct access", 20 voices, layer or split, one arpeggiator/step sequencer, one keyboard.
+  Neither the DAW (two instances are two instruments, not one) nor a box (small, fixed, no
+  keyboard) gives that.
+- **The rule.**
+  1. **Two identical layers, A and B.** Every *patch module* exists twice; layer B is not a
+     reduced copy. Patch modules (29 specs since 21.8): OSC 1–3, SUB, NOISE, STRING,
+     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
+     MOD MATRIX, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY, REVERB, STEP SEQ, ARP.
+  2. **Instrument modules stay single** and serve both layers: MASTER, COMPRESSOR,
+     STEREO (output mode, width, room), PERC, CHAOS, OSCILLOSCOPE, SPECTRUM, KEYBOARD,
+     PRESET BANK, LAYERS (STEP SEQ and ARP became patch modules in 21.8, the BASS box went). CHAOS is one attractor both matrices can read; the master bus sums
+     both layers before the compressor, as it already sums PERC.
+  3. **Ids: layer A keeps today's ids, layer B prefixes them.** The parameter layout is built
+     from the same `ModuleSpec` list twice: once as is, once with every id prefixed `b`
+     (`filterCutoff` → `bfilterCutoff`; group and host names prefixed `B `). Old presets, DAW
+     projects, automation and the 450-odd `ID::` call sites keep meaning layer A; the B ids
+     come out of the spec walk, not out of hand-written constants (the `JASS_INDEXED_ID`
+     pattern already proves the cached-string approach for OSC/LFO/slot ids). New layer-level
+     parameters (all append-only, defaults = today): `layerMode` (Single | Dual | Split; since
+     2026-11-23 only no-split / Split is used, a stored Dual reads as no split), `splitNote` (C3),
+     `layerFocus` (A | B | A+B, not automatable — what the rack shows and, outside a Split, what
+     plays), level/pan balance per layer. (`layerBOn` of S1 became MODE in 21.6, then went.)
+  4. **One engine class per layer.** Everything per-patch that lives in the processor today
+     moves into a `PatchEngine` (working name): the `juce::Synthesiser` with its voices, the
+     `GlideInfo` and mono-glide state, the GLOBAL LFOs (20.1), the sampler loop clock, the
+     block-level values (LFO rates, delay time, generator mask) and `applyToVoice`. The
+     processor owns `PatchEngine a, b` plus the instrument stages. **Prerequisite, no sound
+     change:** `applyToVoice` stops looking parameters up by string — each engine resolves its
+     ~220 `std::atomic<float>*` once (A's ids or B's) and reads through them; idle voices are
+     skipped. Today that is ~1,700 string-map lookups per block for 8 voices; doubled it would
+     be ~3,400 (agent count 2026-11-11).
+     **S0 done 2026-11-16 (Story 21.4):** `Source/Audio/PatchEngine.{h,cpp}` owns synth, voice
+     roster, glide, display/GLOBAL LFOs, SAMPLER clock and the push; `Parameters::PatchParams`
+     holds the resolved atomics (`resolve(apvts, prefix)`, 103 scalar + 20 indexed families);
+     the processor has one `PatchEngine engine` (prefix empty) and calls `killAllVoices →
+     beginBlock → slideVoice/pluck → processGlide → render → endBlock` where the code used to
+     run. The generator mask stayed in the processor (it drives the drone, an instrument
+     concern). Idle voices are marked stale and pull the push in `startNote` (`refreshVoice`,
+     which replays the previous block's GLOBAL LFO value first — `setGlobalLfo` ramps from
+     it). Verified bit-exact on 24 presets with `JASS_Render` + `tools/rig/nulltest.py`.
+     **S1 done 2026-11-16 (Story 21.5):** `ModuleSpec::layered` marks the 27 patch modules;
+     `createParameterLayout` walks them a second time with prefix `b` (194 params per layer, 456
+     in all, B's groups after A's). `PatchParams::resolve` leaves instrument ids unprefixed
+     (`outputMode`). The processor owns `engineA`, `engineB` (A declared first — LFO seeds);
+     B is not called while `layerBOn` is off. `LayerRouter` (per channel × note memory) splits
+     the final MIDI buffer; B renders into its own buffer and joins the mix before PERC.
+     Decisions taken with the maintainer: **D1** no UI in S1 (ear test by rendered WAVs);
+     **D2** per-layer LEVEL *and* PAN, the pan being a balance (centre = unity both sides);
+     **D3** the master-bus modulation sums both layers' matrices; **D4** ARP and STEP SEQ play
+     layer A until S3. Preset: `Layers` + optional `LayerB` (see `JASS_Preset_Format.md`).
+     Verified: B off bit-identical on 24 presets; preset and DAW-state round trips with B;
+     B = A bit-exact with the same preset (except where ARP/SEQ play A only, D4).
+  5. **Voices.** Each layer has its own pool of **8** voices (today's count), stock JUCE
+     allocation and stealing inside the pool; B's pool renders only while `layerBOn`. Raising
+     the count (the Gemini has 20 shared) is a later measurement, not part of this decision.
+  6. **MIDI router in front of the engines.** Outside a Split a key goes to the selected
+     layer(s) (A+B: both). SPLIT: below `splitNote` → B, from it up → A (bass/pad under the left
+     hand, the classic split). The drone (ch 16) goes to the focused layer; the step previews
+     (ch 15 A, ch 12 B) and the pattern channels (14 A, 13 B) go to their own layer (item 7).
+     **Keyboards by device (Story 22.20, standalone; it replaced 22.19's B CH):** a keyboard
+     pinned to B or A in KEYS (an installation setting, `Keyboards` in `Settings.json`, not a
+     parameter) always plays that layer — ahead of the selection and split rule, still minus
+     `liveBlock`; a following keyboard and the no-device path keep the rule above. A pinned layer
+     always renders and claims its shared modules; each layer's bend and wheel come from the
+     keyboards playing it. HOLD has two sides while SPLIT is on or any keyboard is pinned: B
+     left, A right; a pinned key goes to its layer's side. Keys are ids per device, so the same
+     note on two keyboards is two keys. Hosted nothing is pinned.
+  7. **Sequencers are patch modules — the layer is the target** (Story 21.8, 2026-11-23; it
+     replaced S3's "a target, not a copy"). STEP SEQ and ARP are `layered`: each layer has its own
+     pair, playing that layer. At run time a pair is a `PatternLane` (`Source/Audio/PatternLane.h`:
+     StepSequencer + Arpeggiator + latch, host anchor, held-keys edge, displays), one per layer in
+     an array the processor runs the same code over; lane i plays channel 14 / 13 and the router
+     sends each pattern channel to its layer. A lane takes the keys that reach its layer (the
+     selection outside a Split, its hand inside one); a layer whose lane runs takes no live keys
+     (`LayerRouter::Settings::liveBlock`). The figures live in `PatternStore::steps[lane]`; presets
+     carry them inside their layer object (FormatVersion 12). More STEP SEQs per layer would be
+     more lanes. PERC stays the one box (AD-15); the BASS box is gone (2026-11-23).
+     **Reserved MIDI channels** (review 2026-11-24): 16 the HOLD drone, 15 A's step preview,
+     14 A's pattern, 13 B's pattern, 12 B's step preview — each routed to its layer whatever is
+     selected. Live keys are channel 1 and the keyboards' carrier channels 2–9 (item 6); a host
+     sending notes on 12–16 reaches those paths, not the live-key routing (split, selection). A
+     lane takes a pinned keyboard's keys only when it is that layer's
+     (`PatternLane::KeyScope::pinAMask / pinBMask`).
+  8. **One rack, a focus switch.** As built (21.6, revised 2026-11-23): the LAYERS module's
+     **A** / **B** buttons (keys 1 / 2; a press adds a layer, a quick double press keeps only it)
+     and the keyboard's **SPLIT** button (key 3; double press = LEARN the split key). **A+B is the
+     overall view**: every module either layer uses (`Rack::shown`); a module only B uses shows
+     B's frame; a module both use shows the frame of the layer it is on in, or the player's
+     **A | B** header pick (`viewFrameIsB`, `bothPick`, cleared on a preset load and on leaving
+     A+B); a module switched on or off re-picks (re-pack on a change of the pick set). Every
+     zone is as tall as the tallest of the three views, so switching never moves a header. In
+     A+B a knob on an A frame moves B too, a module's on/off acts on the layer on screen; the
+     rings of instrument modules sum both layers. (The original plan:) The header gets **A | B**
+     (lit, B tinted so it is always visible which layer is edited), B ON, LAYER/SPLIT and the
+     split note. The rack shows the
+     focused layer's patch modules; instrument modules look the same whichever layer is in
+     focus. Implementation preference: **two frame sets** for the patch modules (B's frames are
+     built against B's ids) swapped on focus — no rebinding of `ModuleFrame` attachments, of
+     its cached atomics or of the editor's captured lambdas (PAN gating, CROSS MOD
+     `enabledWhen`, the hand-built MOD MATRIX body). One rack layout for both layers (zone and
+     position are the module id's, AD-10/11); **visibility is per layer** (revised 2026-11-19,
+     code review: a module shows in the layer where it is on — `visible` / `visibleB` per layout
+     entry, persisted as `vis` / `visB`; hide ⇒ silent in that layer only). Mod rings, scope and spectrum follow the
+     focus. RANDOM and the LOAD-into-layer act on the focused layer; RESET and preset LOAD act
+     on the instrument.
+  9. **Preset = instrument + layer A + optional layer B.** The file keeps its root as today
+     (instrument modules + layer A's modules, unchanged keys) and gains one object
+     `"LayerB": { <patch module objects> }` plus the layer-level fields. Missing `LayerB` ⇒ B
+     off, defaults — every existing preset loads exactly as before; no version bump for
+     reading (append-only, AD-11 / preset rule). Two new actions: **LOAD INTO B** (any existing
+     single-layer preset becomes layer B — the whole preset library turns into layer
+     material) and **COPY A → B**. PatternStore, sample-set names and the latch root stay
+     instrument-level. DAW state needs nothing new: B's parameters ride in the APVTS XML.
+  10. **Hosted.** The VST3 gets both layers (same code); MASTER's host rules (AD-13) apply to
+      the sum. The host list grows by layer B's parameters (the patch part, the larger share of
+      today's list — count it in S1), still far below the ~4000 AD-14 removed; B's groups sort
+      after A's.
+- **What it supersedes.** AD-13 (a) — "parts inside one JASS" — for exactly two identical
+  layers; the rest of AD-13 stands (the DAW owns songs, tracks and mixing; more voices of music
+  = more instances; the plugin family of single-purpose cuts, which simply use layer A). AD-15
+  stays, with rule 4 reworded from "the part system AD-13 rejected" to "a third layer or a
+  third box". README: "two layers plus two fixed boxes".
+- **What was rejected.**
+  (a) **Layer B as a read-only preset** (played, edited only by loading): saves the UI work but
+  not the engine work, and the Gemini's point is direct access to both.
+  (b) **A polyphonic third box**: a crippled second sound, and AD-15 rule 4.
+  (c) **One shared voice pool with a layer tag per voice**: better voice economy (the Gemini
+  shares 20), but every voice would switch parameter sets per note and stealing would cross
+  layers; two pools are simpler and testable. Revisit only if 2 × 8 is measured too tight.
+  (d) **Rebinding one frame set on focus** (`rebuildPagedBody` generalised): fewer widgets, but
+  it touches every place that caches an atomic or captures one in a lambda; two frame sets
+  cost memory, not correctness.
+  (e) **Prefixing both layers** (`a…`/`b…`): symmetric, but it breaks every old preset key,
+  DAW project and automation lane — layer A must stay today's ids.
+- **What it costs.** CPU: up to 2 × 8 voices × channel strips — measure on the maintainer's
+  machine before raising anything (the prerequisite of rule 4 pays part of it back). Memory:
+  per voice ~2.5 MB of delay buffers at 48 kHz (6.5 s × 2 strips) — 16 voices ≈ 40 MB, plus a
+  second set of stretch engines. UI: one more header row of controls and ~27 more frames.
+  Format: one new root object. Docs/help: header controls, LAYER/SPLIT, the `bass.md` line
+  "beside the patch", README.
+- **How it is built (stages, each its own story, each audibly a no-op until the last):**
+  - **S0 — `PatchEngine` extraction + cached parameter pointers + idle-voice skip.** Rig null
+    test: output identical to before (below −90 dBFS). Pays for itself even without layer B.
+  - **S1 — Layer B in the engine:** prefixed spec walk, second engine, MIDI router
+    (LAYER/SPLIT), `LayerB` in presets/LiveState, LOAD INTO B / COPY A → B; temporary minimal
+    header controls. Ear test: two old presets layered.
+  - **S2 — Focus switch and the second frame set,** B tint, mod rings/scope by focus, help
+    EN/DE.
+  - **S3 — Sequencer targets** (ARP/STEP SEQ A | B | A+B), balance per layer, CPU measured and
+    noted, README.
+  - Stories 21.1 (FILTER SLOPE + DRIVE) and 21.2 (DUAL) live inside the voice and therefore
+    apply to both layers without extra work; they can come before or after S0–S3.
+- **Open after S3: does the BASS box stay?** *(Decided 2026-11-23: no — removed, layer B with its
+  own STEP SEQ plays the bass; `Light Duo` converted by hand.)* Once STEP SEQ can target layer B, a mono bass patch
+  on B covers most of what BASS does. BASS still differs: dry past the patch FX, one cheap mono
+  voice, and a third simultaneous part (pad on A, a second sound on B, the figure on BASS).
+  Decided by ear after S3 against `Light Duo`; if it goes, it is hidden and its parameters stay
+  readable (append-only), never deleted.
+- **Out of scope here (Gemini features for later stories):** poly aftertouch, ribbon and
+  portamento fader, more voices, a per-layer MIDI
+  channel mode, a shared voice pool. (Pitch bend, listed here until 2026-11-28, came with
+  Story 22.2 — see §4.1.)
 
 Per-story implementation notes (with the *why* behind most non-obvious code)
 are in `_bmad-output/implementation-artifacts/<epic>-<story>-*.md`.

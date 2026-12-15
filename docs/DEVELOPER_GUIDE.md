@@ -111,7 +111,7 @@ project(JASS VERSION ${JASS_CALVER})  # numeric CalVer, month unpadded
 ### 3.1 JUCE (the only third-party *code* dependency)
 
 - Git submodule at `JUCE/`, url `https://github.com/juce-framework/JUCE.git`,
-  pinned by commit (currently tag **9.0.2**). License: JUCE is dual-licensed
+  pinned by commit (currently tag **9.0.7**). License: JUCE is dual-licensed
   (AGPLv3 / commercial since JUCE 8/9); JASS is AGPLv3, which covers free JUCE use.
 - **Update procedure:**
 
@@ -149,10 +149,10 @@ and **clean-rebuild** (the table size is compiled into the voice).
 
 | Repo folder | Contents | Runtime role |
 |---|---|---|
-| `Resources/EN/`, `Resources/DE/` | one `.md` per module + per zone | online help (embedded only) |
+| `Resources/EN/`, `Resources/DE/` | one `.md` per module + per zone, plus `controller.md` (header-owned page, opened by the "?" beside the controller selector via `showControllerHelp`, with its own language-switch branch) | online help (embedded only) |
 | `DemoPresets/` | 7 `.jass` demo presets | seeded to `Presets\`; F1–F7 factory bank |
 | `Wavetables/` | 5 example morph wavetables + `generate_wavetables.py` | seeded to `Wavetables\` |
-| `Samples/` | 17 example WAVs + `generate_samples.py` | seeded to `Samples\`, pre-loaded into the SAMPLER SET combo |
+| `Samples/` | example WAVs / FLACs and SFZ kits + `generate_samples.py` | seeded to `Samples\`, pre-loaded into the SAMPLER SET combo |
 
 Seeding is **idempotent** — an existing (possibly user-edited) file is never
 overwritten. Consequence: after re-tuning a shipped demo preset you must
@@ -161,7 +161,12 @@ replace the AppData copy manually (or delete it and restart).
 ### 3.4 Python tooling (offline only — never part of the build)
 
 All scripts are **standard-library only** (no numpy — project rule: measure
-DSP with your own FFT/cmath):
+DSP with your own FFT/cmath) — with **one exception: `tools/match/`** (Story
+19.4, maintainer decision 2026-12-05) uses **numpy and the `cma` package**
+(CMA-ES), because its loop scores hundreds of renders with log-mel spectra and
+needs a real optimiser; it is never imported by any other tool. Install once:
+`python -m pip install cma` (numpy comes with it if missing). No scipy, no ML
+framework.
 
 | Script | Purpose |
 |---|---|
@@ -169,6 +174,16 @@ DSP with your own FFT/cmath):
 | `tools/measure_binaural_room.py` | measurement harness used to calibrate the ROOM detents |
 | `Wavetables/generate_wavetables.py` | regenerate the example wavetables |
 | `Samples/generate_samples.py` | regenerate the example samples |
+| `tools/control/jass_ctl.py` | send commands to a running standalone over the control channel (§7.4) |
+| `tools/control/jass_play.py` | play notes, chords and short phrases on a running standalone (§7.4) |
+| `tools/patterns/jass_pattern.py` | write STEP SEQ figures and PERC beats in the `pattern.set` text form from readable steps, check them against a key and the ±24 latch window, build variations (`--selftest`) (§7.4) |
+| `tools/mcp/jass_mcp.py` | MCP server (stdio) in front of the control channel: one tool per command plus `measure` and `help` (§7.4) |
+| `tools/mcp/jass_measure.py` | measure a WAV: peak / RMS, RMS per beat, onsets and their 1/grid deviation, f0, timbre (centroid, HF / low ratio, L/R correlation, decay) (also on its own) |
+| `tools/mcp/selftest.py` | selftest of the bridge (fake channel) and of `measure` (synthesised WAVs) |
+| `tools/match/jass_match.py` | **numpy + cma** - sound matching: move a small set of parameters until a render matches a reference clip (CMA-ES over the control channel, report per run) (§7.4, `tools/match/README.md`) |
+| `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width; stage 2: attack brightness (spectral centroid in semitones, 0-150 ms), motion (RMS swing per half-octave band of the held part), width motion; spectral centroids for the report |
+| `tools/match/blueprint.py` | **numpy** - sound blueprint (Story 19.5a): `measure` one held note of a reference (partials on a grid from the known note, octaves, odd partials, per-partial motion and filter-sweep tracks, envelope, stereo combs, attack centroids - the WAV only, never a preset), `show` / `check` the agent's blueprint in JASS modules, `audition` its default build and one build per alternative (§7.4, `tools/match/README.md`) |
+| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) and of the blueprint (measurements on synthetic notes, check / show, audition against the fake) |
 
 ---
 
@@ -188,7 +203,7 @@ Two independent version numbers — don't conflate them:
    - Shown in the header subtitle and the right-click title menu (which also
      shows the loaded preset's format version).
 2. **Preset [`FormatVersion`](Glossary.md#formatversion)** — an integer schema contract
-   (`PresetIO::kFormatVersion`, currently **6**). Bumped only for *value*
+   (`PresetIO::kFormatVersion`, currently **12**). Bumped only for *value*
    [migrations](Glossary.md#migration); additive fields ride on missing⇒default. See
    [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
 
@@ -233,16 +248,13 @@ Two independent version numbers — don't conflate them:
   to enable the guard — don't copy the script into `.git/hooks/`, or that
   copy silently shadows every later fix to the tracked hook.)
 - **Private work-in-progress** (since the repo went public, 2026-08-31):
-  experiments and half-baked ideas are not pushed to the public repo.
-  The maintainer keeps a plain private repo (`JASS-private` — GitHub cannot
-  make a *fork* of your own public repo private) attached as a second
-  remote: `git remote add private <url>`, then
-  `git push private experiment/foo`. Finished work still travels
-  `develop` → public `origin` as usual. Two caveats: **GitHub Actions must
-  stay disabled on the mirror** (otherwise `release.yml` mints releases on
-  every `main` push there), and merging an experiment into `develop`
-  publishes its *entire* commit history — squash first if the WIP commits
-  shouldn't go public.
+  experiments and half-baked ideas stay on local branches and are not
+  pushed. Merging an experiment into `develop` publishes its *entire* commit
+  history — squash first if the WIP commits shouldn't go public. Planning
+  papers (`_bmad-output/`, gitignored in this repo) are a separate git repo
+  with its own private remote, `JASS-planning`; the two histories never
+  touch. (The private mirror `JASS-private`, a second remote for
+  experiments, was retired on 2026-11-24 — it was never used.)
 - **CHANGELOG** (`CHANGELOG.md`, Keep-a-Changelog style): collect notes under
   `## [Unreleased]`; promote them to a `## [YYYY.MM.MICRO]` section **as part
   of the PR** that will release them. Entries carry the reasoning, not just
@@ -279,6 +291,7 @@ Two independent version numbers — don't conflate them:
 | `ui-language.txt` | help language (`EN`/`DE`; written once changed) |
 | `title-anim.txt` | 3-D title animation flag (`0` = off) |
 | `PresetsBackup\` | originals backed up before format migration rewrites |
+| `control.json` | optional, **absent by default**: `{"port": 7788}` switches on the control channel (§7.4) |
 | `JASS.settings` | **JUCE standalone wrapper's own file** (not JASS code): audio/MIDI device setup, window position, its own plugin-state blob. On Linux: `~/.config/JASS/JASS.settings`. |
 
 **Migration**: on first launch, if `%AppData%\JASS` doesn't exist and
@@ -310,6 +323,385 @@ To simulate a fresh install: quit JASS, delete (or rename) `%AppData%\JASS`.
 Seeding recreates presets/wavetables/samples on next start. Deleting only
 `JASS.settings` resets window placement + audio/MIDI device selection.
 
+### 7.4 Control channel (standalone, Story 19.1)
+
+Drives the running standalone from a script or an agent: load a preset, set a
+parameter, write a figure, play a note, read / write the state, render the
+engine to a WAV and capture the window as a PNG - and, through the MCP bridge
+below, let Claude Code do all of it and measure the WAV. Code:
+`Source/Control/ControlChannel.*` (socket, framing, dispatch) and
+`Source/Control/ControlCommands.cpp` (the commands).
+
+- **Off by default.** Only when `%AppData%\JASS\control.json` exists with a
+  valid port: `{"port": 7788}` (a whole number 1..65535; a UTF-8 BOM is fine).
+  No file, no socket, no thread. The title strip then reads
+  `JUCE [control :7788]` (`· agent` while a client is connected - it can play
+  notes and render without a session -, `· session` while a session runs, `:7788 failed]`
+  when the port is taken, `[control.json invalid]` when the file is rejected).
+  It opens after the startup LiveState reload. Never in a DAW, never in
+  `JASS_Render`.
+- **Local only, no authentication - and local is not safe.** It binds
+  `127.0.0.1`, so it cannot be reached from another machine; but every program
+  running on this machine can connect and drive JASS (load, overwrite presets
+  with `overwrite: true`, set state). Switch it on only while you use it.
+  Browsers are refused: an HTTP request line (`POST / HTTP/1.1`, anything
+  containing ` HTTP/`) closes the connection unanswered. A browser always
+  sends that line first, so its headers and body never run - a web page
+  cannot post commands to it. A header-like line on its own is just
+  malformed JSON. One client at a time; a second one gets a `busy` error and
+  is closed - checked between commands, so it waits while a long command
+  (`sampler.wait`) runs.
+- **Protocol:** TCP, one JSON object per line (UTF-8, `\n`), one reply line
+  per request:
+  `{"id":1,"cmd":"param.set","args":{"id":"filterCutoff","value":800}}` →
+  `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error":"..."}`.
+  Malformed JSON, an unknown command, bad arguments or a line over 4 MB get an
+  error reply (`id` null when unreadable); the connection stays open.
+- **Threading:** the channel's thread only reads, parses and waits; every
+  command runs on the message thread (`callAsync` + wait, 10 s limit), through
+  the same path the UI takes. Nothing is added to `processBlock`. Quitting
+  stops the channel first; a command posted but not yet run is dropped.
+- **Sessions protect the player's sound.** Commands that change the sound
+  (`param.set`, `module.enable`, `preset.load`, `pattern.set`, `state.set`,
+  `app.reset`, `rack.reset`) are refused outside a session. `session.begin`
+  snapshots the current state in memory (what the LiveState would hold, with
+  the preset name and the modified flag) and pauses LiveState saving - the
+  1.5 s save and the save on quit. `session.end` puts the snapshot back on
+  screen (rack, name label, clean flag as after a load) and resumes saving. A
+  session survives disconnects (clients may connect per command); it ends only
+  with `session.end` or by quitting JASS - then the LiveState stays as it was
+  before the session. An agent's sound is kept only with `preset.save`.
+  Reading commands, notes, `preset.save` and `sampler.wait` need no session.
+- **A session never ended keeps the LiveState paused until quit** - the
+  player's own edits made after `session.begin` are not saved either, and
+  `session.end` throws them away with the agent's. The title's `· session`
+  shows that one is running.
+- **`preset.load` may rewrite an old-format preset file in place** (the format
+  migration, original backed up to `PresetsBackup\`); `session.end` restores
+  the sound, not that file.
+- **Notes** need no session. They take the on-screen keyboard's path, so
+  while the player has STEP SEQ recording armed, a client's `note.on` enters
+  the figure like a played key. The notes a connection turned on are released
+  when that connection closes and when the channel stops - to hold a note,
+  keep the connection open (send `note.on` ... `note.off` in one stdin run of
+  `jass_ctl.py`). `notes.off` releases only the client's own notes, never keys
+  the player holds.
+- **Editor-bound commands** (`preset.load`, `preset.save`, `app.reset`,
+  `rack.reset`, `window.capture`) call the editor's own handlers
+  (`SynthyProcessor::EditorHooks`) and answer `no editor` while the window is
+  closed.
+- **`render` drives the running engine offline** - no second engine, no copy
+  of the processor, no device change. It suspends the processor
+  (`suspendProcessing(true)`): **the speakers play silence while it renders**
+  (an 8 s render of DAF Beat takes about half a second). It then calls
+  `processBlock` itself in the prepared block size and channel count, each
+  block under the processor's callback lock - the same lock the audio
+  callback takes, so no audio-thread call can overlap; the lock is taken per
+  block, so the device thread is never stalled for long. No
+  `releaseResources` / `prepareToPlay`: **the engine plays on from the
+  rendered state** - the sequencer phase, voices and LFOs have moved on by
+  the rendered time, exactly as if it had played. A device restart during a
+  render (`prepareToPlay` / `releaseResources` take the callback lock too; a
+  changed rate, block size, channel count or a re-prepare is checked per
+  block) aborts it: "device changed - aborted, nothing written". It runs on
+  the channel's thread, so the UI stays live; its checks go through the
+  message thread. **A render occupies the channel:** other commands on the
+  connection and a second client wait until it ends. It is refused while a
+  sample set or a PERC kit is still loading (wait with `sampler.wait`).
+- **Render `events`** (at most 10000) go into the blocks' MIDI on channel 1
+  like played keys (latch, root, PERC routing) - so, like `note.on`, a render
+  with events can move the latch and its root, and it needs no session (the
+  same exception as `note.on`). Notes still on at the end are released after
+  the render, in one more unrecorded block (the engine then stands one block
+  further). Keys the player hits on the on-screen keyboard during a render go
+  into it. **Hardware MIDI played during a render is lost** (JUCE's player
+  empties its queue before it checks the suspension), so a key released
+  during a render may hang - press and release it again, or send `notes.off`
+  or a short note. The code is like that on purpose: `processBlock` stays
+  untouched. The meters and scopes show the rendered audio while it runs.
+- **What a render measures:** the sample-counted timing of the engine -
+  STEP SEQ, PERC, LFOs, envelopes - without a playhead and faster than real
+  time. It does not measure the device callback's timing (jitter, buffer
+  sizes of the live device). The output is 32-bit float stereo at the
+  engine's rate, so peaks above 0 dBFS survive; non-finite samples (NaN /
+  inf) are written as they are, left out of `peakDb` / `rmsDb` and counted in
+  `nonFinite`.
+- **`window.capture`** is the editor only - no OS title bar, no popup menus,
+  combo lists or tooltips. `scale: 1` = logical pixels (the editor's own
+  size), `2` = twice that. It needs the window open.
+- **Files** (`render`, `window.capture`): an absolute path ending `.wav` /
+  `.png`; missing folders are created; an existing file is refused unless
+  `overwrite: true`. The file is written to a temporary sibling and moved
+  into place when complete, so an aborted render (quit, device change, write
+  error) leaves no half file and keeps the one it would replace.
+
+| Command | Args | Does |
+|---|---|---|
+| `session.begin` / `session.end` / `session.status` | – | start an agent session (snapshot, LiveState paused) / restore the snapshot and resume / `{"active", "restores"}` |
+| `app.info` | – | name, version, hosted, sample rate, block size, audio device, preset, modified, layer focus, port, editor (whether the editor-bound commands work now), session, command list |
+| `param.list` | `prefix?` | every parameter: id, name, kind, plain value, text, min/max/default, choices |
+| `param.get` | `id` | one parameter |
+| `param.set` | `id`, `value` | a knob move: plain units (choice: its text first, else its index - SLOPE `24` is the choice "24", as number or text; switch: true/false, 0/1, `"on"`/`"off"`/`"true"`/`"false"`, nothing else); out of range is clamped (`clamped`), and `requested` is reported whenever the value read back differs (clamp or int / step rounding) |
+| `module.enable` | `id`, `on`, `layer?` (`A`/`B`) | module id (`filter`, `osc1`, `envelopeadsr`; `bfilter` = B) or its on/off switch id (`filterOn`, `bfilterOn`; no other switch); `on` as for `param.set` switches; an explicit `layer` that contradicts the id is an error; switching on also shows it in the rack |
+| `preset.list` | – | names in the Presets folder |
+| `preset.load` | `name`, `scope?` (`whole`/`keepB`/`intoB`) | the header's LOAD (without `scope` the layer selection decides); `pending` lists sample sets still loading |
+| `preset.save` | `name`, `overwrite?` | the header's SAVE into the Presets folder; refuses an existing name unless `overwrite: true`, and a name with a path separator, `..` or a character Windows forbids; a failed write is an error |
+| `sampler.wait` | `timeout_ms?` (30000) | waits until no sample set is pending: `{"ready": bool, "pending": [...]}` |
+| `pattern.get` | `lane` (`A`/`B`/`perc`) | the figure / grid in its DAW-state text form (`on`, `accent`, `pitch`, `gate`; `lane1..8`, `vel1..8`) |
+| `pattern.set` | `lane`, `attrs` | replaces it from that form (an attribute not given reads empty). Rows (`on`, `accent`, `laneN`) take only `X` and `.`; `velN` two hex digits per step; `pitch` (-24..24) / `gate` (5..102) whole numbers, as a space-separated string or an array - anything else is an error |
+| `note.on` / `note.off` | `note`, `velocity?` (1..127, 100) | the on-screen keyboard's path, channel 1: latch, root and quantised entry as for a played key. Every integer argument must be a whole number in range |
+| `notes.off` | – | releases the notes this client turned on (`released`); the player's keys stay down |
+| `voices` | – | diagnosis: the voices that render now per layer (`note`, MIDI `channel`, `keyDown`), the STEP SEQ latch roots (`latchA` / `latchB`, -1 = none), `hold`, `drone`, `heldKeys` (any key down, from any keyboard), `devices` (Story 22.20: one `{name, profile, layer, enabled, slot}` per keyboard row - `profile` the acting one or `none`, `layer` `follow` / `A` / `B`, `slot` -1 when it has none; also in `state.get`'s reply; read-only - set it in the KEYS dialog, no command). Changes nothing, no session |
+| `state.get` / `state.set` | – / `base64` | the host-state blob (`getStateInformation`, standard base64). `state.set` keeps `setStateInformation`'s semantics: the restored state is the clean baseline, the preset name is unchanged |
+| `render` | `seconds` (0 < s <= 600), `path`, `events?`, `overwrite?` | an offline render of the running engine to a 32-bit float stereo WAV. `events`: `{"at": s, "note": n, "velocity"?: v}` / `{"at": s, "note": n, "off": true}` with 0 <= at < seconds, note 0..127, velocity 1..127 (100); sorted by time here; a bad one is an error naming `events[i]`. Reply: `path`, `seconds`, `sampleRate`, `frames`, `blockSize`, `peakDb` / `rmsDb` (dBFS, -200 for silence), `nonFinite`, `renderMs`, `released` (notes let go after it), `droneFadedS` when the standalone's HOLD drone was sounding (KEYBOARD's HOLD switch): it steps aside as for a keypress (HOLD goes off) and fades unrecorded before t = 0, so a render holds only its own events. At most 10000 events; shorter than one sample is an error. No session needed (events move latch / root like `note.on`) |
+| `window.capture` | `path`, `scale?` (1/2), `overwrite?` | a PNG of the editor as it is drawn now (no title bar, popups or tooltips; scale 1 = logical pixels); `bytes` in the reply; `no editor` while the window is closed. No session needed |
+| `rack.reset` | – | MODULES › Reset layout |
+| `app.reset` | – | the header's RESET |
+
+Client: `python -I tools/control/jass_ctl.py <cmd> [key=value ... | '{json}']`
+(`--raw LINE`, `-` for stdin lines, `--port N`). It reads the port by the same
+rules as JASS. From PowerShell 5.1 use `key=value` (`name="Light Pad"`) or
+stdin: PowerShell strips the inner double quotes of a `'{json}'` argument.
+
+```powershell
+python -I tools/control/jass_ctl.py session.begin
+python -I tools/control/jass_ctl.py param.set id=filterCutoff value=800
+python -I tools/control/jass_ctl.py session.end
+Get-Content requests.txt | python -I tools/control/jass_ctl.py -
+```
+
+To listen to the sound by ear, `jass_play.py` plays notes, chords (`C3+E3+G3`) and
+rests (`R`), each with `:beats`, at `--bpm`, over one connection and inside a
+session of its own (an open session is used and left open). Its timing is
+`sleep`, not the audio clock: use `render` to measure.
+
+```powershell
+python -I tools/control/jass_play.py C4 E4 G4:2 R C3+E3+G3:4 --bpm 133
+```
+
+Before testing, back up `LiveState.jass`; delete `control.json` to switch the
+channel off again. `JASS_Render --selftest` drives every command through
+`ControlChannel::handleLine` without a socket, including one real 0.5 s
+`render` of the test processor read back as a WAV. `jass_ctl.py` scales its
+socket timeout from `seconds` (render) and `timeout_ms` (sampler.wait).
+
+#### MCP bridge (`tools/mcp/jass_mcp.py`, 19.1 stage 3)
+
+An MCP server over stdio in front of the channel, so an agent in Claude Code
+calls the commands as tools instead of shelling out to `jass_ctl.py`.
+Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
+
+- **Register once** (the maintainer's call - it is not registered by
+  default), then restart Claude Code:
+  `claude mcp add --scope local jass -- python -I D:/Projects/C++/JASS/tools/mcp/jass_mcp.py`
+  (append `--port N` to override `control.json`). Give the script's absolute
+  path: Claude Code does not promise to start the server in the repo folder.
+  `--scope local` stores the server for this project path only - it shows up
+  in sessions started from this folder, not elsewhere. Run it by hand only to
+  debug - it waits for JSON-RPC on stdin.
+- **It starts nothing.** JASS must already run with `control.json`. Without a
+  port (no `control.json`, no `--port`) a call answers `no port: JASS's
+  control channel is off - create ...control.json...`; with a port but nobody
+  listening it answers `JASS not reachable on 127.0.0.1:7788 - is it running
+  with control.json?`. Either way the server keeps running. The port follows
+  `jass_ctl.py`'s rules (shared code), re-read on every connect.
+- **One connection**, opened on the first tool call and kept for every call
+  after it - so a `note_on` keeps sounding until `note_off`. The bridge then
+  holds JASS's one client slot: a `jass_ctl.py` beside it gets `busy`, and a
+  bridge that finds the slot taken answers that another client holds the
+  channel (nothing was run). To free the slot, restart the server from
+  Claude Code's `/mcp` menu or quit Claude Code.
+- **Reconnect, never resend.** Before each call the bridge checks the kept
+  connection; if it is gone (JASS restarted, or the last call failed) it
+  reconnects once before sending, and the result carries a second text block
+  saying so. JASS released the notes held over the old connection; a session
+  survives a dropped connection (`session_end` is still due) unless JASS was
+  restarted - `session_status` tells. A failure after a command was sent (no
+  reply in time - the timeout scales like `jass_ctl.py`'s -, a lost
+  connection, a reply for another request) closes the connection and is a
+  tool error saying the outcome is unknown: check with a reading command. The
+  command is never sent twice.
+- **Keep renders short.** The bridge answers one call at a time and waits for
+  the whole render; the MCP client may give up on a long one before JASS is
+  done. Seconds to a minute are safe.
+- **Tools:** every channel command, `.` spelled `_` - `session_begin`,
+  `session_end`, `session_status`, `app_info`, `app_reset`, `rack_reset`,
+  `param_list`, `param_get`, `param_set`, `module_enable`, `preset_list`,
+  `preset_load`, `preset_save`, `sampler_wait`, `pattern_get`, `pattern_set`,
+  `note_on`, `note_off`, `notes_off`, `state_get`, `state_set`, `voices`, `render`,
+  `window_capture` - with the arguments of the table above, passed through
+  unchanged (the channel checks them). The reply's `result` is the tool's
+  text (JSON); a channel error is a tool error (`isError`) with the channel's
+  message as it is. The session rule applies as for any client.
+- **`measure {path, bpm?, grid?: 16, window?: [t0, t1], noteOff?}`** runs in the bridge
+  (`tools/mcp/jass_measure.py`, also a command-line tool) and needs no JASS.
+  `path` must be absolute; at most 10 min of audio (the longest render). It
+  reads float (32/64-bit) and PCM (8/16/24/32-bit) WAVs, plain or
+  `WAVE_FORMAT_EXTENSIBLE`, and returns `seconds`, `peakDb` / `rmsDb` (dBFS
+  over all channels; non-finite samples left out and counted in `nonFinite`,
+  as `render` does), and on the mono mix `onsetCount` and `onsets` by
+  `tools/rig/clocktest.py`'s method: the first sample above -40 dBFS after at
+  least 5 ms below a quarter of that. At most 2000 onsets are listed
+  (`onsetsListed` when capped). Without `bpm` they are plain seconds. With
+  `bpm` each is `{t, step, devMs}` - its offset to the nearest 1/`grid` step
+  counted from t = 0 (where a render starts; `grid` = steps per 4/4 bar, 16 =
+  1/16 notes) - plus `maxAbsDevMs`, `meanDevMs`, `meanAbsDevMs` and
+  `rmsPerBeatDb`. With `window`: `f0` (`f0Hz`, `clarity`, `note`, `cents`) by
+  autocorrelation (own FFT, at most 16384 samples from the middle of the
+  window, 40..2000 Hz; `t1` past the end is clamped). The onset method wants
+  gaps: a dense mix that never falls below -52 dBFS for 5 ms shows only the
+  starts after its rests, and a sound with a soft lead-in shows its first
+  audible sample, not its peak. Pure Python: seconds of audio take well under
+  a second, minutes take tens of seconds.
+- **Timbre numbers (Story 19.2)** - the numbers behind words like *warm*,
+  *biting*, *dry*, *wide*, *full* - come with every `measure`, over `window`
+  when given, else over the whole file (`timbreSpan` says which):
+  `centroidHz` (spectral centroid), `hfRatioDb` (energy at and above 3 kHz
+  against the total), `lowRatioDb` (energy below 150 Hz against the total) -
+  from Hann frames of 4096 samples summed as power (a stereo file sums the L
+  and R power spectra, so wide or anti-phase content does not cancel; silent
+  frames add nothing; a remainder gets one last frame ending at the span's
+  end; at most 96 frames spread over a longer span) -, `widthCorr` (L/R
+  correlation over the span: 1 = mono, near 0 = wide, below 0 phase-opposed; a
+  one-channel file reads 1) and `decayS` (from the loudest 10 ms frame - at or
+  after `noteOff` when given, the render's last note-off in seconds - to the
+  first frame 20 dB below it; `null` when the level never falls that far in
+  the span, e.g. a long reverb tail cut off). `noteOff` is optional, in
+  seconds, echoed in the result, and must lie inside the span (the window, or
+  the whole file) - otherwise a tool error naming the span. Silence gives
+  `null` throughout.
+- **`help {module?, lang?: "EN"|"DE"}`** (Story 19.2) runs in the bridge and
+  needs no JASS: it returns the help source in the repo,
+  `Resources/<lang>/<module>.md`, read next to the bridge (the app shows the
+  copy built into it, which differs until a rebuild) - so an agent's knowledge
+  of what a knob does has one source, the help. Ids are the help file names
+  (`osc1`, `filter`, `envelopeadsr`, ...; `osc2` / `osc3` read `osc1.md`; a
+  layer-B id such as `bfilter` reads `filter`; `lang: null` means EN); without
+  `module` it lists the help pages (module ids plus overview pages such as
+  `zone-*`). An unknown id is a
+  tool error naming the list; only listed ids are opened. A knob text found
+  missing or unclear during sound design is fixed in the help itself.
+- **Sound design from words (Story 19.2)** is a recipe, not code: a Claude
+  Code skill `jass-sound-design` (with its word -> measurement table) lives in
+  the maintainer's own skills folder, outside this repo. It starts every sound
+  from `app_reset`, reads `help` for each module it touches, renders, measures
+  against the word targets, reports, and saves with `preset_save` only under a
+  name the maintainer approves (AppData). The ear decides; JASS itself has no
+  AI code, no API key, no network access.
+- **Patterns from a description (Story 19.3)** use the same skill (section
+  "Patterns") and the helper `tools/patterns/jass_pattern.py` (stdlib, CLI and
+  importable). The agent composes; the helper converts and checks, and its
+  errors are reported, never guessed around:
+  - `figure --root G2 [--key G --mode minor] [--gate N] "G2 . G2 Bb2~ C3/ . . D3>"`
+    - readable steps (note names, `.` rest, `>` accent, `~` TIE, `/` SLIDE,
+    `@60` gate %, `|` bar line, also between steps without spaces) into
+    `on` / `accent` / `pitch` / `gate`, every pitch an offset from the root
+    (the note played with `note_on`, which sets the latch root); an offset
+    outside -24..+24 is an error naming the step, since JASS would clamp it to
+    a different note. With `--key` (and `--mode`; `--mode` alone is an error)
+    the result carries the key check, naming the key and mode used;
+  - `check --root G2 --key G [--mode minor] [--in file.json]` (pattern JSON on
+    stdin or `--in`) - every on-step outside the key (major, minor, harmonic
+    minor, dorian, phrygian, mixolydian, lydian, locrian, pentatonic minor /
+    major, blues) and every offset outside the window, with step number and
+    note name; exit 1 when it finds any. Figures only - a beat is an error;
+  - `beat --lanes 36,38,42,46,39,37,45,49 kick=X...X...X...X... ohh=..X...X...X...X. snare=....X..2....X...`
+    - rows (all the same length) keyed by instrument (GM names as the NOTE
+    knob reads them, short words, `laneN`, a note number) onto the kit's
+    lanes; digits 1..9 are velocities (heard with PERC VEL on). For a loaded
+    kit read `percNote1..8` (`param_list percNote`) and pass them as `--lanes`
+    (exactly eight notes); without it the GM default kit is assumed and the
+    result says `"kit": "default"`. An instrument no lane plays is an error
+    listing the kit's lanes;
+  - `vary --how copy|'transpose N'|thin|fill [--every N] [--bars N] [--bar-steps 16] [--steps-per-beat 4] [--lanes ...] [--fill-with snare] [--length N] [--in file.json]`
+    - repeats a bar with a variation on every N-th bar (calls chain; `every`
+    beyond the bars is an error); at most 768 steps. `thin` (drop the odd
+    steps) and `fill` (last beat) assume a 1/16 grid unless `--bar-steps` /
+    `--steps-per-beat` say otherwise; a beat's kit comes from `--lanes`, else
+    from the beat's own `laneNotes`;
+  - `show [--root G2] [--key G --mode minor] [--lanes ...] [--bar-steps 16] [--length N] [--in file.json]`
+    - a pattern (also a `pattern_get` reply) back as readable steps; a
+    figure needs `--root`.
+
+  A `pattern_get` reply is trimmed to its last used step, so give `vary` /
+  `show` the LEN value as `--length` when it ends in rests. Exit codes: 0 ok,
+  1 the key check found problems, 2 any error. Run
+  `python -I tools/patterns/jass_pattern.py --selftest` after changing the
+  helper (and once before a session).
+
+  The output `attrs` is exactly what `pattern_set` takes and what `pattern_get`
+  returns after `preset_save` / `preset_load` (rows trimmed to the last used
+  step, as JASS writes them); `length` goes into LEN (`seqLength`,
+  `bseqLength`, `percLength`), which also counts trailing rests. Tempo is
+  `syncTempo`; the grid is `seqSync` / `percSync` (a 16-step bar wants 1/16 -
+  some presets run 1/8). Patterns are written live only; JASS writes the
+  preset file.
+- **Sound matching (Story 19.4)** - `tools/match/jass_match.py` (numpy +
+  `cma`, the §3.4 exception) moves a small, named set of parameters (at most
+  12: continuous knobs in their own units, `[lo, hi]` or `[lo, hi, "log"]`,
+  and discrete choices such as WAVE or SLOPE) until a render matches a
+  reference clip. It talks to the channel directly through `jass_ctl.py` (one
+  connection; hundreds of calls, no MCP client timeout): `session.begin`,
+  `app.reset` (INIT) plus the fixed settings of its `run.json`, then per
+  candidate `param.set` for each searched parameter and `render` of the
+  stimulus (a held note, a note list, or a `pattern.set` figure played from a
+  held root) at the clip's length. The metric (`features.py`) compares both at
+  the render's rate and the same loudness (RMS-normalised): log-mel spectrum
+  mean and frame sequence, RMS envelope (attack weighted), and in figure mode
+  per-note segments at the reference's onsets (jass_measure's detector) with
+  an articulation (gate) term; L/R correlation for a stereo reference. Stage 2
+  adds what averages miss: attack brightness (the spectral centroid in 0-30 /
+  30-100 / 100-150 ms after each note start, distance in semitones), motion (the RMS
+  swing in dB of the held part per half-octave band 0.6-19.2 Hz - beating,
+  tremolo; skipped below 1 s held) and width motion (how much the L/R
+  correlation moves). Note windows run from each note start to the stimulus'
+  note-off (run.json `hold` overrides); the report shows the stage-1 subtotal
+  next to the total, attack centroids and the strongest motion band. After a
+  `start.preset` load the run pins `layerALevel` 1 and `layerMode` Single
+  (a single-layer preset keeps the live LAYERS) unless run.json fixes or
+  searches the id. CMA-ES
+  searches continuous and integer coordinates together (IPOP restarts after a
+  plateau); a choices-only space tries every combination when it fits the
+  budget. It stops at `--budget` renders, a plateau or Ctrl+C and writes
+  `report.md`, `curve.csv`, `best.json` and `best.wav` in every case. The best
+  patch stays loaded and the session open for the A/B (`session.end` restores
+  the player's sound; `--end-session` does it at once); `--save NAME` stores it
+  with `preset_save` rules (never over an existing preset). `--make-ref` renders
+  run.json's `target` as a reference (the self-tests). Reference audio and run
+  folders are refused inside the repo (default
+  `%AppData%\JASS\Match\runs\`). Every render briefly silences the live
+  audio - announce a run to whoever listens. JASS serves one control client:
+  a run that stops with "JASS answered busy" found the slot held by another
+  client, usually the MCP `jass` server of a Claude Code session - restart or
+  disconnect it from `/mcp` first. Format and recipes:
+  `tools/match/README.md`; selftest without JASS:
+  `python -I tools/match/selftest.py`.
+- **Sound blueprint (Story 19.5a)** - `tools/match/blueprint.py` comes before
+  any search: `measure` (offline, no JASS) reads one held note of a reference
+  - the WAV and the played note only, never a preset - and writes flat
+  measurement keys (M1-M8) into a run folder under
+  `%AppData%\JASS\Match\rebuild\` (refused inside the repo); the agent turns
+  them into `blueprint.json` (JASS modules per line, each with its
+  measurements and a confidence, open questions as alternatives), `show`
+  generates `blueprint.md`, `check` refuses a malformed blueprint and with
+  `--live` asks the running JASS for every param id, choice text and module
+  switch (`param.get` only - read-only, no session). `audition` is live: one
+  `session.begin`, then per build `app.reset`, the LAYERS pin, the frame and
+  every line's default (one build per alternative, each from reset) and a
+  `render` of the reference's note - **every render briefly silences the live
+  audio, so announce it to whoever listens**; the control slot must be free,
+  as for a match run. The WAVs are loudness-matched to the reference;
+  `session.end` restores the player's sound.
+- **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
+  against a fake channel (initialize, tools/list, a call, a channel error, one
+  connection, reconnect, a stalled command sent once, busy, JASS down,
+  protocol errors) and runs `measure` on synthesised WAVs (1/16 clicks at
+  120 BPM incl. JUNK / EXTENSIBLE / NaN variants, a 220 Hz sine) and its
+  refusals; the timbre numbers on a sine, a saw, a 55 Hz tone, mono and
+  decorrelated noise, a decaying tone and silence; and `help` (EN / DE list
+  and every file, the `osc2` / `osc3` alias, unknown module, a path, an
+  unknown language).
+
 ---
 
 ## 8. Compile-time tunables
@@ -324,7 +716,7 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
 |---|---|---|
 | Voice count | `8` — bare literal in the ctor loop (no named constant) | `PluginProcessor.cpp` |
 | `kNumLFOs` | 4 | `DSP/LFO.h` |
-| `ModMatrixConfig::kNumSlots` / `kNumSources` | 8 / 6 | `DSP/ModMatrix.h` |
+| `ModMatrixConfig::kNumSlots` / `kNumSources` | 8 / 9 | `DSP/ModMatrix.h` |
 | `ModDest::kMaxParams` / `kOscRingSlots` | 6 / 6 | `DSP/ModMatrixCatalog.h` |
 | `kMaxOutChannels` / `kNumPanGenerators` | 2 / 9 | `DSP/ChannelStrip.h` |
 | `kDroneChannel` / `kDroneNote` | 16 / 60 | `PluginProcessor.h` |

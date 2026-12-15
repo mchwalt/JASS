@@ -3,6 +3,7 @@
 #include <vector>
 #include <utility>
 #include <map>
+#include <set>
 #include <functional>
 #include <algorithm>
 #include "ModuleDescriptor.h"
@@ -39,13 +40,39 @@ namespace rack
         // then driven exclusively by the RackLayout model, not raw insertion order.
         void addModule (ModuleDescriptor desc);
 
+        // --- AD-16 layers (Story 21.6) --------------------------------------------------
+        // Layer B's frame of a patch module: built against B's params, placed by LAYER A's layout
+        // entry (`layerAId`) — one layout for both layers. It takes A's place while B is focused.
+        void addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc);
+        // Which layer the rack shows (= layerFocus): 0 = A, 1 = B, 2 = A+B — the overall view
+        // (maintainer 2026-11-23): every module either layer uses; a module A uses shows A's frame
+        // (edits mirror to B), a module only B uses shows B's frame (violet, B's values, B only).
+        void setLayerView (int view);
+        // Forget the player's A | B picks (A+B view): a preset load calls this, leaving A+B does it
+        // by itself (maintainer 2026-11-24) — the view then shows the layer each module is on in.
+        void clearLayerPicks();
+        int  layerView() const noexcept { return viewBoth ? 2 : (layerFocusB ? 1 : 0); }
+        // After a load into B: what layer B now uses must be visible in B ("on ⇒ visible").
+        void revealAfterLayerLoad()
+        {
+            if (revealEnabledModules())
+            {
+                relayout();
+                writeLayoutToState();
+                if (onLayoutChanged) onLayoutChanged();
+            }
+        }
+
         void resized() override;            // THE placement + zone-header layout site
         void paint (juce::Graphics&) override;
 
         // Fan the live feed out to every frame (AD-8): the single editor timer reads the
         // processor's LFO atomic + active target + played ratio and calls this once per
         // tick. Each frame gates rings by its own enable and refreshes its transform knobs.
-        void updateLiveFeed (const LiveModFeed& ringByTarget, double playedRatio);
+        // AD-16: one feed per layer; a layer's frames take its own (in A+B a frame showing B's
+        // values rings with B's modulation), instrument modules both summed (the master bus sums
+        // both matrices). `focusB` is unused since 2026-11-24.
+        void updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatioA, double playedRatioB);
 
         // Find a module frame by its descriptor id (nullptr if none). Lets the editor reach a
         // specific module — e.g. so the spacebar can trigger STRING-KARPLUS' PLUCK button.
@@ -100,6 +127,8 @@ namespace rack
         // re-enforces hidden ⇒ silent. The caller sets the params to default first
         // (processor.resetToDefault) — this adds the per-module extras on top.
         void resetAllModules();
+        // Story 7.6: Shift held ⇒ every module's ↺ shows "factory" (the editor polls Shift).
+        void showFactoryReset (bool factory);
         // re-apply the persisted layout from apvts.state. `presetLoad` = an explicit preset load
         // (not the start-up LiveState restore): the rack then shows exactly the patch — modules
         // the preset leaves switched off are hidden (hideUnusedModules).
@@ -160,8 +189,31 @@ namespace rack
         // id so the editor can resolve title + help text and show the shared HelpPanel.
         std::function<void(const juce::String& id)> onModuleHelp;
 
+        // --- Story 22.5: the hardware knobs follow the selected module ----------------------
+        // A frame is named by its layout-entry id (the layer-A id) plus the layer of the frame —
+        // the key the processor's selection uses. The rack only reports: a touch, and what it
+        // shows; which module is selected (and whether a touch selects at all) is decided by the
+        // processor, and the editor hands the result back for the marker.
+        // `titleBar`: the press was on the frame's title bar, not on one of its controls.
+        std::function<void(const juce::String& entryId, bool layerB, bool titleBar)> onModuleTouched;
+        // Fired at the end of every applied layout: the set of frames on screen may have changed
+        // (show / hide, view A / B / A+B, a frame swap inside A+B, a resize).
+        std::function<void()> onShownFramesChanged;
+        struct ShownFrame { juce::String entryId; bool layerB = false; ModuleFrame* frame = nullptr; };
+        // The frames on screen in reading order: top to bottom, left to right.
+        std::vector<ShownFrame> shownFramesInReadingOrder() const;
+        // 22.23: the frames the VIEW hides although their own layer shows them (view A: B's modules;
+        // view B: A's) - a pinned keyboard's mark stays on them. Not those hidden in their own layer.
+        std::vector<ShownFrame> viewHiddenFrames() const;
+        // Mark the selected frames (outline, bank text, knob numbers on the controls of bank
+        // `bank`), unmark every other. 22.23: one mark per layer - [0] A's, [1] B's; `shown` false
+        // = not drawn. `frameB` names the frame it sits on (entryId + layer), whatever its own layer.
+        struct ControllerMark { bool shown = false; juce::String entryId; bool frameB = false; juce::String bankText; int bank = 0; };
+        void setControllerMarks (const ControllerMark& a, const ControllerMark& b);
+
         // Total stacked height the current population needs at `width` — lets the
-        // editor size/verify the fixed window without scrolling (AC4).
+        // editor size/verify the fixed window without scrolling (AC4). Every zone is as tall as
+        // the tallest of the views A, B and A+B, so switching never resizes the window (2026-11-19).
         int preferredHeight (int width) const;
 
         // Worst-case height: what the rack would need at `width` with EVERY module visible.
@@ -223,6 +275,10 @@ namespace rack
             int  position = 0;      // within-zone order
             bool visible  = true;
             bool alignRight = false;// pack right within the zone row (user-editable; persisted)
+            // 21.6 review (maintainer 2026-11-19): visibility PER LAYER for a patch module — the
+            // rack shows what is on in the layer being edited, not in "A or B". Zone and order stay
+            // one layout. `visible` is layer A's (and an instrument module's only) value.
+            bool visibleB = true;
         };
         struct ZoneBand { juce::String text; ModuleType tag; juce::Rectangle<int> bounds;
                           int lineStartX = 0; int lineEndX = 0; };
@@ -271,7 +327,22 @@ namespace rack
         // show ⇒ restore the module's FACTORY-DEFAULT enable state (not force-on — e.g. CROSS MOD
         // defaults to disabled). Writes the module's enableParam if it has one. NOT used on
         // load/reset (there visibility + enables are restored independently).
-        void driveEnable (const juce::String& id, bool show);
+        void driveEnable (const juce::String& id, bool show);             // the layer being edited
+        void driveEnableLayer (const juce::String& id, bool layerB, bool show);
+        // Per-layer visibility (21.6 review): does the module have a B frame, is it shown in a
+        // layer / in the layer being edited, and the flag to write for a layer.
+        bool hasLayerB (const juce::String& id) const;
+        bool shownIn (const RackLayoutEntry& e, bool layerB) const;
+        bool shown (const RackLayoutEntry& e) const
+        { return viewBoth ? (shownIn (e, false) || shownIn (e, true)) : shownIn (e, layerFocusB); }
+        bool& visFlag (RackLayoutEntry& e, bool layerB) const { return (layerB && hasLayerB (e.id)) ? e.visibleB : e.visible; }
+        const Placed* placedIn (const juce::String& id, bool layerB) const;
+        // The layers the current view acts on for a module: the edited layer, or in A+B both
+        // (B only where the module has a B frame). Show/hide and the zone controls loop over these.
+        std::vector<bool> viewLayers (const juce::String& id) const;
+        // The frames behind a shown entry that the zone controls act on: in A+B each layer's frame
+        // where the module is shown in that layer; otherwise the one on screen.
+        std::vector<const Placed*> framesInView (const RackLayoutEntry& e) const;
 
         // Preset-load reconciliation (complement of enforceHiddenDisabled): a module the loaded
         // preset left ENABLED must be visible — you can't play through a module you can't see, and
@@ -289,18 +360,45 @@ namespace rack
         // --- Layout persistence helpers (Story 4.3) ---
         // One item of persisted layout data in either shape (grouped object or legacy array);
         // a void field means "not in the data" and leaves the entry's current value alone.
-        struct LayoutItem { juce::String id, zone; juce::var pos, vis, alignR; };
+        struct LayoutItem { juce::String id, zone; juce::var pos, vis, alignR, visB; };
         juce::var entriesToVar (const std::vector<RackLayoutEntry>& entries) const;   // → {"ZONE": [{id,vis,alignR}, …], …} in render order
         static void forEachLayoutItem (const juce::var& v, const std::function<void (const LayoutItem&)>& fn);
         static void mergeLayoutItem (std::vector<RackLayoutEntry>& into, const LayoutItem& it);   // by id; unknown ids ignored
         juce::var layoutToVar() const;                  // model → JSON var
         void applyLayoutVar (const juce::var& v);       // JSON var → model (by id), then re-pack (no enable coupling)
+        void splitLegacyVisibility (const std::vector<juce::String>& ids);   // pre-2026-11-19 data: one flag → per layer
+        int  zoneRowsIn (Zone zone, int view) const;     // rows a view's (0 A, 1 B, 2 A+B) visible modules fill in a zone
         bool isDefaultLayout() const;                   // model == captured defaults?
         void writeLayoutToState();                      // persist to apvts.state (or clear when default)
         static Zone zoneFromName (const juce::String& name);   // inverse of zoneName
 
         juce::OwnedArray<ModuleFrame> frames;
         std::vector<Placed> placed;                // id -> frame + footprint (build order)
+        std::vector<Placed> placedB;               // 21.6: layer A id -> layer B's frame (patch modules)
+        bool layerFocusB = false;                  // view B
+        bool viewBoth    = false;                  // view A+B (layerFocusB is then false)
+        std::map<juce::String, bool> bothPick;     // A+B: the player's A | B choice per module (true = B)
+        // A+B: which layer's frame the view shows for an entry — B's where only B shows it; where
+        // both do, the player's A | B choice, else the layer the module is ON in (A when both or
+        // neither are): an A frame that is off while B's plays showed a greyed module with no
+        // rings (maintainer 2026-11-23).
+        bool viewFrameIsB (const RackLayoutEntry& e) const
+        {
+            const bool a = shownIn (e, false), b = hasLayerB (e.id) && shownIn (e, true);
+            if (! b) return false;
+            if (! a) return true;
+            if (auto it = bothPick.find (e.id); it != bothPick.end()) return it->second;
+            return ! enabledIn (e.id, false) && enabledIn (e.id, true);
+        }
+        bool enabledIn (const juce::String& id, bool layerB) const;   // the layer's enable param (no enable = on)
+        std::vector<char> lastViewPicks;           // A+B: the frame picks of the last layout (re-pack on a change)
+        std::vector<char> currentViewPicks() const;
+        void wireLayerSwitch (ModuleFrame& f, const juce::String& id);
+        std::vector<juce::String> pinnedIds;       // descriptor pinnedOnReset (LAYERS)
+        // Pinned modules visible in `entries` — returns true if anything changed.
+        bool showPinned (std::vector<RackLayoutEntry>& entries) const;
+        // Both layers' frames of a module (B's only where one exists).
+        std::vector<const Placed*> allLayersById (const juce::String& id) const;
         std::vector<RackLayoutEntry> layoutModel;  // AD-10 single source of truth for placement
         std::vector<RackLayoutEntry> defaultLayout;// descriptor defaults, captured at build (for reset + isDefault)
         std::vector<ZoneBand> zoneBands;           // computed in layout(), drawn in paint()

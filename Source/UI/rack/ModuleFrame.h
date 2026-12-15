@@ -52,6 +52,13 @@ namespace rack
         // A module that only DRAWS (scope, spectrum): hiding it changes nothing you can hear, so
         // the rack may take it at its word — see ModuleDescriptor::visualOnly.
         bool isVisualOnly() const noexcept { return desc.visualOnly; }
+
+        // A+B view (maintainer 2026-11-23): a module both layers use shows a small A | B pair in
+        // its header; the lit letter is the layer whose values are on screen, the header takes
+        // that layer's colour (A cyan, B violet), and a click on the other letter asks the rack
+        // to show the other layer's frame (onLayerSwitch(true) = show B).
+        void setLayerSwitch (bool shown);
+        std::function<void(bool showB)> onLayerSwitch;
         // Visibly "press" this module's first Action button (shows the press animation AND
         // fires its onClick) — lets a keyboard shortcut mirror the on-screen button.
         void clickFirstAction();
@@ -74,10 +81,37 @@ namespace rack
         SizeClass maxSizeClass() const noexcept { return desc.sizeClass; }
         std::function<void()> onFootprintChanged;
 
-        // The module's own reset (the header ↺): every body-owned param to its factory default,
-        // the paged step families on every page, then the descriptor's onReset extra. Public so
-        // the header RESET can be exactly "every module's ↺ at once" (Rack::resetAllModules).
-        void doReset();
+        // The module's own reset (the header ↺): every body-owned param, the paged step families
+        // on every page, then the descriptor's extra. Story 7.6: a plain click (Preset) returns
+        // them to the LOADED preset (the processor's clean snapshot; factory where there is none),
+        // Shift-click and the header RESET (Factory) to the factory defaults + onReset, as before.
+        // Public so the header RESET is exactly "every module's ↺ at once" (Rack::resetAllModules).
+        enum class ResetTo { Preset, Factory };
+        void doReset (ResetTo to = ResetTo::Factory);
+        // Story 7.6: Shift held ⇒ the ↺ shows that a click goes to factory (editor polls Shift).
+        void showFactoryReset (bool factory);
+
+        // --- Story 22.5: the hardware knobs follow the selected module -----------------------
+        // Fired on a mouse press anywhere on the module — title bar, body, any control, power and
+        // ↺ — and on a wheel turn over one of its controls; never on the A | B switch and the help
+        // icon (those say nothing about which module the player wants under the knobs). The rack
+        // hands it on; whether it selects anything is the processor's decision (the active
+        // controller profile). `titleBar` = a press on the title bar itself (the header strip or
+        // the title, no child control): on the module that is already selected it unselects.
+        std::function<void(bool titleBar)> onTouched;
+        // The marker: an outline around the frame, with more than one bank of seven the bank as
+        // "A 2/3" in the title bar, and on each control of bank `bank` (0-based) the number of the
+        // hardware knob that moves it ("1" .. "7"). Fixed marks, no tooltip; only painted.
+        // 22.23: one mark per layer - `marks` bit 0 = layer A's mark is on this frame (cyan
+        // outline), bit 1 = B's (violet; inside A's when both are here); 0 = unmarked.
+        void setControllerMark (int marks, const juce::String& bankTextA, const juce::String& bankTextB, int bank);
+        // What the knobs reach here, in display order (see rack::countableControls).
+        std::vector<CountableControl> countableControls() const { return rack::countableControls (desc); }
+        // Story 22.13: `paramId` as this frame shows it, for the MiniLab's display - the caption
+        // under its control and the value text (a knob: its read-out and, as bar01, the
+        // parameter's 0..1 value; a combo: its item; a switch: On / Off, bar01 -1). The power
+        // switch reads as the module title. False = not on this frame.
+        bool readoutFor (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01) const;
 
     private:
         void applyCollapsed();   // show/hide the Display cells + re-flow this frame's body
@@ -105,6 +139,11 @@ namespace rack
         // ComboBoxAttachment stays consistent (AD-4 declarative combo refresh). Public since
         // 12.6: the editor re-lists the SET combo while the background preload adds sets.
         void refreshCombo (const juce::String& paramId);
+
+        // Selected-lane knobs (Story 16.4, desc.laneKnobs): when the selected lane moved, rebind
+        // each of them to the new lane's parameter — the attachment, the double-click baseline and
+        // the read-out follow; no value is written. Polled by the timer; public for the selftest.
+        void syncLaneKnobs();
 
         // Re-run every named read-out (Knob::textFromValue): a display can depend on EDITOR
         // state the parameter never sees — STEP SEQ's note names follow the computer keyboard's
@@ -154,6 +193,23 @@ namespace rack
         std::atomic<float>* enableValue = nullptr;   // raw value of the enable param (nullptr => always-on)
         bool dimmed = false;
         bool hostLocked = false;   // lockForHost() — see there
+        int controllerMarks = 0;              // 22.5 / 22.23: the marks on this frame (bit 0 = A's, bit 1 = B's)
+        // 22.5: the touch hook. A listener of its own (registered nested on this frame), so the
+        // children's mouse events do not run through the frame's Component handlers; it hears
+        // presses and wheel turns only.
+        struct TouchListener : juce::MouseListener
+        {
+            explicit TouchListener (ModuleFrame& f) : owner (f) {}
+            void mouseDown (const juce::MouseEvent& e) override { owner.touched (e, false); }
+            void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails&) override { owner.touched (e, true); }
+            ModuleFrame& owner;
+        };
+        TouchListener touchListener { *this };
+        void touched (const juce::MouseEvent&, bool wheel);
+        std::array<juce::String, 2> controllerBankText;   // per mark (A, B): "A 2/3"; empty with a single bank
+        int controllerBank = 0;               // the bank whose controls carry the knob numbers
+        std::vector<int> controllerCells;     // cell index per countable control, in countable order
+        std::vector<int> controllerCellBanks; // ...and the bank each of them lies in
 
         // --- live-feed targets (Story 1.4) ---
         // Knobs carrying a modTarget: their ring is animated by updateLiveFeed when the
@@ -199,8 +255,20 @@ namespace rack
         // widgets without notification — the poll-and-resync the attachments used to do.
         struct PatternCell { SynthySlider* pitch; SynthySlider* gate; juce::Button* sw; int step; };
         std::vector<PatternCell> patternCells;
+        // Selected-lane knobs (16.4): the slider, its attachment's index in sliderAtt and the
+        // parameter family it belongs to; builtLane = the lane they are bound to now (-1 = none).
+        // The knob's read-out pair is kept: a new SliderAttachment overwrites the slider's
+        // text functions, so bindLaneKnob puts them back (NOTE reads "Clap · 39", not "39").
+        struct LaneKnob { SynthySlider* slider; size_t attIndex; juce::String prefix;
+                          std::function<juce::String (double)> textFromValue;
+                          std::function<double (const juce::String&)> valueFromText; };
+        std::vector<LaneKnob> laneKnobs;
+        int builtLane = -1;
+        void bindLaneKnob (LaneKnob& lk, const juce::String& id);
         uint32_t lastPatternRevision = 0;
         void syncPatternCells();   // store → widgets, silently
+        std::unique_ptr<juce::TextButton> layerABtn, layerBBtn;   // A+B view: which layer's values (setLayerSwitch)
+        bool layerSwitchShown = false;
         std::unique_ptr<juce::TextButton> altRowBtn;   // header latch; only when altRowTitle set
         juce::OwnedArray<juce::TextButton> actionBtns; // header one-shot actions (15.8), see desc.headerActions
         std::unique_ptr<juce::TextButton> collapseBtn; // display fold latch (16.2); only when collapseTitle set
@@ -238,6 +306,12 @@ namespace rack
         // Dependent combos (MOD MATRIX): desc.comboDeps links a watched param to a combo to re-list.
         // lastWatched caches each watched value so the timer only reacts to real changes.
         std::vector<int> lastWatched;
+        // listBuiltFor: the watched value each dependent list was last filled for. refreshCombo runs
+        // outside the timer too (a module reset re-lists every dynamic combo at once); when the watched
+        // param goes back to its old value before the next tick (app reset, then a preset load), the
+        // timer sees no change and the list stayed the one for the in-between value - PARAM showed '-'
+        // on a FILTER > CUTOFF routing (maintainer 2026-12-10). The timer re-lists on this mismatch too.
+        std::vector<int> listBuiltFor;
 
         // indexIsValue combos have NO ComboBoxAttachment, so nothing resyncs them when their param
         // changes without a MODULE change (preset load / host automation). The timer polls these and

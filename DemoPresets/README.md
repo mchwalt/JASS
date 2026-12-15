@@ -10,8 +10,8 @@ quick-access bank on **F1–F6** (in the order listed below).
 
 - **Matrix Demo.jass** (F1) — shows the modulation matrix (Story 8.1): the LFO, the
   Envelope and Velocity all drive the filter Cutoff at once (stacking). Play the
-  keyboard with varying strength to hear Velocity and the filter envelope; the drone
-  shows the LFO wah.
+  keyboard with varying strength to hear Velocity and the filter envelope; a held
+  note (or KEYBOARD's HOLD) shows the LFO wah.
 - **Matrix Demo 2.jass** (F2) — a multi-LFO evolving pad: LFO 1 → Cutoff (slow wah),
   LFO 2 → Resonance (very slow breathing peak) and LFO 3 → Pitch (fast, subtle
   vibrato) all run at once, plus Envelope → Cutoff for a per-note filter attack.
@@ -50,6 +50,11 @@ quick-access bank on **F1–F6** (in the order listed below).
   recording, a 3 s ADSR release lets the cloud keep spawning after the key lifts, REVERB adds
   room. Hold one note; then raise PITCH for a spread around the centre, DENS for a pad, SPRAY 0
   for the stutter, or swap the SET for one of the grand pianos.
+
+- **SuperSawDemo.jass** (F10) — the **SuperSaw** WAVE (Story 21.10, user-authored): OSC 1 and
+  OSC 2 play a SuperSaw an octave apart, OSC 3 a sine an octave below as the sub, through
+  **STEREO · Pseudo-Stereo** for width (the SuperSaw itself is mono). Play chords; turn DETUNE
+  (about 0.5 is the classic JP-8000 trance sound) and MIX (centre against sides).
 
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.

@@ -16,6 +16,7 @@ namespace Modules
     inline ModuleSpec modMatrix()
     {
         ModuleSpec m;
+        m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "modmatrix"; m.title = "MOD MATRIX"; m.persistObject = "ModMatrix"; m.enableParamId = "modMatrixOn";
         m.defaultVisible = false;   // seed for RackLayout.json: Init switches the matrix OFF (2026-10-03), so the stock rack hides it; a preset that routes through it reveals it (on => visible)
         // Size here is nominal — the editor hand-builds the MOD MATRIX body and its descriptor
@@ -24,7 +25,9 @@ namespace Modules
         // unchanged either way — MOD MATRIX is its zone's last module and owns its two rows.
         m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W28H2;
 
-        const juce::StringArray src { "LFO 1", "Envelope", "Velocity", "LFO 2", "LFO 3", "LFO 4", "Chaos X", "Chaos Y" };   // == ModSource
+        static constexpr const char* srcNames[] { "LFO 1", "Envelope", "Velocity", "LFO 2", "LFO 3", "LFO 4", "Chaos X", "Chaos Y", "Mod Wheel" };   // == ModSource
+        static_assert (std::size (srcNames) == (size_t) ModMatrixConfig::kNumSources, "SRC must list every ModSource");
+        const juce::StringArray src (srcNames, (int) std::size (srcNames));
         juce::StringArray mod;   // MOD labels — generated from the single source (ModMatrixCatalog.h)
         for (int i = 0; i < ModDest::kNumModules; ++i) mod.add (ModDest::moduleLabel (i));
 

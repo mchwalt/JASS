@@ -14,7 +14,7 @@
 // Both enums are APPEND-ONLY: their integer indices are persisted in the .synthy preset
 // and in DAW state, so new entries go at the END and existing ones never move.
 
-enum class ModSource { LFO1, Envelope, Velocity, LFO2, LFO3, LFO4, ChaosX, ChaosY };   // append-only (Macros, Voice-Random … later)
+enum class ModSource { LFO1, Envelope, Velocity, LFO2, LFO3, LFO4, ChaosX, ChaosY, ModWheel };   // append-only (Macros, Voice-Random … later)
 
 // One routing slot as read per block from the APVTS params into each voice.
 // target is an LFOTarget index (0 = Off = slot inactive); source is a ModSource index.
@@ -28,7 +28,7 @@ struct ModSlot { int source = 0; int target = 0; int oscIndex = -1; float amount
 namespace ModMatrixConfig
 {
     inline constexpr int kNumSlots   = 8;   // fixed routing slots (append-only; grow here)
-    inline constexpr int kNumSources = 8;   // ModSource count (LFO1, Envelope, Velocity, LFO2..4, ChaosX, ChaosY)
+    inline constexpr int kNumSources = 9;   // ModSource count (LFO1, Envelope, Velocity, LFO2..4, ChaosX, ChaosY, ModWheel)
     inline constexpr int kNumTargets = ModTargets::kCount;   // single source: ModTargets.h (incl. Off at 0)
 }
 
@@ -49,7 +49,8 @@ struct OscModOffsets
     double feedback[3] { 0.0, 0.0, 0.0 };   // self-FM feedback offset (scaled + clamped in the voice)
     double voices[3]   { 0.0, 0.0, 0.0 };   // unison voice-count offset (scaled + clamped in the voice)
     double pan[3]      { 0.0, 0.0, 0.0 };   // stereo-pan offset (Epic 10; applied per OSC in Stereo-Pan mode)
-    void clear() noexcept { for (int i = 0; i < 3; ++i) { pitch[i] = amp[i] = detune[i] = feedback[i] = voices[i] = pan[i] = 0.0; } }
+    double round[3]    { 0.0, 0.0, 0.0 };   // ROUND offset (21.11; scaled + clamped in the voice)
+    void clear() noexcept { for (int i = 0; i < 3; ++i) { pitch[i] = amp[i] = detune[i] = feedback[i] = voices[i] = pan[i] = round[i] = 0.0; } }
 };
 
 // QUANT scale masks: snap a semitone value to the nearest degree of the chosen scale.
@@ -114,6 +115,7 @@ inline void modMatrixAccumulate (const ModSlot* slots, bool matrixOn,
                         case LFOTarget::OscFeedback: oscOut.feedback[sl.oscIndex] += v; break;
                         case LFOTarget::OscVoices:   oscOut.voices[sl.oscIndex]   += v; break;
                         case LFOTarget::OscPan:      oscOut.pan[sl.oscIndex]      += v; break;
+                        case LFOTarget::OscRound:    oscOut.round[sl.oscIndex]    += v; break;
                         default:                     offsetOut[(size_t) sl.target] += v; break;   // defensive
                     }
                 }

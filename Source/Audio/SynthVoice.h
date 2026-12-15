@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include <array>
+#include <cstdint>
 #include "../DSP/Oscillator.h"
 #include "../DSP/AdsrEnvelope.h"
 #include "../DSP/PitchEnvelope.h"
@@ -29,6 +30,8 @@ struct GlideInfo
     std::array<float, 128> startRatio;   // transpose ratio to glide from; < 0 = instant
     GlideInfo() { startRatio.fill(-1.0f); }
 };
+
+class PatchEngine;   // 21.4: refreshes a stale voice at note-on (PatchEngine.h includes this file)
 
 class SynthVoice : public juce::SynthesiserVoice
 {
@@ -93,6 +96,39 @@ public:
     // slow chaotic source (~94 Hz update at 512-sample blocks).
     void setChaosValues (float x, float y) noexcept { chaosSrc[0] = x; chaosSrc[1] = y; }
 
+    // GLOBAL LFO (Story 20.1): when LFO i is GLOBAL, the processor's single instance owns the phase
+    // (never retriggered by a key) and hands every voice the same block-rate value — the CHAOS rule
+    // applied to an LFO. The voice's own LFO of that index is then not consulted.
+    void setGlobalLfo (int i, bool on, float v) noexcept
+    {
+        globalLfo[i] = on;
+        globalLfoPrev[i] = globalLfoVal[i];   // the voice ramps prev → v across the block (no block-rate steps)
+        globalLfoVal[i]  = v;
+    }
+
+    // Pitch bend (Story 22.2): the engine pushes its layer's bend in semitones (strip position ×
+    // the layer's BEND range) once per block. The voice ramps there (no block-rate stepping) and
+    // applies it as one more pitch factor beside the pitch envelope — never through
+    // transposeRatio, which SLIDE and the filter keytracking read. A voice playing one of the
+    // unbent channels (the drone, the step previews) ignores it; which it is, is decided at note-on.
+    void setBend (double semitones) noexcept
+    {
+        bendTarget = semitones;
+        if (bendable)
+            bendSemis.setTargetValue (semitones);
+    }
+    void setUnbentChannels (std::uint32_t mask) noexcept { unbentChannels = mask; }   // bit n = MIDI channel n
+
+    // Mod wheel (Story 22.2): CC 1 as a matrix source, 0..1, global like Chaos. Smoothed by TIME
+    // (the bend's ramp), not across a render call: the synthesiser renders a voice once per
+    // stretch between MIDI events, and the wheel's own CCs are such events — a per-call ramp
+    // snapped back at each of them, exactly while the wheel moved (review 2026-11-28).
+    void setModWheel (float v) noexcept
+    {
+        modWheelTarget = v;
+        modWheel.setTargetValue (v);
+    }
+
     // ACCENT depth (15.2), pushed per block by the processor from STEP SEQ's knob: how much a
     // note's velocity above/below the sequencer's plain 100 moves the note's gain and cutoff.
     // 0 = velocity changes nothing — the pre-15.2 behaviour and the sound of every old preset.
@@ -107,12 +143,20 @@ public:
     // Re-pluck the Karplus string at the voice's current (transposed) pitch.
     void pluckKarplus();
 
-    // When false, startNote does NOT pluck the string (used so the auto-play
+    // When false, startNote does NOT pluck the string (used so the HOLD
     // drone doesn't auto-pluck STRING — it's played via the keyboard).
     void setPluckEnabled(bool b) { pluckEnabled = b; }
 
     // Poly-glide: shared read-only info filled by the processor each block (see GlideInfo).
     void setGlideInfo(const GlideInfo* g) { glideInfo = g; }
+
+    // Idle-voice skip (Story 21.4): the engine pushes the block's parameters only into voices that
+    // play a note. A skipped voice is marked stale and, when a note starts on it inside the block,
+    // pulls the push first (startNote → PatchEngine::refreshVoice) — so it starts with exactly
+    // what a push every block would have left behind.
+    void setEngine(PatchEngine* e) noexcept { engine = e; }
+    void markParamsStale() noexcept         { paramsStale = true; }
+    void clearParamsStale() noexcept        { paramsStale = false; }
 
     // 15.7 (STEP SEQ TIE/SLIDE): retune the sounding note WITHOUT retriggering — the 303's
     // slide. The pitch target moves by `semitones`; seconds > 0 glides there through the same
@@ -187,7 +231,22 @@ private:
     bool    modMatrixOn = true;    // false => explicit slots ignored (implicit LFO routing still applies)
     float   noteVelocity = 1.0f;   // MIDI velocity 0..1 (Velocity mod source)
     float   chaosSrc[2] {};        // ChaosX/Y sources — global attractor snapshot (setChaosValues)
+    bool    globalLfo[kNumLFOs] {};     // 20.1: LFO i is GLOBAL => use globalLfoVal[i], not lfos[i]
+    float   globalLfoVal[kNumLFOs] {};  // the processor's value for it at the END of this block
+    float   globalLfoPrev[kNumLFOs] {}; // ...and at the end of the previous one: ramped per sample (review 2026-11-08)
     float   accentDepth = 0.0f;    // 15.2: velocity → gain/cutoff amount (STEP SEQ's ACCENT knob)
+    juce::SmoothedValue<float> modWheel;   // 22.2: the ModWheel source, ramped by time (setModWheel)
+    float   modWheelTarget = 0.0f;         // ...and where the wheel stands: a new note starts there
+
+    // Pitch bend (22.2). bendSemis is the smoothed bend of THIS note in semitones; bendMul its
+    // pitch factor, recomputed only while the ramp runs (exactly 1 at rest in the centre, so a
+    // patch without bend renders bit-identically).
+    static constexpr double kBendRampSeconds = 0.02;   // about two blocks: the block values join into one line
+    juce::SmoothedValue<double> bendSemis;
+    double        bendTarget = 0.0;      // the layer's bend as last pushed, bendable or not
+    double        bendMul = 1.0;
+    bool          bendable = true;       // false: this note plays an unbent channel
+    std::uint32_t unbentChannels = 0;    // bit n = MIDI channel n is never bent
 
     // Store base values for LFO modulation
     double baseFrequencies[3] = {};
@@ -198,7 +257,9 @@ private:
     // transposeRatio is the TARGET; glideRatio is the smoothed value actually used for
     // pitch (equals the target instantly when glide is off / no predecessor).
     double transposeRatio = 1.0;
-    const GlideInfo* glideInfo = nullptr;   // poly-glide info (owned by the processor)
+    const GlideInfo* glideInfo = nullptr;   // poly-glide info (owned by the PatchEngine)
+    PatchEngine* engine = nullptr;          // 21.4: who refreshes a stale voice at note-on
+    bool paramsStale = false;               // 21.4: skipped by the last block push
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Multiplicative> glideRatio;
     int subOctave = -1;           // sub-oscillator octave offset (-1 or -2)
 

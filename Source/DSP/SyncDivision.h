@@ -14,6 +14,10 @@ namespace SyncDivision
     {
         "Free", "1/1", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T", "1/4.", "1/8."
     };
+    // Named indices for the code that picks a division itself (PERC's MIDI import, 16.5). Must
+    // match kNames above: kNames[kSixteenth] == "1/16", kNames[kEighthTriplet] == "1/8T".
+    constexpr int kSixteenth     = 5;
+    constexpr int kEighthTriplet = 7;
 
     // Beats spanned by one full cycle (one LFO period / one delay time). Free (0) returns 0.
     // A quarter note = 1 beat; whole note = 4; triplets = ×2/3; dotted = ×3/2.

@@ -131,15 +131,17 @@ namespace rack
         enableable = 0; on = 0;
         for (const auto& e : layoutModel)
         {
-            if (e.zone != zone || ! e.visible) continue;
-            const auto* p = placedById (e.id);
-            if (p == nullptr || p->frame == nullptr) continue;
-            if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
-            const auto pid = p->frame->enableParamId();
-            if (pid.isEmpty()) continue;
-            ++enableable;
-            if (auto* raw = apvts.getRawParameterValue (pid); raw != nullptr && raw->load() >= 0.5f)
-                ++on;
+            if (e.zone != zone || ! shown (e)) continue;
+            for (const auto* p : framesInView (e))   // A+B: both layers' members (2026-11-23)
+            {
+                if (p == nullptr || p->frame == nullptr) continue;
+                if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                const auto pid = p->frame->enableParamId();
+                if (pid.isEmpty()) continue;
+                ++enableable;
+                if (auto* raw = apvts.getRawParameterValue (pid); raw != nullptr && raw->load() >= 0.5f)
+                    ++on;
+            }
         }
     }
 
@@ -154,45 +156,70 @@ namespace rack
 
         if (! enabled)
         {
-            if (zh != nullptr) zh->bypassSnapshot.clear();
+            // Merged into what is already stashed: a bypass made in another view (the other layer)
+            // keeps its own memory (review 2026-11-24).
+            std::map<juce::String, float> snap;
+            if (zh != nullptr) snap = zh->bypassSnapshot;
             for (const auto& e : layoutModel)
             {
-                if (e.zone != zone || ! e.visible) continue;
-                const auto* p = placedById (e.id);
-                if (p == nullptr || p->frame == nullptr) continue;
-                if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
-                const auto pid = p->frame->enableParamId();
-                if (pid.isEmpty()) continue;
-                if (auto* param = apvts.getParameter (pid))
+                if (e.zone != zone || ! shown (e)) continue;
+                for (const auto* p : framesInView (e))
                 {
-                    if (zh != nullptr) zh->bypassSnapshot[e.id] = param->getValue();   // remember
-                    param->setValueNotifyingHost (0.0f);
+                    if (p == nullptr || p->frame == nullptr) continue;
+                    if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                    const auto pid = p->frame->enableParamId();
+                    if (pid.isEmpty()) continue;
+                    if (auto* param = apvts.getParameter (pid))
+                    {
+                        // Keyed by the ENABLE id, not the layout id: a bypass made in B must not be
+                        // restored into A's enables (21.6 review). In A+B both layers' frames are
+                        // members; on/off switches are not mirrored A -> B (2026-11-23), so each
+                        // layer's value is its own. A pid already stashed keeps its first value.
+                        if (snap.count (pid) == 0)
+                        {
+                            snap[pid] = param->getValue();   // remember
+                            param->setValueNotifyingHost (0.0f);
+                        }
+                    }
                 }
             }
+            if (zh != nullptr) zh->bypassSnapshot = std::move (snap);
         }
         else
         {
-            const bool haveSnapshot = (zh != nullptr && ! zh->bypassSnapshot.empty());
+            // The members of this view (in A+B both layers' frames; switches are not mirrored).
+            std::vector<juce::String> pids;
             for (const auto& e : layoutModel)
             {
-                if (e.zone != zone || ! e.visible) continue;
-                const auto* p = placedById (e.id);
-                if (p == nullptr || p->frame == nullptr) continue;
-                if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
-                const auto pid = p->frame->enableParamId();
-                if (pid.isEmpty()) continue;
-                if (auto* param = apvts.getParameter (pid))
+                if (e.zone != zone || ! shown (e)) continue;
+                for (const auto* p : framesInView (e))
                 {
-                    float val = 1.0f;   // fallback: turn the whole group on
-                    if (haveSnapshot)
-                    {
-                        auto it = zh->bypassSnapshot.find (e.id);
-                        val = (it != zh->bypassSnapshot.end()) ? it->second : 0.0f;
-                    }
-                    param->setValueNotifyingHost (val);
+                    if (p == nullptr || p->frame == nullptr) continue;
+                    if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                    const auto pid = p->frame->enableParamId();
+                    if (pid.isNotEmpty() && std::find (pids.begin(), pids.end(), pid) == pids.end())
+                        pids.push_back (pid);
                 }
             }
-            if (zh != nullptr) zh->bypassSnapshot.clear();
+            // Restore what THIS view's members stashed and forget only those; a pid the bypass never
+            // touched (a bypass made in the other layer's view) is left alone, and the other layer's
+            // memory stays for its own restore (review 2026-11-24). Nothing of this view stashed
+            // (never bypassed here) => fall back to turning the view's group on.
+            bool anyStashed = false;
+            if (zh != nullptr)
+                for (const auto& pid : pids)
+                    if (zh->bypassSnapshot.count (pid) > 0) { anyStashed = true; break; }
+            for (const auto& pid : pids)
+                if (auto* param = apvts.getParameter (pid))
+                {
+                    if (! anyStashed)
+                        param->setValueNotifyingHost (1.0f);
+                    else if (auto it = zh->bypassSnapshot.find (pid); it != zh->bypassSnapshot.end())
+                    {
+                        param->setValueNotifyingHost (it->second);
+                        zh->bypassSnapshot.erase (it);
+                    }
+                }
         }
 
         syncZoneHeaderToggles();
@@ -210,6 +237,7 @@ namespace rack
                     e.zone     = d.zone;
                     e.position = d.position;
                     e.visible  = d.visible;
+                    e.visibleB = d.visibleB;
                     break;
                 }
 
@@ -219,23 +247,27 @@ namespace rack
         // on). Using getDefaultValue() blindly would silence OSC/most generators (their declared
         // default is 0), which is exactly the "reset turns everything off" bug. Knobs untouched.
         if (auto* zh = zoneHeaderFor (zone)) zh->bypassSnapshot.clear();   // drop any stashed bypass
+        // Both layers (21.6 review): each layer's frame gets its factory (Init) enable where the
+        // module is shown in that layer.
         for (const auto& e : layoutModel)
-        {
-            if (e.zone != zone || ! e.visible) continue;
-            const auto* p = placedById (e.id);
-            if (p == nullptr || p->frame == nullptr) continue;
-            if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
-            const auto pid = p->frame->enableParamId();
-            if (pid.isEmpty()) continue;
-            if (auto* param = apvts.getParameter (pid))
+            for (const bool layerB : { false, true })
             {
-                float val = param->getDefaultValue();
-                if (auto it = factoryEnableByParam.find (pid); it != factoryEnableByParam.end())
-                    val = it->second;
-                param->setValueNotifyingHost (val);
+                if (e.zone != zone || (layerB && ! hasLayerB (e.id)) || ! shownIn (e, layerB)) continue;
+                const auto* p = placedIn (e.id, layerB);
+                if (p == nullptr || p->frame == nullptr) continue;
+                if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                const auto pid = p->frame->enableParamId();
+                if (pid.isEmpty()) continue;
+                if (auto* param = apvts.getParameter (pid))
+                {
+                    float val = param->getDefaultValue();
+                    if (auto it = factoryEnableByParam.find (pid); it != factoryEnableByParam.end())
+                        val = it->second;
+                    param->setValueNotifyingHost (val);
+                }
             }
-        }
 
+        revealEnabledModules();      // what Init switches on must be visible (as resetAllModules does)
         relayout();
         writeLayoutToState();
         enforceHiddenDisabled();     // factory-hidden modules must stay silent (invariant)
@@ -264,10 +296,12 @@ namespace rack
         const auto id   = desc.id;
         const bool vis  = desc.defaultVisible;              // factory visibility (Story 4.3)
         const bool alignR = desc.alignRight;                // per-module H-alignment within the zone
+        if (desc.pinnedOnReset) pinnedIds.push_back (id);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
         addAndMakeVisible (*f);
         // Forward this frame's help-icon click up to the editor (Story 6.1).
         f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };
+        f->onTouched = [this, id] (bool titleBar) { if (onModuleTouched) onModuleTouched (id, false, titleBar); };   // 22.5
         // A frame with a display fold (16.2) changes size at runtime: re-read its footprint
         // and re-pack the rack live — the rows below shift, exactly what the fold promises.
         f->onFootprintChanged = [this, f]
@@ -293,15 +327,148 @@ namespace rack
         int pos = 0;
         for (const auto& e : layoutModel)
             if (e.zone == zone) ++pos;
-        layoutModel.push_back ({ id, zone, pos, vis, alignR });
-        defaultLayout.push_back ({ id, zone, pos, vis, alignR });   // stock layout (for reset + isDefault)
+        layoutModel.push_back ({ id, zone, pos, vis, alignR, vis });
+        defaultLayout.push_back ({ id, zone, pos, vis, alignR, vis });   // stock layout (for reset + isDefault)
     }
 
     const Rack::Placed* Rack::placedById (const juce::String& id) const
     {
+        // AD-16 (21.6): while B is focused a patch module's entry resolves to B's frame — so
+        // placement, the zone bypass and everything else that asks "which frame is this" follow
+        // the focus by construction.
+        // A+B (2026-11-23): A's frame where A shows the module, B's where only B does or where the
+        // module's A | B is switched to B.
+        bool useB = layerFocusB;
+        if (viewBoth)
+            for (const auto& e : layoutModel)
+                if (e.id == id) { useB = viewFrameIsB (e); break; }
+        if (useB)
+            for (const auto& p : placedB)
+                if (p.id == id) return &p;
         for (const auto& p : placed)
             if (p.id == id) return &p;
         return nullptr;
+    }
+
+    std::vector<bool> Rack::viewLayers (const juce::String& id) const
+    {
+        if (! viewBoth) return { layerFocusB && hasLayerB (id) };
+        if (! hasLayerB (id)) return { false };   // an instrument module: one frame
+        return { false, true };
+    }
+
+    std::vector<const Rack::Placed*> Rack::framesInView (const RackLayoutEntry& e) const
+    {
+        if (! viewBoth) return { placedById (e.id) };
+        std::vector<const Placed*> out;
+        for (const bool layerB : viewLayers (e.id))
+            if (shownIn (e, layerB))
+                out.push_back (placedIn (e.id, layerB));
+        return out;
+    }
+
+    std::vector<const Rack::Placed*> Rack::allLayersById (const juce::String& id) const
+    {
+        std::vector<const Placed*> out;
+        for (const auto& p : placed)  if (p.id == id) out.push_back (&p);
+        for (const auto& p : placedB) if (p.id == id) out.push_back (&p);
+        return out;
+    }
+
+    bool Rack::hasLayerB (const juce::String& id) const
+    {
+        for (const auto& p : placedB)
+            if (p.id == id) return true;
+        return false;
+    }
+
+    bool Rack::shownIn (const RackLayoutEntry& e, bool layerB) const
+    {
+        return (layerB && hasLayerB (e.id)) ? e.visibleB : e.visible;
+    }
+
+    const Rack::Placed* Rack::placedIn (const juce::String& id, bool layerB) const
+    {
+        if (layerB)
+            for (const auto& p : placedB)
+                if (p.id == id) return &p;
+        for (const auto& p : placed)
+            if (p.id == id) return &p;
+        return nullptr;
+    }
+
+    void Rack::wireLayerSwitch (ModuleFrame& f, const juce::String& id)
+    {
+        f.onLayerSwitch = [this, id] (bool showB)
+        {
+            bothPick[id] = showB;
+            relayout();   // same footprint (the two frames share a spec): only the frame swaps
+        };
+    }
+
+    bool Rack::enabledIn (const juce::String& id, bool layerB) const
+    {
+        const auto* p = placedIn (id, layerB);
+        if (p == nullptr || p->frame == nullptr) return false;
+        const auto pid = p->frame->enableParamId();
+        if (pid.isEmpty()) return true;
+        const auto* raw = apvts.getRawParameterValue (pid);
+        return raw != nullptr && raw->load() >= 0.5f;
+    }
+
+    std::vector<char> Rack::currentViewPicks() const
+    {
+        std::vector<char> v;
+        v.reserve (layoutModel.size());
+        for (const auto& e : layoutModel)
+            v.push_back ((char) (viewBoth && viewFrameIsB (e)));
+        return v;
+    }
+
+    void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
+    {
+        desc.layerB = true;
+        auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
+        addChildComponent (*f);   // hidden until B is focused (layout() decides)
+        wireLayerSwitch (*f, layerAId);
+        for (const auto& p : placed)   // A's frame gets the same switch
+            if (p.id == layerAId && p.frame != nullptr) wireLayerSwitch (*p.frame, layerAId);
+        f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };
+        f->onTouched = [this, layerAId] (bool titleBar) { if (onModuleTouched) onModuleTouched (layerAId, true, titleBar); };   // 22.5
+        f->onFootprintChanged = [this, f]
+        {
+            for (auto& p : placedB)
+                if (p.frame == f)
+                {
+                    const auto s = sizeClassSpec (f->effectiveSizeClass());
+                    p.cols = s.cols; p.units = s.heightUnits;
+                }
+            relayout();
+        };
+        const auto spec = sizeClassSpec (f->effectiveSizeClass());
+        bool alignR = false;
+        for (const auto& p : placed)
+            if (p.id == layerAId) alignR = p.alignRight;
+        placedB.push_back ({ layerAId, f, spec.cols, spec.heightUnits, alignR });
+    }
+
+    void Rack::setLayerView (int view)
+    {
+        if (view == layerView()) return;
+        if (viewBoth && view != 2)
+            bothPick.clear();   // leaving A+B forgets the A | B picks (maintainer 2026-11-24)
+        layerFocusB = view == 1;
+        viewBoth    = view == 2;
+        relayout();   // the same zones and order, the other view's frames and visible set (21.6 review)
+        // No onLayoutChanged: every zone is sized for the tallest view already (layout), so a
+        // switch never resizes the window.
+    }
+
+    void Rack::clearLayerPicks()
+    {
+        if (bothPick.empty()) return;
+        bothPick.clear();
+        if (viewBoth) relayout();   // back to "the layer it is on in"
     }
 
     juce::String Rack::zoneName (Zone zone) { return zoneText (zone); }
@@ -317,14 +484,21 @@ namespace rack
         // hide  => force the module disabled (it's "not present" for the synth);
         // show  => restore its FACTORY-DEFAULT enable state, NOT force-on — e.g. CROSS MOD
         //          defaults to disabled, so re-showing it must leave it disabled.
-        if (const auto* p = placedById (id); p != nullptr && p->frame != nullptr)
-        {
-            if (p->frame->isHostLocked()) return;   // AD-13: the host owns this one (never write its enable)
-            const auto pid = p->frame->enableParamId();
-            if (pid.isNotEmpty())
-                if (auto* param = apvts.getParameter (pid))
-                    param->setValueNotifyingHost (show ? param->getDefaultValue() : 0.0f);
-        }
+        // 21.6 review: visibility is per layer, so a show/hide drives the edited layer's enable —
+        // in A+B both layers' (2026-11-23).
+        for (const bool layerB : viewLayers (id))
+            driveEnableLayer (id, layerB, show);
+    }
+
+    void Rack::driveEnableLayer (const juce::String& id, bool layerB, bool show)
+    {
+        if (layerB && ! hasLayerB (id)) layerB = false;   // an instrument module has one frame
+        const auto* p = placedIn (id, layerB);
+        if (p == nullptr || p->frame == nullptr || p->frame->isHostLocked()) return;   // AD-13: never write a host-locked enable
+        const auto pid = p->frame->enableParamId();
+        if (pid.isNotEmpty())
+            if (auto* param = apvts.getParameter (pid))
+                param->setValueNotifyingHost (show ? param->getDefaultValue() : 0.0f);
     }
 
     void Rack::setModuleVisible (const juce::String& id, bool visible)
@@ -333,9 +507,13 @@ namespace rack
         // show ⇒ enable once). Order is owned by the list, so position is kept.
         bool changed = false;
         for (auto& e : layoutModel)
-            if (e.id == id && e.visible != visible) { e.visible = visible; changed = true; }
+            if (e.id == id && shown (e) != visible)
+            {
+                for (const bool layerB : viewLayers (e.id)) visFlag (e, layerB) = visible;   // A+B: both
+                changed = true;
+            }
         if (! changed) return;
-        driveEnable (id, visible);
+        driveEnable (id, visible);   // the edited layer's enable
         relayout();
         writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
@@ -412,6 +590,8 @@ namespace rack
                 auto* o = new juce::DynamicObject();
                 o->setProperty ("id",     e->id);
                 o->setProperty ("vis",    e->visible);
+                if (hasLayerB (e->id))
+                    o->setProperty ("visB", e->visibleB);   // 21.6 review: B's own visibility
                 o->setProperty ("alignR", e->alignRight);
                 arr.add (juce::var (o));
             }
@@ -437,6 +617,7 @@ namespace rack
                         it.zone   = prop.name.toString();
                         it.pos    = i;
                         it.vis    = item.getProperty ("vis", {});
+                        it.visB   = item.getProperty ("visB", {});
                         it.alignR = item.getProperty ("alignR", {});
                         if (it.id.isNotEmpty()) fn (it);
                     }
@@ -463,6 +644,10 @@ namespace rack
                 if (it.zone.isNotEmpty())  e.zone       = zoneFromName (it.zone);
                 if (! it.pos.isVoid())     e.position   = (int)  it.pos;
                 if (! it.vis.isVoid())     e.visible    = (bool) it.vis;
+                // B's own flag; data from before it (2026-11-19) copies A's - the load's reveal /
+                // hide passes then settle B on what B actually uses.
+                if (! it.visB.isVoid())    e.visibleB   = (bool) it.visB;
+                else if (! it.vis.isVoid()) e.visibleB  = (bool) it.vis;
                 if (! it.alignR.isVoid())  e.alignRight = (bool) it.alignR;
                 return;
             }
@@ -478,6 +663,7 @@ namespace rack
         // an id the rack no longer has is ignored. The current model follows: this runs at
         // build time, before any stored layout is applied on top (reloadLayoutFromState).
         forEachLayoutItem (fileEntries, [this] (const LayoutItem& it) { mergeLayoutItem (defaultLayout, it); });
+        showPinned (defaultLayout);   // a pinned module is part of every default (21.6: LAYERS)
         layoutModel = defaultLayout;
         relayout();
     }
@@ -485,6 +671,7 @@ namespace rack
     void Rack::adoptCurrentAsDefault()
     {
         defaultLayout = layoutModel;   // what is on screen now IS the default from here on
+        showPinned (defaultLayout);
         writeLayoutToState();          // model == default ⇒ the state property clears
         if (onDefaultLayoutChanged) onDefaultLayoutChanged (defaultLayoutToVar());
     }
@@ -500,9 +687,39 @@ namespace rack
         // `Sampler Demo` and every other older preset showed it too (maintainer 2026-10-02).
         // A preset with no layout at all already took this route (reloadLayoutFromState).
         layoutModel = defaultLayout;
-        forEachLayoutItem (v, [this] (const LayoutItem& it) { mergeLayoutItem (layoutModel, it); });
+        std::vector<juce::String> noVisB;   // patch modules stored before visibility was per layer
+        forEachLayoutItem (v, [this, &noVisB] (const LayoutItem& it)
+        {
+            mergeLayoutItem (layoutModel, it);
+            if (it.visB.isVoid() && ! it.vis.isVoid() && hasLayerB (it.id)) noVisB.push_back (it.id);
+        });
+        splitLegacyVisibility (noVisB);
         relayout();
         if (onLayoutChanged) onLayoutChanged();
+    }
+
+    void Rack::splitLegacyVisibility (const std::vector<juce::String>& ids)
+    {
+        // Layout data from before 2026-11-19 has ONE visibility, written under "shown if on in A or
+        // in B" — a module B uses (B's Init LFO 1 + MOD MATRIX) was stored visible for A as well.
+        // Split it once by who uses it: on in B only ⇒ B's module, gone from A; on in A only ⇒ gone
+        // from B; on in both or neither ⇒ as stored (the player's choice). Saved per layer from now on.
+        auto isOn = [this] (const juce::String& id, bool layerB)
+        {
+            const auto* p = placedIn (id, layerB);
+            if (p == nullptr || p->frame == nullptr) return false;
+            const auto pid = p->frame->enableParamId();
+            if (pid.isEmpty()) return true;   // nothing to read: treat as used
+            const auto* raw = apvts.getRawParameterValue (pid);
+            return raw != nullptr && raw->load() > 0.5f;
+        };
+        for (auto& e : layoutModel)
+            if (std::find (ids.begin(), ids.end(), e.id) != ids.end() && e.visible)
+            {
+                const bool a = isOn (e.id, false), b = isOn (e.id, true);
+                if (b && ! a) e.visible  = false;
+                if (a && ! b) e.visibleB = false;
+            }
     }
 
     bool Rack::isDefaultLayout() const
@@ -514,6 +731,7 @@ namespace rack
                 if (d.id == e.id)
                 {
                     if (d.zone != e.zone || d.position != e.position || e.visible != d.visible
+                        || (hasLayerB (e.id) && e.visibleB != d.visibleB)
                         || e.alignRight != d.alignRight) return false;
                     matched = true; break;
                 }
@@ -541,6 +759,22 @@ namespace rack
         if (onLayoutChanged) onLayoutChanged();
     }
 
+    bool Rack::showPinned (std::vector<RackLayoutEntry>& entries) const
+    {
+        bool changed = false;
+        for (auto& e : entries)
+            if (! e.visible && std::find (pinnedIds.begin(), pinnedIds.end(), e.id) != pinnedIds.end())
+            { e.visible = true; changed = true; }
+        return changed;
+    }
+
+    void Rack::showFactoryReset (bool factory)
+    {
+        for (auto* f : frames)
+            if (f != nullptr)
+                f->showFactoryReset (factory);
+    }
+
     void Rack::resetAllModules()
     {
         // Every module's own ↺, visible or not: the body-derived param family, the paged steps
@@ -553,8 +787,10 @@ namespace rack
                 f->doReset();
 
         // Layout untouched — except that what Init switched on must be visible (invariant), so a
-        // preset that had hidden the oscillators does not leave RESET sounding like nothing.
-        if (revealEnabledModules())
+        // preset that had hidden the oscillators does not leave RESET sounding like nothing —
+        // and a pinned module (LAYERS, 21.6) is back on screen.
+        const bool pinnedShown = showPinned (layoutModel);
+        if (revealEnabledModules() || pinnedShown)
         {
             relayout();
             writeLayoutToState();
@@ -598,19 +834,19 @@ namespace rack
     {
         bool changed = false;
         for (auto& e : layoutModel)
-        {
-            if (! e.visible) continue;
-            if (e.zone == Zone::MasterBus || e.zone == Zone::Input) continue;   // infrastructure, not patch
-            if (isVisualOnly (e.id)) continue;                                   // the player's scope, not the preset's
-            if (const auto* p = placedById (e.id); p != nullptr && p->frame != nullptr)
+            for (const bool layerB : { false, true })   // per layer (21.6 review)
             {
-                if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                if (layerB && ! hasLayerB (e.id)) continue;
+                if (! shownIn (e, layerB)) continue;
+                if (e.zone == Zone::MasterBus || e.zone == Zone::Input) continue;   // infrastructure, not patch
+                if (isVisualOnly (e.id)) continue;                                   // the player's scope, not the preset's
+                const auto* p = placedIn (e.id, layerB);
+                if (p == nullptr || p->frame == nullptr || p->frame->isHostLocked()) continue;   // AD-13: leave it
                 const auto pid = p->frame->enableParamId();
-                if (pid.isEmpty()) continue;   // nothing to read — leave it (no such module today)
+                if (pid.isEmpty()) continue;   // nothing to read — leave it
                 if (auto* param = apvts.getParameter (pid); param != nullptr && param->getValue() <= 0.5f)
-                { e.visible = false; changed = true; }   // off ⇒ hidden (the enable is already off)
+                { visFlag (e, layerB) = false; changed = true; }   // off in this layer ⇒ hidden there
             }
-        }
         return changed;
     }
 
@@ -618,8 +854,9 @@ namespace rack
     {
         if (hosted) return;   // the host owns the state; the editor only reads it (see setHosted)
         for (const auto& e : layoutModel)
-            if (! e.visible)
-                driveEnable (e.id, false);   // hidden ⇒ silent (invariant)
+            for (const bool layerB : { false, true })   // per layer (21.6 review)
+                if ((! layerB || hasLayerB (e.id)) && ! shownIn (e, layerB))
+                    driveEnableLayer (e.id, layerB, false);   // hidden ⇒ silent (invariant)
     }
 
     bool Rack::isVisualOnly (const juce::String& id) const
@@ -632,18 +869,20 @@ namespace rack
     {
         bool changed = false;
         for (auto& e : layoutModel)
-            // A hidden VISUAL-ONLY module stays hidden: the user put the scope away, and no preset
-            // is entitled to bring back the 266 px that bought. Its enable param is driven off by
-            // enforceHiddenDisabled, which for a display only stops it drawing.
-            if (! e.visible && ! isVisualOnly (e.id))
-                if (const auto* p = placedById (e.id); p != nullptr && p->frame != nullptr)
-                {
-                    if (p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
-                    const auto pid = p->frame->enableParamId();
-                    if (pid.isNotEmpty())
-                        if (auto* param = apvts.getParameter (pid); param != nullptr && param->getValue() > 0.5f)
-                        { e.visible = true; changed = true; }   // enabled ⇒ show (leave the enable as-is)
-                }
+            for (const bool layerB : { false, true })   // per layer (21.6 review): on in a layer ⇒ shown there
+            {
+                if (layerB && ! hasLayerB (e.id)) continue;
+                // A hidden VISUAL-ONLY module stays hidden: the user put the scope away, and no preset
+                // is entitled to bring back the 266 px that bought. Its enable param is driven off by
+                // enforceHiddenDisabled, which for a display only stops it drawing.
+                if (shownIn (e, layerB) || isVisualOnly (e.id)) continue;
+                const auto* p = placedIn (e.id, layerB);
+                if (p == nullptr || p->frame == nullptr || p->frame->isHostLocked()) continue;   // AD-13: the host owns this one
+                const auto pid = p->frame->enableParamId();
+                if (pid.isNotEmpty())
+                    if (auto* param = apvts.getParameter (pid); param != nullptr && param->getValue() > 0.5f)
+                    { visFlag (e, layerB) = true; changed = true; }   // enabled ⇒ show (leave the enable as-is)
+            }
         return changed;
     }
 
@@ -654,10 +893,10 @@ namespace rack
         // Each member's enable is coupled too (hide ⇒ disable, show ⇒ enable once).
         bool changed = false;
         for (auto& e : layoutModel)
-            if (e.zone == zone && e.visible != visible)
+            if (e.zone == zone && shown (e) != visible)
             {
-                e.visible = visible;
-                driveEnable (e.id, visible);
+                for (const bool layerB : viewLayers (e.id)) visFlag (e, layerB) = visible;   // A+B: both
+                driveEnable (e.id, visible);   // the edited layer's enable (A+B: both)
                 changed = true;
             }
         if (! changed) return;
@@ -669,7 +908,7 @@ namespace rack
     bool Rack::isModuleVisible (const juce::String& id) const
     {
         for (const auto& e : layoutModel)
-            if (e.id == id) return e.visible;
+            if (e.id == id) return shown (e);
         return false;
     }
 
@@ -688,7 +927,7 @@ namespace rack
             juce::String title = e->id;
             if (const auto* p = placedById (e->id); p != nullptr && p->frame != nullptr)
                 title = p->frame->moduleTitle();
-            out.push_back ({ e->id, title, e->visible, e->alignRight });
+            out.push_back ({ e->id, title, shown (*e), e->alignRight });
         }
         return out;
     }
@@ -696,7 +935,9 @@ namespace rack
     int Rack::preferredHeight (int width) const
     {
         // layout() does not mutate when apply == false, but it is non-const (it writes
-        // member scratch only when applying) — measure via a const_cast-free copy path:
+        // member scratch only when applying) — measure via a const_cast-free copy path.
+        // Every zone is as tall as the tallest of the views A, B and A+B (layout), so the height
+        // is the same in each (maintainer 2026-11-19: switching must not resize the window).
         return const_cast<Rack*> (this)->layout (width, /*apply*/ false);
     }
 
@@ -719,9 +960,14 @@ namespace rack
         auto* self  = const_cast<Rack*> (this);
         auto  saved = self->layoutModel;
         for (auto& e : self->layoutModel)
+        {
+            // Worst case over BOTH layers (21.6 review): the rack must fit whichever is edited.
+            if (hasLayerB (e.id)) e.visible = e.visible || e.visibleB;
             if (! e.visible && ! isVisualOnly (e.id))
                 for (const auto& d : defaultLayout)
-                    if (d.id == e.id) { e.visible = d.visible; break; }
+                    if (d.id == e.id) { e.visible = d.visible || d.visibleB; break; }
+            e.visibleB = e.visible;
+        }
         // A folded display (16.2) measures at its EXPANDED footprint, so unfolding it can
         // never overflow the window the way a preset-revealed module could — the same
         // worst-case principle PR #27 established for visibility.
@@ -767,9 +1013,11 @@ namespace rack
         {
             // Derived zone visibility (Story 4.2): a zone with no visible module contributes
             // NO header band, no modules, no height — the header disappears automatically.
+            // 21.6 review (maintainer 2026-11-19): a zone shows when EITHER layer has a module in
+            // it, so the zone headers and separators stand still when A/B is switched.
             bool anyVisible = false;
             for (const auto& e : layoutModel)
-                if (e.zone == zone && e.visible) { anyVisible = true; break; }
+                if (e.zone == zone && (shownIn (e, false) || shownIn (e, true))) { anyVisible = true; break; }
             if (! anyVisible)
                 continue;
 
@@ -852,7 +1100,7 @@ namespace rack
             // call order (addModule), so the default layout packs identically to before.
             std::vector<const RackLayoutEntry*> entries;
             for (const auto& e : layoutModel)
-                if (e.zone == zone && e.visible)
+                if (e.zone == zone && shown (e))
                     entries.push_back (&e);
             std::stable_sort (entries.begin(), entries.end(),
                               [] (const RackLayoutEntry* a, const RackLayoutEntry* b)
@@ -928,7 +1176,9 @@ namespace rack
                 }
             }
 
-            const int rowsUsed = maxRowUsed + 1;
+            // ...and it is as tall as the tallest packing of the three views (A, B, A+B), so every
+            // zone below starts at the same y in each — only a zone's CONTENT changes on a switch.
+            const int rowsUsed = std::max ({ maxRowUsed + 1, zoneRowsIn (zone, 0), zoneRowsIn (zone, 1), zoneRowsIn (zone, 2) });
             if (rowsUsed > 0)
                 y = zoneTopY + rowsUsed * kHu + (rowsUsed - 1) * kGutter;
             y += kGutter;   // gap before the next zone
@@ -941,6 +1191,16 @@ namespace rack
             for (auto* f : frames)
                 f->setVisible (std::find (shownFrames.begin(), shownFrames.end(), f) != shownFrames.end());
 
+            lastViewPicks = currentViewPicks();   // A+B: what this layout shows (updateLiveFeed watches it)
+
+            // A | B in the header (A+B view): on both frames of a module both layers use.
+            for (const auto& e : layoutModel)
+            {
+                const bool both = viewBoth && hasLayerB (e.id) && shownIn (e, false) && shownIn (e, true);
+                for (const auto* p : allLayersById (e.id))
+                    if (p->frame != nullptr) p->frame->setLayerSwitch (both);
+            }
+
             // The zone-header controls were created before any module frame (constructor vs.
             // addModule), so they sit BEHIND the frames in z-order. Pull the visible ones to the
             // front so a frame can never intercept a header button's click. (false = no focus.)
@@ -950,9 +1210,103 @@ namespace rack
                 if (zh.resetBtn  != nullptr && zh.resetBtn->isVisible())  zh.resetBtn->toFront (false);
                 if (zh.infoBtn   != nullptr && zh.infoBtn->isVisible())   zh.infoBtn->toFront (false);
             }
+
+            // 22.5: what is on screen may have changed — the editor passes the list on to the
+            // processor, which keeps or drops the controller selection.
+            if (onShownFramesChanged) onShownFramesChanged();
         }
 
         return y + kPad;
+    }
+
+    std::vector<Rack::ShownFrame> Rack::shownFramesInReadingOrder() const
+    {
+        std::vector<ShownFrame> out;
+        for (const auto& p : placed)
+            if (p.frame != nullptr && p.frame->isVisible()) out.push_back ({ p.id, false, p.frame });
+        for (const auto& p : placedB)
+            if (p.frame != nullptr && p.frame->isVisible()) out.push_back ({ p.id, true, p.frame });
+        // Reading order by the frames' top-left corners: every frame of a grid row starts at the
+        // same y, so (y, x) is row by row, left to right.
+        std::stable_sort (out.begin(), out.end(), [] (const ShownFrame& a, const ShownFrame& b)
+        {
+            const auto pa = a.frame->getPosition(), pb = b.frame->getPosition();
+            return pa.y != pb.y ? pa.y < pb.y : pa.x < pb.x;
+        });
+        return out;
+    }
+
+    std::vector<Rack::ShownFrame> Rack::viewHiddenFrames() const
+    {
+        std::vector<ShownFrame> out;
+        for (const auto& e : layoutModel)
+            for (const bool b : { false, true })
+                if ((! b || hasLayerB (e.id)) && shownIn (e, b))
+                    if (const auto* p = placedIn (e.id, b); p != nullptr && p->frame != nullptr && ! p->frame->isVisible())
+                        out.push_back ({ e.id, b, p->frame });
+        return out;
+    }
+
+    void Rack::setControllerMarks (const ControllerMark& a, const ControllerMark& b)
+    {
+        // The knob numbers follow the frame's own layer's mark, else the other one on it.
+        auto apply = [&] (const juce::String& id, bool frameB, ModuleFrame* frame)
+        {
+            if (frame == nullptr) return;
+            const bool onA = a.shown && a.frameB == frameB && a.entryId == id;
+            const bool onB = b.shown && b.frameB == frameB && b.entryId == id;
+            const int bank = (frameB ? (onB ? b.bank : a.bank) : (onA ? a.bank : b.bank));
+            frame->setControllerMark ((onA ? 1 : 0) | (onB ? 2 : 0), a.bankText, b.bankText, bank);
+        };
+        for (const auto& p : placed)  apply (p.id, false, p.frame);
+        for (const auto& p : placedB) apply (p.id, true, p.frame);
+    }
+
+    int Rack::zoneRowsIn (Zone zone, int view) const
+    {
+        // The same first-fit packing as layout(), for one view's visible modules of one zone,
+        // counting rows only (no bounds, no alignment shift — that is horizontal). In A+B a module
+        // packs with the frame that view shows: A's where A shows it, else B's.
+        auto shownInView = [&] (const RackLayoutEntry& e)
+        { return view == 2 ? (shownIn (e, false) || shownIn (e, true)) : shownIn (e, view == 1); };
+        auto frameLayerB = [&] (const RackLayoutEntry& e)
+        { return view == 2 ? viewFrameIsB (e) : view == 1; };
+        std::vector<const RackLayoutEntry*> es;
+        for (const auto& e : layoutModel)
+            if (e.zone == zone && shownInView (e))
+                es.push_back (&e);
+        std::stable_sort (es.begin(), es.end(),
+                          [] (const RackLayoutEntry* a, const RackLayoutEntry* b) { return a->position < b->position; });
+        std::stable_partition (es.begin(), es.end(), [] (const RackLayoutEntry* e) { return ! e->alignRight; });
+        std::vector<std::vector<char>> occ;
+        int maxRow = -1;
+        for (const auto* e : es)
+        {
+            const auto* pl = placedIn (e->id, frameLayerB (*e));
+            if (pl == nullptr || pl->frame == nullptr) continue;
+            const int fcols = juce::jmin (pl->cols, cols), funits = pl->units;
+            auto fits = [&] (int r, int c)
+            {
+                for (int rr = r; rr < r + funits; ++rr)
+                {
+                    if (rr >= (int) occ.size()) continue;
+                    for (int cc = c; cc < c + fcols; ++cc)
+                        if (occ[(size_t) rr][(size_t) cc]) return false;
+                }
+                return true;
+            };
+            int fr = 0, fc = 0;
+            for (bool found = false; ! found; ++fr)
+                for (int c = 0; c + fcols <= cols; ++c)
+                    if (fits (fr, c)) { fc = c; found = true; break; }
+            --fr;
+            while ((int) occ.size() <= fr + funits - 1) occ.emplace_back ((size_t) cols, (char) 0);
+            for (int rr = fr; rr < fr + funits; ++rr)
+                for (int cc = fc; cc < fc + fcols; ++cc)
+                    occ[(size_t) rr][(size_t) cc] = 1;
+            maxRow = juce::jmax (maxRow, fr + funits - 1);
+        }
+        return maxRow + 1;
     }
 
     void Rack::resized()
@@ -960,10 +1314,29 @@ namespace rack
         layout (getWidth(), /*apply*/ true);
     }
 
-    void Rack::updateLiveFeed (const LiveModFeed& ringByTarget, double playedRatio)
+    void Rack::updateLiveFeed (const LiveModFeed& feedA, const LiveModFeed& feedB, bool focusB, double playedRatioA, double playedRatioB)
     {
-        for (auto* f : frames)
-            f->updateLiveFeed (ringByTarget, playedRatio);
+        // A+B: a module switched on or off in one layer changes which frame the view shows
+        // (viewFrameIsB) — re-pack when it does. Same footprint, so only the frames swap.
+        if (viewBoth && currentViewPicks() != lastViewPicks)
+            relayout();
+        // An instrument module (master bus, PERC, displays) serves both layers, and the master-bus
+        // modulation sums both matrices (AD-16 D3): its rings show feedA + feedB (review 2026-11-24).
+        // `focusB` no longer decides anything here; kept in the signature for the editor's call.
+        juce::ignoreUnused (focusB);
+        LiveModFeed both = feedA;
+        for (size_t t = 0; t < both.byTarget.size(); ++t) both.byTarget[t] += feedB.byTarget[t];
+        for (int o = 0; o < 3; ++o)
+            for (int k = 0; k < ModDest::kOscRingSlots; ++k) both.osc[o][k] += feedB.osc[o][k];
+        // 21.6: the hidden layer's frames (and hidden modules) skip the 20 Hz fan-out.
+        for (const auto& p : placed)
+            if (p.frame != nullptr && p.frame->isVisible())
+                p.frame->updateLiveFeed (hasLayerB (p.id) ? feedA : both, playedRatioA);
+        // Each layer's frames show the note THAT layer plays (2026-12-10: with SPLIT a B key moved
+        // A's FREQ knobs, and A's OSCs looked as if they were playing).
+        for (const auto& p : placedB)
+            if (p.frame != nullptr && p.frame->isVisible())
+                p.frame->updateLiveFeed (feedB, playedRatioB);
 
         // Individual module enable toggles change the params behind our back; refresh the
         // zone-header group toggles from the live values on the same (editor) tick.

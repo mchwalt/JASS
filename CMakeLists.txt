@@ -43,6 +43,10 @@ target_sources(JASS PRIVATE
     # Plugin core
     Source/PluginProcessor.cpp
 
+    # Control channel (Story 19.1): drive the standalone from outside (off unless control.json)
+    Source/Control/ControlChannel.cpp
+    Source/Control/ControlCommands.cpp
+
     # UI
     Source/UI/PluginEditor.cpp
 
@@ -57,6 +61,7 @@ target_sources(JASS PRIVATE
     # Audio engine
     Source/Audio/SynthVoice.cpp
     Source/Audio/SynthSound.cpp
+    Source/Audio/PatchEngine.cpp   # Story 21.4: one patch's engine (AD-16: one per layer)
 
     # DSP modules
     Source/DSP/Oscillator.cpp
@@ -102,6 +107,14 @@ file(GLOB JASS_SAMPLES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Samples/*.
                                          "${CMAKE_CURRENT_SOURCE_DIR}/Samples/*.flac")
 juce_add_binary_data(JASS_Samples HEADER_NAME Samples.h NAMESPACE Samples SOURCES ${JASS_SAMPLES})
 
+# Factory controller profiles (Story 22.1 / 22.12): embedded and copied into %AppData%\JASS\Controllers
+# when missing or unedited (ControllerProfiles::seedFactoryProfiles; what JASS wrote is recorded in the
+# .factory sidecar there) — an edited file is never overwritten.
+# Header/namespace "ControllerProfileFiles" so it cannot clash with Source/Audio/ControllerProfiles.h.
+file(GLOB JASS_CONTROLLER_PROFILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Resources/Controllers/*.json")
+juce_add_binary_data(JASS_ControllerProfiles HEADER_NAME ControllerProfileFiles.h NAMESPACE ControllerProfileFiles
+                     SOURCES ${JASS_CONTROLLER_PROFILES})
+
 # Vectorisation baseline: AVX, not the compiler default.
 #
 # MSVC on x64 defaults to SSE2, which leaves most of the DSP scalar. MEASURED on the Kunstkopf
@@ -125,9 +138,13 @@ target_compile_definitions(JASS PUBLIC
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     # VST3 has no MIDI CC events, so JUCE emulates them with 16 x 130 parameters ("MIDI CC 0|1" ...)
-    # that Cubase lists in full. JASS reads no controller, no pitch wheel and no aftertouch
-    # (pitchWheelMoved is empty by design), so the 2080 entries buy nothing and go (2026-10-10,
-    # maintainer in Cubase: hundreds of MIDI entries next to the rack modules).
+    # that Cubase lists in full: 2080 entries next to the rack modules (2026-10-10, maintainer in
+    # Cubase: hundreds of MIDI entries). They stay off for that reason. Since Story 22.2 this has
+    # a price: JASS reads pitch bend and the mod wheel (CC 1) from the MIDI buffer in
+    # processBlock, and with the emulation off a DAW delivers neither — both work in the
+    # standalone only (the help says so). Switching the flag on would switch them on in a DAW
+    # with no further change. The controller profiles of Story 22.1 are standalone-only by their
+    # own gate (isHostedByDaw), whatever this flag says.
     JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
     _USE_MATH_DEFINES
 )
@@ -139,9 +156,18 @@ target_link_libraries(JASS
         JASS_DemoPresets
         JASS_Wavetables
         JASS_Samples
+        JASS_ControllerProfiles
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags
 )
+
+# Headless offline renderer for null tests (Story 21.4): a console exe on the same shared code as
+# the Standalone and the VST3 — one preset in, one float WAV out (Source/Tools/RenderMain.cpp,
+# driven by tools/rig/nulltest.py). Built the way JUCE builds its plug-in wrappers: the shared
+# code target's include dirs re-exported privately, the shared code linked. Not shipped.
+add_executable(JASS_Render Source/Tools/RenderMain.cpp)
+target_include_directories(JASS_Render PRIVATE $<TARGET_PROPERTY:JASS,INCLUDE_DIRECTORIES>)
+target_link_libraries(JASS_Render PRIVATE JASS)

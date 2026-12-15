@@ -1,4 +1,6 @@
 #include "SynthVoice.h"
+#include "PatchEngine.h"   // 21.4: refreshVoice for a voice the block push skipped
+#include "../DSP/OscWaveView.h"   // 21.12: OscMod, the per-OSC modulation scaling shared with the wave view
 
 bool SynthVoice::canPlaySound(juce::SynthesiserSound* sound)
 {
@@ -10,6 +12,11 @@ void SynthVoice::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
     currentSampleRate = sampleRate;
     glideRatio.reset(sampleRate, 0.0);
     glideRatio.setCurrentAndTargetValue(1.0);
+    bendSemis.reset(sampleRate, kBendRampSeconds);   // 22.2
+    bendSemis.setCurrentAndTargetValue(0.0);
+    bendMul = 1.0;
+    modWheel.reset(sampleRate, kBendRampSeconds);
+    modWheel.setCurrentAndTargetValue(0.0f);
     for (auto& osc : oscillators)
         osc.setSampleRate(sampleRate);
     subOsc.setSampleRate(sampleRate);
@@ -39,10 +46,15 @@ void SynthVoice::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
 void SynthVoice::startNote(int midiNoteNumber, float velocity,
                            juce::SynthesiserSound*, int)
 {
+    // 21.4: a voice the block push skipped (it was idle) takes this block's parameters FIRST —
+    // everything below reads them (envelope times, sampler set and mode, grain, LFO shapes).
+    if (paramsStale && engine != nullptr)
+        engine->refreshVoice(*this);
+
     noteVelocity = velocity;   // Velocity mod source (Story 8.1): 0..1, constant across the note.
 
     // All generators transpose relative to C4 (note 60); the FREQ knobs define
-    // the sound AT C4. Note 60 (the auto-play drone) gives ratio 1.0 = no shift.
+    // the sound AT C4. Note 60 (the HOLD drone) gives ratio 1.0 = no shift.
     transposeRatio = juce::MidiMessage::getMidiNoteInHertz(midiNoteNumber)
                    / juce::MidiMessage::getMidiNoteInHertz(60);
 
@@ -63,6 +75,19 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
         glideRatio.setCurrentAndTargetValue(transposeRatio);
     }
 
+    // Pitch bend (22.2): a new note starts AT the layer's bend, no ramp from the last note's.
+    // The drone and the step previews play unbent — the channel is known here (the synthesiser
+    // sets it before startNote).
+    bendable = true;
+    for (int ch = 1; ch <= 16; ++ch)
+        if (((unbentChannels >> ch) & 1u) != 0 && isPlayingChannel(ch))
+            bendable = false;
+    const double bendNow = bendable ? bendTarget : 0.0;
+    bendSemis.setCurrentAndTargetValue(bendNow);
+    bendMul = bendNow != 0.0 ? std::pow(2.0, bendNow / 12.0) : 1.0;
+    sampler.setPitchBend(bendMul);   // before trigger: the stretch engine takes its factor there
+    modWheel.setCurrentAndTargetValue(modWheelTarget);   // the wheel too: no sweep in from the last note's
+
     for (auto& osc : oscillators)
         osc.reset();
     subOsc.reset();
@@ -71,6 +96,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     wavetable.reset();
     for (auto& b : binaural) b.reset();   // 10.3: clear ITD tails so a new note doesn't click
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
+    for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
     if (pluckEnabled)
         pluckKarplus();   // pluck at the transposed pitch (skipped for the drone)
 
@@ -89,8 +115,8 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
         grain.setMaterial(z->getData(0), z->isStereo() ? z->getData(1) : nullptr,
                           z->getLength(), z->fileSampleRate);
         grainZoneFactor = sampler.pitchFactorForZone() / transposeRatio;   // f(C4)/f(zone root) · tune
-        grain.setPitchFactor(grainZoneFactor * transposeRatio);
-        grain.setNoteHz(transposeRatio * kC4Hz);   // 17.2 KEY: rate = note
+        grain.setPitchFactor(grainZoneFactor * transposeRatio * bendMul);
+        grain.setNoteHz(transposeRatio * kC4Hz * bendMul);   // 17.2 KEY: rate = note
         grain.trigger();
     }
     else
@@ -185,6 +211,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     baseCutoff = filter.getCutoff();
     // Base values for the additional LFO targets (captured once; the LFO modulates around them).
     const double baseReso  = filter.getResonance();
+    const double baseFilterDrive = filter.getDrive();   // 21.1
     const double basePos   = wavetable.getPosition();
     const double baseVowel = formant.vowel;
     const double baseFold  = wavefolder.drive;
@@ -202,6 +229,9 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     const std::array<double, 3> baseFeedback { oscillators[0].getFeedback(),
                                                oscillators[1].getFeedback(),
                                                oscillators[2].getFeedback() };
+    const std::array<double, 3> baseRound { oscillators[0].getRound(),   // 21.11
+                                            oscillators[1].getRound(),
+                                            oscillators[2].getRound() };
     const std::array<double, 3> baseVoices { (double) oscillators[0].getUnisonCount(),
                                              (double) oscillators[1].getUnisonCount(),
                                              (double) oscillators[2].getUnisonCount() };
@@ -263,6 +293,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     bool anyOscFeedback  = false;                      // any per-oscillator FEEDBACK routing exists
     bool anyOscVoices    = false;                      // any per-oscillator VOICES routing exists
     bool anyOscPan       = false;                      // any per-oscillator PAN routing exists (Epic 10)
+    bool anyOscRound     = false;                      // any per-oscillator ROUND routing exists (21.11)
     if (modMatrixOn)
         for (const auto& s : modSlots)
             if (s.target > 0 && s.target < ModMatrixConfig::kNumTargets && s.amount != 0.0f)
@@ -274,6 +305,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                     if (s.target == (int) LFOTarget::OscFeedback) anyOscFeedback = true;
                     if (s.target == (int) LFOTarget::OscVoices)   anyOscVoices = true;
                     if (s.target == (int) LFOTarget::OscPan)      anyOscPan    = true;
+                    if (s.target == (int) LFOTarget::OscRound)    anyOscRound  = true;
                     continue;   // pitch is always applied (harmless at 0); the rest use the flags
                 }
                 tActive[(size_t) s.target] = true;
@@ -360,6 +392,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             s.formant.vowel = std::clamp(baseVowel + modOffset[(size_t) LFOTarget::FormantVowel] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::FilterResonance])
             s.filter.setResonance(std::clamp(baseReso * std::pow(2.0, modOffset[(size_t) LFOTarget::FilterResonance] * 1.5), 0.1, 10.0));
+        if (tActive[(size_t) LFOTarget::FilterDrive])   // 21.1
+            s.filter.setDrive(std::clamp(baseFilterDrive + modOffset[(size_t) LFOTarget::FilterDrive] * 0.5, 0.0, 1.0));
         if (tActive[(size_t) LFOTarget::WavefolderDrive])
             s.wavefolder.drive = std::clamp(baseFold + modOffset[(size_t) LFOTarget::WavefolderDrive] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::DelayTime])
@@ -414,16 +448,26 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // when glide is off). Oscillator frequencies are (re)applied every sample so both
         // the glide and the frequency modulation take effect.
         const double ratio = glideRatio.getNextValue();
+        // Pitch bend (22.2): the smoothed semitones become a factor only while the ramp runs; at
+        // rest bendMul stands (exactly 1 in the centre). The SAMPLER's rate follows it here too.
+        if (bendSemis.isSmoothing())
+        {
+            bendMul = std::pow(2.0, bendSemis.getNextValue() / 12.0);
+            sampler.setPitchBend(bendMul);
+        }
         // GRAIN follows the same glided ratio (both modes; a new grain reads it at spawn time).
-        grain.setPitchFactor(grainZoneFactor * ratio);
-        grain.setNoteHz(ratio * kC4Hz);
+        grain.setPitchFactor(grainZoneFactor * ratio * bendMul);
+        grain.setNoteHz(ratio * kC4Hz * bendMul);
 
         // Modulation sources this sample. lfo.process() advances the shared LFO ONCE (its
         // value feeds both the implicit LFO routing and any slot whose source is LFO 1).
         // envelope.process() advances the ADSR ONCE here and is REUSED for the amplitude
         // gain below — it must NOT be advanced again this sample. Velocity is constant.
         float lfoVals[kNumLFOs];
-        for (int i = 0; i < kNumLFOs; ++i) lfoVals[i] = lfos[i].process();
+        const float gFrac = (float) (sample + 1) / (float) numSamples;   // 20.1: a GLOBAL LFO's value is
+        for (int i = 0; i < kNumLFOs; ++i)                                  // ramped across the block
+            lfoVals[i] = globalLfo[i] ? globalLfoPrev[i] + (globalLfoVal[i] - globalLfoPrev[i]) * gFrac
+                                      : lfos[i].process();
         const float envValue = envelope.process();
         const float gateG    = bypassGate.getNextValue();   // advanced every sample (ADSR-bypass gain + voice-free)
         // Envelope as a mod SOURCE is gated by the ENVELOPE module enable, so a source is
@@ -437,6 +481,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         for (int i = 0; i < kNumLFOs; ++i) srcVals[(size_t) kLfoSourceIdx[i]] = lfoVals[i];
         srcVals[(size_t) ModSource::ChaosX] = chaosSrc[0];   // global attractor, block-constant
         srcVals[(size_t) ModSource::ChaosY] = chaosSrc[1];   // (0 when CHAOS is off)
+        srcVals[(size_t) ModSource::ModWheel] = modWheel.getNextValue();   // 22.2: exactly the target at rest
 
         // Sum the explicit matrix slots into the per-target offset + the per-OSC offsets
         // (LFOs are just sources now).
@@ -458,12 +503,12 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         for (int i = 0; i < 3; ++i)
         {
             const double oct = std::clamp(gPitch + oscOffset.pitch[i], -kMaxPitchOct, kMaxPitchOct);
-            oscillators[i].setFrequency(baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul);
+            oscillators[i].setFrequency(baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul * bendMul);
         }
         const double wtOct = std::clamp(gPitch + modOffset[(size_t) LFOTarget::WavetableFreq], -kMaxPitchOct, kMaxPitchOct);
-        wavetable.setFrequency(baseWtFreq * ratio * std::pow(2.0, wtOct) * pitchEnvMul);
+        wavetable.setFrequency(baseWtFreq * ratio * std::pow(2.0, wtOct) * pitchEnvMul * bendMul);
         subOsc.setFrequency(baseFrequencies[0] * ratio * subMul
-                            * std::pow(2.0, std::clamp(gPitch, -kMaxPitchOct, kMaxPitchOct)) * pitchEnvMul);
+                            * std::pow(2.0, std::clamp(gPitch, -kMaxPitchOct, kMaxPitchOct)) * pitchEnvMul * bendMul);
 
         // GENERATOR-target modulation (pre-pan, applied to the shared generators ONCE). The FX-target
         // modulation moved into applyFxMods() above and runs per channel strip in the chain loop below.
@@ -510,28 +555,33 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         if (tActive[(size_t) LFOTarget::OscDetune] || anyOscDetune)
         {
             const double gDetune = tActive[(size_t) LFOTarget::OscDetune]
-                                       ? modOffset[(size_t) LFOTarget::OscDetune] * 50.0 : 0.0;
-            for (int i = 0; i < 3; ++i)
-                oscillators[i].setDetuneAmount(std::clamp(baseDetune[(size_t) i] + gDetune
-                                                          + oscOffset.detune[i] * 50.0, 0.0, 100.0));
+                                       ? modOffset[(size_t) LFOTarget::OscDetune] : 0.0;
+            for (int i = 0; i < 3; ++i)   // 21.12: OscMod is the scaling the OSC wave view draws with
+                oscillators[i].setDetuneAmount(OscMod::detuneCents(baseDetune[(size_t) i], gDetune, oscOffset.detune[i]));
         }
         // Self-FM feedback: base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset (per-OSC + global).
         if (tActive[(size_t) LFOTarget::OscFeedback] || anyOscFeedback)
         {
             const double gFb = tActive[(size_t) LFOTarget::OscFeedback]
-                                   ? modOffset[(size_t) LFOTarget::OscFeedback] * 0.5 : 0.0;
+                                   ? modOffset[(size_t) LFOTarget::OscFeedback] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setFeedback(std::clamp(baseFeedback[(size_t) i] + gFb
-                                                      + oscOffset.feedback[i] * 0.5, 0.0, 1.0));
+                oscillators[i].setFeedback(OscMod::feedback(baseFeedback[(size_t) i], gFb, oscOffset.feedback[i]));
+        }
+        // ROUND (21.11): base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset, like FB.
+        if (tActive[(size_t) LFOTarget::OscRound] || anyOscRound)
+        {
+            const double gRound = tActive[(size_t) LFOTarget::OscRound]
+                                      ? modOffset[(size_t) LFOTarget::OscRound] : 0.0;
+            for (int i = 0; i < 3; ++i)
+                oscillators[i].setRound(OscMod::round(baseRound[(size_t) i], gRound, oscOffset.round[i]));
         }
         // Unison voice count: base + GLOBAL ("Alle OSC") + per-OSC offset (stepped 1..7, rounded).
         if (tActive[(size_t) LFOTarget::OscVoices] || anyOscVoices)
         {
             const double gVoices = tActive[(size_t) LFOTarget::OscVoices]
-                                       ? modOffset[(size_t) LFOTarget::OscVoices] * 3.0 : 0.0;
+                                       ? modOffset[(size_t) LFOTarget::OscVoices] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setUnisonCount(juce::roundToInt(std::clamp(baseVoices[(size_t) i] + gVoices
-                                                                          + oscOffset.voices[i] * 3.0, 1.0, 7.0)));
+                oscillators[i].setUnisonCount(OscMod::voices(baseVoices[(size_t) i], gVoices, oscOffset.voices[i]));
         }
 
         // Mix oscillators according to the mix mode. When Mix-Mode is disabled (Story 2.4)
@@ -721,6 +771,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     grain.setPitchCenter(0.0);
     filter.setCutoff(baseCutoff);
     filter.setResonance(baseReso);
+    filter.setDrive(baseFilterDrive);   // 21.1
     formant.vowel = baseVowel;
     wavefolder.drive = baseFold;
     delay.time = baseDelayTime;
@@ -731,4 +782,5 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     bitcrusher.mix = baseCrushMix;
     subOsc.setAmplitude(baseSubLevel);
     for (int i = 0; i < 3; ++i) oscillators[i].setDetuneAmount(baseDetune[(size_t) i]);
+    for (int i = 0; i < 3; ++i) oscillators[i].setRound(baseRound[(size_t) i]);   // 21.11
 }

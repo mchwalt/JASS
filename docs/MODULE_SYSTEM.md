@@ -69,6 +69,8 @@ init, so the order matters):
 | 12 | `juce::String legacyPersistKey` | Renamed key: the old name is still *read* as a fallback, writes use `persistKey`. Set by name after the brace init. |
 | 13 | `juce::String hostName` | Name in the DAW's parameter list; empty ⇒ `uiLabel`, else `persistKey`. For captions that only mean something inside the rack: a step knob captioned `"17"` becomes `"Step 17 Pitch"`, a matrix row's `"SRC"` becomes `"Slot 3 SRC"`. Set by name. |
 | 14 | `bool automatable` | `false` ⇒ exported **without** `kCanAutomate`. The value still travels in the plugin state; the DAW just offers no automation lane. Used for the internal LFO `Target`. Set by name. |
+| 15 | `std::function<juce::String (double)> textFromValue` | Optional value-box read-out instead of the plain number (LFO `RATE` shows seconds per cycle below 0.1 Hz). Set by name. |
+| 16 | `std::function<double (const juce::String&)> valueFromText` | Its inverse for the editable value box (LFO `RATE`: "167 s" typed back becomes 1/167 Hz). Unset ⇒ the text parses as a plain number in the parameter's unit. Set by name. |
 
 **Pattern cells (AD-14).** The STEP SEQ figure and the PERC grid are *content*, not
 parameters: they live in `Source/Audio/PatternStore.h` (`StepPattern`, `PercPattern` —
@@ -127,6 +129,19 @@ the enable param becomes the header toggle (never a body cell), `showInBody ==
 false` params are skipped, `Choice` → `Combo`, `Bool` → `Toggle`, everything
 else → `Knob` (with mod ring and, when `freqDisplay`, the guarded
 display-transform pair). `extraBody` is appended last.
+
+**The display order is also the hardware knob order (Story 22.5).** A
+controller's knobs 1–7 take the selected module's knobs, combos and toggles in
+the order the body shows them (`rack::countableControls`), so `params` /
+`bodyOrder` decide what lies under which knob. Pattern cells and combos
+flagged `noController` (none since 22.9) are not reachable from a controller;
+an `indexIsValue` / `itemValues` combo (SET, BANK, KIT, the MOD MATRIX's lists)
+is stepped through its own value list and runs its `onUserSelect` like a mouse
+pick; a knob's `coarseStep` (LEN) snaps a controller turn as it snaps the wheel;
+a control whose `activeWhen` is false keeps its knob number but is not moved
+while inactive; more than seven controls means banks of seven, and a module
+with `slotActivity.groupSize` gets one bank per group. Details:
+[ARCHITECTURE §3.6](ARCHITECTURE.md#36-controller-input-story-221).
 
 ## 4. Registry (`ModuleRegistry`, `AllModules.h`)
 
@@ -194,6 +209,15 @@ dimming + green activity dots).
   enable, combo dependencies, conditional knobs, slot activity).
 - `updateLiveFeed` drives the mod rings; for `osc1/2/3` the per-OSC feed is
   addressed by the module ID.
+- **Selected-lane knobs** (`ModuleDescriptor::laneKnobs`, Story 16.4 — PERC):
+  one knob stands for a family of per-lane params (`percNote1..8`). The body
+  carries the lane-1 id; the frame **binds** the knob to the lane `lane()`
+  names, and its timer **rebinds** it when the lane changes — only the
+  attachment and the double-click baseline are swapped, the knob's read-out is
+  kept, no value is written, and never during a drag of that knob. The module
+  reset (↺) **resets every lane** of the family. `countableControls` hands a
+  controller the **selected lane's id** (`rack::laneKnobId`); the editor
+  re-pushes the controller frames when the lane changes.
 
 ### Size classes
 
@@ -263,7 +287,7 @@ Three data tables cooperate (all dependency-free headers under `Source/DSP/`):
    WAVETABLE; later modules were appended). Reordering params requires a real
    preset migration (v6 did exactly that — `v5ParamRemap`).
 3. **`ModMatrix.h`** — sources, slots and the accumulate function
-   (`kNumSlots = 8`, `kNumSources = 6`).
+   (`kNumSlots = 8`, `kNumSources = 9`).
 
 **How a parameter becomes a matrix destination:**
 
@@ -346,6 +370,7 @@ Rules:
 - One markdown file per help topic: `Resources/EN/<id>.md` +
   `Resources/DE/<id>.md` (module IDs + `zone-*` IDs). The **filename stem is
   the help ID**.
+- `controller` is a header-owned page, not a module: opened by the "?" beside the controller selector (`showControllerHelp`), with its own branch in the language switch.
 - Embedded via **one [`juce_add_binary_data`](Glossary.md#binary-data) target per language**
   (`JASS_HelpEN`/`JASS_HelpDE` with distinct `NAMESPACE` + `HEADER_NAME` —
   JUCE derives symbols from basenames only, so EN/DE files would collide in a
@@ -398,6 +423,8 @@ Rules:
    hand-built descriptor if it needs displays/actions/dynamic combos.
 6. Help texts `Resources/EN/<id>.md` + `Resources/DE/<id>.md` (CMake
    re-globs; build the help targets with `/t:Rebuild /nodeReuse:false`).
+   A help page that belongs to no module (like `controller`, opened by the header's "?" via
+   `showControllerHelp`) needs its own opener and its own branch in the language switch.
 7. Matrix exposure, PAN slot, zone placement as needed (see §7 and
    ARCHITECTURE.md §8). A new module ships `defaultVisible = false` unless the
    Init patch switches it on — the stock rack is the Init set (2026-10-03). An

@@ -6,6 +6,7 @@
 #include <functional>
 #include "../SynthySlider.h"   // KnobSize
 #include "../../DSP/ModTargets.h"   // LFOTarget = the shared modulation-target vocabulary (dependency-free)
+#include "../../DSP/ModMatrixCatalog.h"   // ModDest::kOscRingSlots (dependency-free too)
 
 struct StepPattern;   // Audio/PatternStore.h — the STEP SEQ figure a pattern cell binds to (AD-14)
 
@@ -25,7 +26,7 @@ namespace rack
     //   (e.g. W3H1) here as ONE new case for the size-tuning pass.
     // A name ending in U{n} states the GRID HEIGHT in quarter units instead of content rows — the
     // two are separate since Story 7.4 (W28U6 = 28 columns, 2 content rows, 6 quarters = 176 px).
-    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7 };
+    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7 };
     enum class ModuleType { Generator, Modulator, Processor };       // identity / colour tag
     // For live LFO rings (AD-8): the ring target IS the modulation target. Single source of truth
     // is ModTargets.h; ModTarget::Off means "no ring on this knob" (== LFOTarget::Off).
@@ -40,7 +41,7 @@ namespace rack
     struct LiveModFeed
     {
         std::array<float, (size_t) ModTargets::kCount> byTarget {};
-        float osc[3][6] {};   // [oscIndex 0..2][slot 0=FREQ,1=AMP,2=DETUNE,3=FB,4=VOICES,5=PAN] (ModDest::oscParamSlot)
+        float osc[3][ModDest::kOscRingSlots] {};   // [oscIndex 0..2][slot 0=FREQ,1=AMP,2=DETUNE,3=FB,4=VOICES,5=PAN,6=ROUND] (ModDest::oscParamSlot)
     };
 
     // Rack zones (AD-10). Defined HERE (not inside Rack) so a ModuleDescriptor can carry
@@ -54,6 +55,11 @@ namespace rack
     // Desaturated identity tints (FR6), matching the rack mockup. The single source
     // of the type→colour map, shared by ModuleFrame (top edge / reset tint) and the
     // Rack (zone-header hue) so the palette is defined exactly once.
+    // AD-16 (21.6): layer B's colour — its frames, the B button of LAYERS, B's keys on the keyboard.
+    // Violet: apart from the type tints and from red/green (red-green colour vision).
+    inline const juce::Colour kLayerBColour { 0xff8b5cf6 };
+    inline const juce::Colour kLayerAColour { 0xff22d3ee };   // A's cyan (keyboard tint, A button); one pair for the whole UI
+
     inline juce::Colour typeColour (ModuleType t) noexcept
     {
         switch (t)
@@ -109,6 +115,9 @@ namespace rack
         // stored value stays the note number, only its presentation changes. Injected by the editor
         // (the name depends on the loaded kit, which a static spec cannot reach).
         std::function<juce::String (double value)> textFromValue;
+        // Its inverse for the editable value box. Unset => the text parses as a plain number, which is
+        // wrong for a read-out in another unit (LFO RATE shows "167 s": typed back it must be 1/167 Hz).
+        std::function<double (const juce::String& text)> valueFromText;
 
         // Optional preview hook (Story 15.3): a knob whose value IS a pitch can sound it while it
         // is being edited — STEP SEQ, where a step is a number of semitones and writing a figure
@@ -133,6 +142,8 @@ namespace rack
         // multiple — while Shift keeps the single-interval fine control. 0 = plain behaviour.
         // Editor-injected; the right-click text box always accepts exact values.
         int coarseStep = 0;
+        // Always the fine (Shift) feel: drag slow, one interval per wheel notch (21.6: SPLIT).
+        bool alwaysFine = false;
 
         // Layout width in body slots (a plain control = 1), exactly like Combo::slots. A knob grows
         // to fill its cell (see ModuleFrame::resized), and a 1-slot cell in a densely packed module
@@ -183,10 +194,16 @@ namespace rack
         // bypassing ComboBoxParameterAttachment — whose value = index/(numItems-1) mismaps when the
         // item count varies against a fixed param range (MOD MATRIX PARAM: 1..N items, range 0..N-1).
         bool indexIsValue = false;
+        // Story 22.5: not reachable from a hardware controller. Editor-set, beside indexIsValue.
+        // No combo uses it since 22.9: SAMPLER SET, WAVETABLE BANK and PERC KIT were flagged on
+        // the belief that a step loads one, but their lists hold only what is already in memory
+        // (SampleBankStore, WavetableBankStore) — a pick loads nothing. Kept for a future combo
+        // that really does load on a pick.
+        bool noController = false;
         // Optional VALUES for the items, in the same order. Without it the item's POSITION is the
         // value, which is only safe while the list is the complete, unfiltered thing the parameter
         // indexes. PERC's KIT lists drum kits only (a single WAV would put the same recording on
-        // all four lanes), so its positions are not store indices — and a filtered list with
+        // every lane), so its positions are not store indices — and a filtered list with
         // position-as-value is precisely how this project has twice loaded the wrong sample.
         // Provide this and the parameter keeps meaning what it means, whatever the list shows.
         std::function<juce::Array<int>()> itemValues;
@@ -247,6 +264,15 @@ namespace rack
         juce::String text;
     };
 
+    // A Display component that wants the live modulation feed (Story 21.12: the OSC wave view
+    // moves with an LFO on ROUND / FB / DETUNE / VOICES). The frame hands it the same feed it lights
+    // its rings with, on the same 20 Hz tick, only while the frame is visible and enabled.
+    struct LiveFeedReceiver
+    {
+        virtual ~LiveFeedReceiver() = default;
+        virtual void setLiveFeed (const LiveModFeed& feed) = 0;
+    };
+
     struct Display   // wraps an existing display component (Scope/Spectrum/ADSR curve)
     {
         juce::Component* component = nullptr;   // NON-owning: the editor owns the lifetime (AD-5)
@@ -291,6 +317,20 @@ namespace rack
         // a reset ↺ even if it has no resettable params, and doReset() calls this after writing
         // any param defaults. Used by the VISUALIZATION modules (Story 6.1 follow-up).
         std::function<void()> onReset;
+        // Story 7.6: the PLAIN ↺ click (back to the loaded preset) runs THIS instead of onReset —
+        // onReset is the factory action (drop user wavetables, empty a pattern, clear an F-key
+        // bank), which must not hit a preset that uses them. Unset ⇒ nothing extra.
+        std::function<void()> onPresetReset;
+
+        // AD-16 (Story 21.6): this frame edits LAYER B (its params carry the "b" prefix). The rack
+        // shows it in place of layer A's frame of the same module while B is focused; the frame
+        // marks itself (violet header tint + top strip) so it is never in doubt which layer a knob
+        // belongs to. `id` is "b<layer A id>", `helpId` the layer-A module's help.
+        bool layerB = false;
+        // Shown after every reset — header RESET, MODULES layout reset, zone reset — and in the
+        // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
+        // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.
+        bool pinnedOnReset = false;
 
         // Horizontal alignment WITHIN the zone row. false (default) => the module packs flush
         // left; true => it is shifted (as a block with the other right-aligned modules) to hug
@@ -334,6 +374,10 @@ namespace rack
             juce::String title, tooltip;
             std::function<void()>     onClick;    // one-shot …
             std::function<void(bool)> onToggle;   // … OR a latch; exactly one of the two is set
+            // Optional, a latch only: the state the latch really has, polled by the frame — for a
+            // latch something else can set too (PERC's STOP, also set by a controller's transport,
+            // Story 22.6). Without it the button only shows what was clicked.
+            std::function<bool()>     isOn;
         };
         std::vector<HeaderAction> headerActions;
 
@@ -371,6 +415,20 @@ namespace rack
             std::function<void(bool)> setFollow;          // re-latch jumps to the playing page
         };
         StepPaging paging;
+
+        // Selected-lane knobs (Story 16.4, PERC): a module with a family of per-lane parameters
+        // ("percNote1".."percNote8") shows ONE knob per family and re-points it at the lane
+        // `lane()` names. The body carries the lane-1 id (prefix + "1"); ModuleFrame binds the
+        // selected lane's id instead and rebinds when the lane changes (no value moves), the
+        // countable controls hand a controller the selected lane's id, and the module's reset
+        // covers every lane 1..count. Editor-injected (lane() reads a parameter); off when unset.
+        struct LaneKnobs
+        {
+            std::vector<juce::String> prefixes;   // e.g. { "percNote", "percLevel", "percPan" }
+            int count = 0;                        // lanes 1..count
+            std::function<int()> lane;            // the selected lane, 1-based
+        };
+        LaneKnobs laneKnobs;
 
         // The figure the module's pattern cells (Knob::patternStep) bind to (AD-14). Editor-
         // injected (the processor owns the store); nullptr = the module has no pattern cells.
@@ -447,7 +505,8 @@ namespace rack
             case SizeClass::W5H1:  return {  5, 1,  4,  6, KnobSize::Small };  // ~4 controls incl. 1–2 combos (LFO)
             case SizeClass::W6H1:  return {  6, 1,  4,  6, KnobSize::Small };  // 3–4 controls   (was S)
             case SizeClass::W7H1:  return {  7, 1,  4,  7, KnobSize::Small };  // ~4 controls, one unit narrower than W8 (LFO)
-            case SizeClass::W8H1:  return {  8, 1,  4,  8, KnobSize::Small };  // 5–6 controls   (was M; 3 per row)
+            // W8H1 holds 9: OSC 1-3 carry WAVE + 8 knobs since 21.11 ROUND (debug guard only, see above).
+            case SizeClass::W8H1:  return {  8, 1,  4,  9, KnobSize::Small };  // 5–6 controls   (was M; 3 per row)
             case SizeClass::W8H2:  return {  8, 2,  8, 16, KnobSize::Small };  // knobs + curve display (was L)
             case SizeClass::W9H2:  return {  9, 2,  8, 24, KnobSize::Small };  // MOD MATRIX (2 routing rows, ~LFO width)
             case SizeClass::W9H3:  return {  9, 3, 12, 36, KnobSize::Small };  // MOD MATRIX (3 routing rows = 6 slots)
@@ -482,6 +541,9 @@ namespace rack
             case SizeClass::W20U7: return { 20, 2,  7, 40, KnobSize::Small };   // STEP SEQ, PERC (until 16.2)
             case SizeClass::W24U7: return { 24, 2,  7, 48, KnobSize::Small };   // PERC since 16.2: the 48-step grid packs denser than knobs, so it needs four columns less than STEP SEQ — and W24 pairs with ARP (W6) into one full row
             case SizeClass::W4U7:  return {  4, 2,  7, 12, KnobSize::Small };   // ADSR (knobs + curve)
+            // OSC 1-3 unfolded (21.12): the knob row plus the wave view. Capacity as elementSlots counts
+            // it: 9 controls (the WAVE combo counts 1 here) + the 10-slot display = 19 of 20.
+            case SizeClass::W8U7:  return {  8, 2,  7, 20, KnobSize::Small };
             // STEP SEQ: 32 steps as 2 x 16 plus five globals = 19 cells per row; 20 columns is
             // the narrowest width at which such a cell still reaches the 62 px a knob wants.
             case SizeClass::W20H2: return { 20, 2,  8, 40, KnobSize::Small };
@@ -517,5 +579,144 @@ namespace rack
     {
         jassert (bodySlots (d.body) <= sizeClassSpec (d.sizeClass).slotCapacity);
         juce::ignoreUnused (d);
+    }
+
+    // --- Countable controls (Story 22.5: the hardware knobs follow the selected module) --------
+    // What knob n of a controller reaches in a module: its knobs, combos and toggles in DISPLAY
+    // order — derived from the descriptor as the rack shows it, never written per module.
+    // Skipped: spacers, captions, displays and actions (no parameter); pattern cells and paged
+    // step knobs (a figure is not entered by hardware knobs); a combo flagged noController (none
+    // since 22.9 — SET, BANK and KIT are lists like any other) and a plain combo without items (a
+    // knob slot that could never react). A cell's corner switch (toggleParamId / accentParamId) and its
+    // alt row (altParamId) are not controls of their own — the cell's main id is.
+    // A LIST combo (indexIsValue / itemValues: an item's position is not the parameter's value)
+    // is reached through its own lists: the control carries the item count and the value list as
+    // providers, asked when a value arrives, so a dependent list (MOD MATRIX PARAM) is current.
+    // BANKS: every control carries its bank. A descriptor built from equal groups of controls
+    // (slotActivity.groupSize > 0 — the MOD MATRIX's slots) has one bank per group, so a bank
+    // never cuts through a slot; every other module has banks of seven. In every bank the knobs
+    // start at knob 1.
+    // Story 22.9: a knob carries its coarseStep (LEN: 8), so the controller snaps it like the mouse
+    // wheel; a list carries the combo's onUserSelect (`onPick`), so a controller pick has the side
+    // effects a mouse pick has (SAMPLER SET's mapped-set switches).
+    // A control dimmed by activeWhen keeps its slot — the knob numbers of the others must not
+    // shift when a module's state changes — but carries the predicate along (`active`), and a
+    // hardware knob moves nothing on it while it is inactive (maintainer 2026-11-27).
+    // Pure: ModuleFrame and JASS_Render --selftest both call it.
+    struct CountableControl
+    {
+        enum class Kind { Knob, Combo, Toggle, List };   // List = an indexIsValue / itemValues combo
+        juce::String paramId;     // as the descriptor carries it (a layer-B frame: the "b" id)
+        Kind kind = Kind::Knob;
+        int  items = 0;           // Combo: number of items right now (a provider is asked)
+        int  bodyIndex = -1;      // its element in ModuleDescriptor::body (the frame finds the cell by it)
+        std::function<bool()> active;   // the element's activeWhen; empty = always active
+        int  bank = 0;            // 0-based bank of knobs this control lies in
+        std::function<int()> listCount;                  // List: number of items right now
+        std::function<juce::Array<int>()> listValues;    // List: value per item; empty = the index is the value
+        int  coarseStep = 0;                             // Knob: the descriptor's Knob::coarseStep (0 = none)
+        std::function<void(int)> onPick;                 // List: the combo's onUserSelect, called with the value
+    };
+
+    // Story 16.4: the family prefix of a selected-lane knob id ("percNote1" -> "percNote"), or an
+    // empty string when `id` is no such knob (or the descriptor has no lane knobs).
+    inline juce::String laneKnobPrefix (const ModuleDescriptor& d, const juce::String& id)
+    {
+        if (! d.laneKnobs.lane || d.laneKnobs.count < 1)
+            return {};
+        for (const auto& pre : d.laneKnobs.prefixes)
+            if (id.length() > pre.length() && id.startsWith (pre)
+                && id.substring (pre.length()).containsOnly ("0123456789"))
+                return pre;
+        return {};
+    }
+
+    // The id a selected-lane knob edits right now: its family at the selected lane. Every other
+    // id comes back unchanged. Pure apart from the lane() hook: frame and selftest share it.
+    inline juce::String laneKnobId (const ModuleDescriptor& d, const juce::String& id)
+    {
+        const auto pre = laneKnobPrefix (d, id);
+        if (pre.isEmpty())
+            return id;
+        return pre + juce::String (juce::jlimit (1, d.laneKnobs.count, d.laneKnobs.lane()));
+    }
+
+    inline std::vector<CountableControl> countableControls (const ModuleDescriptor& d)
+    {
+        auto isPagedStep = [&d] (const juce::String& id)
+        {
+            if (d.paging.pageCount <= 1 || d.paging.stepsPerPage <= 0)
+                return false;
+            for (const auto& pre : d.paging.pagedPrefixes)
+                if (id.length() > pre.length() && id.startsWith (pre)
+                    && id.substring (pre.length()).containsOnly ("0123456789"))
+                    return true;
+            return false;
+        };
+
+        std::vector<CountableControl> out;
+        for (size_t bi = 0; bi < d.body.size(); ++bi)
+        {
+            const auto& el = d.body[bi];
+            if (auto* k = std::get_if<Knob> (&el))
+            {
+                if (k->paramId.isNotEmpty() && k->patternStep < 0 && ! isPagedStep (k->paramId))
+                {
+                    out.push_back ({ laneKnobId (d, k->paramId), CountableControl::Kind::Knob, 0, (int) bi, k->activeWhen });   // 16.4: the selected lane's id
+                    out.back().coarseStep = k->coarseStep;
+                }
+            }
+            else if (auto* c = std::get_if<Combo> (&el))
+            {
+                if (c->paramId.isEmpty() || c->noController)
+                    continue;
+                if (c->indexIsValue || c->itemValues)
+                {
+                    CountableControl list { c->paramId, CountableControl::Kind::List, 0, (int) bi, c->activeWhen };
+                    if (auto* statik = std::get_if<juce::StringArray> (&c->items))
+                        list.listCount = [n = statik->size()] { return n; };
+                    else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
+                        list.listCount = [p = *provider] { return p ? p().size() : 0; };
+                    list.listValues = c->itemValues;
+                    list.onPick = c->onUserSelect;
+                    out.push_back (std::move (list));
+                    continue;
+                }
+                int items = 0;
+                if (auto* statik = std::get_if<juce::StringArray> (&c->items))
+                    items = statik->size();
+                else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
+                    items = *provider ? (*provider)().size() : 0;
+                if (items < 1)
+                    continue;
+                out.push_back ({ c->paramId, CountableControl::Kind::Combo, items, (int) bi, c->activeWhen });
+            }
+            else if (auto* t = std::get_if<Toggle> (&el))
+            {
+                if (t->paramId.isNotEmpty())
+                    out.push_back ({ t->paramId, CountableControl::Kind::Toggle, 0, (int) bi, {} });
+            }
+        }
+
+        // Banks: one per group of a grouped descriptor (a group with more than seven controls is
+        // split into chunks of seven, a group without countable controls gets none), else sevens.
+        const int groupSize = d.slotActivity.groupSize;
+        int bank = -1, inBank = 0, group = -1;
+        for (auto& c : out)
+        {
+            const int g = groupSize > 0 ? c.bodyIndex / groupSize : 0;
+            if (bank < 0 || g != group || inBank >= 7) { ++bank; inBank = 0; group = g; }
+            c.bank = bank;
+            ++inBank;
+        }
+        return out;
+    }
+
+    inline juce::StringArray countableParamIds (const ModuleDescriptor& d)
+    {
+        juce::StringArray ids;
+        for (const auto& c : countableControls (d))
+            ids.add (c.paramId);
+        return ids;
     }
 }

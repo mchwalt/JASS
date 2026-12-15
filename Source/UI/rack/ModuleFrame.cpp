@@ -182,12 +182,17 @@ namespace rack
         if (desc.enableParam.isNotEmpty())
             enableValue = apvts.getRawParameterValue (desc.enableParam);
 
+        // 22.5: a press on the frame or any child, or a wheel turn over a control, is a touch of
+        // this module (see touched). Nested, so the controls keep their own mouse handling.
+        addMouseListener (&touchListener, true);
+
         // Seed the dependent-combo watch cache with the current values so the first poll only fires
         // on a REAL change (e.g. a user picking a MODULE, or a preset load), not on startup.
         lastWatched.resize (desc.comboDeps.size(), 0);
         for (size_t i = 0; i < desc.comboDeps.size(); ++i)
             if (auto* raw = apvts.getRawParameterValue (desc.comboDeps[i].watchParamId))
                 lastWatched[i] = (int) raw->load();
+        listBuiltFor = lastWatched;   // buildBody (above) filled the lists from these values
 
         // Apply the mode-dependent knob states NOW (not on the first tick 50 ms later), so an
         // irrelevant knob never flashes up live before greying out.
@@ -202,14 +207,148 @@ namespace rack
         // per-knob relevance predicate, or the pattern-length marker.
         if (enableValue != nullptr || desc.enabledWhen || ! desc.comboDeps.empty()
             || ! condKnobs.empty() || ! markedKnobs.empty() || markerLen != nullptr
-            || desc.paging.pageCount > 1)
+            || desc.paging.pageCount > 1
+            || ! laneKnobs.empty()   // 16.4: the selected lane is polled
+            || std::any_of (desc.headerActions.begin(), desc.headerActions.end(),
+                            [] (const auto& a) { return a.onToggle && a.isOn; }))   // 22.6: a latch set elsewhere
         {
             dimmed = ! moduleEnabled();
             startTimerHz (20);
         }
     }
 
-    ModuleFrame::~ModuleFrame() { stopTimer(); }
+    ModuleFrame::~ModuleFrame() { stopTimer(); removeMouseListener (&touchListener); }
+
+    void ModuleFrame::touched (const juce::MouseEvent& e, bool wheel)
+    {
+        // The A | B switch and the help icon are not touches (maintainer 2026-11-27): one swaps the
+        // frame, the other opens a text. A press counts anywhere else (title bar and body too); the
+        // wheel only over a control — over the bare frame or the title it turns nothing.
+        auto within = [&e] (const juce::Component* c)
+        {
+            return c != nullptr && (e.originalComponent == c || c->isParentOf (e.originalComponent));
+        };
+        if (within (layerABtn.get()) || within (layerBBtn.get()) || within (infoBtn.get()))
+            return;
+        // 22.23: a control flagged "noControllerTouch" (LAYERS' A / B selector) is no touch either -
+        // a double-click on A in view B marked LAYERS for B, then for A (maintainer 2026-12-14).
+        for (auto* c = e.originalComponent; c != nullptr && c != this; c = c->getParentComponent())
+            if (c->getProperties()["noControllerTouch"])
+                return;
+        // The title bar: the header strip of the frame itself, or the title label.
+        const bool onFrame  = e.originalComponent == this;
+        const bool titleBar = within (&titleLabel) || (onFrame && e.y < kHeaderH);
+        if (wheel && (onFrame || titleBar))
+            return;
+        if (onTouched) onTouched (titleBar);
+    }
+
+    void ModuleFrame::setControllerMark (int marks, const juce::String& bankTextA, const juce::String& bankTextB, int bank)
+    {
+        marks &= 3;
+        const bool selected = marks != 0;
+        const std::array<juce::String, 2> text { (marks & 1) != 0 ? bankTextA : juce::String(),
+                                                 (marks & 2) != 0 ? bankTextB : juce::String() };
+        if (! selected) bank = 0;
+        if (marks == controllerMarks && text == controllerBankText && bank == controllerBank)
+            return;
+        controllerMarks = marks;
+        controllerBankText = text;
+        controllerBank = bank;
+        // Where each countable control sits: buildBody makes one cell per body element, in body
+        // order, except for a Display without a component — so a body index maps to a cell index
+        // by counting. Looked up here, not at paint time (a combo's provider is asked).
+        controllerCells.clear();
+        controllerCellBanks.clear();
+        if (selected)
+            for (const auto& c : rack::countableControls (desc))
+            {
+                int cell = 0;
+                for (int bi = 0; bi < c.bodyIndex; ++bi)
+                {
+                    const auto* disp = std::get_if<Display> (&desc.body[(size_t) bi]);
+                    if (disp == nullptr || disp->component != nullptr) ++cell;
+                }
+                controllerCells.push_back (cell);
+                controllerCellBanks.push_back (c.bank);
+            }
+        repaint();
+    }
+
+    bool ModuleFrame::readoutFor (const juce::String& paramId, juce::String& caption, juce::String& text, float& bar01) const
+    {
+        if (paramId.isEmpty())
+            return false;
+        auto onOff = [this] (const juce::String& id)
+        {
+            const auto* v = apvts.getRawParameterValue (id);
+            return juce::String (v != nullptr && v->load() >= 0.5f ? "On" : "Off");
+        };
+        if (paramId == desc.enableParam)
+        {
+            caption = desc.title;
+            text = onOff (paramId);
+            bar01 = -1.0f;
+            return true;
+        }
+        // The id a body element is bound to right now (a step page, the selected lane).
+        auto bound = [this] (const juce::String& id) { return idIsPaged (id) ? pagedId (id) : rack::laneKnobId (desc, id); };
+        // One cell per body element, except a Display without a component (as setControllerMark).
+        size_t cell = 0;
+        for (const auto& el : desc.body)
+        {
+            if (const auto* disp = std::get_if<Display> (&el); disp != nullptr && disp->component == nullptr)
+                continue;
+            const size_t ci = cell++;
+            if (ci >= cells.size())
+                break;
+            const auto& c = cells[ci];
+            const juce::String shownCaption = c.caption != nullptr ? c.caption->getText() : juce::String();
+            if (const auto* k = std::get_if<Knob> (&el))
+            {
+                const bool main = k->paramId.isNotEmpty() && bound (k->paramId) == paramId;
+                const bool alt  = ! main && k->altParamId.isNotEmpty() && bound (k->altParamId) == paramId;
+                if (! main && ! alt)
+                    continue;
+                juce::Slider* s = dynamic_cast<juce::Slider*> (c.widget);
+                if (alt)
+                {
+                    s = nullptr;
+                    for (const auto& a : altKnobs)
+                        if (a.main == c.widget) s = a.alt;
+                }
+                if (s == nullptr)
+                    return false;
+                caption = shownCaption;
+                text = s->getTextFromValue (s->getValue());
+                const auto* p = apvts.getParameter (paramId);   // the bar only for a continuous knob
+                bar01 = (p != nullptr && ! p->isDiscrete() && ! p->isBoolean()) ? p->getValue() : -1.0f;
+                return true;
+            }
+            if (const auto* cb = std::get_if<Combo> (&el))
+            {
+                if (cb->paramId.isEmpty() || cb->paramId != paramId)
+                    continue;
+                const auto* box = dynamic_cast<const juce::ComboBox*> (c.widget);
+                if (box == nullptr)
+                    return false;
+                caption = shownCaption;
+                text = box->getText();
+                bar01 = -1.0f;
+                return true;
+            }
+            if (const auto* t = std::get_if<Toggle> (&el))
+            {
+                if (t->paramId.isEmpty() || t->paramId != paramId)
+                    continue;
+                caption = shownCaption;
+                text = onOff (paramId);
+                bar01 = -1.0f;
+                return true;
+            }
+        }
+        return false;
+    }
 
     void ModuleFrame::lockForHost()
     {
@@ -271,8 +410,11 @@ namespace rack
         if (hasResettableParams || desc.onReset)
         {
             resetBtn.setTint (typeColour (desc.type));
-            resetBtn.setTooltip ("Reset this module to default");
-            resetBtn.onClick = [this] { doReset(); };
+            resetBtn.setTooltip ("Back to the loaded preset - Shift: factory values");
+            resetBtn.onClick = [this]
+            {
+                doReset (juce::ModifierKeys::currentModifiers.isShiftDown() ? ResetTo::Factory : ResetTo::Preset);
+            };
             addAndMakeVisible (resetBtn);
         }
 
@@ -286,6 +428,10 @@ namespace rack
             altRowBtn->setClickingTogglesState (true);
             altRowBtn->setTooltip ("Flip the step knobs between PITCH and " + desc.altRowTitle);
             altRowBtn->setWantsKeyboardFocus (false);
+            // A click must not move the focus either: JUCE then hands it to the frame's first focusable
+            // child - an editable value box - and its Slider eats the arrow keys from then on (STEP SEQ's
+            // ← / → died after one click on GATE, maintainer 2026-12-14). Same for every header button.
+            altRowBtn->setMouseClickGrabsKeyboardFocus (false);
             altRowBtn->onClick = [this] { altRowActive = altRowBtn->getToggleState(); applyAltRow(); };
             addAndMakeVisible (*altRowBtn);
         }
@@ -298,10 +444,17 @@ namespace rack
             auto* b = actionBtns.add (new juce::TextButton (act.title));
             b->setTooltip (act.tooltip);
             b->setWantsKeyboardFocus (false);
+            b->setMouseClickGrabsKeyboardFocus (false);
             if (act.onToggle)   // a latch, like the row toggle — the callback gets the state
             {
                 b->setClickingTogglesState (true);
+                // On has to show (maintainer 2026-12-10: HOLD on / off could not be told apart):
+                // the lit colour SPLIT and the layer buttons use.
+                b->setColour (juce::TextButton::buttonOnColourId, kLayerBColour);
+                b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
                 b->onClick = [b, cb = act.onToggle] { cb (b->getToggleState()); };
+                if (act.isOn)
+                    b->setToggleState (act.isOn(), juce::dontSendNotification);
             }
             else
                 b->onClick = act.onClick;
@@ -323,6 +476,7 @@ namespace rack
                 slot->setTooltip (juce::String (dir < 0 ? "Previous" : "Next")
                                   + " page of steps (stepping by hand pauses FOLLOW)");
                 slot->setWantsKeyboardFocus (false);
+                slot->setMouseClickGrabsKeyboardFocus (false);
                 slot->onClick = [this, dir]
                 {
                     const int p = shownPage() + dir;
@@ -346,6 +500,7 @@ namespace rack
             followBtn->setTooltip ("Follow the playhead: the shown page flips with the running "
                                    "pattern. Picking a page by hand pauses it; latch again to resume.");
             followBtn->setWantsKeyboardFocus (false);
+            followBtn->setMouseClickGrabsKeyboardFocus (false);
             followBtn->onClick = [this]
             {
                 if (desc.paging.setFollow) desc.paging.setFollow (followBtn->getToggleState());
@@ -377,6 +532,7 @@ namespace rack
             collapseBtn->setTooltip ("Show or fold the " + desc.collapseTitle.toLowerCase()
                                      + " display; the rack re-packs around it");
             collapseBtn->setWantsKeyboardFocus (false);
+            collapseBtn->setMouseClickGrabsKeyboardFocus (false);
             collapseBtn->onClick = [this]
             {
                 collapsedState = ! collapseBtn->getToggleState();
@@ -410,6 +566,7 @@ namespace rack
         // (the editor's injected lambdas translate themselves through the shared page state).
         builtPage = shownPage();
         hasPagedCells = false;
+        builtLane = desc.laneKnobs.lane ? juce::jlimit (1, juce::jmax (1, desc.laneKnobs.count), desc.laneKnobs.lane()) : -1;
 
         for (auto& el : desc.body)
         {
@@ -437,6 +594,16 @@ namespace rack
                                                         + builtPage * desc.paging.stepsPerPage);
                     k = &pagedCopy;
                 }
+                // Selected-lane knob (16.4): bind the selected lane's parameter, not the lane-1 id
+                // the body carries. syncLaneKnobs rebinds it when the lane moves.
+                Knob laneCopy;
+                const juce::String lanePrefix = patternCell ? juce::String() : laneKnobPrefix (desc, k->paramId);
+                if (lanePrefix.isNotEmpty())
+                {
+                    laneCopy = *k;
+                    laneCopy.paramId = laneKnobId (desc, k->paramId);
+                    k = &laneCopy;
+                }
                 // The ABSOLUTE step this cell edits (pattern cells only; -1 otherwise).
                 const int absStep = patternCell ? k0->patternStep + builtPage * juce::jmax (0, desc.paging.stepsPerPage) : -1;
                 StepPattern* const fig = patternCell ? desc.stepPattern : nullptr;
@@ -446,6 +613,7 @@ namespace rack
                 auto* s = static_cast<SynthySlider*> (ownedWidgets.add (new SynthySlider()));
                 s->setKnobDiameter (knobD);
                 if (k->coarseStep > 0) s->setCoarseStep (k->coarseStep);   // LEN: 8s bare, 1s shifted
+                if (k->alwaysFine) s->setAlwaysFine (true);                  // SPLIT: always fine (21.6)
                 // Anatomy: NAME caption ABOVE the knob, numeric VALUE box BELOW it (like the
                 // legacy/C# UI) — the value read-out is existing behaviour and must survive the
                 // migration (FR13). The box is editable in place (double-click) and shows the
@@ -482,6 +650,22 @@ namespace rack
                     if (auto* raw = apvts.getRawParameterValue (id))
                         s->setValue ((double) raw->load(), juce::dontSendNotification);
                     xformKnobs.push_back ({ s, id, k->toDisplay, k->fromDisplay });
+                    // Story 7.6: double-click = the loaded preset's value here too (OSC FREQ was the
+                    // one knob without it). The baseline is a BASE value; the slider shows base ×
+                    // the played ratio, so hand it over in display units — onValueChange above turns
+                    // it back with the same ratio, and the stored base is exactly the preset's.
+                    s->setDoubleClickReturnValue (false, 0.0);
+                    s->presetBaseline = [this, id, toDisp = k->toDisplay]() -> double
+                    {
+                        if (PresetIO::hooks (apvts).presetBaseline01)
+                            if (const float v01 = PresetIO::hooks (apvts).presetBaseline01 (id); v01 >= 0.0f)
+                                if (auto* p = apvts.getParameter (id))
+                                {
+                                    const double er = (moduleEnabled() && liveRatio > 0.0) ? liveRatio : 1.0;
+                                    return toDisp ((double) p->convertFrom0to1 (v01), er);
+                                }
+                        return std::numeric_limits<double>::quiet_NaN();
+                    };
                 }
                 else if (patternCell)
                 {
@@ -499,6 +683,8 @@ namespace rack
                 {
                     sliderAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
                         apvts, k->paramId, *s));
+                    if (lanePrefix.isNotEmpty())
+                        laneKnobs.push_back ({ s, sliderAtt.size() - 1, lanePrefix, k->textFromValue, k->valueFromText });
                     // JUCE's SliderAttachment silently arms "double-click = parameter default".
                     // With click-to-audition that is a trap — two quick clicks on a STEP SEQ knob
                     // wiped its pitch back to 0 (maintainer 2026-08-26: nobody needs this). Off,
@@ -524,7 +710,8 @@ namespace rack
                 if (k->textFromValue)
                 {
                     s->textFromValueFunction = k->textFromValue;
-                    s->valueFromTextFunction = [] (const juce::String& t) { return t.getDoubleValue(); };
+                    s->valueFromTextFunction = k->valueFromText ? k->valueFromText
+                                             : [] (const juce::String& t) { return t.getDoubleValue(); };
                     s->updateText();
                     // The value box can be narrower than the name (PERC NOTE: "HH Closed · 42"):
                     // hovering the knob shows the full read-out as a tooltip, kept in sync below
@@ -955,6 +1142,7 @@ namespace rack
         condKnobs.clear();
         altKnobs.clear();
         patternCells.clear();
+        laneKnobs.clear();
         dynCombos.clear();
         indexValueCombos.clear();
         comboValues.clear();
@@ -1006,19 +1194,53 @@ namespace rack
         }
     }
 
-    void ModuleFrame::doReset()
+    void ModuleFrame::showFactoryReset (bool factory)
     {
-        // Reset ALL of the module's parameters to their factory defaults, EXCEPT the
-        // enable flag. The body is the single source of truth for which params the
-        // module owns (every Knob/Combo/Toggle carries its paramId), so we derive the
-        // reset set from it — this can never drift out of sync with the module's
-        // controls the way a hand-maintained list would.
-        auto resetId = [this] (const juce::String& id)
+        if (resetBtn.isAlternate() != factory)
+            resetBtn.setAlternate (factory);
+    }
+
+    void ModuleFrame::doReset (ResetTo to)
+    {
+        // Reset ALL of the module's parameters, EXCEPT the enable flag. The body is the single
+        // source of truth for which params the module owns (every Knob/Combo/Toggle carries its
+        // paramId), so we derive the reset set from it — this can never drift out of sync with
+        // the module's controls the way a hand-maintained list would.
+        // Story 7.6 (maintainer 2026-11-16: "Preset MatrixDemo laden, OSC 2 zurücksetzen — andere
+        // Werte als das Preset"): a plain ↺ goes back to the LOADED preset — the same baseline the
+        // knob double-click uses — and only Shift / the header RESET goes to the factory values.
+        const bool toPreset = (to == ResetTo::Preset);
+        auto resetId = [this, toPreset] (const juce::String& id)
         {
             if (id.isEmpty() || id == desc.enableParam)
                 return;
             if (auto* p = apvts.getParameter (id))
-                p->setValueNotifyingHost (p->getDefaultValue());
+            {
+                float v01 = p->getDefaultValue();
+                if (PresetIO::hooks (apvts).factoryValue01)   // Init differs from the default (21.6)
+                    if (const float f = PresetIO::hooks (apvts).factoryValue01 (id); f >= 0.0f)
+                        v01 = f;
+                if (toPreset && PresetIO::hooks (apvts).presetBaseline01)
+                    if (const float b = PresetIO::hooks (apvts).presetBaseline01 (id); b >= 0.0f)
+                        v01 = b;   // no clean snapshot (modified LiveState at startup) ⇒ factory
+                p->setValueNotifyingHost (v01);
+                // A+B linked editing (21.6 review): A's reset is mirrored to B as a DELTA, which
+                // leaves B at neither its preset nor its factory value — put B on its OWN baseline.
+                if (! desc.layerB && Modules::isLayeredParamId (id) && ! Modules::isLayeredEnableParamId (id))   // the switch stays per layer (2026-11-23)
+                    if (auto* f = apvts.getRawParameterValue (Parameters::ID::layerFocus); f != nullptr && juce::roundToInt (f->load()) == 2)
+                    {
+                        const juce::String bid = juce::String (Modules::kLayerBPrefix) + id;
+                        if (auto* pb = apvts.getParameter (bid))
+                        {
+                            float b01 = pb->getDefaultValue();
+                            if (PresetIO::hooks (apvts).factoryValue01)
+                                if (const float fv = PresetIO::hooks (apvts).factoryValue01 (bid); fv >= 0.0f) b01 = fv;
+                            if (toPreset && PresetIO::hooks (apvts).presetBaseline01)
+                                if (const float bb = PresetIO::hooks (apvts).presetBaseline01 (bid); bb >= 0.0f) b01 = bb;
+                            pb->setValueNotifyingHost (b01);
+                        }
+                    }
+            }
         };
 
         // A knob owns more than its main param: the corner toggle (STEP SEQ's on/off), the accent
@@ -1027,6 +1249,10 @@ namespace rack
         // root instead (maintainer 2026-09-02). Reset the whole family.
         auto resetKnob = [&] (const Knob& k)
         {
+            // 16.4: a selected-lane knob stands for its whole family — every lane goes back.
+            if (const auto pre = laneKnobPrefix (desc, k.paramId); pre.isNotEmpty())
+                for (int l = 1; l <= desc.laneKnobs.count; ++l)
+                    resetId (pre + juce::String (l));
             resetId (k.paramId);
             resetId (k.toggleParamId);
             resetId (k.accentParamId);
@@ -1039,10 +1265,12 @@ namespace rack
             else if (auto* t = std::get_if<Toggle> (&el)) resetId (t->paramId);
         }
 
-        // Pattern cells (AD-14): the figure is content, not parameters — cleared as one block,
-        // every page at once ("empties the pattern", the button's own words).
+        // Pattern cells (AD-14): the figure is content, not parameters — handled as one block,
+        // every page at once. Factory: emptied ("empties the pattern", the button's old words).
+        // Preset (7.6): the figure as loaded; no snapshot ⇒ emptied, like the params' fallback.
         if (desc.stepPattern != nullptr && ! patternCells.empty())
-            desc.stepPattern->clear();
+            if (! toPreset || ! desc.stepPattern->restoreBaseline())
+                desc.stepPattern->clear();
 
         // Step pages (16.3): the body lists one page — reset the SAME family on every other page
         // too. Each id carries a trailing step number; shift it by page*stepsPerPage.
@@ -1073,9 +1301,46 @@ namespace rack
         // user-loaded banks). Run it, then re-poll any dynamic-provider combo so its item list
         // reflects the post-reset state (e.g. the BANK list shrinks back to the built-ins) and the
         // now-default selection is re-applied.
-        if (desc.onReset) desc.onReset();
+        if (toPreset)   // 7.6: never the factory extra — but a display (scope time-base) has no preset state
+        {
+            if (desc.onPresetReset) desc.onPresetReset();
+            else if (desc.visualOnly && desc.onReset) desc.onReset();
+        }
+        else if (desc.onReset) desc.onReset();
         for (auto& dc : dynCombos)
             refreshCombo (dc.paramId);
+    }
+
+    void ModuleFrame::setLayerSwitch (bool shown)
+    {
+        if (shown == layerSwitchShown) return;
+        layerSwitchShown = shown;
+        if (shown && layerABtn == nullptr)
+        {
+            auto make = [this] (const char* text, bool isB)
+            {
+                auto b = std::make_unique<juce::TextButton> (text);
+                b->setClickingTogglesState (false);
+                b->setWantsKeyboardFocus (false);
+                b->setMouseClickGrabsKeyboardFocus (false);
+                b->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff334155));
+                b->setColour (juce::TextButton::buttonOnColourId, isB ? kLayerBColour : kLayerAColour.darker (0.35f));
+                b->setColour (juce::TextButton::textColourOffId,  juce::Colours::white.withAlpha (0.55f));
+                b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
+                b->setToggleState (isB == desc.layerB, juce::dontSendNotification);   // this frame's layer is lit
+                b->setTooltip (isB ? "Show layer B's values of this module (edits go to B only)"
+                                   : "Show layer A's values of this module (edits go to both, except on/off)");
+                b->onClick = [this, isB] { if (isB != desc.layerB && onLayerSwitch) onLayerSwitch (isB); };
+                addChildComponent (*b);
+                return b;
+            };
+            layerABtn = make ("A", false);
+            layerBBtn = make ("B", true);
+        }
+        if (layerABtn != nullptr) layerABtn->setVisible (shown);
+        if (layerBBtn != nullptr) layerBBtn->setVisible (shown);
+        resized();
+        repaint();
     }
 
     void ModuleFrame::resized()
@@ -1100,6 +1365,14 @@ namespace rack
         auto infoSlot = header.removeFromRight (20);
         if (infoBtn != nullptr)
             infoBtn->setBounds (infoSlot);
+        // A | B (A+B view, 2026-11-23): only while shown, so every other header is untouched.
+        if (layerSwitchShown && layerABtn != nullptr && layerBBtn != nullptr)
+        {
+            auto slot = header.removeFromRight (40).reduced (1, 1);
+            layerBBtn->setBounds (slot.removeFromRight (19));
+            slot.removeFromRight (2);
+            layerABtn->setBounds (slot.removeFromRight (19));
+        }
         // Row toggle (15.7): only modules that declare one give up header width for it, so
         // every other module's header geometry is untouched.
         if (altRowBtn != nullptr)
@@ -1307,6 +1580,25 @@ namespace rack
         g.setColour (typeColour (desc.type));
         g.fillRect (getLocalBounds().removeFromTop (2));
 
+        // AD-16 (21.6): a layer-B frame says so — violet header tint and a violet strip under the
+        // type strip. Violet, not red/green: readable with red-green colour vision.
+        if (desc.layerB)
+        {
+            g.setColour (kLayerBColour.withAlpha (0.20f));
+            g.fillRect (header);
+            g.setColour (kLayerBColour);
+            g.fillRect (getLocalBounds().removeFromTop (5).removeFromBottom (3));
+        }
+        // A+B view, a module both layers use (2026-11-23): A's frame says it is A — cyan tint and
+        // strip, the counterpart of B's violet, so the header colour follows the A | B choice.
+        else if (layerSwitchShown)
+        {
+            g.setColour (kLayerAColour.withAlpha (0.16f));
+            g.fillRect (header);
+            g.setColour (kLayerAColour);
+            g.fillRect (getLocalBounds().removeFromTop (5).removeFromBottom (3));
+        }
+
         g.setColour (juce::Colours::black.withAlpha (0.5f));
         g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 6.0f, 1.0f);
         g.drawHorizontalLine (kHeaderH, 0.0f, (float) getWidth());
@@ -1468,6 +1760,77 @@ namespace rack
                 else        { g.setColour (juce::Colours::white.withAlpha (0.28f)); g.drawEllipse (dot, 1.0f); }
             }
         }
+
+        // Controller selection (22.5): this module has the hardware knobs. An outline, painted
+        // last, so it stays bright on a module that is off (an off module can be selected). With
+        // more than one bank of seven the bank stands in the title bar, at the right end: "A 2/3".
+        // 22.23: one mark per layer, in the layer's colour (cyan A, violet B - the pair the whole UI
+        // uses; in A+B both marks are on screen at once). Both on this frame: A's outline outside,
+        // B's inside it. The bank pills carry the letter as a second cue ("A 2/3"), side by side.
+        if (controllerMarks != 0)
+        {
+            const juce::Colour markColour[2] { rack::kLayerAColour, rack::kLayerBColour };
+            float inset = 1.0f;
+            for (int m = 0; m < 2; ++m)
+                if ((controllerMarks >> m) & 1)
+                {
+                    g.setColour (markColour[m]);
+                    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (inset), 6.0f, 2.0f);
+                    inset += 3.0f;
+                }
+            const auto tb = titleLabel.getBounds();
+            int right = tb.getRight();
+            for (int m = 1; m >= 0; --m)   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
+                if (controllerBankText[(size_t) m].isNotEmpty())
+                {
+                    const int w = juce::jmin (46, juce::jmax (0, right - tb.getX()));
+                    const juce::Rectangle<int> pill (right - w, tb.getY() + 1, w, tb.getHeight() - 2);
+                    right -= w + 3;
+                    g.setColour (markColour[m]);
+                    g.fillRoundedRectangle (pill.toFloat(), 3.0f);
+                    g.setColour (juce::Colour (0xff15181d));
+                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+                    g.drawFittedText (controllerBankText[(size_t) m], pill, juce::Justification::centred, 1, 0.7f);
+                }
+            // The knob numbers: control n of the current bank carries the number of the hardware
+            // knob that moves it, at the top-left corner of its cell — after Shift + knob 8 the
+            // bank text alone did not say WHICH seven controls the knobs now reach (click test b,
+            // 2026-11-27). A control that is not on screen gets no badge; the others keep theirs.
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            for (int n = 0, k = -1; n < (int) controllerCells.size(); ++n)
+            {
+                if (controllerCellBanks[(size_t) n] != controllerBank) continue;
+                ++k;   // in every bank the numbers start at 1 (a slot bank has fewer than seven)
+                const int ci = controllerCells[(size_t) n];
+                if (ci < 0 || ci >= (int) cells.size()) continue;
+                const auto& cell = cells[(size_t) ci];
+                if (cell.widget == nullptr || ! cell.widget->isVisible() || cell.widget->getBounds().isEmpty()) continue;
+                // An inactive (dimmed) control carries no number: the gap says this knob is idle
+                // right now. The state is the one the timer keeps for the dimming itself.
+                bool inactive = false;
+                for (const auto& ck : condKnobs)
+                    inactive = inactive || (ck.widget == cell.widget && ! ck.dimOnly && ck.active == 0);
+                if (inactive) continue;
+                // A knob's badge sits BELOW its caption, in the top-left corner of the rotary: on
+                // the caption line it covered the start of the name in narrow cells (FILTER since
+                // 21.1, the OSCs since 21.11 - maintainer 2026-12-09). Combos keep the cell corner.
+                // A toggle's badge stands left of its checkbox, on the box's line (the glyph fills
+                // the box's left side, the caption sits above).
+                auto b = cell.widget->getBounds();
+                if (dynamic_cast<juce::Button*> (cell.widget) != nullptr)
+                {
+                    const int left = cell.caption != nullptr ? cell.caption->getX() : b.getX() - 15;
+                    b.setX (juce::jmax (left, b.getX() - 15));
+                }
+                else if (cell.caption != nullptr && dynamic_cast<SynthySlider*> (cell.widget) == nullptr)
+                    b = b.getUnion (cell.caption->getBounds());
+                const juce::Rectangle<int> badge (b.getX(), b.getY(), 13, 13);
+                g.setColour (juce::Colours::white.withAlpha (0.92f));
+                g.fillRoundedRectangle (badge.toFloat(), 3.0f);
+                g.setColour (juce::Colour (0xff15181d));
+                g.drawText (juce::String (k + 1), badge, juce::Justification::centred, false);
+            }
+        }
     }
 
     void ModuleFrame::timerCallback()
@@ -1486,6 +1849,8 @@ namespace rack
             updatePageButtons();
         }
 
+        syncLaneKnobs();   // 16.4: the selected lane moved (LANE knob, a grid click, a controller)
+
         // Pattern cells (AD-14): one integer compare per tick; on a change push the store into
         // the widgets. Our own edits bump the revision too, but land on equal values (no-ops).
         if (desc.stepPattern != nullptr && ! patternCells.empty())
@@ -1493,6 +1858,12 @@ namespace rack
             const auto rev = desc.stepPattern->revision.load (std::memory_order_relaxed);
             if (rev != lastPatternRevision) { lastPatternRevision = rev; syncPatternCells(); }
         }
+
+        // Header latches whose state can change elsewhere (22.6: PERC's STOP from the controller).
+        for (int i = 0; i < actionBtns.size() && i < (int) desc.headerActions.size(); ++i)
+            if (const auto& act = desc.headerActions[(size_t) i]; act.onToggle && act.isOn)
+                if (const bool on = act.isOn(); on != actionBtns[i]->getToggleState())
+                    actionBtns[i]->setToggleState (on, juce::dontSendNotification);
 
         // Live position read-out: poll the hook, re-text only on change (same discipline as
         // the page label — a Label::setText per tick would repaint the header at timer rate).
@@ -1521,10 +1892,14 @@ namespace rack
             auto* raw = apvts.getRawParameterValue (dep.watchParamId);
             if (raw == nullptr) continue;
             const int now = (int) raw->load();
-            if (now == lastWatched[i]) continue;
-            lastWatched[i] = now;
-            if (dep.onWatchChanged) dep.onWatchChanged (now);   // e.g. clamp the PARAM param
-            refreshCombo (dep.refreshParamId);                  // re-list the dependent combo
+            if (now != lastWatched[i])
+            {
+                lastWatched[i] = now;
+                if (dep.onWatchChanged) dep.onWatchChanged (now);   // e.g. clamp the PARAM param
+                refreshCombo (dep.refreshParamId);                  // re-list the dependent combo
+            }
+            else if (now != listBuiltFor[i])
+                refreshCombo (dep.refreshParamId);   // filled in between for another value (see header)
         }
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
@@ -1572,6 +1947,52 @@ namespace rack
             enableBtn->setToggleState (en, juce::dontSendNotification);
         const bool off = ! en;
         if (off != dimmed) { dimmed = off; repaint(); }
+    }
+
+    void ModuleFrame::bindLaneKnob (LaneKnob& lk, const juce::String& id)
+    {
+        auto* s = lk.slider;
+        // The old attachment goes FIRST (its destructor detaches from the slider), then the new one
+        // reads the new parameter's value into the slider without writing anything back.
+        sliderAtt[lk.attIndex].reset();
+        sliderAtt[lk.attIndex] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, id, *s);
+        s->setDoubleClickReturnValue (false, 0.0);   // the attachment re-arms it; same rule as buildBody
+        s->presetBaseline = [&a = apvts, id]() -> double
+        {
+            if (PresetIO::hooks (a).presetBaseline01)
+                if (const float v01 = PresetIO::hooks (a).presetBaseline01 (id); v01 >= 0.0f)
+                    if (auto* p = a.getParameter (id))
+                        return (double) p->convertFrom0to1 (v01);
+            return std::numeric_limits<double>::quiet_NaN();
+        };
+        // The attachment replaced the slider's text functions with the parameter's own: put the
+        // knob's read-out back, exactly as buildBody sets it.
+        if (lk.textFromValue)
+        {
+            s->textFromValueFunction = lk.textFromValue;
+            s->valueFromTextFunction = lk.valueFromText ? lk.valueFromText
+                                     : [] (const juce::String& t) { return t.getDoubleValue(); };
+        }
+        s->updateText();
+        if (lk.textFromValue)
+            s->refreshTooltip();
+    }
+
+    void ModuleFrame::syncLaneKnobs()
+    {
+        if (laneKnobs.empty() || ! desc.laneKnobs.lane)
+            return;
+        const int lane = juce::jlimit (1, juce::jmax (1, desc.laneKnobs.count), desc.laneKnobs.lane());
+        if (lane == builtLane)
+            return;
+        // Not in the middle of a drag: the gesture began on the old lane's parameter and must end
+        // there. The first tick after the release rebinds.
+        for (const auto& lk : laneKnobs)
+            if (lk.slider->isMouseButtonDown())
+                return;
+        builtLane = lane;
+        for (auto& lk : laneKnobs)
+            bindLaneKnob (lk, lk.prefix + juce::String (lane));
     }
 
     void ModuleFrame::syncPatternCells()
@@ -1629,6 +2050,7 @@ namespace rack
             const char want = ck.predicate() ? (char) 1 : (char) 0;
             if (ck.active == want) continue;
             ck.active = want;
+            if (controllerMarks != 0) repaint();   // 22.5: the knob-number badge comes or goes
             const bool on = (want == 1);
             if (ck.widget != nullptr)
             {
@@ -1653,8 +2075,9 @@ namespace rack
         // oscillator's ring amount, so a routing to a single OSC lights only that OSC's knob
         // (the global "Alle OSC" amount still arrives via byTarget).
         int oscIdx = -1;
-        if (desc.id.length() == 4 && desc.id.startsWith ("osc"))
-            if (const int d = desc.id[3] - '0'; d >= 1 && d <= 3) oscIdx = d - 1;
+        const juce::String baseId = desc.layerB ? desc.id.substring (1) : desc.id;   // 21.6: "bosc2" is OSC 2 too
+        if (baseId.length() == 4 && baseId.startsWith ("osc"))
+            if (const int d = baseId[3] - '0'; d >= 1 && d <= 3) oscIdx = d - 1;
 
         for (auto& rk : ringKnobs)
         {
@@ -1664,6 +2087,13 @@ namespace rack
                     amt += ringByTarget.osc[oscIdx][slot];
             rk.slider->setModAmount (en ? amt : 0.0f);
         }
+
+        // A Display that follows the modulation (21.12, the OSC wave view) gets the same feed as
+        // the rings - an empty one while the module is off, as the rings show none then.
+        for (auto& cell : cells)
+            if (cell.display)
+                if (auto* rx = dynamic_cast<LiveFeedReceiver*> (cell.widget))
+                    rx->setLiveFeed (en ? ringByTarget : LiveModFeed {});
 
         // Display transforms: show base × ratio. Guard (AD-4): a disabled module or a
         // non-positive ratio (no note sounding) => identity, so we never divide a stale
@@ -1710,6 +2140,12 @@ namespace rack
                 dc.box->setSelectedId (comboPositionFor (paramId, (int) raw->load()) + 1,
                                        juce::dontSendNotification);
         }
+
+        // Note which watched value a dependent list now reflects (the provider read it just now).
+        for (size_t i = 0; i < desc.comboDeps.size() && i < listBuiltFor.size(); ++i)
+            if (desc.comboDeps[i].refreshParamId == paramId)
+                if (auto* raw = apvts.getRawParameterValue (desc.comboDeps[i].watchParamId))
+                    listBuiltFor[i] = (int) raw->load();
     }
 
     void ModuleFrame::clickFirstAction()

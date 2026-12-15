@@ -1,0 +1,66 @@
+{
+  "comment": "Self-test, figure: a 2-bar STEP SEQ figure (the pattern.set text form) at 1/16, 120 BPM, held root A2; ENV + GATE searched.",
+  "mode": "figure",
+  "start": {
+    "reset": true,
+    "modules": {
+      "filter": true,
+      "stepseq": true
+    },
+    "params": {
+      "seqSync": "1/16",
+      "seqLength": 32,
+      "osc1Wave": "Sawtooth"
+    },
+    "pattern": {
+      "lane": "A",
+      "attrs": {
+        "on": "X.X.X.XXX.X.X.XXX.X.X.XXX.XXX.X.",
+        "pitch": "0 0 12 0 7 0 0 12 0 0 3 0 5 0 0 7 0 0 12 0 7 0 0 12 0 0 3 5 0 7 0 0"
+      }
+    }
+  },
+  "stimulus": {
+    "note": "A2",
+    "seconds": 4.0,
+    "bpm": 120
+  },
+  "space": {
+    "seqGate": [
+      0.05,
+      1.0
+    ],
+    "attack": [
+      0.001,
+      0.2,
+      "log"
+    ],
+    "decay": [
+      0.01,
+      1.0,
+      "log"
+    ],
+    "sustain": [
+      0.0,
+      1.0
+    ],
+    "release": [
+      0.01,
+      0.8,
+      "log"
+    ],
+    "filterCutoff": [
+      300,
+      6000,
+      "log"
+    ]
+  },
+  "target": {
+    "seqGate": 0.35,
+    "attack": 0.003,
+    "decay": 0.18,
+    "sustain": 0.3,
+    "release": 0.06,
+    "filterCutoff": 1200
+  }
+}
