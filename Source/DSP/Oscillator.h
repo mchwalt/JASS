@@ -2,6 +2,7 @@
 #include <cmath>
 #include <array>
 #include <algorithm>
+#include <cstdint>
 
 enum class WaveformType { Sine, Sawtooth, Square, Triangle, SuperSaw };   // append-only (index == the WAVE choice)
 enum class MixMode { RingMod, FM };   // "Additive" (no coupling) = CROSS MOD module disabled (mixModeOn=false)
@@ -56,6 +57,16 @@ public:
         if (waveform == WaveformType::SuperSaw)
             randomisePhases();
     }
+    // DUAL (Story 21.2): the note-on of an oscillator pair's second instance - every unison phase at
+    // the same fixed offset (cycles), the state cleared. Deterministic: no random seed is stepped.
+    // Never used for the SuperSaw (the pair is not rendered there).
+    void resetToPhase(double offset)
+    {
+        phases.fill(offset - std::floor(offset));
+        clearState();
+    }
+    // The SuperSaw's shared phase seed as it stands (selftest only: proves DUAL never steps it).
+    static std::uint32_t phaseSeedForTest();
     // OSC wave view (Story 21.12): the wave and a note-on with the GIVEN start phases instead of
     // random ones, so a picture is the same every time and no shared random seed is stepped.
     // UI / selftest only - never called on the audio path.

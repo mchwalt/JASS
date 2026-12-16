@@ -26,7 +26,7 @@ namespace rack
     //   (e.g. W3H1) here as ONE new case for the size-tuning pass.
     // A name ending in U{n} states the GRID HEIGHT in quarter units instead of content rows — the
     // two are separate since Story 7.4 (W28U6 = 28 columns, 2 content rows, 6 quarters = 176 px).
-    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7 };
+    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7, W10U7 };
     enum class ModuleType { Generator, Modulator, Processor };       // identity / colour tag
     // For live LFO rings (AD-8): the ring target IS the modulation target. Single source of truth
     // is ModTargets.h; ModTarget::Off means "no ring on this knob" (== LFOTarget::Off).
@@ -514,7 +514,8 @@ namespace rack
             case SizeClass::W16H2: return { 16, 2,  8, 32, KnobSize::Small };  // MOD MATRIX wide: 2 rows × 3 slots
             case SizeClass::W24H1: return { 24, 1,  4, 24, KnobSize::Small };  // full-width single row  (on-screen keyboard, flat)
             case SizeClass::W24H2: return { 24, 2,  8, 48, KnobSize::Small };  // full-width two rows    (on-screen keyboard, tall keys)
-            case SizeClass::W10H1: return { 10, 1,  4, 10, KnobSize::Small };  // ~7-8 controls single row (WAVETABLE + PAN)
+            // W10H1 holds 11: OSC 1-3 folded carry WAVE + 10 knobs since 21.2 DUAL / WIDTH (debug guard only).
+            case SizeClass::W10H1: return { 10, 1,  4, 11, KnobSize::Small };  // ~7-8 controls single row (WAVETABLE + PAN)
             case SizeClass::W12H1: return { 12, 1,  4, 12, KnobSize::Small };  // widest single row (WAVETABLE: BANK+LOAD+6 knobs)
             case SizeClass::W13H1: return { 13, 1,  4, 13, KnobSize::Small };  // WAVETABLE (BANK+LOAD+6 knobs, roomier)
             case SizeClass::W14H1: return { 14, 1,  4, 14, KnobSize::Small };  // WAVETABLE with PAN (BANK+LOAD+6 knobs)
@@ -544,6 +545,8 @@ namespace rack
             // OSC 1-3 unfolded (21.12): the knob row plus the wave view. Capacity as elementSlots counts
             // it: 9 controls (the WAVE combo counts 1 here) + the 10-slot display = 19 of 20.
             case SizeClass::W8U7:  return {  8, 2,  7, 20, KnobSize::Small };
+            // OSC 1-3 unfolded since 21.2 DUAL / WIDTH: 11 controls + the 12-slot display = 23 of 24.
+            case SizeClass::W10U7: return { 10, 2,  7, 24, KnobSize::Small };
             // STEP SEQ: 32 steps as 2 x 16 plus five globals = 19 cells per row; 20 columns is
             // the narrowest width at which such a cell still reaches the 62 px a knob wants.
             case SizeClass::W20H2: return { 20, 2,  8, 40, KnobSize::Small };

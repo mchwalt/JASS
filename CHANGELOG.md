@@ -10,6 +10,37 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+- **OSC DUAL + WIDTH: one oscillator as a detuned left / right pair (Story 21.2).** The width the
+  maintainer liked best in the 2026-11-11 listening round - the UDO Super 6 / Super Gemini demos,
+  measured there at an L/R correlation of 0.23-0.36 - cost two of the three oscillators until now:
+  Light Pad puts OSC 1 hard left and OSC 2 hard right, 3 Hz apart, and UNISON does not spread
+  across the sides. OSC 1-3 now have two more knobs. **DUAL** (0-50 cents) adds a second copy of
+  the oscillator, half the value below and half above the played pitch - 20 cents at middle C is
+  a 3 Hz beat, Light Pad's. **WIDTH** spreads the two copies around the oscillator's PAN, from both
+  at PAN (0) to hard left / hard right (1). Both are MOD MATRIX targets per OSC and on Alle OSC, so
+  a slow LFO makes the image breathe and a square or S&H LFO makes it jump. Measured on a saw at
+  C4, DUAL 20: L/R correlation 0.00 at WIDTH 1, 0.71 at WIDTH 0.5, 1 at WIDTH 0, the level equal
+  to the single oscillator. Decisions behind it (maintainer 2026-12-16): two knobs and no switch -
+  DUAL 0 without a DUAL routing means no second copy is computed at all, so old presets render bit-identically (null
+  test) and cost nothing extra; WIDTH acts only with DUAL, because two copies at the same pitch
+  would comb-filter each note; DUAL and WIDTH are greyed on the SuperSaw, which stays mono by design
+  (21.10 - to be revisited by ear); no automatic 'bass stays mono' rule - a split bass on layer B
+  simply keeps WIDTH 0. Turning DUAL up from or back to 0 during a held note, or switching WAVE into
+  or out of the SuperSaw, fades the pair in or out over 10 ms - level, placement and pitch offset
+  together - instead of clicking. In Mono and
+  Pseudo-Stereo the pair is summed (DUAL beats, WIDTH does nothing); in Binaural and Kunstkopf each
+  copy gets its own 3D placement. With CROSS MOD a DUAL modulator is summed (it stays centred), a
+  DUAL carrier is placed by its WIDTH; the summed modulator beats, so the FM index or ring depth
+  swings at the DUAL rate. OSC modules grow by two knobs (W10 instead of W8): three OSCs
+  now fill the GENERATORS row, the other generators wrap to the next one, and controller knob
+  numbers in bank 2 shift (DUAL, WIDTH, AMP, PAN). CPU, measured once (selftest, not a guarded
+  limit): DUAL on all three OSCs of 16 voices at unison 4 took 1.6 x the time without in
+  Stereo-Pan (about half a core), 1.7 x in Kunstkopf - there that worst case came close to a full
+  core. One thing moves for DAW users: the MOD MATRIX
+  PARAM selector now has nine entries instead of seven, so an automation lane recorded on a slot's
+  PARAM lands on a different entry; presets and saved DAW state keep their routings.
+
 ## [2026.12.0] – 2026-12-15
 
 ### Added

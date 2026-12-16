@@ -4,11 +4,12 @@
 // OSC 1-3 — indexed factory (like addOsc). FREQ shows the played frequency (freqDisplay) and
 // carries the Frequency ring; AMP carries the Amplitude ring. Default freq differs per osc
 // (octave stack C4/C5/C3). Body order (bodyOrder below): WAVE and ROUND together as the shape
-// controls, then FREQ, VOICES, DETUNE, FB, MIX (Story 21.10, SuperSaw only), and AMP·PAN last as
-// the output stage - AMP and PAN close every module (rack-wide rule, maintainer 2026-12-05). ROUND
-// (Story 21.11) and MIX are appended to the params (the registration / persistence contract); only
-// the display order places them. Controller knob numbers follow the display order: bank 1 =
-// WAVE..MIX, bank 2 = AMP, PAN. Values verbatim.
+// controls, then FREQ, VOICES, DETUNE, FB, MIX (Story 21.10, SuperSaw only), DUAL, WIDTH (Story
+// 21.2, the left / right pair) and AMP·PAN last as the output stage - AMP and PAN close every module
+// (rack-wide rule, maintainer 2026-12-05). ROUND (Story 21.11), MIX, DUAL and WIDTH are appended to
+// the params (the registration / persistence contract); only the display order places them.
+// Controller knob numbers follow the display order: bank 1 = WAVE..MIX, bank 2 = DUAL, WIDTH, AMP,
+// PAN. Values verbatim.
 namespace Modules
 {
     inline ModuleSpec osc (int i)
@@ -18,8 +19,9 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = p; m.helpId = "osc1"; m.title = "OSC " + juce::String (i); m.persistObject = "Osc" + juce::String (i); m.enableParamId = p + "On";
-        // W8U7 (21.12): the knob row plus the wave view the editor adds; folded (the default) it is W8H1.
-        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W8U7;
+        // W10U7 (21.2): the knob row (WAVE over 2 cells + 10 knobs = 12 cells) plus the wave view the
+        // editor adds; folded (the default) it is W10H1. Three OSCs fill the 30-column GENERATORS row.
+        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W10U7;
         m.params = {
             { p + "On",        "Enabled",      "",       ParamSpec::Kind::Bool },
             { p + "Wave",      "Waveform",     "WAVE",   ParamSpec::Kind::Choice, {}, (i == 1 ? 1.0f : 0.0f), { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" } },   // append-only (index == WaveformType); OSC 1 defaults to Sawtooth (harmonics-rich starting point); OSC 2/3 Sine
@@ -32,8 +34,15 @@ namespace Modules
             { p + "SsMix",     "SuperSawMix",  "MIX",    ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.75f },   // append-only (21.10): SuperSaw centre / sides, 0.75 = equal
             // append-only (21.11): softens the wave per oscillator, pitch-tracked; 0 = off (old presets)
             { p + "Round",     "Round",        "ROUND",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscRound },
+            // append-only (21.2): the left / right pair - DUAL its detune in cents (skewed: 0-20 ct get
+            // most of the travel), WIDTH how far it spreads around PAN. DUAL 0 = no pair (old presets).
+            { p + "Dual",      "Dual",         "DUAL",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 50.0f, 0.01f, 0.5f), 0.0f, {}, {}, LFOTarget::OscDual },
+            { p + "Width",     "Width",        "WIDTH",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscWidth },
         };
-        m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Amp", p + "Pan" };
+        for (auto& ps : m.params)   // DUAL reads in cents
+            if (ps.id == p + "Dual")
+                ps.textFromValue = [] (double v) { return juce::String (v, v < 10.0 ? 1 : 0) + " ct"; };
+        m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Dual", p + "Width", p + "Amp", p + "Pan" };
         return m;
     }
 }

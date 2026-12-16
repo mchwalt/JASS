@@ -154,9 +154,13 @@ double Oscillator::applyRound(double x)
 
 // Fresh random start phases for the seven saws. Lock-free: one shared atomic seed stepped per call
 // (golden-ratio increment), then a xorshift per saw — RT-safe on the audio thread.
+namespace { std::atomic<std::uint32_t> phaseSeed { 0x2545F491u }; }
+
+std::uint32_t Oscillator::phaseSeedForTest() { return phaseSeed.load (std::memory_order_relaxed); }
+
 void Oscillator::randomisePhases()
 {
-    static std::atomic<std::uint32_t> seed { 0x2545F491u };
+    auto& seed = phaseSeed;
     std::uint32_t s = seed.fetch_add(0x9E3779B9u, std::memory_order_relaxed) | 1u;
     for (int k = 0; k < superSawVoices; ++k)
     {

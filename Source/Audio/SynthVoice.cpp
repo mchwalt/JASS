@@ -19,6 +19,8 @@ void SynthVoice::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
     modWheel.setCurrentAndTargetValue(0.0f);
     for (auto& osc : oscillators)
         osc.setSampleRate(sampleRate);
+    for (auto& d : dual)   // 21.2: the pairs' second instances
+        d.setSampleRate(sampleRate);
     subOsc.setSampleRate(sampleRate);
     envelope.setSampleRate(sampleRate);
     bypassGate.reset(sampleRate, 0.010);   // 10 ms anti-click gate for the ADSR-bypass path
@@ -97,6 +99,19 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     for (auto& b : binaural) b.reset();   // 10.3: clear ITD tails so a new note doesn't click
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
     for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
+    // OSC DUAL (21.2): a pair that runs starts with the note - its second instance (and its panners,
+    // cleared above with the rest) at the fixed start offset, no fade-in on every note.
+    for (int i = 0; i < 3; ++i)
+    {
+        pairOn[i]   = pairWanted(i);
+        pairFade[i] = pairOn[i] ? 1.0f : 0.0f;
+        pairHoldCents[i] = dualBaseCents[i];
+        if (pairOn[i])
+        {
+            mirrorDual(i);
+            dual[i].resetToPhase(kPairStartPhase);
+        }
+    }
     if (pluckEnabled)
         pluckKarplus();   // pluck at the transposed pitch (skipped for the drone)
 
@@ -138,6 +153,54 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     bypassGate.setCurrentAndTargetValue(0.0f);
     bypassGate.setTargetValue(1.0f);   // fast fade-in (used only when the ADSR module is off)
     noteOn = true;
+}
+
+// ── OSC DUAL (Story 21.2) ────────────────────────────────────────────────────────────────────────
+// A routing counts like every other OSC routing (renderNextBlock's flags): matrix on, amount != 0.
+bool SynthVoice::dualRouted(int i) const noexcept
+{
+    if (! modMatrixOn)
+        return false;
+    for (const auto& s : modSlots)
+        if (s.target == (int) LFOTarget::OscDual && s.amount != 0.0f
+            && (s.oscIndex == i || s.oscIndex < 0 || s.oscIndex > 2))   // OSC i > DUAL, or "Alle OSC" > DUAL
+            return true;
+    return false;
+}
+
+// The one rule, for note-on and for every block: the pair runs while DUAL is up (knob or routing),
+// the oscillator is on and its wave is not the SuperSaw (mono by design, 21.10). WIDTH alone starts
+// nothing: two equal-pitch instances would be a static comb per note.
+bool SynthVoice::pairWanted(int i) const noexcept
+{
+    return oscillators[i].isEnabled()
+        && oscillators[i].getWaveform() != WaveformType::SuperSaw
+        && (dualBaseCents[i] > 0.0 || dualRouted(i));
+}
+
+// A pair that starts during a held note: instance 2 from its fixed offset, its panners without
+// the stale ITD / HRIR history of an earlier run.
+void SynthVoice::startPair(int i) noexcept
+{
+    dual[i].resetToPhase(kPairStartPhase);
+    binaural[(size_t) (PanOsc1B + i)].reset();
+    hrtf[(size_t) (PanOsc1B + i)].reset();
+}
+
+// Instance 1's settings (as the block push or a per-sample apply left them) onto instance 2. The
+// SuperSaw is never handed over: a pair fading out under it keeps its last wave.
+void SynthVoice::mirrorDual(int i) noexcept
+{
+    const auto& s = oscillators[i];
+    auto& d = dual[i];
+    d.setEnabled(s.isEnabled());
+    if (s.getWaveform() != WaveformType::SuperSaw)
+        d.setWaveform(s.getWaveform());
+    d.setAmplitude(s.getAmplitude());
+    d.setUnisonCount(s.getUnisonCount());
+    d.setDetuneAmount(s.getDetuneAmount());
+    d.setFeedback(s.getFeedback());
+    d.setRound(s.getRound());
 }
 
 void SynthVoice::pluckKarplus()
@@ -294,6 +357,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     bool anyOscVoices    = false;                      // any per-oscillator VOICES routing exists
     bool anyOscPan       = false;                      // any per-oscillator PAN routing exists (Epic 10)
     bool anyOscRound     = false;                      // any per-oscillator ROUND routing exists (21.11)
+    bool anyOscDual      = false;                      // any per-oscillator DUAL routing exists (21.2)
+    bool anyOscWidth     = false;                      // any per-oscillator WIDTH routing exists (21.2)
     if (modMatrixOn)
         for (const auto& s : modSlots)
             if (s.target > 0 && s.target < ModMatrixConfig::kNumTargets && s.amount != 0.0f)
@@ -306,10 +371,52 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                     if (s.target == (int) LFOTarget::OscVoices)   anyOscVoices = true;
                     if (s.target == (int) LFOTarget::OscPan)      anyOscPan    = true;
                     if (s.target == (int) LFOTarget::OscRound)    anyOscRound  = true;
+                    if (s.target == (int) LFOTarget::OscDual)     anyOscDual   = true;
+                    if (s.target == (int) LFOTarget::OscWidth)    anyOscWidth  = true;
                     continue;   // pitch is always applied (harmless at 0); the rest use the flags
                 }
                 tActive[(size_t) s.target] = true;
             }
+
+    // ── OSC DUAL (21.2): which pairs sound this block ────────────────────────────────────────────
+    // pairOn follows pairWanted; a change during a held note fades the pair in / out (pairFade, ~10 ms).
+    // A pair sounds (pairAct) while it is on or still fading out. Only then is instance 2 configured.
+    bool pairAct[3] { false, false, false };
+    bool anyPair = false;
+    for (int i = 0; i < 3; ++i)
+    {
+        const bool want = pairWanted(i);
+        if (want && ! pairOn[i] && pairFade[i] <= 0.0f)
+            startPair(i);
+        pairOn[i]  = want;
+        pairAct[i] = pairOn[i] || pairFade[i] > 0.0f;
+        if (pairAct[i])
+        {
+            mirrorDual(i);
+            anyPair = true;
+        }
+    }
+    const bool dualModOn  = tActive[(size_t) LFOTarget::OscDual]  || anyOscDual;
+    const bool widthModOn = tActive[(size_t) LFOTarget::OscWidth] || anyOscWidth;
+    const float pairFadeStep = (float) (1.0 / (kPairFadeSeconds * currentSampleRate));
+    constexpr double kInvSqrt2 = 0.70710678118654752;
+    constexpr double kDualRampCents = 1.0;   // the blend x rises from 0 at DUAL 0 to 1 at 1 ct (no comb near 0)
+    double pairCents[3] { 0.0, 0.0, 0.0 };   // this sample's DUAL per OSC (cents)
+    double pairX[3]     { 0.0, 0.0, 0.0 };   // the blend x: fade x the DUAL ramp
+    bool   pairFading[3] { false, false, false };
+    double pairMul[3]   { 1.0, 1.0, 1.0 };   // 2^(DUAL x / 2400): instance 1 at f / mul, instance 2 at f x mul
+    double pairF0[3]    { 0.0, 0.0, 0.0 };   // the undetuned frequency (the FM offset reads it)
+    float  pairG1[3]    { 1.0f, 1.0f, 1.0f }; // instance 1's gain, lerp(1, 1/sqrt2, x)
+    float  pairG2[3]    { 0.0f, 0.0f, 0.0f }; // instance 2's gain, x / sqrt2
+    for (int i = 0; i < 3; ++i)
+        if (pairAct[i])
+        {
+            // A pair fading out keeps the DUAL it last ran with: DUAL snapped to 0 would otherwise
+            // drop x (the DUAL ramp) at once and the fade could not soften the stop.
+            pairCents[i] = pairOn[i] ? dualBaseCents[i] : pairHoldCents[i];
+            pairX[i]     = (double) pairFade[i] * std::min(1.0, pairCents[i] / kDualRampCents);
+            pairMul[i]   = std::pow(2.0, pairCents[i] * pairX[i] / 2400.0);   // the pitch offset follows x too
+        }
 
     // ── Accent (15.2) ─────────────────────────────────────────────────────────────────────────
     // A note hotter than the sequencer's plain velocity (100) opens the filter and gains up;
@@ -354,7 +461,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     const bool binauralMode = (outputMode == (int) OutputMode::Binaural);
     const bool hrtfMode     = (outputMode == (int) OutputMode::Kunstkopf);   // 10.3: HRIR convolution (2-ch)
     const int nCh = (outputMode == (int) OutputMode::StereoPan || binauralMode || hrtfMode) ? kMaxOutChannels : 1;
-    for (int g = 0; g < kNumPanGenerators; ++g)
+    // The DUAL B entries (21.2) are left out here: they are placed with their pair below, only while it runs.
+    for (int g = 0; g < kNumBasePanGenerators; ++g)
         positionToGains(generatorPan[(size_t) g], nCh, panGains[g]);
     // Effective per-generator pan value (base + modulation) — the binaural renderer needs the pan
     // VALUE (curGains carries only the equal-power amplitude/ILD gains). Static per block unless a PAN
@@ -362,24 +470,50 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     float effPan[kNumPanGenerators];
     for (int g = 0; g < kNumPanGenerators; ++g) effPan[g] = generatorPan[g];
 
-    // HRTF (Kunstkopf) selects each generator's HRIR kernel ONCE PER BLOCK (anti-zipper granularity);
-    // under an active PAN mod it is refreshed a few times per block inside the sample loop (throttled).
-    if (hrtfMode)
-        for (int g = 0; g < kNumPanGenerators; ++g) hrtf[(size_t) g].setPanForBlock(effPan[g]);
-
     // PAN as a mod target (Epic 10): auto-panning. Only meaningful in Stereo-Pan (nCh>1). When active,
     // the per-generator pan gains are re-derived PER SAMPLE from the base pan + the modulation; else the
     // per-block panGains stand. curGains holds whichever is current; the mix reads it.
+    // A DUAL WIDTH routing (21.2) moves a pair's placement, so it runs the per-sample pan block too.
     const bool panMod = (nCh > 1) && (anyOscPan
                         || tActive[(size_t) LFOTarget::OscPan]      || tActive[(size_t) LFOTarget::SubPan]
                         || tActive[(size_t) LFOTarget::NoisePan]    || tActive[(size_t) LFOTarget::KarplusPan]
                         || tActive[(size_t) LFOTarget::WavetablePan]
-                        || tActive[(size_t) LFOTarget::SamplerPan]  || tActive[(size_t) LFOTarget::GrainPan]);
+                        || tActive[(size_t) LFOTarget::SamplerPan]  || tActive[(size_t) LFOTarget::GrainPan]
+                        || (widthModOn && anyPair));
                         // SamplerPan was missing here since 12.1 — its branch below only ran when
                         // ANOTHER pan target was active. Fixed alongside GrainPan (17.1).
     float curGains[kNumPanGenerators][kMaxOutChannels];
     for (int g = 0; g < kNumPanGenerators; ++g)
         for (int c = 0; c < kMaxOutChannels; ++c) curGains[g][c] = panGains[g][c];
+
+    // OSC DUAL placement (21.2): instance 1 at clamp(centre - WIDTH x), instance 2 (the B entry) at
+    // clamp(centre + WIDTH x). Set here for the block; re-derived per sample while the pair fades or
+    // a PAN / DUAL / WIDTH routing moves it.
+    auto placePair = [&] (int i, double centre, double applied)
+    {
+        const int ga = PanOsc1 + i, gb = PanOsc1B + i;
+        effPan[ga] = (float) std::clamp(centre - applied, -1.0, 1.0);
+        effPan[gb] = (float) std::clamp(centre + applied, -1.0, 1.0);
+        positionToGains(effPan[ga], nCh, curGains[ga]);
+        positionToGains(effPan[gb], nCh, curGains[gb]);
+    };
+    for (int i = 0; i < 3; ++i)
+        if (pairAct[i])
+        {
+            generatorPan[(size_t) (PanOsc1B + i)] = generatorPan[(size_t) (PanOsc1 + i)];
+            placePair(i, generatorPan[(size_t) (PanOsc1 + i)], dualBaseWidth[i] * pairX[i]);
+        }
+
+    // HRTF (Kunstkopf) selects each generator's HRIR kernel ONCE PER BLOCK (anti-zipper granularity);
+    // under an active PAN mod it is refreshed a few times per block inside the sample loop (throttled).
+    auto setHrtfPans = [&]
+    {
+        for (int g = 0; g < kNumBasePanGenerators; ++g) hrtf[(size_t) g].setPanForBlock(effPan[g]);
+        for (int i = 0; i < 3; ++i)
+            if (pairAct[i]) hrtf[(size_t) (PanOsc1B + i)].setPanForBlock(effPan[PanOsc1B + i]);
+    };
+    if (hrtfMode)
+        setHrtfPans();
 
     // The per-sample effect-parameter MODULATION, applied to ONE channel strip. Runs per active
     // strip (nCh==1 → strip 0 only = today). Only FX targets here; generator targets (wavetable/sub/
@@ -503,7 +637,33 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         for (int i = 0; i < 3; ++i)
         {
             const double oct = std::clamp(gPitch + oscOffset.pitch[i], -kMaxPitchOct, kMaxPitchOct);
-            oscillators[i].setFrequency(baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul * bendMul);
+            const double f = baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul * bendMul;
+            if (! pairAct[i])
+            {
+                oscillators[i].setFrequency(f);
+                continue;
+            }
+            // 21.2: the pair sits DUAL x x apart, half below and half above the played pitch - the fade
+            // moves pitch and level together (x = 0: instance 1 exactly at f).
+            float& fd = pairFade[i];
+            pairFading[i] = pairOn[i] ? fd < 1.0f : fd > 0.0f;
+            if (pairFading[i])
+                fd = pairOn[i] ? std::min(1.0f, fd + pairFadeStep) : std::max(0.0f, fd - pairFadeStep);
+            if (dualModOn && pairOn[i])
+            {
+                const double gDual = tActive[(size_t) LFOTarget::OscDual] ? modOffset[(size_t) LFOTarget::OscDual] : 0.0;
+                pairCents[i] = OscMod::dualCents(dualBaseCents[i], gDual, oscOffset.dual[i]);
+            }
+            if (pairOn[i])
+                pairHoldCents[i] = pairCents[i];
+            if (pairFading[i] || dualModOn)
+            {
+                pairX[i]   = (double) fd * std::min(1.0, pairCents[i] / kDualRampCents);
+                pairMul[i] = std::pow(2.0, pairCents[i] * pairX[i] / 2400.0);
+            }
+            pairF0[i] = f;
+            oscillators[i].setFrequency(f / pairMul[i]);
+            dual[i].setFrequency(f * pairMul[i]);
         }
         const double wtOct = std::clamp(gPitch + modOffset[(size_t) LFOTarget::WavetableFreq], -kMaxPitchOct, kMaxPitchOct);
         wavetable.setFrequency(baseWtFreq * ratio * std::pow(2.0, wtOct) * pitchEnvMul * bendMul);
@@ -557,7 +717,11 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             const double gDetune = tActive[(size_t) LFOTarget::OscDetune]
                                        ? modOffset[(size_t) LFOTarget::OscDetune] : 0.0;
             for (int i = 0; i < 3; ++i)   // 21.12: OscMod is the scaling the OSC wave view draws with
-                oscillators[i].setDetuneAmount(OscMod::detuneCents(baseDetune[(size_t) i], gDetune, oscOffset.detune[i]));
+            {
+                const double c = OscMod::detuneCents(baseDetune[(size_t) i], gDetune, oscOffset.detune[i]);
+                oscillators[i].setDetuneAmount(c);
+                if (pairAct[i]) dual[i].setDetuneAmount(c);   // 21.2
+            }
         }
         // Self-FM feedback: base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset (per-OSC + global).
         if (tActive[(size_t) LFOTarget::OscFeedback] || anyOscFeedback)
@@ -565,7 +729,11 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             const double gFb = tActive[(size_t) LFOTarget::OscFeedback]
                                    ? modOffset[(size_t) LFOTarget::OscFeedback] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setFeedback(OscMod::feedback(baseFeedback[(size_t) i], gFb, oscOffset.feedback[i]));
+            {
+                const double fb = OscMod::feedback(baseFeedback[(size_t) i], gFb, oscOffset.feedback[i]);
+                oscillators[i].setFeedback(fb);
+                if (pairAct[i]) dual[i].setFeedback(fb);   // 21.2
+            }
         }
         // ROUND (21.11): base + GLOBAL ("Alle OSC") offset + this OSC's OWN offset, like FB.
         if (tActive[(size_t) LFOTarget::OscRound] || anyOscRound)
@@ -573,7 +741,11 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             const double gRound = tActive[(size_t) LFOTarget::OscRound]
                                       ? modOffset[(size_t) LFOTarget::OscRound] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setRound(OscMod::round(baseRound[(size_t) i], gRound, oscOffset.round[i]));
+            {
+                const double rd = OscMod::round(baseRound[(size_t) i], gRound, oscOffset.round[i]);
+                oscillators[i].setRound(rd);
+                if (pairAct[i]) dual[i].setRound(rd);   // 21.2
+            }
         }
         // Unison voice count: base + GLOBAL ("Alle OSC") + per-OSC offset (stepped 1..7, rounded).
         if (tActive[(size_t) LFOTarget::OscVoices] || anyOscVoices)
@@ -581,7 +753,11 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             const double gVoices = tActive[(size_t) LFOTarget::OscVoices]
                                        ? modOffset[(size_t) LFOTarget::OscVoices] : 0.0;
             for (int i = 0; i < 3; ++i)
-                oscillators[i].setUnisonCount(OscMod::voices(baseVoices[(size_t) i], gVoices, oscOffset.voices[i]));
+            {
+                const int n = OscMod::voices(baseVoices[(size_t) i], gVoices, oscOffset.voices[i]);
+                oscillators[i].setUnisonCount(n);
+                if (pairAct[i]) dual[i].setUnisonCount(n);   // 21.2
+            }
         }
 
         // Mix oscillators according to the mix mode. When Mix-Mode is disabled (Story 2.4)
@@ -609,7 +785,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         if (panMod)
         {
             const double gPan = modOffset[(size_t) LFOTarget::OscPan];   // "Alle OSC" global pan
-            for (int g = 0; g < kNumPanGenerators; ++g)
+            for (int g = 0; g < kNumBasePanGenerators; ++g)
             {
                 double p = generatorPan[(size_t) g];
                 if      (g <= PanOsc3)        p += gPan + oscOffset.pan[(size_t) g];
@@ -624,11 +800,37 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                 effPan[g] = (float) std::clamp(p, -1.0, 1.0);
                 positionToGains(effPan[g], nCh, curGains[g]);
             }
-            // HRTF auto-pan: refresh each generator's HRIR kernel a few times per block (every 64
-            // samples) — cheap enough, smooth enough, and far below per-sample cost (128-tap reselect).
-            if (hrtfMode && (sample & 63) == 0)
-                for (int g = 0; g < kNumPanGenerators; ++g) hrtf[(size_t) g].setPanForBlock(effPan[g]);
         }
+
+        // OSC DUAL (21.2): the fade, the blend factor x (fade x the DUAL ramp over 0..1 ct), the two
+        // gains and - while it fades or a routing moves it - the placement, all per sample.
+        bool pairPlaced = false;
+        if (anyPair)
+        {
+            const double gWidth = tActive[(size_t) LFOTarget::OscWidth] ? modOffset[(size_t) LFOTarget::OscWidth] : 0.0;
+            const double gPan   = modOffset[(size_t) LFOTarget::OscPan];
+            for (int i = 0; i < 3; ++i)
+            {
+                if (! pairAct[i])
+                    continue;
+                const bool fading = pairFading[i];   // the fade advanced with the frequency above
+                const double x = pairX[i];
+                pairG1[i] = (float) (1.0 + x * (kInvSqrt2 - 1.0));
+                pairG2[i] = (float) (x * kInvSqrt2);
+                if (nCh > 1 && (fading || panMod || dualModOn))
+                {
+                    const double w = widthModOn ? OscMod::width(dualBaseWidth[i], gWidth, oscOffset.width[i]) : dualBaseWidth[i];
+                    const double base = generatorPan[(size_t) (PanOsc1 + i)];
+                    const double centre = panMod ? std::clamp(base + gPan + oscOffset.pan[i], -1.0, 1.0) : base;
+                    placePair(i, centre, w * x);
+                    pairPlaced = true;
+                }
+            }
+        }
+        // HRTF auto-pan: refresh each generator's HRIR kernel a few times per block (every 64
+        // samples) — cheap enough, smooth enough, and far below per-sample cost (128-tap reselect).
+        if (hrtfMode && (panMod || pairPlaced) && (sample & 63) == 0)
+            setHrtfPans();
 
         float channel[kMaxOutChannels] = {};
         auto addPanned = [&] (float s, int gen)
@@ -647,29 +849,70 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                 for (int c = 0; c < nCh; ++c) channel[c] += s * curGains[gen][c];
         };
 
+        // OSC DUAL (21.2): an oscillator whose pair sounds emits two sources - instance 1 on its own
+        // entry, instance 2 on the B entry, each with its blend gain. Without a pair: exactly as before.
+        auto addOsc = [&] (int i)
+        {
+            if (! pairAct[i])
+            {
+                addPanned(oscillators[i].nextSample() * oscGain[i], PanOsc1 + i);
+                return;
+            }
+            const float s1 = oscillators[i].nextSample(), s2 = dual[i].nextSample();
+            addPanned(s1 * pairG1[i] * oscGain[i], PanOsc1 + i);
+            addPanned(s2 * pairG2[i] * oscGain[i], PanOsc1B + i);
+        };
+        // A modulator's pair is summed (centred, each 1/sqrt2 at full blend): the summed pair beats, so the
+        // FM / ring depth swings at the DUAL rate - but it does not jump when the pair starts.
+        auto modulatorOf = [&] (int i)
+        {
+            if (! pairAct[i])
+                return oscillators[i].nextSample() * oscGain[i];
+            const float s1 = oscillators[i].nextSample(), s2 = dual[i].nextSample();
+            return (s1 * pairG1[i] + s2 * pairG2[i]) * oscGain[i];
+        };
+
         if (mixModeOn && a != b && mixMode == MixMode::FM)
         {
             // FM: OSC A modulates OSC B's frequency; the third OSC is additive. The modulator (OSC A) is
             // consumed, not emitted → no pan; the carrier is panned by OSC B, the third OSC by its own pan.
+            // 21.2: the FM offset uses OSC A's undetuned frequency; a carrier pair takes the same offset.
             const int o = 3 - a - b;
-            float modulator = oscillators[a].nextSample() * oscGain[a];
-            double fmOffset = modulator * oscillators[a].getFrequency() * 2.0;
-            addPanned(oscillators[b].nextSample(fmOffset) * oscGain[b], PanOsc1 + b);
-            addPanned(oscillators[o].nextSample() * oscGain[o],         PanOsc1 + o);
+            float modulator = modulatorOf(a);
+            double fmOffset = modulator * (pairAct[a] ? pairF0[a] : oscillators[a].getFrequency()) * 2.0;
+            if (! pairAct[b])
+                addPanned(oscillators[b].nextSample(fmOffset) * oscGain[b], PanOsc1 + b);
+            else
+            {
+                const float s1 = oscillators[b].nextSample(fmOffset), s2 = dual[b].nextSample(fmOffset);
+                addPanned(s1 * pairG1[b] * oscGain[b], PanOsc1 + b);
+                addPanned(s2 * pairG2[b] * oscGain[b], PanOsc1B + b);
+            }
+            addOsc(o);
         }
         else if (mixModeOn && a != b && mixMode == MixMode::RingMod)
         {
             // Ring: OSC A × OSC B (product panned by OSC B), + the third OSC (own pan).
+            // 21.2: a carrier pair multiplies each instance by the modulator, placed by its WIDTH.
             const int o = 3 - a - b;
-            float sa = oscillators[a].nextSample() * oscGain[a];
-            float sb = oscillators[b].nextSample() * oscGain[b];
-            addPanned(sa * sb * 2.0f,                            PanOsc1 + b);
-            addPanned(oscillators[o].nextSample() * oscGain[o], PanOsc1 + o);
+            float sa = modulatorOf(a);
+            if (! pairAct[b])
+            {
+                float sb = oscillators[b].nextSample() * oscGain[b];
+                addPanned(sa * sb * 2.0f, PanOsc1 + b);
+            }
+            else
+            {
+                const float s1 = oscillators[b].nextSample(), s2 = dual[b].nextSample();
+                addPanned(sa * (s1 * pairG1[b] * oscGain[b]) * 2.0f, PanOsc1 + b);
+                addPanned(sa * (s2 * pairG2[b] * oscGain[b]) * 2.0f, PanOsc1B + b);
+            }
+            addOsc(o);
         }
         else
         {
             for (int i = 0; i < 3; ++i)
-                addPanned(oscillators[i].nextSample() * oscGain[i], PanOsc1 + i);
+                addOsc(i);
         }
 
         // Noise + Karplus + wavetable + sub, each panned by its own generator pan.
@@ -783,4 +1026,11 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     subOsc.setAmplitude(baseSubLevel);
     for (int i = 0; i < 3; ++i) oscillators[i].setDetuneAmount(baseDetune[(size_t) i]);
     for (int i = 0; i < 3; ++i) oscillators[i].setRound(baseRound[(size_t) i]);   // 21.11
+    for (int i = 0; i < 3; ++i)   // 21.2: the pairs that sounded this block, likewise
+        if (pairAct[i])
+        {
+            dual[i].setFrequency(baseFrequencies[i]);
+            dual[i].setDetuneAmount(baseDetune[(size_t) i]);
+            dual[i].setRound(baseRound[(size_t) i]);
+        }
 }

@@ -732,7 +732,8 @@ Per sample:
 
 **[`DSP/ChannelStrip.h`](Glossary.md#channelstrip)** is the channel-agnostic voice bus:
 `kMaxOutChannels = 2` (a later surround phase raises it),
-`kNumPanGenerators = 11` (OSC 1–3, SUB, NOISE, KARPLUS, WAVETABLE, SAMPLER L/R, GRAIN L/R),
+`kNumPanGenerators = 14` (OSC 1–3, SUB, NOISE, KARPLUS, WAVETABLE, SAMPLER L/R, GRAIN L/R, and
+the OSC DUAL second instances OSC 1B–3B, placed by the voice only while a pair runs, Story 21.2),
 `positionToGains()` returns 1.0 for mono (byte-identical legacy path) or
 equal-power cos/sin for stereo. The voice's legacy single-channel FX members
 are reference aliases onto `strips[0]`, so all pre-stereo code paths still
@@ -819,7 +820,7 @@ voice** (`binaural[kNumPanGenerators]`, `hrtf[kNumPanGenerators]`).
   enable-param IDs. **Append-only** — indices are persisted in presets and
   [DAW](Glossary.md#daw) state.
 - **Catalog**: `DSP/ModMatrixCatalog.h` (`ModDest`) provides the two-step UI
-  vocabulary **MODULE → PARAM** (max 6 params per module, `kMaxParams`).
+  vocabulary **MODULE → PARAM** (max 9 params per module, `kMaxParams`).
   Per-OSC modules carry `oscIndex 0..2` (only that oscillator moves); "Alle
   OSC" carries `-1` (classic global behaviour).
 
