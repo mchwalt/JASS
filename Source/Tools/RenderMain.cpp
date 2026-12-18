@@ -2175,7 +2175,8 @@ namespace
                       << " (" << worst / std::max (ref, 1.0e-9f) << "x)" << std::endl;
             expect (worst <= 1.5f * ref, "DUAL 0 -> 10 -> 0 on a held sine: largest per-sample step within 1.5x the steady state (L and R)");
             expect (correlationOf (up) < 0.5, "...and DUAL 10 at WIDTH 1 is wide while it is up");
-            // WAVE into the SuperSaw with DUAL up, and back: finite, the pair stops / starts
+            // WAVE into the SuperSaw with DUAL up, and back: finite, the pair keeps running on both
+            // (the SuperSaw takes DUAL since 2026-12-18)
             setParam (*r.p, ID::oscDual (1), 20.0f);
             r.run (0.3);
             setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::SuperSaw);
@@ -2183,12 +2184,13 @@ namespace
             setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::Sawtooth);
             const auto back = renderLR (r, 0.5);
             const LR ssTail { { ss.l.begin() + 4800, ss.l.end() }, { ss.r.begin() + 4800, ss.r.end() } };
-            expect (allFinite (ss) && allFinite (back) && correlationOf (ssTail) > 0.999 && correlationOf (back) < 0.9,
-                    "WAVE -> SuperSaw with DUAL up: the pair fades out (L == R), back to a saw: it fades in again");
+            expect (allFinite (ss) && allFinite (back) && correlationOf (ssTail) < 0.9 && correlationOf (back) < 0.9,
+                    "WAVE -> SuperSaw -> saw with DUAL up: finite, the pair stays wide on both waves");
         }
 
         {   // The SuperSaw's shared phase seed: WAVE -> SuperSaw -> saw on a held note steps it for instance 1
-            // (its own legitimate step); with DUAL up the pair must not add a step (instance 2 never gets it).
+            // (its own legitimate step); with DUAL up the pair must not add a step (instance 2 copies
+            // instance 1's phases instead of drawing its own).
             auto seedSteps = [&patch] (float dual)
             {
                 Rig r;
@@ -2250,11 +2252,90 @@ namespace
             expect (dW <= 1.0e-6f, "Velocity -> OSC 1 > WIDTH (amount 1) == the WIDTH knob at base + 0.5, L and R");
         }
 
-        {   // AC 6: SuperSaw ignores DUAL / WIDTH - the centred mono SuperSaw, L == R
-            const auto ss = held (WaveformType::SuperSaw, 20.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+        {   // AC 6 (changed 2026-12-18): the SuperSaw takes DUAL / WIDTH like every wave. DUAL 0 stays the
+            // centred mono SuperSaw (L == R); DUAL 20 / WIDTH 1 is wide, at the level of DUAL 0, and its
+            // instance 2 copies instance 1's random phases - the note-on steps the shared seed exactly
+            // as at DUAL 0.
+            const std::uint32_t s0 = Oscillator::phaseSeedForTest();
+            const auto mono = held (WaveformType::SuperSaw, 0.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+            const std::uint32_t s1 = Oscillator::phaseSeedForTest();
+            const auto wide = held (WaveformType::SuperSaw, 20.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+            const std::uint32_t s2 = Oscillator::phaseSeedForTest();
             float dmax = 0.0f, peak = 0.0f;
-            for (size_t i = 0; i < ss.l.size(); ++i) { dmax = std::max (dmax, std::abs (ss.l[i] - ss.r[i])); peak = std::max (peak, std::abs (ss.l[i])); }
-            expect (peak > 0.01f && dmax <= 1.0e-6f * std::max (1.0f, peak), "SuperSaw with DUAL 20 / WIDTH 1: no pair, L == R (centred mono)");
+            for (size_t i = 0; i < mono.l.size(); ++i) { dmax = std::max (dmax, std::abs (mono.l[i] - mono.r[i])); peak = std::max (peak, std::abs (mono.l[i])); }
+            auto power = [] (const LR& x) { double e = 0.0; for (size_t i = 0; i < x.l.size(); ++i) e += (double) x.l[i] * x.l[i] + (double) x.r[i] * x.r[i]; return e; };
+            const double levelDb = 10.0 * std::log10 (std::max (power (wide), 1.0e-30) / std::max (power (mono), 1.0e-30));
+            std::cout << "        SuperSaw DUAL 20 / WIDTH 1: correlation " << correlationOf (wide) << ", level vs DUAL 0 "
+                      << levelDb << " dB" << std::endl;
+            expect (peak > 0.01f && dmax <= 1.0e-6f * std::max (1.0f, peak), "SuperSaw at DUAL 0: no pair, L == R (centred mono)");
+            expect (allFinite (wide) && correlationOf (wide) < 0.5, "SuperSaw with DUAL 20 / WIDTH 1: the pair sounds, wide");
+            expect (std::abs (levelDb) < 1.5, "SuperSaw with DUAL 20: level within 1.5 dB of DUAL 0");
+            expect ((std::uint32_t) (s2 - s1) == (std::uint32_t) (s1 - s0), "SuperSaw with DUAL up: the note-on steps the phase seed exactly as at DUAL 0");
+        }
+
+        {   // The twin's phase copy itself (review 2026-12-18): instance 2 = instance 1's seven random
+            // phases + 0.25 each, no seed step; setWaveformForPair into the SuperSaw draws no phases.
+            Oscillator a, b;
+            a.setSampleRate (48000.0); a.setFrequency (262.0); a.setEnabled (true);
+            a.setWaveform (WaveformType::SuperSaw);
+            a.reset();
+            const std::uint32_t before = Oscillator::phaseSeedForTest();
+            b.setWaveformForPair (WaveformType::Sine);
+            b.resetToPhase (0.0);
+            b.setWaveformForPair (WaveformType::SuperSaw);
+            const bool untouched = Oscillator::phaseSeedForTest() == before && b.phaseForTest (0) == 0.0 && b.phaseForTest (6) == 0.0;
+            b.resetToPhasesOf (a, 0.25);
+            double worst = 0.0, spread = 0.0;
+            for (int k = 0; k < 7; ++k)
+            {
+                const double want = a.phaseForTest (k) + 0.25 - std::floor (a.phaseForTest (k) + 0.25);
+                worst  = std::max (worst, std::abs (b.phaseForTest (k) - want));
+                spread = std::max (spread, std::abs (b.phaseForTest (k) - b.phaseForTest (0)));
+            }
+            expect (untouched, "setWaveformForPair into the SuperSaw: no seed step, no phases drawn");
+            expect (worst < 1.0e-12 && spread > 1.0e-3 && Oscillator::phaseSeedForTest() == before,
+                    "resetToPhasesOf: the twin's seven phases = instance 1's + 0.25, not all alike, no seed step");
+        }
+
+        {   // WAVE Saw -> SuperSaw on a held note with the pair running (WIDTH 1: L = instance 1, R = instance 2):
+            // the twin starts from instance 1's fresh phases, so its first 5 ms peak like instance 1's -
+            // seven saws started in step would peak about twice as high.
+            Rig r;
+            patch (r, {}, WaveformType::Sawtooth, 20.0f, 1.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.3);
+            setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::SuperSaw);
+            const auto sw = renderLR (r, 0.05);
+            float pl = 0.0f, pr = 0.0f;
+            for (size_t i = 0; i < 240 && i < sw.l.size(); ++i) { pl = std::max (pl, std::abs (sw.l[i])); pr = std::max (pr, std::abs (sw.r[i])); }
+            std::cout << "        Saw -> SuperSaw with the pair running, first 5 ms peak R / L: " << pr / std::max (pl, 1.0e-9f) << std::endl;
+            expect (pl > 0.01f && pr <= 1.5f * pl, "WAVE -> SuperSaw mid-note: the twin starts from instance 1's phases (R peak within 1.5x of L)");
+        }
+
+        {   // MIX reaches the twin: at WIDTH 1 L (instance 1) and R (instance 2) carry the same power at MIX 0 and 1
+            bool same = true;
+            for (float mix : { 0.0f, 1.0f })
+            {
+                Rig r;
+                patch (r, {}, WaveformType::SuperSaw, 20.0f, 1.0f);
+                setParam (*r.p, ID::oscSsMix (1), mix);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 1.0);
+                double el = 0.0, er = 0.0;
+                for (size_t i = 0; i < x.l.size(); ++i) { el += (double) x.l[i] * x.l[i]; er += (double) x.r[i] * x.r[i]; }
+                const double d = 10.0 * std::log10 (std::max (er, 1.0e-30) / std::max (el, 1.0e-30));
+                std::cout << "        SuperSaw pair at MIX " << mix << ": R vs L " << d << " dB" << std::endl;
+                same = same && el > 1.0e-6 && std::abs (d) < 0.5;
+            }
+            expect (same, "SuperSaw pair: MIX 0 and 1 reach the twin (L and R power within 0.5 dB)");
+        }
+
+        {   // Kunstkopf with a SuperSaw pair: finite, audible
+            const auto k = held (WaveformType::SuperSaw, 20.0f, 1.0f, (int) OutputMode::Kunstkopf, 1.0);
+            float peak = 0.0f;
+            for (size_t i = 0; i < k.l.size(); ++i) peak = std::max ({ peak, std::abs (k.l[i]), std::abs (k.r[i]) });
+            expect (allFinite (k) && peak > 0.01f, "SuperSaw pair in Kunstkopf: finite and audible");
         }
 
         {   // AC 7: CROSS MOD

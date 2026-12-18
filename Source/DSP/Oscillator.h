@@ -59,14 +59,47 @@ public:
     }
     // DUAL (Story 21.2): the note-on of an oscillator pair's second instance - every unison phase at
     // the same fixed offset (cycles), the state cleared. Deterministic: no random seed is stepped.
-    // Never used for the SuperSaw (the pair is not rendered there).
+    // Not for the SuperSaw: its seven saws would start coherent (resetToPhasesOf there).
     void resetToPhase(double offset)
     {
         phases.fill(offset - std::floor(offset));
         clearState();
     }
+    // DUAL on the SuperSaw (21.2 follow-up, 2026-12-18): instance 2 takes instance 1's seven random
+    // phases, each shifted by offset - its own free-running start without stepping the shared seed.
+    void copyPhasesFrom(const Oscillator& src, double offset)
+    {
+        for (size_t k = 0; k < phases.size(); ++k)
+        {
+            const double p = src.phases[k] + offset;
+            phases[k] = p - std::floor(p);
+        }
+    }
+    void resetToPhasesOf(const Oscillator& src, double offset)
+    {
+        copyPhasesFrom(src, offset);
+        clearState();
+    }
+    // A pair's instance 2 following instance 1's WAVE: setWaveform without the random phases on the
+    // way into the SuperSaw (the voice copies them from instance 1 instead, never stepping the seed).
+    void setWaveformForPair(WaveformType type)
+    {
+        if (type == WaveformType::SuperSaw && waveform != WaveformType::SuperSaw)
+        {
+            hpIn = 0.0; hpOut = 0.0;
+        }
+        waveform = type;
+    }
+    // The SuperSaw MIX gains of another oscillator (the pair's instance 1).
+    void copySuperSawMixFrom(const Oscillator& o)
+    {
+        superSawCentre = o.superSawCentre;
+        superSawSide   = o.superSawSide;
+    }
     // The SuperSaw's shared phase seed as it stands (selftest only: proves DUAL never steps it).
     static std::uint32_t phaseSeedForTest();
+    // One unison / SuperSaw phase (selftest only: proves the pair's phase copy).
+    double phaseForTest(int k) const { return phases[(size_t) k]; }
     // OSC wave view (Story 21.12): the wave and a note-on with the GIVEN start phases instead of
     // random ones, so a picture is the same every time and no shared random seed is stepped.
     // UI / selftest only - never called on the audio path.

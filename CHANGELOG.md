@@ -24,11 +24,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   to the single oscillator. Decisions behind it (maintainer 2026-12-16): two knobs and no switch -
   DUAL 0 without a DUAL routing means no second copy is computed at all, so old presets render bit-identically (null
   test) and cost nothing extra; WIDTH acts only with DUAL, because two copies at the same pitch
-  would comb-filter each note; DUAL and WIDTH are greyed on the SuperSaw, which stays mono by design
-  (21.10 - to be revisited by ear); no automatic 'bass stays mono' rule - a split bass on layer B
-  simply keeps WIDTH 0. Turning DUAL up from or back to 0 during a held note, or switching WAVE into
-  or out of the SuperSaw, fades the pair in or out over 10 ms - level, placement and pitch offset
-  together - instead of clicking. In Mono and
+  would comb-filter each note; DUAL works on every wave, the SuperSaw included (first greyed there,
+  opened 2026-12-18 by the maintainer: a wide SuperSaw from DUAL + WIDTH in Stereo-Pan instead of
+  Pseudo-Stereo's delay trick; the twin takes the first copy's seven random start phases, shifted,
+  so its saws do not start in step); no automatic 'bass stays mono' rule - a split bass on layer B
+  simply keeps WIDTH 0. Turning DUAL up from or back to 0 during a held note fades the pair in or
+  out over 10 ms - level, placement and pitch offset together - instead of clicking. In Mono and
   Pseudo-Stereo the pair is summed (DUAL beats, WIDTH does nothing); in Binaural and Kunstkopf each
   copy gets its own 3D placement. With CROSS MOD a DUAL modulator is summed (it stays centred), a
   DUAL carrier is placed by its WIDTH; the summed modulator beats, so the FM index or ring depth

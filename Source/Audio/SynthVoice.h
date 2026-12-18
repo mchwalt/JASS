@@ -190,7 +190,8 @@ public:
 private:
     Oscillator oscillators[3];
     // OSC DUAL (Story 21.2). dual[i] is oscillator i's second instance, configured (mirrored from
-    // oscillators[i]) and reset only while its pair runs, and never given the SuperSaw. pairOn is
+    // oscillators[i]) and reset only while its pair runs (on the SuperSaw with instance 1's phases,
+    // shifted - it never steps the shared seed). pairOn is
     // whether the pair should sound (pairWanted); pairFade ramps it in / out over kPairFadeSeconds
     // when that changes during a held note (at note-on it is set to its end state).
     Oscillator dual[3];
@@ -204,6 +205,7 @@ private:
     bool dualRouted (int i) const noexcept;   // a live MOD MATRIX routing to OSC i > DUAL or Alle OSC > DUAL
     bool pairWanted (int i) const noexcept;   // the one rule: does oscillator i's pair run?
     void startPair (int i) noexcept;          // reset instance 2 and its panners
+    void resetPairPhases (int i) noexcept;    // instance 2's start phases (SuperSaw: instance 1's, shifted)
     void mirrorDual (int i) noexcept;         // instance 1's settings onto instance 2
     Oscillator subOsc;            // sub-oscillator: tracks OSC1 pitch, octave(s) down
     AdsrEnvelope envelope;

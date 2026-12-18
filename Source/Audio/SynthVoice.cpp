@@ -109,7 +109,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
         if (pairOn[i])
         {
             mirrorDual(i);
-            dual[i].resetToPhase(kPairStartPhase);
+            resetPairPhases(i);
         }
     }
     if (pluckEnabled)
@@ -168,34 +168,47 @@ bool SynthVoice::dualRouted(int i) const noexcept
     return false;
 }
 
-// The one rule, for note-on and for every block: the pair runs while DUAL is up (knob or routing),
-// the oscillator is on and its wave is not the SuperSaw (mono by design, 21.10). WIDTH alone starts
-// nothing: two equal-pitch instances would be a static comb per note.
+// The one rule, for note-on and for every block: the pair runs while DUAL is up (knob or routing)
+// and the oscillator is on - the SuperSaw included since 2026-12-18 (maintainer: a wide SuperSaw in
+// Stereo-Pan instead of Pseudo-Stereo). WIDTH alone starts nothing: two equal-pitch instances would
+// be a static comb per note.
 bool SynthVoice::pairWanted(int i) const noexcept
 {
     return oscillators[i].isEnabled()
-        && oscillators[i].getWaveform() != WaveformType::SuperSaw
         && (dualBaseCents[i] > 0.0 || dualRouted(i));
+}
+
+// Instance 2's start phases: the fixed offset for every wave; on the SuperSaw instance 1's seven
+// random phases shifted by that offset (all seven at one phase would start coherent).
+void SynthVoice::resetPairPhases(int i) noexcept
+{
+    if (oscillators[i].getWaveform() == WaveformType::SuperSaw)
+        dual[i].resetToPhasesOf(oscillators[i], kPairStartPhase);
+    else
+        dual[i].resetToPhase(kPairStartPhase);
 }
 
 // A pair that starts during a held note: instance 2 from its fixed offset, its panners without
 // the stale ITD / HRIR history of an earlier run.
 void SynthVoice::startPair(int i) noexcept
 {
-    dual[i].resetToPhase(kPairStartPhase);
+    resetPairPhases(i);
     binaural[(size_t) (PanOsc1B + i)].reset();
     hrtf[(size_t) (PanOsc1B + i)].reset();
 }
 
-// Instance 1's settings (as the block push or a per-sample apply left them) onto instance 2. The
-// SuperSaw is never handed over: a pair fading out under it keeps its last wave.
+// Instance 1's settings (as the block push or a per-sample apply left them) onto instance 2. Into
+// the SuperSaw instance 2 takes instance 1's phases (shifted), never a random seed step of its own.
 void SynthVoice::mirrorDual(int i) noexcept
 {
     const auto& s = oscillators[i];
     auto& d = dual[i];
     d.setEnabled(s.isEnabled());
-    if (s.getWaveform() != WaveformType::SuperSaw)
-        d.setWaveform(s.getWaveform());
+    const bool intoSuperSaw = s.getWaveform() == WaveformType::SuperSaw && d.getWaveform() != WaveformType::SuperSaw;
+    d.setWaveformForPair(s.getWaveform());
+    if (intoSuperSaw)
+        d.copyPhasesFrom(s, kPairStartPhase);
+    d.copySuperSawMixFrom(s);
     d.setAmplitude(s.getAmplitude());
     d.setUnisonCount(s.getUnisonCount());
     d.setDetuneAmount(s.getDetuneAmount());
