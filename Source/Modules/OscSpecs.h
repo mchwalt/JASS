@@ -39,9 +39,6 @@ namespace Modules
             { p + "Dual",      "Dual",         "DUAL",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 50.0f, 0.01f, 0.5f), 0.0f, {}, {}, LFOTarget::OscDual },
             { p + "Width",     "Width",        "WIDTH",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscWidth },
         };
-        for (auto& ps : m.params)   // DUAL reads in cents
-            if (ps.id == p + "Dual")
-                ps.textFromValue = [] (double v) { return juce::String (v, v < 10.0 ? 1 : 0) + " ct"; };
         m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Dual", p + "Width", p + "Amp", p + "Pan" };
         return m;
     }

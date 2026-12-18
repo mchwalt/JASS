@@ -2264,12 +2264,30 @@ namespace
             float dmax = 0.0f, peak = 0.0f;
             for (size_t i = 0; i < mono.l.size(); ++i) { dmax = std::max (dmax, std::abs (mono.l[i] - mono.r[i])); peak = std::max (peak, std::abs (mono.l[i])); }
             auto power = [] (const LR& x) { double e = 0.0; for (size_t i = 0; i < x.l.size(); ++i) e += (double) x.l[i] * x.l[i] + (double) x.r[i] * x.r[i]; return e; };
-            const double levelDb = 10.0 * std::log10 (std::max (power (wide), 1.0e-30) / std::max (power (mono), 1.0e-30));
+            // Level: one second of one note depends on the random phase draw (slowly beating saws at a
+            // small DETUNE; the selftest's seed is also stepped by another thread, so the draw varies
+            // run to run - a 1 s compare swung by more than 1.5 dB once, 2026-12-19). Hence DETUNE 0.5
+            // (faster beating) and the mean over four notes of 2 s each.
+            auto levelOf = [&patch, &power] (float dual)
+            {
+                double e = 0.0;
+                for (int note : { 57, 60, 64, 67 })
+                {
+                    Rig r;
+                    patch (r, {}, WaveformType::SuperSaw, dual, 1.0f);
+                    setParam (*r.p, ID::oscUniDetune (1), 0.5f);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+                    r.run (0.2);
+                    e += power (renderLR (r, 2.0));
+                }
+                return e;
+            };
+            const double levelDb = 10.0 * std::log10 (std::max (levelOf (20.0f), 1.0e-30) / std::max (levelOf (0.0f), 1.0e-30));
             std::cout << "        SuperSaw DUAL 20 / WIDTH 1: correlation " << correlationOf (wide) << ", level vs DUAL 0 "
                       << levelDb << " dB" << std::endl;
             expect (peak > 0.01f && dmax <= 1.0e-6f * std::max (1.0f, peak), "SuperSaw at DUAL 0: no pair, L == R (centred mono)");
             expect (allFinite (wide) && correlationOf (wide) < 0.5, "SuperSaw with DUAL 20 / WIDTH 1: the pair sounds, wide");
-            expect (std::abs (levelDb) < 1.5, "SuperSaw with DUAL 20: level within 1.5 dB of DUAL 0");
+            expect (std::abs (levelDb) < 1.0, "SuperSaw with DUAL 20: level within 1 dB of DUAL 0 (DETUNE 0.5, mean of four 2 s notes)");
             expect ((std::uint32_t) (s2 - s1) == (std::uint32_t) (s1 - s0), "SuperSaw with DUAL up: the note-on steps the phase seed exactly as at DUAL 0");
         }
 

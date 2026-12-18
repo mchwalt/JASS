@@ -132,14 +132,20 @@ jobs:
           VER="${{ needs.version.outputs.calver }}"
           OUT="JASS-${{ matrix.name }}-v${VER}"
           mkdir -p "stage/${OUT}"
-          # Locate the produced artefact dirs regardless of the generator's config subfolder.
-          SA=$(find build -type d -path '*JASS_artefacts*' -name Standalone | head -1)
-          V3=$(find build -type d -path '*JASS_artefacts*' -name VST3 | head -1)
+          # Locate the produced Release artefact dirs. Only under Release/: on Windows the multi-config
+          # build also leaves an empty Debug/VST3 (a bare desktop.ini), and a plain find picked that
+          # one - the Windows zips shipped without the plug-in (noticed 2026-12-19 on v2026.12.2).
+          SA=$(find build -type d -path '*JASS_artefacts/Release/*' -name Standalone | head -1)
+          V3=$(find build -type d -path '*JASS_artefacts/Release/*' -name VST3 | head -1)
           echo "Standalone: $SA"
           echo "VST3:       $V3"
           [ -n "$SA" ] && cp -r "$SA"/. "stage/${OUT}/" || echo "WARN: no Standalone dir"
           [ -n "$V3" ] && cp -r "$V3"/. "stage/${OUT}/" || echo "WARN: no VST3 dir"
           ls -R "stage/${OUT}"
+          # Never publish a zip whose plug-in bundle holds no binary.
+          if ! find "stage/${OUT}/JASS.vst3/Contents" -type f \( -name '*.vst3' -o -name '*.so' -o -name 'JASS' \) 2>/dev/null | grep -q .; then
+            echo "ERROR: JASS.vst3 has no plug-in binary"; exit 1
+          fi
           echo "OUT=${OUT}" >> "$GITHUB_ENV"
 
       - name: Zip (Windows)
