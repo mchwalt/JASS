@@ -32,7 +32,12 @@ Needs numpy and the `cma` package - the one exception to the standard-library ru
    render 1 (a single-layer preset keeps the live LAYERS, so an A LVL fader at 0 would make the
    baseline silent) - unless run.json fixes or searches that id. The report notes the pin.
 2. The start values of the searched parameters are read (`param.get`); render 1 is the start
-   as loaded (no `param.set` before it, unless a start value lies outside the space).
+   as loaded (no `param.set` before it, unless a start value lies outside the space). The report
+   (and stderr) notes searched knobs the start cannot play: a generator PAN or OSC WIDTH while
+   STEREO MODE is Mono / Pseudo-Stereo (`app.reset` leaves Pseudo-Stereo - set `outputMode`
+   Stereo-Pan in `start.params`; the LAYERS balance `layerAPan` / `layerBPan` acts in every mode
+   and is not named), and `osc<n>Width` searched while `osc<n>Dual` stays 0. Notes only, the run
+   goes on.
 3. Every candidate: `param.set` for each searched parameter, `render` of the stimulus at the
    reference clip's length, score. The best render so far is kept as `best.wav`.
 4. Stops at `--budget` renders, at a plateau (`plateau` generations without a 0.1 % gain,
@@ -135,7 +140,7 @@ does not count), mono mix; lower is better, 0 = identical.
 timbre (`timbreMean`, `timbreSeq`), the level over time (`envelope`) and the stereo width
 (`width`). The stage-2 parts add what an average misses: the **attack's** brightness
 (`timbreAttack` - how bright the attack is: a filter that rings brighter at the start), the **motion** of a held sound
-(`motion` - two detuned oscillators beating, a tremolo, a slow LFO) and the **width motion**
+(`motion` - two detuned oscillators or one DUAL pair beating, a tremolo, a slow LFO) and the **width motion**
 (`widthMotion` - a stereo image that moves rather than one that is just wide). The report
 shows the total with the stage-1 subtotal beside it (totals of runs before stage 2 compare with
 the subtotal), the attack's spectral centroid of reference and best render in 0-30 / 30-100 /
@@ -191,6 +196,10 @@ change it for a clip.
 
    The first scores the hand-made Light Pad on the same clip (render 1 is the preset as saved);
    the second should end lower by the metric and better by ear - or its report says why not.
+   Since 2026-12-18 both build the width from ONE OSC: `light-pad.json` starts in Stereo-Pan and
+   searches `osc1Dual` / `osc1Width` instead of a second oscillator, and 'Light Pad' itself is the
+   one-dual-OSC version (the two-OSC original is in `%AppData%\JASS\PresetsBackup`) - scores of
+   runs before that date measured the two-OSC preset and do not compare.
 5. Ctrl+C during a run: the report is written, the best patch set through a fresh connection.
 6. **Self-test, beating:** `examples/beat-selftest.json` (two saws, OSC 2 searched between 262
    and 270 Hz, the target 265 Hz beats at 3 Hz):
@@ -202,6 +211,14 @@ change it for a clip.
    run should end at 265 Hz with the same strongest motion band as the reference. If the control
    run finds 265 Hz too, it is because both oscillators start in phase, so the right render is
    sample for sample the reference.
+
+7. **Self-test, DUAL / WIDTH:** `examples/dual-selftest.json` (one saw in Stereo-Pan, `osc1Dual`
+   and `osc1Width` searched; the target DUAL 20 / WIDTH 0.8 beats at 3 Hz and sits at -0.8 / +0.8):
+
+       python -I tools/match/jass_match.py --spec tools/match/examples/dual-selftest.json --make-ref %APPDATA%\JASS\Match\selftest-dual.wav --end-session
+       python -I tools/match/jass_match.py --spec tools/match/examples/dual-selftest.json --ref %APPDATA%\JASS\Match\selftest-dual.wav
+
+   `motion` has to find DUAL, `width` / `widthMotion` WIDTH. Not yet run live (2026-12-18).
 
 ## The blueprint (Story 19.5a)
 
@@ -286,7 +303,12 @@ module and once as its switch param (`filterOn`); two lines may both switch the 
 module. Also refused: a must line whose default or alternative switches no module on (by module
 or by its switch param), two line ids that give the same audition file name, unknown frame keys,
 a `measurements.json` without `meta.note` / `meta.reference` / the onset and hold end, and a
-blueprint `note` / `reference` other than the measured one. It notes when M5 shows a peak sweep but no line names M5. `--live`
+blueprint `note` / `reference` other than the measured one. It notes when M5 shows a peak sweep but no line names M5,
+and - only once nothing is refused - per build (the default and each alternative, from reset) a
+generator PAN or OSC WIDTH set while MODE is Mono / Pseudo-Stereo (no `outputMode` in the frame =
+Pseudo-Stereo), an `outputMode` that is no MODE choice, and `osc<n>Width` set while `osc<n>Dual`
+is 0. A wide, beating stereo line is one OSC with `osc<n>Dual` + `osc<n>Width` in Stereo-Pan, not
+two oscillators panned apart. `--live`
 also asks the running JASS for every param id, choice text, range and module switch
 (`param.get`, read-only, no session). `show` and `check` take any folder holding
 `blueprint.json` + `measurements.json`, also `examples/blueprint-example/`.

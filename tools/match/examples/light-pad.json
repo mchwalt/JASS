@@ -1,13 +1,14 @@
 {
-  "comment": "The Light in transit pad. Window: a held chord or note from the reference stem; copy this file to %AppData%\\JASS\\Match\\ and set note/length there to what plays in the window. Compare with the hand-made 'Light Pad' via light-pad-score.json.",
+  "comment": "The Light in transit pad. Since 21.2 one OSC carries the width: a DUAL pair spread by WIDTH, in Stereo-Pan (in Mono / Pseudo-Stereo WIDTH does nothing). Window: a held chord or note from the reference stem; copy this file to %AppData%\\JASS\\Match\\ and set note/length there to what plays in the window. Compare with the hand-made 'Light Pad' via light-pad-score.json.",
   "mode": "note",
   "start": {
     "reset": true,
     "modules": {
       "filter": true,
-      "osc2": true
+      "stereo": true
     },
     "params": {
+      "outputMode": "Stereo-Pan",
       "osc1UniVoices": 3
     }
   },
@@ -23,13 +24,15 @@
       "Triangle",
       "SuperSaw"
     ],
-    "osc2Wave": [
-      "Sawtooth",
-      "Square",
-      "Triangle",
-      "SuperSaw"
-    ],
     "osc1UniDetune": [
+      0.0,
+      1.0
+    ],
+    "osc1Dual": [
+      0.0,
+      50.0
+    ],
+    "osc1Width": [
       0.0,
       1.0
     ],

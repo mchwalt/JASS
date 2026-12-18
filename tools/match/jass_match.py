@@ -39,6 +39,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import time
@@ -508,6 +509,37 @@ def apply_start(eng, run, notes=None):
     return pinned
 
 
+# Output modes in which every generator PAN and OSC WIDTH does nothing (the rack greys them there).
+PAN_DEAD_MODES = ("Mono", "Pseudo-Stereo")
+PAN_RE = re.compile(r"^(?!b?layer[AB]Pan$)b?[A-Za-z0-9]*Pan[LR]?$")   # LAYERS balance acts in every mode
+DUAL_RE = re.compile(r"^(b?)osc([123])(Dual|Width)$")
+
+
+def space_notes(eng, coords):
+    """Searched knobs that cannot be heard where the run starts - the search would spend budget on
+    a flat dimension. Read at the start (after apply_start); information only, never refused."""
+    ids = {c.id: c for c in coords}
+    out = []
+    stereo = sorted(pid for pid in ids if PAN_RE.match(pid) or (DUAL_RE.match(pid) and pid.endswith("Width")))
+    if stereo and "outputMode" not in ids:
+        mode = str(eng.call("param.get", {"id": "outputMode"}).get("text", ""))
+        if mode in PAN_DEAD_MODES:
+            out.append(f"{', '.join(stereo)}: MODE is {mode} (STEREO), where generator PAN and OSC WIDTH do "
+                       "nothing - set start.params.outputMode to Stereo-Pan")
+    done = set()
+    for pid in ids:
+        m = DUAL_RE.match(pid)
+        if not m or (m.group(1), m.group(2)) in done:
+            continue
+        pre, n = m.group(1), m.group(2)
+        done.add((pre, n))
+        dual, width = f"{pre}osc{n}Dual", f"{pre}osc{n}Width"
+        if width in ids and dual not in ids and (eng.call("param.get", {"id": dual}).get("value") or 0) == 0:
+            out.append(f"{width} is searched while {dual} stays 0 - WIDTH only spreads the DUAL pair; "
+                       f"search {dual} too or fix it above 0 in start.params (unless a MOD MATRIX routing drives DUAL)")
+    return out
+
+
 # ---- the loop ------------------------------------------------------------------------------
 
 class Run:
@@ -631,6 +663,9 @@ class Run:
                                       f"the search starts at {_fmt(c.value(xi))}")
                 x0.append(xi)
                 self.start_values[c.id] = infop.get("text") if c.discrete else infop.get("value")
+            for note in space_notes(eng, self.coords):
+                self.notes.append(note)
+                print(f"jass_match: note - {note}", file=sys.stderr)
             self.search(eng, x0)
         except KeyboardInterrupt:
             self.stop_reason = self.stop_reason or "interrupted (Ctrl+C)"

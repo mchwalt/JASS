@@ -706,7 +706,49 @@ def check_blueprint(bp, m):
             for _, ln, _ in good):
         W.append("M5 shows a peak sweep (peak times later at lower partials) but no line names an M5 "
                  "measurement - a resonant, swept filter line is expected")
+    if not P:
+        W.extend(stereo_warnings(bp))
     return P, W
+
+
+OUTPUT_MODES = ("Mono", "Pseudo-Stereo", "Stereo-Pan", "Binaural", "Kunstkopf (HRTF)")   # StereoSpecs.h order
+
+
+def stereo_warnings(bp):
+    """Builds that set knobs their output mode cannot play: generator PAN / OSC WIDTH in Mono or
+    Pseudo-Stereo (app.reset leaves Pseudo-Stereo), and WIDTH without DUAL."""
+    W = []
+    for name, _, _, pars in builds(bp):
+        mode = pars.get("outputMode", "Pseudo-Stereo")
+        if isinstance(mode, str) and mode.strip().lstrip("-").replace(".", "", 1).isdigit():
+            mode = float(mode)
+        if isinstance(mode, (int, float)) and not isinstance(mode, bool) and 0 <= int(mode) < len(OUTPUT_MODES):
+            mode = OUTPUT_MODES[int(mode)]
+        elif str(mode) not in OUTPUT_MODES:
+            W.append(f"build {name}: outputMode '{mode}' is none of {', '.join(OUTPUT_MODES)} - the PAN / WIDTH check is skipped")
+
+        def on(pid):
+            v = pars.get(pid, 0)
+            if isinstance(v, str):
+                try:
+                    v = float(v)
+                except ValueError:
+                    return False
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0
+        moved = sorted(pid for pid in pars if (jass_match.PAN_RE.match(pid) or
+                       (jass_match.DUAL_RE.match(pid) and pid.endswith("Width"))) and on(pid))
+        if moved and str(mode) in jass_match.PAN_DEAD_MODES:
+            W.append(f"build {name}: {', '.join(moved)} set, but MODE is {mode} - generator PAN and OSC WIDTH "
+                     "do nothing there; put outputMode Stereo-Pan into the frame")
+        for pid in pars:
+            m = jass_match.DUAL_RE.match(pid)
+            if not m or m.group(3) != "Width" or not on(pid):
+                continue
+            dual = f"{m.group(1)}osc{m.group(2)}Dual"
+            if not on(dual):
+                W.append(f"build {name}: {pid} set while {dual} is 0 - WIDTH only spreads the DUAL pair "
+                         "(unless a MOD MATRIX routing drives DUAL)")
+    return list(dict.fromkeys(W))
 
 
 def _switches(mods, pars):

@@ -1333,6 +1333,71 @@ def loop_detune_checks():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def dual_checks():
+    """21.2: DUAL / WIDTH / PAN knobs the start cannot play are named before the search (match)
+    and per build (blueprint check); every example spec still loads."""
+    class Live:
+        def __init__(self, vals):
+            self.vals = vals
+
+        def call(self, cmd, args):
+            v = self.vals.get(args["id"], 0)
+            return {"value": v, "text": v} if isinstance(v, str) else {"value": v, "text": str(v)}
+
+    def coords(space):
+        return jass_match.load_spec({"mode": "note", "stimulus": {"note": "C4", "length": 1.0, "seconds": 1.5},
+                                     "space": space})["coords"]
+    wide = {"osc1Dual": [0, 50], "osc1Width": [0, 1]}
+    n = jass_match.space_notes(Live({"outputMode": "Pseudo-Stereo", "osc1Wave": "Sawtooth"}), coords(wide))
+    check("21.2 match: WIDTH in Pseudo-Stereo noted", len(n) == 1 and "Stereo-Pan" in n[0] and "osc1Width" in n[0], n)
+    n = jass_match.space_notes(Live({"outputMode": "Stereo-Pan", "osc1Wave": "Sawtooth"}), coords(wide))
+    check("21.2 match: DUAL + WIDTH in Stereo-Pan pass", n == [], n)
+    n = jass_match.space_notes(Live({"outputMode": "Mono", "osc2Wave": "Sawtooth"}), coords({"osc2Pan": [-1, 1]}))
+    check("21.2 match: a generator PAN in Mono noted", len(n) == 1 and "osc2Pan" in n[0], n)
+    n = jass_match.space_notes(Live({"outputMode": "Mono"}), coords({"layerBPan": [-1, 1], "blayerAPan": [-1, 1]}))
+    check("21.2 match: the LAYERS balance acts in every mode - no note", n == [], n)
+    n = jass_match.space_notes(Live({"outputMode": "Stereo-Pan", "osc1Wave": "Sawtooth", "osc1Dual": 0}),
+                               coords({"osc1Width": [0, 1]}))
+    check("21.2 match: WIDTH with DUAL 0 noted", len(n) == 1 and "osc1Dual" in n[0], n)
+    n = jass_match.space_notes(Live({"outputMode": "Stereo-Pan", "osc1Wave": "SuperSaw"}), coords(wide))
+    check("21.2 match: DUAL on a SuperSaw passes (it takes DUAL since 2026-12-18)", n == [], n)
+    n = jass_match.space_notes(Live({"outputMode": "Pseudo-Stereo", "bosc1Wave": "Sawtooth"}),
+                               coords({"bosc1Dual": [0, 50], "bosc1Width": [0, 1], "outputMode": ["Mono", "Stereo-Pan"]}))
+    check("21.2 match: layer B ids, MODE searched -> no note", n == [], n)
+
+    def bp(frame_params, line_params, alt=None):
+        ln = {"id": "pad", "claim": "x", "measurements": ["M7.stereo"], "confidence": "high",
+              "modules": {"osc1": True}, "params": line_params}
+        if alt:
+            ln["alternatives"] = [{"label": "a", "modules": {"osc1": True}, "params": alt}]
+        return {"frame": {"modules": {"stereo": True}, "params": frame_params}, "lines": [ln]}
+    w = blueprint.stereo_warnings(bp({}, {"osc1Dual": 20, "osc1Width": 0.8}))
+    check("21.2 blueprint: WIDTH without a frame MODE (reset = Pseudo-Stereo) warned",
+          len(w) == 1 and "build default" in w[0] and "Stereo-Pan" in w[0], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": "Stereo-Pan"}, {"osc1Dual": 20, "osc1Width": 0.8}))
+    check("21.2 blueprint: DUAL + WIDTH in Stereo-Pan pass", w == [], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": 2}, {"osc1Width": 0.8}))
+    check("21.2 blueprint: WIDTH without DUAL warned (MODE as index)", len(w) == 1 and "osc1Dual" in w[0], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": "2"}, {"osc1Dual": "20", "osc1Width": "0.8"}))
+    check("21.2 blueprint: numbers given as text count", w == [], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": "StereoPan"}, {"osc1Dual": 20, "osc1Width": 0.8}))
+    check("21.2 blueprint: an unknown MODE text is named", len(w) == 1 and "StereoPan" in w[0], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": "Mono"}, {"layerBPan": 0.5}))
+    check("21.2 blueprint: LAYERS balance in Mono not warned", w == [], w)
+    w = blueprint.stereo_warnings(bp({"outputMode": "Stereo-Pan"}, {"osc1Dual": 20},
+                                     alt={"osc1Dual": 20, "osc1Width": 0.5, "outputMode": "Mono"}))
+    check("21.2 blueprint: a warning names the alternative's build only",
+          len(w) == 1 and w[0].startswith("build pad-alt1"), w)
+    for name in sorted(os.listdir(os.path.join(HERE, "examples"))):
+        if name.endswith(".json"):
+            try:
+                jass_match.load_spec(os.path.join(HERE, "examples", name))
+                ok = True
+            except Exception as e:   # noqa: BLE001 - any failure is the finding
+                ok = e
+            check(f"example {name} loads", ok is True, ok)
+
+
 def main():
     t = time.time()
     golden_checks()
@@ -1345,6 +1410,7 @@ def main():
     loop_figure_checks()
     loop_misc_checks()
     loop_detune_checks()
+    dual_checks()
     print(f"{PASSED} passed, {len(FAILED)} failed ({time.time() - t:.1f} s)")
     return 1 if FAILED else 0
 

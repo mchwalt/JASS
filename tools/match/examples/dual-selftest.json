@@ -1,0 +1,40 @@
+{
+  "comment": "Self-test, DUAL / WIDTH (Story 21.2): one saw in Stereo-Pan; the target pair beats at 3 Hz (DUAL 20 ct at C4) and sits at -0.8 / +0.8 (WIDTH 0.8). motion has to find DUAL, width / widthMotion WIDTH. Run once with --make-ref, then with the defaults.",
+  "mode": "note",
+  "start": {
+    "reset": true,
+    "modules": {
+      "filter": false,
+      "stereo": true
+    },
+    "params": {
+      "outputMode": "Stereo-Pan",
+      "osc1Wave": "Sawtooth",
+      "osc1Freq": 262,
+      "osc1UniVoices": 1,
+      "osc1Amp": 0.6
+    }
+  },
+  "stimulus": {
+    "note": "C4",
+    "velocity": 100,
+    "length": 4.5,
+    "seconds": 5.0
+  },
+  "space": {
+    "osc1Dual": [
+      0.0,
+      50.0
+    ],
+    "osc1Width": [
+      0.0,
+      1.0
+    ]
+  },
+  "target": {
+    "osc1Dual": 20,
+    "osc1Width": 0.8
+  },
+  "seed": 1,
+  "budget": 300
+}
