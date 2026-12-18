@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.3] – 2026-12-19
+
 ### Changed
 - **DUAL shows a plain number, without "ct".** The value box read "15.0 ct"; every other knob
   shows its bare number (FREQ in Hz, ATTACK in seconds), and the lone unit looked out of place
