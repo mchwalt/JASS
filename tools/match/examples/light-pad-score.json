@@ -1,5 +1,5 @@
 {
-  "comment": "Baseline: score the hand-made Light Pad on the same reference, window and stimulus (run with --budget 1). The one-knob space spans the whole range, so the start render is the preset as saved.",
+  "comment": "Baseline: score the hand-made Light Pad on the same reference, window and stimulus (run with --budget 1). The one-knob space spans the whole range, so the start render is the preset as saved. Since 2026-12-18 'Light Pad' is the 21.2 version with ONE dual OSC; the two-OSC original is in %AppData%\\JASS\\PresetsBackup.",
   "mode": "note",
   "start": {
     "reset": false,

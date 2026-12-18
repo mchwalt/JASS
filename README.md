@@ -69,6 +69,9 @@ info** so nothing is hidden and every control explains itself.
   JP-8000's centre saw and three detuned pairs, with a MIX knob), each with
   **unison** (1–7 voices, detune), **self-FM** (feedback) and **ROUND**, which
   softens that oscillator's own wave before cross-mod; the module draws its wave
+  on request (WAVE in its title bar). **DUAL** turns one oscillator into a
+  detuned left / right pair and **WIDTH** spreads it - width from one OSC
+  instead of two panned ones, on every wave including the SuperSaw
 - **Cross-mod / mix modes** — additive, ring modulation, FM between selectable
   sources
 - **Sub oscillator** — sine/square, −1/−2 octave, tracks OSC 1

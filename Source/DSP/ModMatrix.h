@@ -50,7 +50,9 @@ struct OscModOffsets
     double voices[3]   { 0.0, 0.0, 0.0 };   // unison voice-count offset (scaled + clamped in the voice)
     double pan[3]      { 0.0, 0.0, 0.0 };   // stereo-pan offset (Epic 10; applied per OSC in Stereo-Pan mode)
     double round[3]    { 0.0, 0.0, 0.0 };   // ROUND offset (21.11; scaled + clamped in the voice)
-    void clear() noexcept { for (int i = 0; i < 3; ++i) { pitch[i] = amp[i] = detune[i] = feedback[i] = voices[i] = pan[i] = round[i] = 0.0; } }
+    double dual[3]     { 0.0, 0.0, 0.0 };   // DUAL offset (21.2; OscMod::dualCents in the voice)
+    double width[3]    { 0.0, 0.0, 0.0 };   // WIDTH offset (21.2; OscMod::width in the voice)
+    void clear() noexcept { for (int i = 0; i < 3; ++i) { pitch[i] = amp[i] = detune[i] = feedback[i] = voices[i] = pan[i] = round[i] = dual[i] = width[i] = 0.0; } }
 };
 
 // QUANT scale masks: snap a semitone value to the nearest degree of the chosen scale.
@@ -116,6 +118,8 @@ inline void modMatrixAccumulate (const ModSlot* slots, bool matrixOn,
                         case LFOTarget::OscVoices:   oscOut.voices[sl.oscIndex]   += v; break;
                         case LFOTarget::OscPan:      oscOut.pan[sl.oscIndex]      += v; break;
                         case LFOTarget::OscRound:    oscOut.round[sl.oscIndex]    += v; break;
+                        case LFOTarget::OscDual:     oscOut.dual[sl.oscIndex]     += v; break;   // 21.2
+                        case LFOTarget::OscWidth:    oscOut.width[sl.oscIndex]    += v; break;
                         default:                     offsetOut[(size_t) sl.target] += v; break;   // defensive
                     }
                 }

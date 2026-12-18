@@ -52,6 +52,8 @@ namespace Parameters
         JASS_INDEXED_ID (oscPan,       3, "osc", "Pan")        // Epic 10: per-oscillator stereo pan
         JASS_INDEXED_ID (oscSsMix,     3, "osc", "SsMix")      // 21.10: SuperSaw centre / side MIX (append-only)
         JASS_INDEXED_ID (oscRound,     3, "osc", "Round")      // 21.11: pitch-tracked softening of the wave (append-only)
+        JASS_INDEXED_ID (oscDual,      3, "osc", "Dual")       // 21.2: detune of the left / right pair, cents (append-only)
+        JASS_INDEXED_ID (oscWidth,     3, "osc", "Width")      // 21.2: how far the pair spreads around PAN (append-only)
 
         // Mix mode
         constexpr const char* mixMode = "mixMode";
@@ -331,7 +333,7 @@ namespace Parameters
         inline void warmIndexedIds()
         {
             for (int i = 1; i <= kNumLFOs; ++i) { lfoOn(i); lfoWave(i); lfoRate(i); lfoDepth(i); lfoTarget(i); lfoSyncDiv(i); lfoGlobal(i); }
-            for (int i = 1; i <= 3; ++i)        { oscOn(i); oscWave(i); oscFreq(i); oscAmp(i); oscUniVoices(i); oscUniDetune(i); oscFeedback(i); oscPan(i); oscSsMix(i); oscRound(i); }
+            for (int i = 1; i <= 3; ++i)        { oscOn(i); oscWave(i); oscFreq(i); oscAmp(i); oscUniVoices(i); oscUniDetune(i); oscFeedback(i); oscPan(i); oscSsMix(i); oscRound(i); oscDual(i); oscWidth(i); }
             // (The STEP SEQ cells are no parameters since 18.5 — nothing to warm for them.)
             for (int i = 1; i <= PercSequencer::kLanes; ++i) { percNote(i); percLevel(i); percPan(i); }
             // (The PERC grid cells are no parameters since 18.5 — nothing to warm for them.)
@@ -378,7 +380,7 @@ namespace Parameters
     #define JASS_PATCH_INDEXED_PARAMS(X) \
         X(oscOn, 3) X(oscWave, 3) X(oscFreq, 3) \
         X(oscAmp, 3) X(oscUniVoices, 3) X(oscUniDetune, 3) \
-        X(oscFeedback, 3) X(oscPan, 3) X(oscSsMix, 3) X(oscRound, 3) X(lfoDepth, kNumLFOs) \
+        X(oscFeedback, 3) X(oscPan, 3) X(oscSsMix, 3) X(oscRound, 3) X(oscDual, 3) X(oscWidth, 3) X(lfoDepth, kNumLFOs) \
         X(lfoOn, kNumLFOs) X(lfoTarget, kNumLFOs) X(lfoWave, kNumLFOs) \
         X(lfoRate, kNumLFOs) X(lfoSyncDiv, kNumLFOs) X(lfoGlobal, kNumLFOs) \
         X(modSlotSource, ModMatrixConfig::kNumSlots) X(modSlotModule, ModMatrixConfig::kNumSlots) X(modSlotParam, ModMatrixConfig::kNumSlots) \

@@ -25,9 +25,14 @@ enum class OutputMode { Mono = 0, PseudoStereo = 1, StereoPan = 2, Binaural = 3,
 // (own equal-power/binaural/HRTF render). Mono samples use only PanSamplerL at the plain pan.
 // GRAIN (Story 17.1) plays the same set and gets the same L/R pair. Growing this count changes a
 // struct SynthVoice embeds by value ⇒ full /t:Rebuild (MODULE_SYSTEM.md §7).
-inline constexpr int kNumPanGenerators = 11;
+// OSC DUAL (Story 21.2): an oscillator's second instance is its own sub-source, PanOsc1B..3B,
+// appended at the END. The voice writes and places them itself (applyToVoice never does), and only
+// while that oscillator's pair runs - the per-block / per-sample pan loops skip them otherwise.
+inline constexpr int kNumPanGenerators = 14;
 enum PanGen { PanOsc1 = 0, PanOsc2, PanOsc3, PanSub, PanNoise, PanKarplus, PanWavetable,
-              PanSamplerL, PanSamplerR, PanGrainL, PanGrainR };
+              PanSamplerL, PanSamplerR, PanGrainL, PanGrainR,
+              PanOsc1B, PanOsc2B, PanOsc3B };
+inline constexpr int kNumBasePanGenerators = PanOsc1B;   // the generators every block places (all but the DUAL B entries)
 
 // The post-generator effect chain, one set per output channel.
 struct ChannelStrip

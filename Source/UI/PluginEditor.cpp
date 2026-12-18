@@ -3472,6 +3472,8 @@ void SynthyEditor::buildRack()
     {
         // 21.10: the SuperSaw is always seven saws (VOICES greyed); MIX only acts on the SuperSaw.
         // 21.11: ROUND softens corners - the sine has none, so ROUND is greyed there.
+        // 21.2: WIDTH is greyed like every generator PAN in Mono / Pseudo-Stereo, where it does nothing.
+        // DUAL works on every wave, the SuperSaw included (2026-12-18).
         auto d = makeModuleDescriptor(LS(Modules::osc(i)));
         auto* wave = apvts.getRawParameterValue(lid(pre, P::oscWave(i)));
         auto isSuperSaw = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::SuperSaw; };
@@ -3482,14 +3484,15 @@ void SynthyEditor::buildRack()
                 if (k->paramId == lid(pre, P::oscUniVoices(i))) k->activeWhen = [isSuperSaw] { return ! isSuperSaw(); };
                 if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
                 if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
+                if (k->paramId == lid(pre, P::oscWidth(i)))     k->activeWhen = panKnobsActive;
             }
         // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
         // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
-        // 10 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 8 knobs),
-        // so the picture gets a row of its own. The capacity count (elementSlots) sees 9 + 10 = 19.
-        d.body.push_back(Display{ rackOwned.add(new OscWaveDisplay(apvts, juce::Colour(0xff22d3ee), i, pre)), 10 });
+        // 12 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 10 knobs
+        // since 21.2), so the picture gets a row of its own. The capacity count (elementSlots) sees 11 + 12 = 23.
+        d.body.push_back(Display{ rackOwned.add(new OscWaveDisplay(apvts, juce::Colour(0xff22d3ee), i, pre)), 12 });
         d.collapseTitle = "WAVE";
-        d.collapsedSize = SizeClass::W8H1;
+        d.collapsedSize = SizeClass::W10H1;
         d.startCollapsed = true;
         addRackModule(std::move(d));
     }

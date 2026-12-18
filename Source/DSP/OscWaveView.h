@@ -24,6 +24,10 @@ namespace OscMod
     {
         return (int) std::nearbyint (std::clamp (base + global * 3.0 + own * 3.0, 1.0, 7.0));
     }
+    // DUAL (Story 21.2) in cents 0..50: an offset of 1 moves 25 cents. WIDTH 0..1: an offset of 1
+    // moves half the range. The wave view draws instance 1 only, so it does not read them.
+    inline double dualCents (double baseCents, double global, double own) { return std::clamp (baseCents + global * 25.0 + own * 25.0, 0.0, 50.0); }
+    inline double width     (double base, double global, double own)      { return std::clamp (base + global * 0.5 + own * 0.5, 0.0, 1.0); }
 }
 
 // What one picture depends on, in the oscillator's own units (DETUNE in cents, as Parameters.h

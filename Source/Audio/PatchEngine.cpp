@@ -172,6 +172,8 @@ void PatchEngine::pushToVoice (SynthVoice& v)
                              voice->getOutputModeRef(), voice->getGeneratorPan(),   // Epic 10
                              lfoRateHz, blockDelayTimeSec,
                              voice->getFilterKeytrackRef());
+    for (int o = 0; o < 3; ++o)   // 21.2: DUAL / WIDTH are the voice's own (it configures the pair)
+        voice->setDual(o, *p.oscDual[(size_t) o], *p.oscWidth[(size_t) o]);
 }
 
 void PatchEngine::slideVoice (int note, double semitones, double seconds)

@@ -11,7 +11,7 @@
 //   --note <n>          play only note n (held 0.35 s, three times) instead of the fixed script
 //   JASS_Render.exe --selftest   router / Split filter / pattern channel / layer-B preset checks,
 //                                control channel commands (19.1), SuperSaw curves + lines (21.10)
-//                                OSC wave view render + modulation mapping (21.12)
+//                                OSC wave view render + modulation mapping (21.12), OSC DUAL (21.2)
 //                                (run from the repo root: it reads DemoPresets), exit 4 on a failure
 //   --over-init         start from Init, then load as the app does with A+B lit (the whole file)
 //   --save <file.jass>  write the loaded state back as a preset (round-trip a file byte for byte)
@@ -650,9 +650,9 @@ namespace
         {   // rack: ROUND right after WAVE; the params vector keeps ROUND appended
             const auto ids = rack::countableParamIds (makeModuleDescriptor (Modules::osc (1)));
             const auto& params = Modules::osc (1).params;
-            expect (ids.joinIntoString (",") == "osc1Wave,osc1Round,osc1Freq,osc1UniVoices,osc1UniDetune,osc1Feedback,osc1SsMix,osc1Amp,osc1Pan"
-                        && params.back().id == ID::oscRound (1),
-                    "OSC rack order: WAVE, ROUND, FREQ .. FB, MIX, then AMP, PAN; ROUND registered last");
+            expect (ids.joinIntoString (",") == "osc1Wave,osc1Round,osc1Freq,osc1UniVoices,osc1UniDetune,osc1Feedback,osc1SsMix,osc1Dual,osc1Width,osc1Amp,osc1Pan"
+                        && params[params.size() - 3].id == ID::oscRound (1),
+                    "OSC rack order: WAVE, ROUND, FREQ .. FB, MIX, DUAL, WIDTH, then AMP, PAN; ROUND registered before DUAL, WIDTH");
         }
 
         // The MOD MATRIX route: Velocity -> OSC 1 . ROUND, amount 1 (velocity 0.8 = ROUND +0.4, like FB's 0.5 scale).
@@ -1187,8 +1187,8 @@ namespace
             setParam (*r.p, ID::oscRound (1), 0.2f);
             OscWaveDisplay view (a, juce::Colours::white, 1);
             auto d = makeModuleDescriptor (Modules::osc (1));
-            d.body.push_back (rack::Display { &view, 10 });
-            d.collapseTitle = "WAVE"; d.collapsedSize = rack::SizeClass::W8H1; d.startCollapsed = true;
+            d.body.push_back (rack::Display { &view, 12 });   // 21.2: as the editor builds it
+            d.collapseTitle = "WAVE"; d.collapsedSize = rack::SizeClass::W10H1; d.startCollapsed = true;
             rack::ModuleFrame frame (a, d);
             rack::LiveModFeed feed {};
             feed.osc[0][ModDest::oscParamSlot (LFOTarget::OscRound)] = 0.4f;
@@ -1967,6 +1967,501 @@ namespace
     }
 
     double cents (double f, double ref) { return f > 0.0 && ref > 0.0 ? 1200.0 * std::log2 (f / ref) : 1.0e9; }
+
+    // ---- Story 21.2: OSC DUAL - every oscillator as a detuned left / right pair -----------------
+    struct LR { std::vector<float> l, r; };
+    // Both channels of `seconds` of rendering.
+    LR renderLR (Rig& r, double seconds)
+    {
+        LR x;
+        const int blocks = (int) (seconds * kSampleRate / kBlock);
+        for (int i = 0; i < blocks; ++i)
+        {
+            r.block();
+            const float* l = r.buf.getReadPointer (0);
+            const float* rr = r.buf.getReadPointer (1);
+            x.l.insert (x.l.end(), l, l + kBlock);
+            x.r.insert (x.r.end(), rr, rr + kBlock);
+        }
+        return x;
+    }
+    double correlationOf (const LR& x)
+    {
+        double lr = 0.0, ll = 0.0, rr = 0.0;
+        for (size_t i = 0; i < x.l.size(); ++i)
+        {
+            lr += (double) x.l[i] * x.r[i]; ll += (double) x.l[i] * x.l[i]; rr += (double) x.r[i] * x.r[i];
+        }
+        return ll > 0.0 && rr > 0.0 ? lr / std::sqrt (ll * rr) : 0.0;
+    }
+    double powerOf (const LR& x)   // mean L^2 + R^2
+    {
+        double s = 0.0;
+        for (size_t i = 0; i < x.l.size(); ++i) s += (double) x.l[i] * x.l[i] + (double) x.r[i] * x.r[i];
+        return x.l.empty() ? 0.0 : s / (double) x.l.size();
+    }
+    float maxStepOf (const std::vector<float>& x, size_t from = 1)
+    {
+        float m = 0.0f;
+        for (size_t i = std::max<size_t> (from, 1); i < x.size(); ++i) m = std::max (m, std::abs (x[i] - x[i - 1]));
+        return m;
+    }
+    bool allFinite (const LR& x)
+    {
+        for (size_t i = 0; i < x.l.size(); ++i)
+            if (! std::isfinite (x.l[i]) || ! std::isfinite (x.r[i])) return false;
+        return true;
+    }
+
+    void dualChecks()
+    {
+        using namespace Parameters;
+        std::cout << "OSC DUAL (Story 21.2)" << std::endl;
+        auto db = [] (double v) { return 10.0 * std::log10 (std::max (v, 1.0e-30)); };   // of a power
+
+        {   // the params: appended after ROUND, both 0 by default, mod targets; the matrix rows
+            const auto& ps = Modules::osc (1).params;
+            const size_t n = ps.size();
+            expect (n >= 3 && ps[n - 3].id == ID::oscRound (1) && ps[n - 2].id == ID::oscDual (1) && ps[n - 1].id == ID::oscWidth (1)
+                        && ps[n - 2].defaultValue == 0.0f && ps[n - 1].defaultValue == 0.0f
+                        && ps[n - 2].modTarget == LFOTarget::OscDual && ps[n - 1].modTarget == LFOTarget::OscWidth
+                        && ps[n - 2].range.end == 50.0f && ps[n - 1].range.end == 1.0f,
+                    "params: DUAL (0-50 ct) and WIDTH (0-1) appended after ROUND, default 0, mod targets");
+            // The OSC rows as they stood before 21.2 keep their indices (presets store the plain index).
+            static const LFOTarget before[7] = { LFOTarget::Amplitude, LFOTarget::OscDetune, LFOTarget::OscFeedback, LFOTarget::Frequency,
+                                                 LFOTarget::OscVoices, LFOTarget::OscPan, LFOTarget::OscRound };
+            bool same = ModDest::kMaxParams == 9 && ModDest::kOscRingSlots == 9;
+            for (const char* m : { "OSC 1", "OSC 2", "OSC 3", "Alle OSC" })
+            {
+                const int mi = ModDest::moduleIndexForLabel (m);
+                same = same && ModDest::numParams (mi) == 9;
+                for (int k = 0; k < 7; ++k) same = same && ModDest::targetOf (mi, k) == before[k];
+                same = same && ModDest::targetOf (mi, 7) == LFOTarget::OscDual && ModDest::targetOf (mi, 8) == LFOTarget::OscWidth;
+            }
+            same = same && ModDest::oscParamSlot (LFOTarget::OscDual) == 7 && ModDest::oscParamSlot (LFOTarget::OscWidth) == 8;
+            expect (same, "MOD MATRIX: OSC 1-3 / Alle OSC keep params 1-7, DUAL / WIDTH are 8 / 9 with their own ring slots");
+        }
+
+        {   // a preset with every pre-21.2 OSC param routed (PARAM 0..6) loads with the same targets
+            Rig built;
+            const int osc2 = ModDest::moduleIndexForLabel ("OSC 2");
+            setParam (*built.p, ID::modMatrixOn, 1.0f);
+            for (int k = 0; k < 7; ++k)
+            {
+                setParam (*built.p, ID::modSlotSource (k + 1), (float) (int) ModSource::LFO1);
+                setParam (*built.p, ID::modSlotModule (k + 1), (float) osc2);
+                setParam (*built.p, ID::modSlotParam (k + 1),  (float) k);
+                setParam (*built.p, ID::modSlotAmount (k + 1), 0.5f);
+            }
+            setParam (*built.p, ID::oscDual (2), 12.5f);
+            setParam (*built.p, ID::oscWidth (2), 0.75f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "dual"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            auto raw = [&fresh] (const juce::String& id) { return fresh.p->getAPVTS().getRawParameterValue (id)->load(); };
+            bool same = true;
+            for (int k = 0; k < 7; ++k)
+                same = same && juce::roundToInt (raw (ID::modSlotModule (k + 1))) == osc2 && juce::roundToInt (raw (ID::modSlotParam (k + 1))) == k;
+            expect (same, "preset save -> load: OSC 2 routings PARAM 1-7 come back with the same index (same target)");
+            expect (std::abs (raw (ID::oscDual (2)) - 12.5f) < 0.02f && std::abs (raw (ID::oscWidth (2)) - 0.75f) < 1.0e-3f,
+                    "preset save -> load: DUAL and WIDTH come back");
+            // layer B: its own knobs, saved and loaded with the preset (A+B)
+            const juce::String bp (Modules::kLayerBPrefix);
+            Rig bBuilt;
+            setParam (*bBuilt.p, ID::layerFocus, 2.0f);
+            setParam (*bBuilt.p, bp + ID::oscDual (1), 20.0f);
+            setParam (*bBuilt.p, bp + ID::oscWidth (1), 0.5f);
+            const auto bj = juce::JSON::toString (PresetIO::toVar (bBuilt.p->getAPVTS(), "dualB"), false, 12);
+            Rig bFresh;
+            PresetIO::applyVar (bFresh.p->getAPVTS(), juce::JSON::parse (bj));
+            auto bRaw = [&bFresh] (const juce::String& id) { return bFresh.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (std::abs (bRaw (bp + ID::oscDual (1)) - 20.0f) < 0.02f && std::abs (bRaw (bp + ID::oscWidth (1)) - 0.5f) < 1.0e-3f
+                        && bRaw (ID::oscDual (1)) == 0.0f,
+                    "layer B: its DUAL / WIDTH save and load with the preset, A's stay 0");
+        }
+
+        // One OSC, a held note, FX and STEREO off, Stereo-Pan unless told otherwise.
+        auto patch = [] (Rig& r, const juce::String& pre, WaveformType w, float dual, float width, int mode = (int) OutputMode::StereoPan)
+        {
+            setParam (*r.p, pre + ID::oscOn (1), 1.0f);  setParam (*r.p, pre + ID::oscWave (1), (float) (int) w);
+            setParam (*r.p, pre + ID::oscFreq (1), 262.0f); setParam (*r.p, pre + ID::oscUniVoices (1), 1.0f);
+            setParam (*r.p, pre + ID::oscPan (1), 0.0f);
+            setParam (*r.p, pre + ID::oscOn (2), 0.0f);  setParam (*r.p, pre + ID::oscOn (3), 0.0f);
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn,
+                                     ID::bitcrushOn, ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) mode);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::oscDual (1), dual);
+            setParam (*r.p, pre + ID::oscWidth (1), width);
+        };
+        auto held = [&patch] (WaveformType w, float dual, float width, int mode = (int) OutputMode::StereoPan, double seconds = 5.0, int note = 60)
+        {
+            Rig r;
+            patch (r, {}, w, dual, width, mode);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+            r.run (0.2);
+            return renderLR (r, seconds);
+        };
+
+        {   // WIDTH alone starts nothing: DUAL 0 at any WIDTH is the plain oscillator, sample for sample
+            const auto w0 = held (WaveformType::Sawtooth, 0.0f, 0.0f, (int) OutputMode::StereoPan, 1.0);
+            const auto w1 = held (WaveformType::Sawtooth, 0.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+            expect (w0.l == w1.l && w0.r == w1.r, "DUAL 0: WIDTH 1 renders identically to WIDTH 0 (no pair)");
+        }
+
+        {   // AC 2: correlation over the whole render, the beat on the fundamental
+            const auto w1 = held (WaveformType::Sawtooth, 20.0f, 1.0f);
+            const auto wh = held (WaveformType::Sawtooth, 20.0f, 0.5f);
+            const auto w0 = held (WaveformType::Sawtooth, 20.0f, 0.0f);
+            const double r1 = correlationOf (w1), rh = correlationOf (wh), r0 = correlationOf (w0);
+            // beat: the fundamental's level in 50 ms windows (100 per second) of the mono sum at WIDTH 0
+            std::vector<float> env;
+            for (size_t at = 0; at + 2400 <= w0.l.size(); at += 480)
+            {
+                std::vector<double> win (2400);
+                for (size_t k = 0; k < 2400; ++k) win[k] = (double) w0.l[at + k] + (double) w0.r[at + k];
+                env.push_back ((float) hannGoertzel (win, 262.0));
+            }
+            double mean = 0.0;
+            for (float v : env) mean += v;
+            mean /= (double) std::max<size_t> (env.size(), 1);
+            int ups = 0;
+            for (size_t k = 1; k < env.size(); ++k)
+                if (env[k - 1] < mean && env[k] >= mean) ++ups;
+            const double beat = (double) ups / ((double) env.size() / 100.0);
+            std::cout << "        saw C4, DUAL 20 ct, 5 s: L/R correlation WIDTH 1 " << r1 << ", 0.5 " << rh << ", 0 " << r0
+                      << "; beat on the fundamental " << beat << " Hz" << std::endl;
+            expect (std::abs (r1) < 0.15, "WIDTH 1: |L/R correlation| < 0.15");
+            expect (rh > 0.6 && rh < 0.8, "WIDTH 0.5: L/R correlation 0.6-0.8 (theory 0.71)");
+            expect (r0 > 0.95, "WIDTH 0: L/R correlation > 0.95");
+            expect (std::abs (beat - 3.03) < 0.4, "DUAL 20 ct at 262 Hz: a ~3 Hz beat on the fundamental");
+        }
+
+        {   // AC 3: level of the pair at WIDTH 1 against the plain oscillator, three notes
+            double on = 0.0, off = 0.0;
+            for (int note : { 60, 64, 67 })
+            {
+                on  += powerOf (held (WaveformType::Sawtooth, 20.0f, 1.0f, (int) OutputMode::StereoPan, 2.0, note));
+                off += powerOf (held (WaveformType::Sawtooth, 0.0f,  0.0f, (int) OutputMode::StereoPan, 2.0, note));
+            }
+            const double diff = db (on / off);
+            std::cout << "        level DUAL 20 / WIDTH 1 vs DUAL 0, C4 E4 G4 2 s each: " << diff << " dB" << std::endl;
+            expect (std::abs (diff) <= 1.5, "WIDTH 1: level within +-1.5 dB of the plain oscillator");
+        }
+
+        {   // AC 4: DUAL 0 -> 10 -> 0 during a held sine, WIDTH 1: no step beyond the steady state
+            Rig r;
+            patch (r, {}, WaveformType::Sine, 0.0f, 1.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.2);
+            const auto steady = renderLR (r, 0.5);
+            setParam (*r.p, ID::oscDual (1), 10.0f);
+            const auto up = renderLR (r, 1.0);
+            setParam (*r.p, ID::oscDual (1), 0.0f);
+            const auto down = renderLR (r, 1.0);
+            const float ref = std::max (maxStepOf (steady.l), maxStepOf (steady.r));
+            auto stepAcross = [] (const std::vector<float>& a, const std::vector<float>& b)
+            {
+                std::vector<float> j (a);
+                j.insert (j.end(), b.begin(), b.end());
+                return maxStepOf (j);
+            };
+            const float upL = stepAcross (steady.l, up.l), upR = stepAcross (steady.r, up.r);
+            const float dnL = stepAcross (up.l, down.l),   dnR = stepAcross (up.r, down.r);
+            const float worst = std::max ({ upL, upR, dnL, dnR });
+            std::cout << "        sine, WIDTH 1, DUAL 0 -> 10 -> 0: largest step " << worst << " vs steady " << ref
+                      << " (" << worst / std::max (ref, 1.0e-9f) << "x)" << std::endl;
+            expect (worst <= 1.5f * ref, "DUAL 0 -> 10 -> 0 on a held sine: largest per-sample step within 1.5x the steady state (L and R)");
+            expect (correlationOf (up) < 0.5, "...and DUAL 10 at WIDTH 1 is wide while it is up");
+            // WAVE into the SuperSaw with DUAL up, and back: finite, the pair keeps running on both
+            // (the SuperSaw takes DUAL since 2026-12-18)
+            setParam (*r.p, ID::oscDual (1), 20.0f);
+            r.run (0.3);
+            setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::SuperSaw);
+            const auto ss = renderLR (r, 0.5);
+            setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::Sawtooth);
+            const auto back = renderLR (r, 0.5);
+            const LR ssTail { { ss.l.begin() + 4800, ss.l.end() }, { ss.r.begin() + 4800, ss.r.end() } };
+            expect (allFinite (ss) && allFinite (back) && correlationOf (ssTail) < 0.9 && correlationOf (back) < 0.9,
+                    "WAVE -> SuperSaw -> saw with DUAL up: finite, the pair stays wide on both waves");
+        }
+
+        {   // The SuperSaw's shared phase seed: WAVE -> SuperSaw -> saw on a held note steps it for instance 1
+            // (its own legitimate step); with DUAL up the pair must not add a step (instance 2 copies
+            // instance 1's phases instead of drawing its own).
+            auto seedSteps = [&patch] (float dual)
+            {
+                Rig r;
+                patch (r, {}, WaveformType::Sawtooth, dual, 1.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                const std::uint32_t before = Oscillator::phaseSeedForTest();
+                setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::SuperSaw);
+                r.run (0.3);
+                setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::Sawtooth);
+                r.run (0.3);
+                return (std::uint32_t) (Oscillator::phaseSeedForTest() - before);
+            };
+            const std::uint32_t withDual = seedSteps (20.0f), without = seedSteps (0.0f);
+            expect (without != 0u && withDual == without,
+                    "WAVE -> SuperSaw -> saw with DUAL up steps the SuperSaw phase seed exactly as at DUAL 0");
+        }
+
+        {   // DUAL / WIDTH as MOD MATRIX targets (Stereo-Pan, both channels): Velocity 127 = 1.0, amount 1
+            // = DUAL +25 ct / WIDTH +0.5 - the same render as the knob there.
+            auto routed = [&patch] (float dual, float width, const char* module, LFOTarget target)
+            {
+                Rig r;
+                patch (r, {}, WaveformType::Sawtooth, dual, width);
+                if (module != nullptr)
+                {
+                    const int mi = ModDest::moduleIndexForLabel (module);
+                    int param = -1;
+                    for (int k = 0; k < ModDest::numParams (mi); ++k)
+                        if (ModDest::targetOf (mi, k) == target) param = k;
+                    setParam (*r.p, ID::modMatrixOn, 1.0f);
+                    setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                    setParam (*r.p, ID::modSlotModule (1), (float) mi);
+                    setParam (*r.p, ID::modSlotParam (1),  (float) param);
+                    setParam (*r.p, ID::modSlotAmount (1), 1.0f);
+                }
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 1.0f) } });
+                r.run (0.2);
+                return renderLR (r, 1.0);
+            };
+            auto maxDiff = [] (const LR& a, const LR& b)
+            {
+                float m = a.l.size() == b.l.size() ? 0.0f : 1.0e9f;
+                for (size_t i = 0; i < std::min (a.l.size(), b.l.size()); ++i)
+                    m = std::max ({ m, std::abs (a.l[i] - b.l[i]), std::abs (a.r[i] - b.r[i]) });
+                return m;
+            };
+            const auto knob = routed (30.0f, 1.0f, nullptr, LFOTarget::Off);
+            const float dOsc = maxDiff (routed (5.0f, 1.0f, "OSC 1", LFOTarget::OscDual), knob);
+            const float dAll = maxDiff (routed (5.0f, 1.0f, "Alle OSC", LFOTarget::OscDual), knob);
+            const auto only = routed (0.0f, 1.0f, "OSC 1", LFOTarget::OscDual);
+            const auto wKnob = routed (20.0f, 0.75f, nullptr, LFOTarget::Off);
+            const float dW = maxDiff (routed (20.0f, 0.25f, "OSC 1", LFOTarget::OscWidth), wKnob);
+            std::cout << "        routes vs knob, max |diff| L/R: OSC 1 > DUAL " << dOsc << ", Alle OSC > DUAL " << dAll
+                      << ", OSC 1 > WIDTH " << dW << "; DUAL knob 0 + route: correlation " << correlationOf (only) << std::endl;
+            expect (dOsc <= 1.0e-6f, "Velocity -> OSC 1 > DUAL (amount 1) == the DUAL knob at base + 25 ct, L and R");
+            expect (dAll <= 1.0e-6f, "Velocity -> Alle OSC > DUAL (amount 1) == the DUAL knob at base + 25 ct, L and R");
+            expect (correlationOf (only) < 0.5, "DUAL knob 0 + a DUAL route: the pair sounds (wide at WIDTH 1)");
+            expect (dW <= 1.0e-6f, "Velocity -> OSC 1 > WIDTH (amount 1) == the WIDTH knob at base + 0.5, L and R");
+        }
+
+        {   // AC 6 (changed 2026-12-18): the SuperSaw takes DUAL / WIDTH like every wave. DUAL 0 stays the
+            // centred mono SuperSaw (L == R); DUAL 20 / WIDTH 1 is wide, at the level of DUAL 0, and its
+            // instance 2 copies instance 1's random phases - the note-on steps the shared seed exactly
+            // as at DUAL 0.
+            const std::uint32_t s0 = Oscillator::phaseSeedForTest();
+            const auto mono = held (WaveformType::SuperSaw, 0.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+            const std::uint32_t s1 = Oscillator::phaseSeedForTest();
+            const auto wide = held (WaveformType::SuperSaw, 20.0f, 1.0f, (int) OutputMode::StereoPan, 1.0);
+            const std::uint32_t s2 = Oscillator::phaseSeedForTest();
+            float dmax = 0.0f, peak = 0.0f;
+            for (size_t i = 0; i < mono.l.size(); ++i) { dmax = std::max (dmax, std::abs (mono.l[i] - mono.r[i])); peak = std::max (peak, std::abs (mono.l[i])); }
+            auto power = [] (const LR& x) { double e = 0.0; for (size_t i = 0; i < x.l.size(); ++i) e += (double) x.l[i] * x.l[i] + (double) x.r[i] * x.r[i]; return e; };
+            const double levelDb = 10.0 * std::log10 (std::max (power (wide), 1.0e-30) / std::max (power (mono), 1.0e-30));
+            std::cout << "        SuperSaw DUAL 20 / WIDTH 1: correlation " << correlationOf (wide) << ", level vs DUAL 0 "
+                      << levelDb << " dB" << std::endl;
+            expect (peak > 0.01f && dmax <= 1.0e-6f * std::max (1.0f, peak), "SuperSaw at DUAL 0: no pair, L == R (centred mono)");
+            expect (allFinite (wide) && correlationOf (wide) < 0.5, "SuperSaw with DUAL 20 / WIDTH 1: the pair sounds, wide");
+            expect (std::abs (levelDb) < 1.5, "SuperSaw with DUAL 20: level within 1.5 dB of DUAL 0");
+            expect ((std::uint32_t) (s2 - s1) == (std::uint32_t) (s1 - s0), "SuperSaw with DUAL up: the note-on steps the phase seed exactly as at DUAL 0");
+        }
+
+        {   // The twin's phase copy itself (review 2026-12-18): instance 2 = instance 1's seven random
+            // phases + 0.25 each, no seed step; setWaveformForPair into the SuperSaw draws no phases.
+            Oscillator a, b;
+            a.setSampleRate (48000.0); a.setFrequency (262.0); a.setEnabled (true);
+            a.setWaveform (WaveformType::SuperSaw);
+            a.reset();
+            const std::uint32_t before = Oscillator::phaseSeedForTest();
+            b.setWaveformForPair (WaveformType::Sine);
+            b.resetToPhase (0.0);
+            b.setWaveformForPair (WaveformType::SuperSaw);
+            const bool untouched = Oscillator::phaseSeedForTest() == before && b.phaseForTest (0) == 0.0 && b.phaseForTest (6) == 0.0;
+            b.resetToPhasesOf (a, 0.25);
+            double worst = 0.0, spread = 0.0;
+            for (int k = 0; k < 7; ++k)
+            {
+                const double want = a.phaseForTest (k) + 0.25 - std::floor (a.phaseForTest (k) + 0.25);
+                worst  = std::max (worst, std::abs (b.phaseForTest (k) - want));
+                spread = std::max (spread, std::abs (b.phaseForTest (k) - b.phaseForTest (0)));
+            }
+            expect (untouched, "setWaveformForPair into the SuperSaw: no seed step, no phases drawn");
+            expect (worst < 1.0e-12 && spread > 1.0e-3 && Oscillator::phaseSeedForTest() == before,
+                    "resetToPhasesOf: the twin's seven phases = instance 1's + 0.25, not all alike, no seed step");
+        }
+
+        {   // WAVE Saw -> SuperSaw on a held note with the pair running (WIDTH 1: L = instance 1, R = instance 2):
+            // the twin starts from instance 1's fresh phases, so its first 5 ms peak like instance 1's -
+            // seven saws started in step would peak about twice as high.
+            Rig r;
+            patch (r, {}, WaveformType::Sawtooth, 20.0f, 1.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.3);
+            setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::SuperSaw);
+            const auto sw = renderLR (r, 0.05);
+            float pl = 0.0f, pr = 0.0f;
+            for (size_t i = 0; i < 240 && i < sw.l.size(); ++i) { pl = std::max (pl, std::abs (sw.l[i])); pr = std::max (pr, std::abs (sw.r[i])); }
+            std::cout << "        Saw -> SuperSaw with the pair running, first 5 ms peak R / L: " << pr / std::max (pl, 1.0e-9f) << std::endl;
+            expect (pl > 0.01f && pr <= 1.5f * pl, "WAVE -> SuperSaw mid-note: the twin starts from instance 1's phases (R peak within 1.5x of L)");
+        }
+
+        {   // MIX reaches the twin: at WIDTH 1 L (instance 1) and R (instance 2) carry the same power at MIX 0 and 1
+            bool same = true;
+            for (float mix : { 0.0f, 1.0f })
+            {
+                Rig r;
+                patch (r, {}, WaveformType::SuperSaw, 20.0f, 1.0f);
+                setParam (*r.p, ID::oscSsMix (1), mix);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 1.0);
+                double el = 0.0, er = 0.0;
+                for (size_t i = 0; i < x.l.size(); ++i) { el += (double) x.l[i] * x.l[i]; er += (double) x.r[i] * x.r[i]; }
+                const double d = 10.0 * std::log10 (std::max (er, 1.0e-30) / std::max (el, 1.0e-30));
+                std::cout << "        SuperSaw pair at MIX " << mix << ": R vs L " << d << " dB" << std::endl;
+                same = same && el > 1.0e-6 && std::abs (d) < 0.5;
+            }
+            expect (same, "SuperSaw pair: MIX 0 and 1 reach the twin (L and R power within 0.5 dB)");
+        }
+
+        {   // Kunstkopf with a SuperSaw pair: finite, audible
+            const auto k = held (WaveformType::SuperSaw, 20.0f, 1.0f, (int) OutputMode::Kunstkopf, 1.0);
+            float peak = 0.0f;
+            for (size_t i = 0; i < k.l.size(); ++i) peak = std::max ({ peak, std::abs (k.l[i]), std::abs (k.r[i]) });
+            expect (allFinite (k) && peak > 0.01f, "SuperSaw pair in Kunstkopf: finite and audible");
+        }
+
+        {   // AC 7: CROSS MOD
+            auto cross = [&patch] (int mode, bool dualOnModulator, bool dualOnCarrier)
+            {
+                Rig r;
+                patch (r, {}, WaveformType::Sine, dualOnModulator ? 20.0f : 0.0f, 1.0f);
+                setParam (*r.p, ID::oscOn (2), 1.0f); setParam (*r.p, ID::oscWave (2), (float) (int) WaveformType::Sawtooth);
+                setParam (*r.p, ID::oscFreq (2), 262.0f); setParam (*r.p, ID::oscPan (2), 0.0f);
+                setParam (*r.p, ID::oscDual (2), dualOnCarrier ? 20.0f : 0.0f); setParam (*r.p, ID::oscWidth (2), 1.0f);
+                setParam (*r.p, ID::mixModeOn, 1.0f); setParam (*r.p, ID::mixMode, (float) mode);
+                setParam (*r.p, ID::mixSrcA, 0.0f); setParam (*r.p, ID::mixSrcB, 1.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                return renderLR (r, 2.0);
+            };
+            for (int mode : { (int) MixMode::FM, (int) MixMode::RingMod })
+            {
+                const char* name = mode == (int) MixMode::FM ? "FM" : "RING";
+                const auto m = cross (mode, true, false);
+                float dmax = 0.0f, peak = 0.0f;
+                for (size_t i = 0; i < m.l.size(); ++i) { dmax = std::max (dmax, std::abs (m.l[i] - m.r[i])); peak = std::max (peak, std::abs (m.l[i])); }
+                const auto c = cross (mode, false, true);
+                std::cout << "        " << name << ": DUAL on the modulator max |L-R| " << dmax << " (peak " << peak
+                          << "); DUAL on the carrier, WIDTH 1: correlation " << correlationOf (c) << std::endl;
+                expect (peak > 0.01f && dmax <= 1.0e-6f * std::max (1.0f, peak) && allFinite (m),
+                        mode == (int) MixMode::FM ? "FM: DUAL only on the modulator stays centred (L == R)" : "RING: DUAL only on the modulator stays centred (L == R)");
+                expect (correlationOf (c) < 0.9 && allFinite (c),
+                        mode == (int) MixMode::FM ? "FM: DUAL on the carrier at WIDTH 1 is wide" : "RING: DUAL on the carrier at WIDTH 1 is wide");
+            }
+        }
+
+        {   // AC 8: Mono / Pseudo-Stereo sum the pair (WIDTH does nothing), Binaural / Kunstkopf place it
+            for (int mode : { (int) OutputMode::Mono, (int) OutputMode::PseudoStereo })
+            {
+                const auto a = held (WaveformType::Sawtooth, 20.0f, 1.0f, mode, 3.0);
+                const auto b = held (WaveformType::Sawtooth, 20.0f, 0.0f, mode, 3.0);
+                const auto plain = held (WaveformType::Sawtooth, 0.0f, 0.0f, mode, 3.0);
+                const double diff = db (powerOf (a) / powerOf (plain));
+                std::cout << "        " << (mode == 0 ? "Mono" : "Pseudo-Stereo") << ": DUAL 20 vs plain " << diff << " dB" << std::endl;
+                expect (allFinite (a) && a.l == b.l && a.r == b.r && std::abs (diff) <= 1.5,
+                        mode == 0 ? "Mono: WIDTH does nothing, the pair's level within 1.5 dB" : "Pseudo-Stereo: WIDTH does nothing, the pair's level within 1.5 dB");
+            }
+            for (int mode : { (int) OutputMode::Binaural, (int) OutputMode::Kunstkopf })
+            {
+                const auto a = held (WaveformType::Sawtooth, 20.0f, 1.0f, mode, 2.0);
+                const auto c = held (WaveformType::Sawtooth, 20.0f, 0.0f, mode, 2.0);
+                std::cout << "        " << (mode == (int) OutputMode::Binaural ? "Binaural" : "Kunstkopf") << ": correlation WIDTH 1 "
+                          << correlationOf (a) << ", WIDTH 0 " << correlationOf (c) << std::endl;
+                expect (allFinite (a) && powerOf (a) > 1.0e-6 && correlationOf (a) < correlationOf (c) - 0.2,
+                        mode == (int) OutputMode::Binaural ? "Binaural: the pair is placed (WIDTH 1 wider than 0)" : "Kunstkopf: the pair is placed (WIDTH 1 wider than 0)");
+            }
+        }
+
+        {   // AC 5: a slow GLOBAL sine LFO on OSC 1 > WIDTH (and Alle OSC > WIDTH) moves the image smoothly
+            const auto still = held (WaveformType::Sine, 10.0f, 0.5f, (int) OutputMode::StereoPan, 2.0);
+            const float ref = std::max (maxStepOf (still.l), maxStepOf (still.r));
+            for (const char* m : { "OSC 1", "Alle OSC" })
+            {
+                Rig r;
+                patch (r, {}, WaveformType::Sine, 10.0f, 0.5f);
+                setParam (*r.p, ID::lfoOn (1), 1.0f); setParam (*r.p, ID::lfoWave (1), 0.0f);   // sine
+                setParam (*r.p, ID::lfoRate (1), 2.0f); setParam (*r.p, ID::lfoDepth (1), 1.0f);
+                setParam (*r.p, ID::lfoGlobal (1), 1.0f);
+                setParam (*r.p, ID::modMatrixOn, 1.0f);
+                setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::LFO1);
+                setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel (m));
+                setParam (*r.p, ID::modSlotParam (1),  8.0f);   // WIDTH
+                setParam (*r.p, ID::modSlotAmount (1), 1.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 2.0);
+                // the image moves: the L/R correlation in 50 ms windows spans a range
+                double lo = 1.0e9, hi = -1.0e9;
+                for (size_t at = 0; at + 2400 <= x.l.size(); at += 2400)
+                {
+                    const double c = correlationOf (LR { { x.l.begin() + (long) at, x.l.begin() + (long) (at + 2400) },
+                                                         { x.r.begin() + (long) at, x.r.begin() + (long) (at + 2400) } });
+                    lo = std::min (lo, c); hi = std::max (hi, c);
+                }
+                const float step = std::max (maxStepOf (x.l), maxStepOf (x.r));
+                std::cout << "        LFO -> " << m << " WIDTH: window correlation " << lo << " .. " << hi << ", largest step " << step
+                          << " (static WIDTH " << ref << ")" << std::endl;
+                expect (hi - lo > 0.3 && step <= 1.5f * ref,
+                        juce::String (juce::String ("LFO -> ") + m + " > WIDTH: the image breathes, no step beyond the static pair's").toRawUTF8());
+            }
+        }
+
+        {   // AC 9: CPU - 16 voices (A+B, eight keys) x 3 OSC x unison 4, FX off, with and without DUAL
+            auto timeIt = [&patch] (float dual, int mode)
+            {
+                Rig r;
+                const juce::String bp (Modules::kLayerBPrefix);
+                r.set (ID::layerFocus, 2.0f);
+                for (const juce::String& pre : { juce::String(), bp })
+                {
+                    patch (r, pre, WaveformType::Sawtooth, dual, 0.7f, mode);
+                    for (int o = 1; o <= 3; ++o)
+                    {
+                        setParam (*r.p, pre + ID::oscOn (o), 1.0f); setParam (*r.p, pre + ID::oscWave (o), (float) (int) WaveformType::Sawtooth);
+                        setParam (*r.p, pre + ID::oscUniVoices (o), 4.0f);
+                        setParam (*r.p, pre + ID::oscDual (o), dual); setParam (*r.p, pre + ID::oscWidth (o), 0.7f);
+                    }
+                }
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 55, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 59, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 67, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 71, 0.8f) } });
+                r.run (0.1);
+                double best = 1.0e9;
+                for (int rep = 0; rep < 3; ++rep)
+                {
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    r.run (2.0);
+                    best = std::min (best, juce::Time::getMillisecondCounterHiRes() - t0);
+                }
+                return best;
+            };
+            const double plain = timeIt (0.0f, (int) OutputMode::StereoPan), withDual = timeIt (20.0f, (int) OutputMode::StereoPan);
+            std::cout << "        CPU, 2 s of 16 voices x 3 OSC x unison 4: plain " << plain << " ms, DUAL " << withDual
+                      << " ms (" << withDual / std::max (plain, 1.0e-9) << "x)" << std::endl;
+            const double kkPlain = timeIt (0.0f, (int) OutputMode::Kunstkopf), kkDual = timeIt (20.0f, (int) OutputMode::Kunstkopf);
+            std::cout << "        CPU, the same in Kunstkopf: plain " << kkPlain << " ms, DUAL " << kkDual
+                      << " ms (" << kkDual / std::max (kkPlain, 1.0e-9) << "x)" << std::endl;
+        }
+    }
 
     void bendChecks()
     {
@@ -7495,6 +7990,7 @@ int main (int argc, char* argv[])
         presetChecks();
         superSawChecks();
         roundChecks();
+        dualChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

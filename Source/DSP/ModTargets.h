@@ -108,7 +108,11 @@
        OscFeedback) and on "Alle OSC". Applied in SynthVoice like FB. */                            \
     X(OscRound,          "OscRound",         "Round",        "")                                  \
     /* FILTER DRIVE (Story 21.1): the saturation into the filter, per voice, like RESO. */          \
-    X(FilterDrive,       "FilterDrive",      "Filter Drive", "filterOn")
+    X(FilterDrive,       "FilterDrive",      "Filter Drive", "filterOn")                          \
+    /* OSC DUAL (Story 21.2): the detune of an oscillator's left / right pair and how far the pair  \
+       spreads around its PAN - per oscillator (oscIndex-scoped) and on "Alle OSC", like ROUND. */   \
+    X(OscDual,           "OscDual",          "Dual",         "")                                  \
+    X(OscWidth,          "OscWidth",         "Width",        "")
 
 // Off = 0 (slot inactive / no ring). Order == the table above.
 enum class LFOTarget

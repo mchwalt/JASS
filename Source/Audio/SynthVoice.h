@@ -140,6 +140,14 @@ public:
     float* getGeneratorPan() { return generatorPan; }   // [kNumPanGenerators], indexed by PanGen
     std::array<ChannelStrip, kMaxOutChannels>& getStrips() { return strips; }   // applyToVoice configures all
 
+    // OSC DUAL (Story 21.2): the pair's detune (cents 0..50) and width (0..1) of oscillator o,
+    // pushed per block by the engine. The voice configures its second instances itself.
+    void setDual (int o, double cents, double width) noexcept
+    {
+        dualBaseCents[o] = cents;
+        dualBaseWidth[o] = width;
+    }
+
     // Re-pluck the Karplus string at the voice's current (transposed) pitch.
     void pluckKarplus();
 
@@ -181,6 +189,24 @@ public:
 
 private:
     Oscillator oscillators[3];
+    // OSC DUAL (Story 21.2). dual[i] is oscillator i's second instance, configured (mirrored from
+    // oscillators[i]) and reset only while its pair runs (on the SuperSaw with instance 1's phases,
+    // shifted - it never steps the shared seed). pairOn is
+    // whether the pair should sound (pairWanted); pairFade ramps it in / out over kPairFadeSeconds
+    // when that changes during a held note (at note-on it is set to its end state).
+    Oscillator dual[3];
+    double dualBaseCents[3] {};   // DUAL knob, cents
+    double dualBaseWidth[3] {};   // WIDTH knob, 0..1
+    bool   pairOn[3] {};
+    float  pairFade[3] {};
+    double pairHoldCents[3] {};   // DUAL while the pair last ran: a fade-out keeps it, so only the fade moves x
+    static constexpr double kPairFadeSeconds = 0.010;
+    static constexpr double kPairStartPhase  = 0.25;   // instance 2's fixed start offset, cycles
+    bool dualRouted (int i) const noexcept;   // a live MOD MATRIX routing to OSC i > DUAL or Alle OSC > DUAL
+    bool pairWanted (int i) const noexcept;   // the one rule: does oscillator i's pair run?
+    void startPair (int i) noexcept;          // reset instance 2 and its panners
+    void resetPairPhases (int i) noexcept;    // instance 2's start phases (SuperSaw: instance 1's, shifted)
+    void mirrorDual (int i) noexcept;         // instance 1's settings onto instance 2
     Oscillator subOsc;            // sub-oscillator: tracks OSC1 pitch, octave(s) down
     AdsrEnvelope envelope;
     PitchEnvelope pitchEnv;   // one-shot pitch sweep (kicks/lasers/zaps)
