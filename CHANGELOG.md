@@ -10,7 +10,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.2] – 2026-12-18
+
 ### Added
+- **Demo preset SuperSawDemo DUAL.** The SuperSawDemo made wide by OSC DUAL instead of
+  Pseudo-Stereo: STEREO Stereo-Pan, OSC 1 DUAL 15 ct / WIDTH 0.8, OSC 2 DUAL 10 ct / WIDTH 0.9, the
+  sine sub centred, OSC AMP raised to 0.797 so it plays as loud as the original (Stereo-Pan sets a
+  centred source 3 dB lower). The maintainer kept it beside the original rather than replacing it
+  (2026-12-18): at equal loudness it still sounds different - softer, because the twins drift
+  against each other where Pseudo-Stereo's short delay is a fixed comb. Seeded into the Presets
+  folder like every demo; no F key (all twelve are taken).
 - **OSC DUAL + WIDTH: one oscillator as a detuned left / right pair (Story 21.2).** The width the
   maintainer liked best in the 2026-11-11 listening round - the UDO Super 6 / Super Gemini demos,
   measured there at an L/R correlation of 0.23-0.36 - cost two of the three oscillators until now:

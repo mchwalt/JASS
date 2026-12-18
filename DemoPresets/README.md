@@ -56,5 +56,13 @@ quick-access bank on **F1–F6** (in the order listed below).
   **STEREO · Pseudo-Stereo** for width (the SuperSaw itself is mono). Play chords; turn DETUNE
   (about 0.5 is the classic JP-8000 trance sound) and MIX (centre against sides).
 
+- **SuperSawDemo DUAL.jass** — the same patch made wide by **OSC DUAL** instead (Story 21.2):
+  **STEREO · Stereo-Pan**, OSC 1 DUAL 15 ct / WIDTH 0.8, OSC 2 DUAL 10 ct / WIDTH 0.9 (two beat
+  rates, so the pairs do not pump together), the sine sub stays centred; OSC AMP 0.797 instead of
+  0.5 matches SuperSawDemo's loudness (Stereo-Pan sets a centred source 3 dB lower than
+  Pseudo-Stereo). Softer than the original: the twins drift against each other where
+  Pseudo-Stereo's short delay is a fixed comb. A/B the two; turn WIDTH to 0 and the width is gone,
+  DUAL still beats.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.
