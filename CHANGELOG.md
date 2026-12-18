@@ -40,6 +40,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   core. One thing moves for DAW users: the MOD MATRIX
   PARAM selector now has nine entries instead of seven, so an automation lane recorded on a slot's
   PARAM lands on a different entry; presets and saved DAW state keep their routings.
+  Ear test (maintainer, 2026-12-18): Light Pad rebuilt with ONE dual oscillator (DUAL 19.7 ct =
+  its 3 Hz beat, WIDTH 0.8 = its old pans of -0.8 / +0.8, AMP 0.64 so each copy keeps the old
+  0.45) sounds very close to the two-oscillator original and was liked a touch better, so it
+  replaced the original - OSC 2 is free again. In the app the CPU load stayed around 4 %. On
+  speakers Kunstkopf sounds weaker than Stereo-Pan here; it is computed for headphones.
 
 ## [2026.12.0] – 2026-12-15
 
