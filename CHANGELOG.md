@@ -10,6 +10,19 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Changed
+- **DUAL shows a plain number, without "ct".** The value box read "15.0 ct"; every other knob
+  shows its bare number (FREQ in Hz, ATTACK in seconds), and the lone unit looked out of place
+  (maintainer 2026-12-19). The help now says what the number is: cents, a hundredth of a
+  semitone each, 50 = a quarter tone.
+
+### Fixed
+- **The Windows download carries the VST3 plug-in again.** The release workflow looked for the
+  VST3 folder with a plain search that, on the Windows build machine, found an empty Debug folder
+  first; the Windows zips (at least since 2026.11.0) held only JASS.exe and a bare
+  JASS.vst3/desktop.ini. It now takes the Release folder only and refuses to publish a zip whose
+  plug-in bundle holds no binary. Linux was not affected.
+
 ## [2026.12.2] – 2026-12-18
 
 ### Added

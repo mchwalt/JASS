@@ -7,7 +7,7 @@ Core oscillator (defaults to the played pitch).
 - **DETUNE** (slight pitch offset) — spreads the voices apart (wider, chorus-like). For SuperSaw: how far the six side saws drift from the centre; classic around 0.5; the top spreads up to about two semitones.
 - **MIX** (SuperSaw only) — centre saw against the six side saws; 0.75 = centre as loud as each side saw, higher = thicker.
 - **FB** (self-FM: oscillator fed into itself) — self-FM feedback; higher morphs sine → sawtooth → gritty inharmonic tones.
-- **DUAL** (a detuned twin, wider) — adds a second copy of this OSC, DUAL cents apart: 0 = off; around 20 = a slow 3 Hz beat at middle C. Works on every wave, SuperSaw too.
+- **DUAL** (a detuned twin, wider) — adds a second copy of this OSC, DUAL cents apart (1 cent = a hundredth of a semitone; 50 = a quarter tone): 0 = off; around 20 = a slow 3 Hz beat at middle C. Works on every wave, SuperSaw too.
 - **WIDTH** (how far apart the twins sit) — spreads the two copies left and right of PAN: 0 = both at PAN, 1 = hard left / hard right. Needs DUAL above 0. Greyed in Mono / Pseudo-Stereo (the copies are summed there). Not STEREO's WIDTH.
 - **AMP** (loudness) — level in the mix.
 
