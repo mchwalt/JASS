@@ -22,9 +22,10 @@ agreed to change the rule. The reasoning behind most rules is in
   not scheduled (first candidate: a drum machine from PERC); such plug-ins
   would carry a name that shows they come from JASS.
 - **P-SCOPE-2** Ideas the maintainer has rejected for good stay out: voice
-  humanize / drift, wave scraping, audio-rate formant FM. Reopening one needs
-  an issue with new facts first. (The sustain pedal left this list on
-  2026-12-20: both keyboards in use now take a pedal — Story 22.24.)
+  humanize / drift, audio-rate formant FM. Reopening one needs an issue with
+  new facts first. (Reviewed point by point on 2026-12-20: the sustain pedal
+  left the list — both keyboards in use now take a pedal, Story 22.24; wave
+  scraping became an idea — the SAMPLER as a CROSS MOD source.)
 
 ## 2. The rack (fundamental)
 

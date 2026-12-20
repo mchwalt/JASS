@@ -20,6 +20,7 @@ by accident.
 | **Modal synthesis** | Resonator banks for bells and mallets — the Karplus-Strong extension. | ★★★ | ★★★★ |
 | **Sympathetic string resonance** | A bank of tuned waveguide resonators on the master bus (where PERC already sits), keyed by the held notes, fed a little of the piano's output — the strings of a real piano ringing along. The effect shines with a sustain pedal — Story 22.24 (2026-12-20) brings one back; without it only currently held notes would resonate. | ★★★ | ★★ |
 | **Wavetable morphing A→B→C** | Morph across up to three banks instead of one bank's position axis. Roadmap candidate. | ★★★ | ★★★★ |
+| **SAMPLER as a CROSS MOD source ("wave scraping")** | The SAMPLER's output phase-modulates the CROSS MOD destination oscillator at audio rate — `SAMPLER` appended to CROSS MOD's SRC choices (`mixSrcA`, append-only), no special path. Declined in 2026-08 as uncontrollable; reopened 2026-12-20 after an offline listening test: only high depth is interesting (raw, noisy, the sample's rhythm scratching through the tone), low / mid add nothing. The sound depends on the sample and the key — a texture tool, not a preset-stable timbre. Story on demand. | ★★ | ★★ |
 | **SFZ `#include` / `#define`** | Parser support for the two preprocessor opcodes larger SFZ libraries use. | ★★ | ★★ |
 
 ## Engine
@@ -72,16 +73,17 @@ by accident.
   narrow (±8 ct inaudible, ±25 ct dirty), and detune between voices only sounds "analog"
   on the *same* note — which is what UNISON DETUNE is for. Across chord notes it reads as
   dirt. The code is preserved in the tag `parked/voice-humanize-drift`. If ever revisited:
-  per-voice timbre/level variation, never pitch.
+  per-voice timbre/level variation, never pitch. Confirmed declined 2026-12-20 (P-SCOPE-2
+  review), the timbre/level variant included.
 - ~~**Sustain pedal (CC64).**~~ **Reopened 2026-12-20:** dropped while no pedal was on the desk;
   both keyboards in use now (MiniLab 3, MPK Mini IV) take one — Story 22.24.
-- **"Wave-scraping" — sampler output as audio-rate phase modulator of the wavetable**
-  (Gemini, 2026-08). Architecturally local (both generators live in the voice, an FM path
-  exists), but uncontrollable in practice: every sample breaks differently, nothing about
-  it is preset-able.
+- ~~**"Wave-scraping"**~~ **Reopened 2026-12-20** as an idea: SAMPLER as a CROSS MOD source
+  (see Sound generation).
 - **Audio-rate formant FM** (Gemini, 2026-08). The formant filter itself shipped 2026-07;
   modulating the formant frequencies at audio rate would need a direct engine path (the
-  matrix runs at block rate) — engine surgery for a niche growl sound.
+  matrix runs at block rate) — engine surgery for a niche growl sound. Offline listening
+  test 2026-12-20 (ratio 1 at three depths, ratio 1.41): none kept — only today's
+  block-rate LFO vowel sweep sounded interesting. Stays declined.
 - **"Vektor-Mischkreuz" as a stereo stepping stone** (Gemini, 2026-08). Recommended
   building a vector-mixing crossfade that JASS never had planned, to solve a stereo
   problem Epic 10 already solved differently (per-generator PAN, five output modes,
