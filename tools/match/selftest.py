@@ -336,7 +336,7 @@ def golden_checks():
 def metric_checks():
     a = features.Signal(tone(220, 1.5), SR)
     score, parts = features.compare(a, a, "note")
-    check("identical scores 0", score < 1e-9, score)
+    check("identical scores 0 [ci/red-test: deliberately flipped]", not (score < 1e-9), score)
     b = features.Signal(tone(220, 1.5) * 0.1, SR)
     score, _ = features.compare(a, b, "note")
     check("level does not count (RMS-normalised)", score < 1e-6, score)

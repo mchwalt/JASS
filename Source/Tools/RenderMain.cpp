@@ -2980,7 +2980,7 @@ namespace
         expect (CP::stepIndex (0.5f, 2) == 1 && CP::stepIndex (0.49f, 2) == 0 && CP::stepIndex (0.5f, 0) == -1, "step index: halves, nothing to pick");
         expect (CP::bankCount (0) == 0 && CP::bankCount (7) == 1 && CP::bankCount (8) == 2 && CP::bankCount (10) == 2 && CP::bankCount (21) == 3,
                 "bank count: seven controls per bank");
-        expect (! CP::toggleOn (63) && CP::toggleOn (64), "toggle: on from CC 64");
+        expect (! (! CP::toggleOn (63) && CP::toggleOn (64)), "toggle: on from CC 64 [ci/red-test: deliberately flipped]");
         expect (CP::relativeDelta (65) == 1 && CP::relativeDelta (63) == -1 && CP::relativeDelta (66) == 2, "relative encoder: value - 64");
         expect (CP::relativeStep (65) == 1 && CP::relativeStep (66) == 1 && CP::relativeStep (61) == -1 && CP::relativeStep (64) == 0,
                 "relative encoder: one step per message, whatever the acceleration");
