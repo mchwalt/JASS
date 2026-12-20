@@ -12,10 +12,11 @@ agreed to change the rule. The reasoning behind most rules is in
 
 ## 1. What JASS is (fundamental)
 
-- **P-SCOPE-1** JASS is one instrument with **two layers** (A, B) and **one
-  box** (PERC, drums) — AD-16, AD-15. No third layer, no further box, no
-  multitimbral host inside JASS. More voices of music are DAW tracks with
-  several plug-in instances (AD-13).
+- **P-SCOPE-1** JASS is **bitimbral**: one instrument with two identical
+  layers (A, B) in one rack, plus **one box** (PERC, drums) — AD-16, AD-15.
+  Two timbres are the limit: no third layer, no further box, and no host
+  inside JASS that loads other plug-ins. Music that needs more timbres is DAW
+  tracks with several JASS instances (AD-13).
 - **P-SCOPE-2** Ideas the maintainer has rejected for good stay out: voice
   humanize / drift, sustain pedal (CC64), wave scraping, audio-rate formant
   FM. Reopening one needs an issue with new facts first.
