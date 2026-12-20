@@ -23,6 +23,25 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   the packaging, which the release workflow checks itself, and the null test (sound of the
   shipped presets) and the VST3 host clock test, which need presets or a host. `tools/match/requirements.txt` pins
   numpy and cma exactly, because the matcher's seeded optimiser checks can shift with new versions.
+- **Pull requests from outside are checked against the project's written principles** (new
+  workflow `pr-guard.yml`, check `guard`; rules in `docs/PRINCIPLES.md`). The repo is public, and
+  a PR that wants to change something fundamental - the rack structure, the preset format, the
+  module system, the scope - should be flagged with the reason before anyone spends an evening
+  on it; until now those rules lived mostly in the maintainer's head, and a reviewer, human or
+  machine, can only check what is written down. The check is mechanical, with no AI and no
+  secrets: a fork PR that touches a fundamental file, has no Conventional Commits title, changes
+  shipped files (`Source/`, `Resources/`, demo presets, samples, wavetables) without a CHANGELOG
+  entry or a line `not user-visible` in its description, carries an AI attribution line, adds a
+  popup menu, bumps the preset format without a gated migration, or adds a help page in one
+  language only turns red with the rule id and the file. It is information, not a gate - no
+  comment, no label, no auto-close, not a required check; the maintainer decides. Release PRs
+  `develop` -> `main` skip it, because that work is already accepted. It runs the script from
+  the target branch, never the PR's code; since a fork PR could still edit the workflow itself,
+  the maintainer's local `/pr-check <n>` runs the same script from `develop` and adds a read of
+  the diff plus an English reply draft, without posting anything. `CONTRIBUTING.md` and a new PR
+  template point to the principles. A paid classifier (Claude Approvals) would fit the same
+  yardstick later but is not used for now. The guard's own self-check runs in `ci.yml` with the
+  other selftests.
 
 ### Fixed
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the

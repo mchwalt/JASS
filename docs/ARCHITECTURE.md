@@ -1063,7 +1063,9 @@ its viewport only if it is still taller than the window.
 
 The formal architecture spine lives at
 `_bmad-output/planning-artifacts/architecture/architecture-JASS-2026-06-28/ARCHITECTURE-SPINE.md`
-(AD-1…AD-16). One-line summaries:
+(AD-1…AD-16). The rules that follow from these decisions — what a change,
+and above all a pull request from outside, must keep — are collected with ids
+in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
 
 | AD | Decision |
 |---|---|

@@ -229,7 +229,8 @@ Two independent version numbers — don't conflate them:
   2. `python -I tools/match/selftest.py` (numpy + cma from
      `tools/match/requirements.txt`, exact pins),
   3. `python -I tools/mcp/selftest.py`,
-  4. `python -I tools/patterns/jass_pattern.py --selftest`.
+  4. `python -I tools/patterns/jass_pattern.py --selftest`,
+  5. `python -I .github/pr-guard/guard.py --self-check` (the PR guard, below).
   The Python setup and selftests come after the C++ steps and also run when
   an earlier step failed, so one red run shows all failures.
 - **Reading a red run** (also after a timeout or cancel): the run's *Summary*
@@ -246,6 +247,43 @@ Two independent version numbers — don't conflate them:
   sound of the shipped presets) and the VST3 host clock test
   (`tools/rig/clocktest.py`) do not run in CI. Not a required status check: a red
   release PR is information, the maintainer merges by hand.
+
+### Principles guard for outside PRs (`pr-guard.yml`, Story 9.5)
+
+- **Trigger**: pull request to `develop` or `main` (`opened`, `synchronize`,
+  `reopened`, `edited` — title and body are checked). **Fork PRs only**; a
+  same-repo PR (the release PR, bots) shows the job as skipped.
+- **Check name `guard`**, `ubuntu-latest`, read-only token, no secrets, no AI.
+  It checks out the **base** commit (never the PR code), fetches
+  `refs/pull/N/head` and runs `python -I .github/pr-guard/guard.py`; title and
+  body come from the event file (`jq`, into temp files), the rest through
+  `env:` — never as an expression in the script text. Nothing from the PR is
+  built or run.
+- **What it flags** (yardstick: [`PRINCIPLES.md`](PRINCIPLES.md)): a changed
+  file on the list in `.github/pr-guard/fundamental-paths.txt` (rack, module
+  system, preset / pattern state, mod catalogue, layers, build and licence
+  files, process files) — "discuss in an issue first"; a title that is not
+  Conventional Commits; `Source/`, `Resources/`, `DemoPresets/`, `Samples/`
+  or `Wavetables/` changed without a CHANGELOG line under `## [Unreleased]`
+  (a note only if the description has a line that is just `not
+  user-visible`; HTML comments do not count); AI attribution lines; added popup / right-click menu code;
+  a `kFormatVersion` bump without a version-gated migration line; a help file
+  added or deleted in one language only. A **violation** turns the check red,
+  a **note** is shown only. Summary table on the run page; no comment, label
+  or close; not a required check.
+- **Same script, locally**: `python -I .github/pr-guard/guard.py --base
+  <rev> --head <rev> [--title=TEXT | --title-file FILE] [--body-file FILE]
+  [--summary OUT.md]` (exit 1 on a violation). `--self-check` tests the glob
+  semantics, the regexes, that the rules file parses, the summary escaping
+  and git path unquoting, and runs every check on a throwaway git repo
+  against exact expected results; `ci.yml` runs it. The
+  `/pr-check <n>` skill (`.claude/skills/pr-check/`) runs it from the local
+  `develop` copy and adds a read of the diff plus an English reply draft —
+  read-only.
+- **Limits**: GitHub runs the workflow file *from the PR*, so a fork PR can
+  edit it to report green — that is why `/pr-check` runs the script itself.
+  First-time contributors' runs wait for "Approve and run". The workflow acts
+  on PRs to `main` only once it is on `main` (next release).
 
 ### Releases (`release.yml`)
 
@@ -273,6 +311,10 @@ Two independent version numbers — don't conflate them:
 
 ## 6. Git workflow & repo conventions
 
+- **Principles**: the rules every change keeps — rack, modules, preset
+  format, audio thread, scope, process — are in
+  [`PRINCIPLES.md`](PRINCIPLES.md), each with an id that a review can cite.
+  Outside PRs are checked against them (`pr-guard.yml`, §5).
 - **Branch model**: work on `develop` (or a feature branch) → PR → `main`.
   **Never push to `main` directly** — enable the local guard once per clone:
 
@@ -305,9 +347,10 @@ Two independent version numbers — don't conflate them:
 - `.gitattributes`: `* text=auto`; `*.sh` and `.githooks/**` forced LF;
   `*.wav`, `*.jass`, images marked binary.
 - `.gitignore` highlights: `/build/`, `.vs/`, `.claude/settings.local.json`,
+  `/.claude/skills/*` except the public `pr-check` skill,
   `/_bmad` (a junction to a globally installed BMAD core), `/_bmad-output/`,
   `__pycache__/`.
-- **`_bmad-output/`** (PRD, architecture spine AD-1…AD-12, epics, 30+
+- **`_bmad-output/`** (PRD, architecture spine AD-1…AD-16, epics, 30+
   per-story implementation notes) was removed from the repository and its
   entire history before the repo went public (2026-08-31, `git filter-repo`);
   it lives on only in the maintainer's local working copies. The `docs/`

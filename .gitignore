@@ -14,7 +14,9 @@
 /_bmad
 # BMAD planning artifacts: local working papers, not for the public repo (history scrubbed 2026-08-31)
 /_bmad-output
-/.claude/skills/
+/.claude/skills/*
+# ...except the PR check procedure, which is public on purpose (Story 9.5)
+!/.claude/skills/pr-check/
 
 # Python bytecode from the offline helpers in tools/ (created as soon as one is imported
 # rather than run as a script, e.g. by a verification harness)

@@ -79,6 +79,12 @@ jobs:
         shell: bash
         run: python -I tools/patterns/jass_pattern.py --selftest 2>&1 | tee patterns-selftest.log
 
+      # Story 9.5: the PR guard's glob / regex / escaping checks and its throwaway-repo fixture.
+      - name: guard self-check
+        if: success() || failure()
+        shell: bash
+        run: python -I .github/pr-guard/guard.py --self-check 2>&1 | tee guard-selftest.log
+
       # On a timeout or cancel failure() is false - cancelled() covers those runs.
       - name: Failed checks to the summary
         if: failure() || cancelled()

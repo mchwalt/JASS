@@ -10,6 +10,10 @@ agreed to change the rule. The reasoning behind most rules is in
 [`ARCHITECTURE.md`](ARCHITECTURE.md) §9 (AD-1…AD-16) and in
 [`CHANGELOG.md`](../CHANGELOG.md).
 
+Pull requests from outside get a mechanical check (`.github/pr-guard/`, check
+`guard`): the fundamental paths, P-PROC-1/2/3, P-UI-1, P-STATE-4 and P-TEXT-1
+(help in both languages). Everything else is judged by hand (`/pr-check`).
+
 ## 1. What JASS is (fundamental)
 
 - **P-SCOPE-1** JASS is **bitimbral**: one instrument with two identical

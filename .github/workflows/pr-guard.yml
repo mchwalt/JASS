@@ -1,0 +1,69 @@
+name: PR guard
+
+# Story 9.5: check a pull request from OUTSIDE (a fork) against docs/PRINCIPLES.md - mechanically,
+# no AI, no secrets. Fundamental paths and mechanical findings (Conventional Commits title,
+# CHANGELOG entry, AI attribution, popup menus, format version, help EN/DE twins) turn the check
+# red; the summary names rule id and file. Information only: no comment, no label, no close, not
+# a required check - the maintainer decides. Rules: .github/pr-guard/fundamental-paths.txt and
+# .github/pr-guard/guard.py. Separate from ci.yml (check `selftest`) on purpose.
+#
+# Known limit: under pull_request GitHub runs this file FROM THE PR, so a fork PR can edit it to
+# report green. Accepted (information only); /pr-check runs guard.py from the local develop copy.
+on:
+  pull_request:
+    # edited: title and body are checked too.
+    types: [opened, synchronize, reopened, edited]
+    branches: [develop, main]
+
+# Read-only token - do NOT copy release.yml's contents: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: guard
+    # Fork PRs only. A deleted fork (head.repo null) counts as outside too, which is intended.
+    # Same-repo PRs (the develop -> main release PR, bots) skip: that work is already accepted.
+    if: github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Check out the BASE, never the PR: guard.py and its rules file must come from the target
+      # branch (the default merge ref would be PR code). Full history for the merge base.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          submodules: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      # Every PR-controlled value reaches the shell only through env: or the event file - never as
+      # an expression inside run: text (script injection). Title and body come from the event
+      # file via jq (a body in env: could exceed the 128 KiB per-string limit). Nothing from the
+      # PR is built or executed; guard.py reads git objects only and never echoes title, body or
+      # commit messages raw.
+      - name: Principles check
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # refs/pull/N/head lives in the base repo - works for a deleted fork too.
+          git fetch --no-tags origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          head="$HEAD_SHA"
+          git cat-file -e "${head}^{commit}" 2>/dev/null || head=refs/remotes/pr/head
+          jq -r '.pull_request.title // empty' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-title.txt"
+          jq -r '.pull_request.body // empty' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/pr-body.txt"
+          python -I .github/pr-guard/guard.py \
+            --base "$BASE_SHA" --head "$head" \
+            --title-file "$RUNNER_TEMP/pr-title.txt" --body-file "$RUNNER_TEMP/pr-body.txt" \
+            --summary "$GITHUB_STEP_SUMMARY"
