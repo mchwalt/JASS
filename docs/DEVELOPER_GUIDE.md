@@ -56,8 +56,10 @@ apt dependency list and the Ninja invocation). The project has never been
 built locally on Linux — GCC gets JUCE's much stricter recommended warning set
 (`-Wconversion -Wsign-conversion -Wfloat-equal …`) that MSVC's `/W4` does not.
 
-**Verification model:** there are **no unit tests**. Verification = clean
-build + running the app (and ears). The `tools/` measurement scripts and
+**Verification model:** the selftest (`JASS_Render --selftest` and the Python
+selftests) checks the logic and runs on GitHub for every push to `develop` and
+every PR ([§5](#5-ci--releases)); sound and look are still accepted by ear and
+eye — clean build + running the app. The `tools/` measurement scripts and
 one-off console harnesses (a test `.cpp` that includes a DSP header directly,
 compiled with `cl.exe` from a VS dev prompt) are the way to isolate "user
 hears nothing" from "code broken" for DSP work.
@@ -165,8 +167,9 @@ DSP with your own FFT/cmath) — with **one exception: `tools/match/`** (Story
 19.4, maintainer decision 2026-12-05) uses **numpy and the `cma` package**
 (CMA-ES), because its loop scores hundreds of renders with log-mel spectra and
 needs a real optimiser; it is never imported by any other tool. Install once:
-`python -m pip install cma` (numpy comes with it if missing). No scipy, no ML
-framework.
+`python -m pip install -r tools/match/requirements.txt` (exact pins, the same
+CI uses — the seeded CMA-ES loop checks can shift with a new numpy or cma). No
+scipy, no ML framework.
 
 | Script | Purpose |
 |---|---|
@@ -209,7 +212,42 @@ Two independent version numbers — don't conflate them:
 
 ---
 
-## 5. CI & releases (`.github/workflows/release.yml`)
+## 5. CI & releases
+
+### Selftest on every push and PR (`ci.yml`, Story 9.4)
+
+- **Trigger**: push to `develop`; pull request to `main` or `develop`.
+  `paths-ignore` is only `docs/**` and root-level `*.md` — `Resources/**/*.md`
+  is help compiled into the binary and does run CI.
+- **One job, check name `selftest`**, `windows-latest`, 30-minute timeout,
+  read-only token, no secrets; a newer push on the same ref cancels the older
+  run. It configures like the release build, builds only `JASS_Render`
+  (Release) — **no build-directory cache**, every run is a cold build (an
+  incremental build on old objects is the ODR/ABI trap from §10) — and runs,
+  from the repo root:
+  1. `build/Release/JASS_Render.exe --selftest` (exit 4 if any check failed),
+  2. `python -I tools/match/selftest.py` (numpy + cma from
+     `tools/match/requirements.txt`, exact pins),
+  3. `python -I tools/mcp/selftest.py`,
+  4. `python -I tools/patterns/jass_pattern.py --selftest`.
+  The Python setup and selftests come after the C++ steps and also run when
+  an earlier step failed, so one red run shows all failures.
+- **Reading a red run** (also after a timeout or cancel): the run's *Summary*
+  page lists every `FAIL` line plus the last lines of each selftest log (so a
+  crash without a `FAIL` line shows its tail); the logs of the selftests that
+  ran are attached as artefact `selftest-logs` (kept 7 days — a build failure
+  writes no render log). A failure that shows only on the runner (clean
+  `%AppData%\JASS`, shared machine) is a real finding — fix the test or the
+  code, never add a skip flag or a blind retry.
+- **Mail**: GitHub's default notification mails a failed run to whoever
+  pushed; nothing is configured for it.
+- **Not caught here**: the Standalone / VST3 wrappers and the packaging —
+  `release.yml` checks its own zips; the null test (`tools/rig/nulltest.py`,
+  sound of the shipped presets) and the VST3 host clock test
+  (`tools/rig/clocktest.py`) do not run in CI. Not a required status check: a red
+  release PR is information, the maintainer merges by hand.
+
+### Releases (`release.yml`)
 
 - **Trigger**: push to `main` (i.e. every PR merge), with `paths-ignore` for
   `**.md`, `docs/**`, `_bmad-output/**`, `.githooks/**` — docs-only merges
@@ -228,8 +266,8 @@ Two independent version numbers — don't conflate them:
   `CMakeLists.txt` + `.gitmodules`.
 - **Release job**: downloads both zips, `gh release create v<version>` with
   generated notes.
-- **There is no PR-time CI** — breakage is discovered on `main`. Build before
-  you open a PR.
+- The release build itself runs no test — the selftest runs earlier, in
+  `ci.yml` (above), on `develop` and on the release PR.
 
 ---
 

@@ -29,10 +29,12 @@ English or German — both fine. / Deutsch ist ebenso willkommen.
 
 ## What "tested" means here
 
-There is no automated test rig. Verification is: it builds, the app runs, and
-changes are confirmed by eye and by ear against measured references. Keep that
+The selftest (`JASS_Render --selftest` and the Python selftests) checks the
+logic and runs on GitHub for every push to `develop` and every PR; sound and
+look are still accepted by ear and eye, against measured references. Keep that
 in mind when proposing changes — a patch nobody can hear-verify is hard to
-accept.
+accept. CI builds only the offline renderer (`JASS_Render`), so build and run
+the Standalone yourself before opening a PR.
 
 ## Building
 

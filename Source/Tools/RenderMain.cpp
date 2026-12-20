@@ -265,7 +265,7 @@ namespace
 {
     // --selftest (code review 2026-11-18): the routing the null test cannot see — all 24 presets
     // are Single / layer A, so the router, the Split key filter and the pattern channel never run
-    // there. Asserts destinations and "no key left down"; exit 4 on the first failure.
+    // there. Asserts destinations and "no key left down"; every check runs, exit 4 if any failed.
     int fails = 0;
     void expect (bool ok, const char* what)
     {

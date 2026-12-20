@@ -24,7 +24,7 @@ if HERE not in sys.path:
 try:
     import numpy as np   # noqa: E402
 except ImportError:
-    sys.exit("tools/match needs numpy and cma: python -m pip install cma numpy")
+    sys.exit("tools/match needs numpy and cma: python -m pip install -r tools/match/requirements.txt")
 
 import features      # noqa: E402
 import jass_match    # noqa: E402

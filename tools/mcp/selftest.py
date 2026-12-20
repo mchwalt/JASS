@@ -33,7 +33,7 @@ import jass_measure   # noqa: E402
 CHANNEL_COMMANDS = ["session.begin", "session.end", "session.status", "app.info", "app.reset", "rack.reset",
                     "param.list", "param.get", "param.set", "module.enable", "preset.list", "preset.load",
                     "preset.save", "sampler.wait", "pattern.get", "pattern.set", "note.on", "note.off",
-                    "notes.off", "state.get", "state.set", "render", "window.capture"]
+                    "notes.off", "state.get", "voices", "state.set", "render", "window.capture"]
 SESSION_ERROR = "param.set changes the sound: send session.begin first (session.end brings the player's sound back)"
 
 failures = []

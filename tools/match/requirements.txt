@@ -1,0 +1,6 @@
+# tools/match is the one Python tool with third-party packages (numpy + cma, DEVELOPER_GUIDE 3.4).
+# Pinned exactly: the loop checks in selftest.py run seeded CMA-ES, and a new numpy or cma can
+# shift their results. CI (.github/workflows/ci.yml) installs these; bump them together, after
+# `python -I tools/match/selftest.py` passed locally with the new versions.
+numpy==2.5.2
+cma==4.6.0

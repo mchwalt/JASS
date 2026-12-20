@@ -10,6 +10,25 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+- **GitHub runs the selftests on every push to `develop` and every pull request** (new workflow
+  `ci.yml`, check `selftest`). Day-to-day work goes straight to `develop`, and until now nothing
+  checked it before the release workflow built `main` - which only builds and runs no test. The
+  same evening that fixed 2026.12.3 showed what slips through: release zips without the VST3 for
+  weeks, and a selftest check that failed once on a random draw. The job builds `JASS_Render` on
+  Windows (cold, no build cache: an incremental build on old objects can give a false result) and
+  runs `JASS_Render --selftest` plus the three Python selftests; a failure turns the commit or PR
+  red, lists the failed checks on the run page and sends GitHub's usual mail. It checks the logic,
+  not the sound - that is still accepted by ear. Not covered: the Standalone / VST3 wrappers and
+  the packaging, which the release workflow checks itself, and the null test (sound of the
+  shipped presets) and the VST3 host clock test, which need presets or a host. `tools/match/requirements.txt` pins
+  numpy and cma exactly, because the matcher's seeded optimiser checks can shift with new versions.
+
+### Fixed
+- **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the
+  2026-12-10 kit-change fix, but the selftest's command list was not, so the selftest had failed
+  since then without anyone running it; the first local run for the new CI found it.
+
 ## [2026.12.3] – 2026-12-19
 
 ### Changed
