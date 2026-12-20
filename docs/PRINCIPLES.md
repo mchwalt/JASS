@@ -18,9 +18,9 @@ agreed to change the rule. The reasoning behind most rules is in
   inside JASS that loads other plug-ins. Music that needs more timbres is DAW
   tracks with several plug-in instances (AD-13).
 - **P-SCOPE-1a** *JASS* names the standalone app and, for now, the VST3
-  plug-in. Splitting JASS's modules into separate plug-ins is a possible
-  future, not a plan; such plug-ins would carry a name that shows they come
-  from JASS.
+  plug-in. Splitting JASS into single-purpose plug-ins is roughly planned but
+  not scheduled (first candidate: a drum machine from PERC); such plug-ins
+  would carry a name that shows they come from JASS.
 - **P-SCOPE-2** Ideas the maintainer has rejected for good stay out: voice
   humanize / drift, sustain pedal (CC64), wave scraping, audio-rate formant
   FM. Reopening one needs an issue with new facts first.

@@ -1079,7 +1079,7 @@ The formal architecture spine lives at
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
 | AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels |
-| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line may one day become a family of single-purpose sound modules, named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
+| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is to become a family of single-purpose sound modules (rough plan, not scheduled), named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
 | AD-15 | **Partly superseded 2026-11-23:** the BASS box is removed — layer B, played by its own STEP SEQ, is the bass (AD-16); PERC stays the one box and the rule below still describes it. **A fixed box may play beside the patch — PERC's rule, generalised (decided 2026-11-08, Story 20.2).** The keyboard plays the patch (two layers since AD-16). Besides it, a *box* may sound if it has its own small engine at processor level, no part selector, sums dry into the master bus at PERC's point, and runs from its own sequencer (or, since Story 22.3, the controller's pads), never from the keyboard. ~~Two boxes are the limit: PERC and BASS~~ — since 2026-11-23 PERC (drums) is the one box. A further box or matrix targets into a box stay out, and so does a third layer (AD-16) — that music is DAW tracks |
@@ -1106,10 +1106,11 @@ The formal architecture spine lives at
   keeps its mute, level and tempo in the standalone. Consequences accepted: the track fader is
   the one level (a patch with VOL other than 0.5 comes in at the pad, not at its VOL); VOL
   tremolo is a standalone-only effect (route the LFO to the generator amplitudes instead).
-- **The plugin family.** *Revised 2026-12-20 (maintainer): the split is a possible future, not a
-  plan; `JASS.vst3` (the whole rack) carries the JASS name for now, and split plug-ins would carry
-  names that show their JASS origin.* The idea as recorded in 2026-10: the present `JASS.vst3`
-  is a transitional build. The target is a set of small, single-purpose instruments cut from the same sources, each its own
+- **The plugin family.** *Revised 2026-12-20 (maintainer): the split stays the rough plan below,
+  not scheduled; `JASS.vst3` (the whole rack) carries the JASS name for now, and split plug-ins
+  would carry names that show their JASS origin. Since 2026-11-23 there is no BASS box, so a bass
+  cut would be layer B with its own STEP SEQ (AD-16).* The plan as recorded in 2026-10: the
+  present `JASS.vst3` is a transitional build. The target is a set of small, single-purpose instruments cut from the same sources, each its own
   CMake plugin target with its own plugin id, name and module set, so a track reads like a
   hardware rack: one box, one job. The append-only contract applies per plugin id. Two candidate
   first cuts: a **drum machine** from PERC + its kit store + the PERC grid (PERC already runs
