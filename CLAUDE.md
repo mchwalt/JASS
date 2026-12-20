@@ -69,6 +69,8 @@ are easy to get wrong; the full picture is in [`docs/`](docs/) — start with
 - New resource `.md` files need a CMake reconfigure plus a rebuild of the
   help targets (`/t:Rebuild /nodeReuse:false`), otherwise the link fails with
   LNK1236.
-- **There is no unit-test rig.** Verification means: it builds, the app runs,
-  and the maintainer confirms what they see and hear. Say so plainly when a
-  change is only build-verified.
+- **The selftest checks the logic, not the sound.** `JASS_Render --selftest`
+  and the Python selftests run on GitHub for every push to `develop` and every
+  PR (`.github/workflows/ci.yml`); beyond that, verification means: it builds,
+  the app runs, and the maintainer confirms what they see and hear. Say so
+  plainly when a change is only build- or selftest-verified.
