@@ -18,7 +18,7 @@ agreed to change the rule. The reasoning behind most rules is in
   inside JASS that loads other plug-ins. Music that needs more timbres is DAW
   tracks with several plug-in instances (AD-13).
 - **P-SCOPE-1a** *JASS* names the standalone app and, for now, the VST3
-  plug-in. Splitting JASS into single-purpose plug-ins is roughly planned but
+  plug-in, which is the same whole instrument — both layers, PERC (AD-16). Splitting JASS into single-purpose plug-ins is roughly planned but
   not scheduled (first candidate: a drum machine from PERC); such plug-ins
   would carry a name that shows they come from JASS.
 - **P-SCOPE-2** Ideas the maintainer has rejected for good stay out: voice
