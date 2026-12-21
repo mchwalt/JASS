@@ -429,6 +429,7 @@ void SynthyProcessor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, in
     {
         const int id = kind * 128 + midiNote;
         keyDownBits[(size_t) (id >> 6)].fetch_or (1ULL << (id & 63));
+        pedalledBits[(size_t) (id >> 6)].fetch_and (~(1ULL << (id & 63)));   // 22.24: a held key again
         // The FREQ display moves on the layers the key plays only (SPLIT: its side; 2026-12-10).
         const int layers = keyLayers (midiChannel, midiNote);
         const int before = keyLayersOf[id].fetch_or ((std::uint8_t) layers);
@@ -452,6 +453,9 @@ void SynthyProcessor::handleNoteOff(juce::MidiKeyboardState*, int midiChannel, i
     // 22.20: a device's key by its carrier (a slot keeps its carrier while its keys are down).
     const int id = juce::jmax (0, keyKindOf (midiChannel)) * 128 + midiNote;
     keyDownBits[(size_t) (id >> 6)].fetch_and (~(1ULL << (id & 63)));
+    // 22.24: let go under its keyboard's pedal - the ARP keeps playing it until the lift.
+    if (id >= 128 && ((carrierPedalMask.load() >> midiChannel) & 1u) != 0)
+        pedalledBits[(size_t) (id >> 6)].fetch_or (1ULL << (id & 63));
     // Its layers settle: back to a kept key, a drone or base once no key is down there.
     const int layers = keyLayersOf[id].exchange (0);
     for (int l = 0; l < 2; ++l)
@@ -482,12 +486,23 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
     // kinds: a mask of key kinds (bit kind), kAllKinds every key.
     static constexpr std::uint32_t kAllKinds = (1u << kKeyKinds) - 1;
     auto inKinds = [] (int k, std::uint32_t kinds) { return ((kinds >> (k >> 7)) & 1u) != 0; };
-    auto releaseKeys = [&] (HoldSide& h, int pos, bool skipDown, std::uint32_t kinds)
+    // 22.24: a cut key's voice goes into its release now, whatever the sustain pedal says; its
+    // note-off still goes out (router memory, keyboard state).
+    auto cutKey = [this] (int k)
+    {
+        engineA.cutNote (channelOfKind (k >> 7), k & 127);
+        engineB.cutNote (channelOfKind (k >> 7), k & 127);
+    };
+    auto releaseKeys = [&] (HoldSide& h, int pos, bool skipDown, std::uint32_t kinds, bool cut = false)
     {
         h.latched.forEach ([&] (int k)
         {
             if (! inKinds (k, kinds)) return;
-            if (! (skipDown && h.playerDown.has (k))) kept.addEvent (offFor (k), pos);
+            if (! (skipDown && h.playerDown.has (k)))
+            {
+                kept.addEvent (offFor (k), pos);
+                if (cut) cutKey (k);
+            }
             h.latched.remove (k);
         });
         changed = true;
@@ -513,10 +528,18 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
             if (! h.latched.empty()) releaseKeys (h, 0, true, blockReleaseKinds);
             forgetDown (h, blockReleaseKinds);
         }
-    // HOLD off: keys still pressed end with their own note-offs, released ones need ours.
+    // HOLD off: keys still pressed end with their own note-offs, released ones need ours. 22.24:
+    // by HOLD's switch (or a new chord, a layer change) they go to the sustain pedal - with it down
+    // they ring until the lift; ended to make room (endHold, the left side gone, a figure) they are
+    // cut. The cut flag is consumed by every pass that sees HOLD off, so a stale one never turns a
+    // later switch-off into a cut.
     for (int s = 0; s < 2; ++s)
-        if (! hold[s] && ! holdSides[(size_t) s].latched.empty())
-            releaseKeys (holdSides[(size_t) s], 0, true, kAllKinds);
+        if (! hold[s])
+        {
+            const bool cut = holdSides[(size_t) s].cut.exchange (false);
+            if (! holdSides[(size_t) s].latched.empty())
+                releaseKeys (holdSides[(size_t) s], 0, true, kAllKinds, cut);
+        }
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
@@ -546,6 +569,7 @@ void SynthyProcessor::latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2
             if (auto& o = holdSides[(size_t) (1 - side)]; o.latched.has (key))   // the split moved: one key, one side
             {
                 kept.addEvent (offFor (key), meta.samplePosition);
+                cutKey (key);   // 22.24: the HOLD it was kept by no longer holds it - cut, pedal or not
                 o.latched.remove (key);
                 changed = true;
             }
@@ -1509,6 +1533,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // RT-safe, and immune to the chord filter since no buffer event is involved.
     if (const int kill = killVoicesRequested.exchange (0); kill != 0)
     {
+        // 22.24: the pedal goes up on both layers first (kill 2 too: B keeps playing, but the pedal
+        // must be pressed again after a load) - voice flags and the synthesiser's bits stay in step.
+        engineA.pedalsUp();
+        engineB.pedalsUp();
+        clearAllPedalState();
+        enginePedalMask = 0;
         engineA.killAllVoices();
         if (kill == 1)   // 2: a single-layer load keeps layer B playing (its figure runs on)
             engineB.killAllVoices();
@@ -1580,6 +1610,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         overflowMidi.clear();
         if (ready)
             overflowCollector.removeNextBlockOfMessages (overflowMidi, n);
+        if (testPending)
+        {
+            const juce::ScopedLock sl (testMidiLock);   // JASS_Render --selftest only (22.24)
+            overflowMidi.addEvents (overflowTestMidi, 0, -1, 0);
+            overflowTestMidi.clear();
+        }
         // An overflow input left (unplugged, or it got a slot): what the overflow holds ends - its
         // notes on channel 1, its bend and wheel back to the centre (they were all merged, so all go).
         if (overflowRelease.exchange (false))
@@ -1598,6 +1634,8 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 const int status = meta.data[0] & 0xF0, d1 = meta.data[1] & 0x7F, d2 = meta.numBytes >= 3 ? (meta.data[2] & 0x7F) : 0;
                 if (status == 0xB0 && (d1 == 120 || d1 == 123))
                     continue;   // its panic would end every key on channel 1, not just its own
+                if (status == 0xB0 && (d1 == 64 || d1 == 66))
+                    continue;   // 22.24: no pedal for a ninth keyboard - it would hold every channel-1 note, and nothing ends it when it goes
                 auto& word = overflowNotes[(size_t) (d1 >> 6)];
                 const std::uint64_t bit = std::uint64_t (1) << (d1 & 63);
                 if (status == 0x90 && d2 > 0) word |= bit;
@@ -1616,6 +1654,10 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 for (int note = 0; note < 128; ++note)
                     if (keyboardState.isNoteOn (ch, note))
                         midiMessages.addEvent (juce::MidiMessage::noteOff (ch, note), 0);
+                // 22.24: its pedal goes up too - a pedal held while it went would hang its notes.
+                // A foot still down afterwards holds nothing until it is pressed again.
+                midiMessages.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+                setCarrierPedal (ch, false);
                 releaseInputPads (s + 1);
                 slotRelease[(size_t) s].store (false);
             }
@@ -1656,8 +1698,11 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     holdSplit     = isSplitOn();
     holdSplitNote = (int) *apvts.getRawParameterValue (Parameters::ID::splitNote);
     holdPinnedA   = pinMaskA != 0;           // 22.20: the main side is A's then
-    if (! holdSplit && ! anyPin)
+    if (! holdSplit && ! anyPin && holdSides[kHoldLeft].on.load())
+    {
+        holdSides[kHoldLeft].cut.store (true);   // 22.24: the HOLD the player set is gone - cut
         holdSides[kHoldLeft].on.store (false);
+    }
     const bool holdAllowed = ! isHostedByDaw() || droneForTest;
     const KeySet keysDown = keysDownNow();
     auto droneOff = [this] (HoldSide& h)
@@ -1678,7 +1723,10 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // Never under this layer's running figure (the 2026-08-24 bug class: a C4 under a beat) -
         // a figure starting ends HOLD; switching HOLD on over one does nothing (22.18 review).
         if (h.on.load() && lanes[layerB ? 1u : 0u].latchedRoot.load() >= 0)
+        {
+            h.cut.store (true);   // 22.24: a figure takes over - cut
             h.on.store (false);
+        }
         bool keyOnSide = false;   // a key down on this side sounds itself
         keysDown.forEach ([&] (int k) { keyOnSide = keyOnSide || holdSideOf (channelOfKind (k >> 7), k & 127) == s; });
         // Keys latched into another layer than this side's now (a layer switch, SPLIT on or off)
@@ -1809,8 +1857,19 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
     // ── 22.20: each device, on its own: its knobs / faders are recorded (the message thread maps
     // them through ITS profile, pollControllers), its pads leave, its bend / wheel move the layers
-    // it plays, then its keys (note on / off, CC 120 / 123 - nothing else) join the block buffer on
+    // it plays, then its keys (note on / off, CC 120 / 123, 22.24 CC 64 - nothing else) join the block buffer on
     // its carrier channel. A device exists only in the standalone (or by a selftest seam).
+    // 22.24: a panic ends every keyboard's sustain pedal (after a panic it must be pressed again).
+    // The no-device path's here, a keyboard's in its intake below; the engines' pedals go up once
+    // the intake is done, before the panic reaches them.
+    bool pedalPanic = false;
+    for (const auto meta : midiMessages)
+        if (const auto m = meta.getMessage(); m.isAllNotesOff() || m.isAllSoundOff())
+        {
+            pedalPanic = true;
+            clearAllPedalState();
+            break;
+        }
     for (int s = 0; s < kMaxDevices; ++s)
     {
         auto& dm = slotMidi[(size_t) s];
@@ -1827,12 +1886,26 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 continue;   // channels 12..16 are never read
             const int status = meta.data[0] & 0xF0;
             const int cc = meta.data[1] & 0x7F;
-            if (status == 0x80 || status == 0x90 || (status == 0xB0 && (cc == 120 || cc == 123)))
+            // 22.24: the sustain pedal (CC 64, >= 64 = down) joins its keys on the carrier - it holds
+            // this keyboard's notes only.
+            if (status == 0x80 || status == 0x90 || (status == 0xB0 && (cc == 120 || cc == 123 || cc == 64)))
             {
+                if (status == 0xB0 && cc == 64)
+                    setCarrierPedal (carrier, (meta.data[2] & 0x7F) >= 64);
+                else if (status == 0xB0)
+                {
+                    pedalPanic = true;
+                    clearAllPedalState();
+                }
                 const juce::uint8 b[3] = { (juce::uint8) (status | (carrier - 1)), meta.data[1], meta.data[2] };
                 midiMessages.addEvent (b, 3, meta.samplePosition);
             }
         }
+    }
+    if (pedalPanic)
+    {
+        engineA.pedalsUp();
+        engineB.pedalsUp();
     }
     if (! anyPin)   // no pinned keyboard: one bend for both layers, as before (the wheel: where it is read below)
     {
@@ -2220,6 +2293,11 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
                 if (laneMask == 3u)
                     break;
             }
+        if (laneMask != 0)
+        {
+            engineA.pedalsUp();   // 22.24: allNotesOff clears the pedal bits, not the voices' flags
+            engineB.pedalsUp();
+        }
         for (const auto& l : lanes)
             if ((laneMask >> l.index) & 1u)
             {
@@ -2232,6 +2310,19 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // it glides arp steps too — see PatchEngine::processGlide.
     // AD-16: B off — layer A gets the buffer untouched (the router only keeps its note memory).
     // B on — the router splits the buffer into one per layer (LAYER: both, SPLIT: below → B).
+    // 22.24: the pedal state the engines get (channels 1..9), for layer B's start below. A panic
+    // clears every channel's, as the synthesiser does.
+    for (const auto meta : midiMessages)
+    {
+        const auto m = meta.getMessage();
+        if (m.isAllNotesOff() || m.isAllSoundOff())
+            enginePedalMask = 0;
+        else if (m.isController() && m.getControllerNumber() == 64 && m.getChannel() <= kFirstCarrierChannel + kMaxDevices - 1)
+        {
+            if (m.getControllerValue() >= 64) enginePedalMask |= 1u << m.getChannel();
+            else                              enginePedalMask &= ~(1u << m.getChannel());
+        }
+    }
     if (! layerBOn)
     {
         layerRouter.track(midiMessages);
@@ -2260,6 +2351,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         rs.pinAMask        = pinMaskA;             // ...a pinned keyboard's to its layer
         rs.pinBMask        = pinMaskB;
         layerRouter.route(midiMessages, layerMidiA, layerMidiB, rs);
+        // 22.24: B got no MIDI while it was silent - it may have missed a pedal going down or up.
+        // On its start it is told every channel's state (down and up), so it neither misses a held
+        // pedal nor keeps a stale one.
+        if (! layerBWasOn)
+            for (int ch = 1; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
+                layerMidiB.addEvent (juce::MidiMessage::controllerEvent (ch, 64, ((enginePedalMask >> ch) & 1u) != 0 ? 127 : 0), 0);
 
         engineA.processGlide(layerMidiA, kDroneChannel);
         engineA.render(buffer, layerMidiA);
@@ -2274,6 +2371,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         for (int c = 0; c < buffer.getNumChannels(); ++c)
             buffer.addFrom(c, 0, layerBRender, c, 0, n);
     }
+    layerBWasOn = layerBOn;
 
     // ---- PERC (Story 16.1): layer B, straight into the summed mix -----------------------------
     // Here and not inside a voice, which is the whole point: a voice would drag the kit through
@@ -2649,6 +2747,24 @@ void SynthyProcessor::laneOutput (PatternLane& lane, juce::MidiBuffer& midi, con
         lane.requantize.store(false);    // a stray flag must not fire on a later re-enable
     }
 
+    // 22.24: the sustain pedal's replace rule, per keyboard and lane - the first new key of a
+    // keyboard on this lane while none of its keys here was down replaces its pedalled keys here
+    // (with SPLIT a right-hand key leaves the left side's chord; another keyboard's key joins).
+    {
+        std::uint32_t down = 0;
+        for (int ch = kFirstCarrierChannel; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
+            if (keys.isLiveChannel (ch))
+                for (int n = 0; n < 128; ++n)
+                    if (keyboardState.isNoteOn (ch, n) && keys.reaches (lane.index, ch, n)) { down |= 1u << ch; break; }
+        const std::uint32_t fresh = down & ~lane.pedalKeysLast;
+        lane.pedalKeysLast = down;
+        if (fresh != 0)
+            for (int ch = kFirstCarrierChannel; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
+                if ((fresh >> ch) & 1u)
+                    for (int n = 0; n < 128; ++n)
+                        if (isPedalled (ch, n) && keys.reaches (lane.index, ch, n))
+                            clearPedalled (ch, n);
+    }
     auto& arp = lane.arp;
     if (lane.blockArp)
     {
@@ -2663,11 +2779,12 @@ void SynthyProcessor::laneOutput (PatternLane& lane, juce::MidiBuffer& midi, con
         arp.gate    = lane.arpGate->load();
         // Held chord = the live notes currently down that reach this layer (keyboardState was just
         // updated): channel 1's and, 22.20, every keyboard's that plays this layer. The drone lives
-        // on channel 16, so it's excluded.
+        // on channel 16, so it's excluded. 22.24: a keyboard's keys its sustain pedal holds count
+        // as down - the arpeggio goes on until the lift.
         lane.arpHeld.clear();
         for (int n = 0; n < 128; ++n)
             for (int ch = 1; ch < kFirstCarrierChannel + kMaxDevices; ++ch)
-                if (keys.isLiveChannel (ch) && keyboardState.isNoteOn (ch, n) && keys.reaches (lane.index, ch, n))
+                if (keys.isLiveChannel (ch) && (keyboardState.isNoteOn (ch, n) || isPedalled (ch, n)) && keys.reaches (lane.index, ch, n))
                 {
                     lane.arpHeld.push_back(n);
                     break;
@@ -3359,8 +3476,11 @@ void SynthyProcessor::publishPins()
     anyPinnedA.store (a);
     if (anyPinnedB.exchange (b) != b)
         matrixEnablesDirty.store (true);   // B's shared-module claims follow (updateMatrixModuleEnables)
-    if (! a && ! b && ! isSplitOn())
+    if (! a && ! b && ! isSplitOn() && holdSides[kHoldLeft].on.load())
+    {
+        holdSides[kHoldLeft].cut.store (true);   // 22.24: the left side is gone - its chord is cut
         holdSides[kHoldLeft].on.store (false);
+    }
     publishShiftPeers();   // 22.21: a slot freed or taken changes who shares Shift
     noteControllerMarks(); // 22.23: a pin changed which marks are drawn and which frame a mark sits on
 }
@@ -3709,6 +3829,13 @@ void SynthyProcessor::injectDeviceMidiForTest (int slot, const juce::MidiMessage
         return;
     const juce::ScopedLock sl (testMidiLock);
     slotTestMidi[(size_t) slot].addEvent (m, offset);
+    testMidiPending.store (true);
+}
+
+void SynthyProcessor::injectOverflowMidiForTest (const juce::MidiMessage& m, int offset)
+{
+    const juce::ScopedLock sl (testMidiLock);
+    overflowTestMidi.addEvent (m, offset);
     testMidiPending.store (true);
 }
 

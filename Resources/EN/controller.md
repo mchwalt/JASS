@@ -66,6 +66,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Follows A / B / SPLIT** — the keyboard plays like the main keyboard
 - **Always A / Always B** — its keys play that layer at any position, SPLIT or not, like a second manual; that layer then always runs
 - **Bend, mod** — move only the layers that keyboard plays
+- **Sustain pedal** — plugged into a keyboard, it holds that keyboard's notes and the arpeggio's until you lift it; after a panic or a preset load press it again; holds while up instead of down: invert its polarity on the keyboard — MiniLab 3 in the MIDI Control Center (Device Settings → Pedal → Polarity), MPK Mini IV in its global menu (Sust: Norm / Inv)
 - **Knobs** — a keyboard set to a layer moves that layer, also the marked module's twin there; a module without twin (LAYERS, MASTER, PERC) is the same for every keyboard and moves itself
 - **One mark per layer** — A and B each keep their own marked module; a keyboard's knobs, knob 8, Shift + knob 8, encoder press, Record and display use the mark of its layer (Always A / B, else the layer you edit; A+B: A)
 - **Two frames** — view A+B shows both marks; view A or B shows the other layer's mark only while a keyboard with a profile is set to that layer; both on one module: two frames, A outside; the colour is the mark's layer, also on a B module in A+B
@@ -76,7 +77,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **No profile** — its channel-10 notes are keys, its knobs do nothing
 - **Not connected** — the row stays greyed; Remove deletes it
 - **Recognised by port name** — another USB socket can give the keyboard a new name and so a new row: set that one up and Remove the old one
-- **More than 8 inputs** — the others follow A / B / SPLIT without profile
+- **More than 8 inputs** — the others follow A / B / SPLIT without profile and without sustain pedal
 
 **Akai MPK Mini IV**
 

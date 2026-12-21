@@ -7,6 +7,7 @@ Die Bildschirm-Klaviatur zum Spielen von Noten per Maus oder Computer-Tastatur. 
 - **HOLD A** (auf den Tasten, rechts; **Shift+Enter**; das HOLD der Titelzeile) — das HOLD des Hauptkeyboards: bei SPLIT die Tasten ab dem Split und die eines Keyboards auf Always A auf Layer A, sonst auf dem bearbeiteten Layer
 - **Zwei Akkorde** — jede Seite hält ihren eigenen: links bleibt ein Akkord liegen, rechts spielst du frei
 - **Vor dem ersten Akkord** — HOLD B eine Oktave unter dem Split, ohne SPLIT C3; HOLD A C4
+- **Haltepedal** (Standalone) — an einem MIDI-Keyboard einstecken: es hält die Töne dieses Keyboards und die des Arpeggios, bis du es loslässt; nie die Bildschirm- oder Computertasten; HOLD aus übergibt seinen Akkord dem Pedal; eine Step-Vorschau, eine startende Figur oder KEYBOARD aus beenden ihn trotzdem; nach einer Panik oder einem Preset-Laden neu treten
 
 Blende dieses Modul aus (über das **MODULES**-Menü oder das Customization-Panel), wenn du über eine externe MIDI-Tastatur spielst — Ausblenden behält alle Einstellungen, auch BEND A / BEND B, nur lassen sich die beiden dann nicht drehen.
 

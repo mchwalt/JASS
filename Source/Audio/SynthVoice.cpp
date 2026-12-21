@@ -53,6 +53,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     if (paramsStale && engine != nullptr)
         engine->refreshVoice(*this);
 
+    releasing = false;         // 22.24: a fresh note is not in its release
     noteVelocity = velocity;   // Velocity mod source (Story 8.1): 0..1, constant across the note.
 
     // All generators transpose relative to C4 (note 60); the FREQ knobs define
@@ -229,8 +230,13 @@ void SynthVoice::pluckKarplus()
 
 void SynthVoice::stopNote(float /*velocity*/, bool allowTailOff)
 {
+    // 22.24: the sustain pedal's lift skips a voice already in its release (PedalSynth) - a second
+    // tail-off would restart the release at full length from the current level.
+    if (allowTailOff && skipTailStop)
+        return;
     if (allowTailOff)
     {
+        releasing = true;
         envelope.gateOff();
         sampler.gateOff();   // Story 12.4: start the sampler's own release fade (zone/REL);
                              // the sustain pedal (CC64) delays this call until the pedal lifts
@@ -259,6 +265,7 @@ void SynthVoice::stopNote(float /*velocity*/, bool allowTailOff)
         bypassGate.setCurrentAndTargetValue(0.0f);
         clearCurrentNote();
         noteOn = false;
+        releasing = false;
     }
 }
 

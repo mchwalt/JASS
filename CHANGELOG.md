@@ -43,6 +43,30 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   yardstick later but is not used for now. The guard's own self-check runs in `ci.yml` with the
   other selftests.
 
+- **Sustain pedal from the keyboards (Story 22.24).** A pedal plugged into the MiniLab 3 or the
+  MPK Mini IV now holds the notes you let go of, as on a piano, until you lift it. CC 64 was
+  struck because no pedal was on the desk; both keyboards in use now have a pedal jack, and the
+  piano sets and chord pads miss it most. Since 22.20 the standalone filtered CC 64 out of the
+  keyboards; it now travels with the keys on the keyboard's own internal channel, so each
+  keyboard's pedal holds only that keyboard's notes - two keyboards on two layers do not hold
+  each other's. The ARP keeps playing the pedalled keys until the lift (a new key after letting
+  go replaces them, per keyboard and per SPLIT side), because a pedal that stops the arpeggio the
+  moment the hand leaves would be useless with it; the STEP SEQ is untouched. HOLD and the pedal
+  are independent: switching HOLD off or a new HOLD chord hands the old notes to the pedal, but
+  when JASS ends HOLD to make room - a step preview, a figure starting, KEYBOARD off, an agent
+  render - the chord is cut, pedal or not, so nothing rings under what comes next. Mono GLIDE
+  stays mono: only the last note is held. Lifting the pedal no longer restarts a release that
+  is already running (the old tail used to start over at full length). A panic, a preset load
+  or a keyboard that goes (unplugged, profile or layer changed) puts the pedal up on both
+  layers - press it again afterwards; a layer that starts later is told the pedal's state, so it
+  neither misses a held pedal nor keeps a stale one. A ninth keyboard (beyond the 8 slots)
+  gets no pedal: its CC 64 / 66 would hold every channel-1 note and nothing ended them when it
+  went. Built for the standard polarity (pressed = 127); the MPK Mini IV can invert its own in
+  its global menu (`Sust`). Checked by the selftest with injected CC 64 and a null test of the
+  shipped presets (bit-identical); not yet at the instrument - no pedal is on the desk yet. In a
+  DAW CC 64 on the track's channel already reached the engine; the panic, load and layer-B
+  fixes apply there too.
+
 ### Fixed
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the
   2026-12-10 kit-change fix, but the selftest's command list was not, so the selftest had failed
@@ -957,7 +981,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a slot; more follow the selection without a profile, the dialog says so. From a keyboard only
   notes, pitch bend, CC 1 (mod wheel), CC 120 / 123 (all off) and CC 121 (reset) reach the sound;
   every other CC goes to its profile only - before, a hardware CC such as CC 64 also reached the
-  engines unmapped (the sustain pedal is a struck feature in JASS, so nothing is lost there). In a
+  engines unmapped (the sustain pedal was a struck feature then; since Story 22.24 CC 64 reaches
+  the sound again, on the keyboard's own channel - see 22.24 under Unreleased). In a
   DAW, for agent renders and for the screen and computer keys nothing changes - a null test of all
   30 shipped presets is bit-identical. The
   control channel's `state.get` and `voices` report `devices` instead of `bChannel`.

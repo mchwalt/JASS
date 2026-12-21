@@ -7,6 +7,7 @@ The on-screen keyboard for playing notes with the mouse or the computer keyboard
 - **HOLD A** (on the keys, right; **Shift+Enter**; the title-bar HOLD) — the main keyboard's HOLD: with SPLIT the keys from the split up and those of a keyboard set to Always A on layer A, otherwise on the edited layer
 - **Two chords** — each side holds its own: a chord stays held left while you play freely right
 - **Before any chord** — HOLD B an octave below the split, C3 without SPLIT; HOLD A C4
+- **Sustain pedal** (standalone) — plug it into a MIDI keyboard: it holds that keyboard's notes and the arpeggio's until you lift it; never the screen or computer keys; HOLD off hands its chord to the pedal; a step preview, a starting figure or KEYBOARD off end it anyway; after a panic or a preset load press it again
 
 Hide this module (via the **MODULES** menu or the customization panel) when you play through an external MIDI keyboard — hiding keeps every setting, including BEND A / BEND B, but those two can only be turned while the module is shown.
 

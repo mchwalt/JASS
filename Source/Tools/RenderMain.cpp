@@ -7177,6 +7177,393 @@ namespace
         }
     }
 
+    // Story 22.24 - the sustain pedal (CC 64) from the keyboards, injected through the device seams
+    // (no pedal on the desk yet). Counts: voices that render, voices the pedal holds (key up, not
+    // releasing), and the channels a new note would be held on (a probe note per channel).
+    void sustainPedalChecks()
+    {
+        using namespace Parameters;
+        using SP = SynthyProcessor;
+        std::cout << "Sustain pedal (22.24)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto on    = [] (int n) { return juce::MidiMessage::noteOn (1, n, 0.8f); };
+        auto off   = [] (int n) { return juce::MidiMessage::noteOff (1, n); };
+        auto pedal = [] (int v) { return juce::MidiMessage::controllerEvent (1, 64, v); };
+        auto fresh = [] (Rig& r)
+        {
+            r.p->allowDroneForTest();
+            r.run (0.05);
+            r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+            r.run (0.02);
+        };
+        auto dev = [] (Rig& r, int slot, std::initializer_list<juce::MidiMessage> msgs)
+        {
+            for (const auto& m : msgs) r.p->injectDeviceMidiForTest (slot, m, 0);
+            r.block();
+        };
+        auto active = [] (Rig& r, bool b = false) { return r.p->activeVoicesForTest (b); };
+        auto held   = [] (Rig& r, bool b = false) { return r.p->pedalHeldVoicesForTest (b); };
+        // The notes a layer's ARP plays (its pattern channel, key down) over `seconds`.
+        auto arpNotes = [] (Rig& r, bool layerB, double seconds)
+        {
+            std::set<int> notes;
+            for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i)
+            {
+                r.block();
+                const auto v = r.p->describeVoices();
+                if (const auto* arr = v[layerB ? "b" : "a"].getArray())
+                    for (const auto& x : *arr)
+                        if ((int) x["channel"] == (layerB ? SP::kPatternChannelB : SP::kPatternChannel) && (bool) x["keyDown"])
+                            notes.insert ((int) x["note"]);
+            }
+            return notes;
+        };
+
+        {   // AC 1 / 2: sustain and release; the threshold
+            Rig r; fresh (r);
+            dev (r, 1, { on (60), on (64), on (67) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64), off (67) });
+            r.run (0.5);
+            const int a1 = active (r), h1 = held (r);
+            dev (r, 1, { pedal (0) });
+            const int h2 = held (r);
+            r.run (1.0);
+            expect (a1 == 3 && h1 == 3 && h2 == 0 && active (r) == 0 && r.p->layerKeysDown (false) == 0,
+                    "22.24 pedal: a chord rings past its keys while the pedal is down, releases on the lift");
+            dev (r, 1, { pedal (63) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (0.6);
+            const int at63 = active (r);
+            dev (r, 1, { pedal (64) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (0.6);
+            const int at64 = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (at63 == 0 && at64 == 1 && active (r) == 0, "22.24 pedal: CC 64 = 63 does not hold, 64 does");
+        }
+        {   // AC 3: two keyboards, each pedal holds its own notes - pinned A / B, then both following with SPLIT
+            Rig r; fresh (r);
+            r.p->setDeviceRowForTest (1, nullptr, SP::kPinA);
+            r.p->setDeviceRowForTest (2, nullptr, SP::kPinB);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 2, { on (48) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60) }); dev (r, 2, { off (48) });
+            r.run (1.0);
+            const int aHeld = held (r), bActive = active (r, true);
+            dev (r, 1, { pedal (0) });
+            dev (r, 2, { pedal (127) });
+            dev (r, 1, { on (62) }); dev (r, 2, { on (50) });
+            dev (r, 1, { off (62) }); dev (r, 2, { off (50) });
+            r.run (1.0);
+            const int bHeld = held (r, true), aActive = active (r);
+            dev (r, 2, { pedal (0) });
+            r.run (1.0);
+            expect (aHeld == 1 && bActive == 0 && bHeld == 1 && aActive == 0 && active (r) == 0 && active (r, true) == 0,
+                    "22.24 pedal: keyboard on A holds only A's note, keyboard on B only B's");
+            r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+            r.p->setDeviceRowForTest (2, nullptr, SP::kFollow);
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            dev (r, 1, { on (72) }); dev (r, 2, { on (48) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (72) }); dev (r, 2, { off (48) });
+            r.run (1.0);
+            const int sA = held (r), sB = active (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            r.set (ID::layerMode, 0.0f);
+            expect (sA == 1 && sB == 0 && active (r) == 0, "22.24 pedal, SPLIT: one keyboard's pedal holds its own note only");
+        }
+        {   // AC 4: the ARP plays the pedalled keys; replace rule per keyboard and lane
+            Rig r; fresh (r);
+            r.set (ID::arpOn, 1.0f); r.set (ID::arpOctaves, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60), on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64) });
+            const auto during = arpNotes (r, false, 1.0);
+            dev (r, 1, { on (67) }); dev (r, 1, { off (67) });   // a new key after the release replaces the chord
+            r.run (0.3);
+            const auto replaced = arpNotes (r, false, 1.0);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            const auto after = arpNotes (r, false, 0.5);
+            expect (during.count (60) == 1 && during.count (64) == 1, "22.24 ARP: chord let go under the pedal - the arpeggio goes on");
+            expect (replaced == std::set<int> { 67 }, "22.24 ARP: a new key after the release replaces the pedalled chord");
+            expect (after.empty(), "22.24 ARP: pedal up - the arpeggio stops");
+
+            r.p->setDeviceRowForTest (2, nullptr, SP::kFollow);   // a second keyboard's key joins
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (60) });
+            dev (r, 2, { on (67) });
+            r.run (0.1);
+            const auto joined = arpNotes (r, false, 1.0);
+            dev (r, 2, { off (67) }); dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (joined.count (60) == 1 && joined.count (67) == 1, "22.24 ARP: another keyboard's key joins the pedalled chord");
+
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);   // SPLIT: each side its own ARP
+            setParam (*r.p, bp + ID::arpOn, 1.0f); setParam (*r.p, bp + ID::arpOctaves, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (48), on (52) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (48), off (52) });
+            dev (r, 1, { on (72) });
+            r.run (0.1);
+            const auto left = arpNotes (r, true, 1.0);
+            dev (r, 1, { off (72) }); dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            r.set (ID::layerMode, 0.0f);
+            expect (left.count (48) == 1 && left.count (52) == 1, "22.24 ARP, SPLIT: a right-hand key leaves the left side's pedalled chord");
+        }
+        {   // AC 5: HOLD off and a new HOLD chord hand the notes to the pedal; no stacking after the lift
+            Rig r; fresh (r);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (60), on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64) });
+            r.run (0.1);
+            r.p->setHold (false);
+            r.run (1.0);
+            const int handed = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            const int lifted = active (r);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (62) }); dev (r, 1, { off (62) });   // a new HOLD chord: 60 goes to the pedal
+            r.run (1.0);
+            const int both = active (r), pedalled = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            const int kept = active (r);
+            r.p->setHold (false);
+            r.run (1.0);
+            expect (handed == 2 && lifted == 0, "22.24 HOLD off with the pedal down: the chord rings until the lift, then releases");
+            expect (both == 2 && pedalled == 1 && kept == 1 && active (r) == 0,
+                    "22.24 new HOLD chord under the pedal: the old note rings until the lift, the held one stays, nothing stacks");
+        }
+        {   // AC 6: step preview, figure start and KEYBOARD off cut the held chord, pedal or not
+            Rig r; fresh (r);
+            auto holdChord = [&]
+            {
+                r.p->setHold (true);
+                r.run (0.05);
+                dev (r, 1, { on (60), on (64) });
+                dev (r, 1, { pedal (127) });
+                dev (r, 1, { off (60), off (64) });
+                r.run (0.1);
+            };
+            holdChord();
+            r.block ({ { 0, juce::MidiMessage::noteOn (SP::kAuditionChannel, 72, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (SP::kAuditionChannel, 72) } });
+            r.run (1.0);
+            const int preview = active (r);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            holdChord();
+            r.p->startSeqLatch (0, 60);   // STEP SEQ off: nothing plays, HOLD ends
+            r.block();
+            r.p->stopSeqLatch();
+            r.run (1.0);
+            const int figure = active (r);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            holdChord();
+            r.set (ID::keyboardOn, 0.0f);
+            r.run (1.0);
+            const int keyboardOff = active (r);
+            r.set (ID::keyboardOn, 1.0f);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (preview == 0, "22.24 cut: a step preview ends the held chord despite the pedal");
+            expect (figure == 0, "22.24 cut: a figure starting ends the held chord despite the pedal");
+            expect (keyboardOff == 0, "22.24 cut: KEYBOARD off ends the held chord despite the pedal");
+            // The left HOLD side goes (SPLIT off, nothing pinned): its chord is cut, pedal or not.
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            r.p->setHoldLeft (true);
+            r.run (0.05);
+            dev (r, 1, { on (48), on (52) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (48), off (52) });
+            r.run (0.1);
+            const int leftHeld = active (r, true);
+            r.set (ID::layerMode, 0.0f);
+            r.run (1.5);
+            const int leftGone = active (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (leftHeld == 2 && leftGone == 0, "22.24 cut: SPLIT off ends the left HOLD side's chord despite the pedal");
+        }
+        {   // AC 7: mono glide stays mono under the pedal
+            Rig r; fresh (r);
+            r.set (ID::glideOn, 1.0f); r.set (ID::glideMode, 0.0f);
+            r.run (0.05);
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            dev (r, 1, { on (62) });
+            r.run (1.0);
+            const int stepped = active (r);
+            dev (r, 1, { on (64) });   // legato: 62 is still down
+            r.run (1.0);
+            const int legato = active (r);
+            dev (r, 1, { off (62), off (64) });
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (stepped == 1 && legato == 1 && active (r) == 0, "22.24 mono glide under the pedal: one voice (key up, then legato)");
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (60) });
+            dev (r, 1, { off (60), on (62) });   // the old key up and the next one down in one block
+            r.run (1.0);
+            const int sameBlock = active (r);
+            dev (r, 1, { off (62) }); dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (sameBlock == 1 && active (r) == 0, "22.24 mono glide under the pedal: old key up + next key down in one block - one voice");
+        }
+        {   // AC 8: a pedal cycle during the release does not lengthen the tail
+            Rig r; fresh (r);
+            auto tail = [&] (bool cycle)
+            {
+                dev (r, 1, { on (60) });
+                r.run (0.1);
+                dev (r, 1, { off (60) });
+                int blocks = 1;
+                if (cycle) { dev (r, 1, { pedal (127) }); dev (r, 1, { pedal (0) }); blocks += 2; }
+                for (; active (r) > 0 && blocks < 1000; ++blocks) r.block();
+                return blocks;
+            };
+            const int plain = tail (false), cycled = tail (true);
+            std::cout << "        tail " << plain << " blocks plain, " << cycled << " with a pedal cycle" << std::endl;
+            expect (plain > 3 && std::abs (plain - cycled) <= 1, "22.24 pedal: the tail is as long with a pedal cycle as without (no double release)");
+        }
+        {   // AC 9: a keyboard that goes with its pedal down leaves nothing hanging
+            Rig r; fresh (r);
+            dev (r, 1, { on (60) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (60) });
+            r.p->setDeviceRowForTest (1, nullptr, SP::kPinB);   // its row changes
+            r.block();
+            r.run (1.0);
+            const int rowChange = active (r);
+            dev (r, 1, { on (62) }); dev (r, 1, { off (62) });   // the foot is still down: no sustain until pressed again
+            r.run (1.0);
+            const int noStale = active (r, true);
+            dev (r, 1, { pedal (127) }); dev (r, 1, { on (62) }); dev (r, 1, { off (62) });
+            r.p->releaseDeviceForTest (1);   // unplugged
+            r.block();
+            r.p->releaseDeviceForTest (-1);
+            r.run (1.0);
+            expect (rowChange == 0 && noStale == 0 && active (r, true) == 0 && r.p->carrierPedalsForTest() == 0,
+                    "22.24 release: row change and unplug with the pedal down - no voice left, no pedal state left");
+        }
+        {   // AC 10: an overflow input's pedal holds nothing
+            Rig r; fresh (r);
+            r.block ({ { 0, on (60) } });
+            r.p->injectOverflowMidiForTest (pedal (127), 0);
+            r.p->injectOverflowMidiForTest (juce::MidiMessage::controllerEvent (1, 66, 127), 0);
+            r.block();
+            r.block ({ { 0, off (60) } });
+            r.run (1.0);
+            expect (active (r) == 0 && (r.p->sustainedChannelsForTest (false) & 2u) == 0,
+                    "22.24 overflow input: its CC 64 / 66 hold no channel-1 note");
+        }
+        {   // AC 11: panics and preset-load kills leave no voice and no pedal behind, on A and B
+            Rig r; fresh (r);
+            r.set (ID::layerFocus, 2.0f);   // A+B: both layers play the keyboard
+            r.run (0.05);
+            auto setUp = [&]
+            {
+                dev (r, 1, { pedal (127) });
+                r.block ({ { 0, pedal (127) } });   // channel 1 (no-device path) too
+                dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+                r.block ({ { 0, on (64) } }); r.block ({ { 0, off (64) } });
+                r.run (0.1);
+            };
+            auto clean = [&] (const char* what)
+            {
+                r.run (1.5);
+                const bool silent = active (r) == 0 && active (r, true) == 0;
+                const bool noPedal = (r.p->sustainedChannelsForTest (false) & 0x3FEu) == 0 && (r.p->sustainedChannelsForTest (true) & 0x3FEu) == 0;
+                dev (r, 1, { on (62) }); dev (r, 1, { off (62) });
+                r.run (1.5);
+                expect (silent && noPedal && active (r) == 0 && active (r, true) == 0 && r.p->carrierPedalsForTest() == 0, what);
+            };
+            setUp();
+            const int beforeA = held (r), beforeB = held (r, true);
+            dev (r, 1, { juce::MidiMessage::allNotesOff (1) });
+            clean ("22.24 panic: a keyboard's CC 123 - no voice, no pedal on A or B");
+            expect (beforeA == 2 && beforeB == 2, "22.24 panic set-up: both layers hold the two notes");
+            setUp();
+            dev (r, 1, { juce::MidiMessage::allSoundOff (1) });
+            clean ("22.24 panic: a keyboard's CC 120 - no voice, no pedal on A or B");
+            setUp();
+            r.block ({ { 0, juce::MidiMessage::allNotesOff (1) } });
+            clean ("22.24 panic: channel 1 - no voice, no pedal on A or B");
+            setUp();
+            r.p->setPresetLoading (true); r.block(); r.p->setPresetLoading (false);
+            clean ("22.24 preset load (kill 1): no voice, no pedal on A or B");
+            setUp();
+            r.p->setLoadKeepsLayerB (true);
+            r.p->setPresetLoading (true); r.block(); r.p->setPresetLoading (false);
+            r.p->setLoadKeepsLayerB (false);
+            clean ("22.24 preset load keeping B (kill 2): no voice, no pedal on A or B");
+            r.set (ID::layerFocus, 0.0f);
+        }
+        {   // AC 12: layer B learns the pedal's state when it starts
+            Rig r; fresh (r);
+            r.run (0.5);
+            dev (r, 1, { pedal (127) });   // selection A: B silent, it misses this
+            r.set (ID::layerFocus, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (1.0);
+            const int bHeld = held (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (1.5);
+            dev (r, 1, { pedal (127) });   // B gets this one ...
+            r.set (ID::layerFocus, 0.0f);
+            r.run (0.5);
+            dev (r, 1, { pedal (0) });     // ... but not the lift
+            r.set (ID::layerFocus, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (1.5);
+            r.set (ID::layerFocus, 0.0f);
+            expect (bHeld == 1, "22.24 layer B started with the pedal down: B's note sustains");
+            expect (active (r, true) == 0, "22.24 pedal lifted while B was silent: B's note does not sustain");
+        }
+        {   // AC 13: CC 64 moves no knob (a profile maps CC 74 here)
+            Rig r; fresh (r);
+            ControllerProfiles::Profile knobs;
+            ControllerProfiles::parseText (R"({ "name": "knobs", "controls": [ { "name": "cutoff", "cc": 74, "param": "filterCutoff", "takeover": "jump" } ] })",
+                                           "knobs", nullptr, knobs);
+            r.p->setDeviceRowForTest (1, &knobs, SP::kFollow);
+            r.block();
+            auto* cut = r.p->getAPVTS().getParameter (ID::filterCutoff);
+            cut->setValueNotifyingHost (0.5f);
+            dev (r, 1, { pedal (127) });
+            r.p->pollControllersForTest();
+            const float v = cut->getValue();
+            dev (r, 1, { pedal (0) });
+            r.p->pollControllersForTest();
+            expect (std::abs (v - 0.5f) < 1.0e-3f && std::abs (cut->getValue() - 0.5f) < 1.0e-3f, "22.24 pedal: CC 64 moves no knob");
+        }
+        {   // Scope 12: the no-device path (a DAW track) - CC 64 on channel 1 holds, natively
+            Rig r;
+            r.run (0.05);
+            r.block ({ { 0, pedal (127) } });
+            r.block ({ { 0, on (60) } }); r.block ({ { 0, off (60) } });
+            r.run (1.0);
+            const int h = held (r);
+            r.block ({ { 0, pedal (0) } });
+            r.run (1.0);
+            expect (h == 1 && active (r) == 0, "22.24 no-device path (DAW track): CC 64 on channel 1 holds until the lift");
+        }
+    }
+
     // Story 22.21 - the MPK Mini IV: one profile on both of its ports, Shift shared by "device",
     // knob 8 picks by position ("takeover": "jump" on @select), STOP/PLAY as one button.
     void mpkChecks()
@@ -8005,6 +8392,7 @@ int main (int argc, char* argv[])
         bendChecks();
         holdChecks();
         deviceChecks();
+        sustainPedalChecks();
         presetChecks();
         superSawChecks();
         roundChecks();

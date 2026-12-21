@@ -16,6 +16,47 @@
 class PatchEngine
 {
 public:
+    // Story 22.24 - the sustain pedal (CC 64). juce::Synthesiser handles it natively per MIDI channel
+    // (a note-off while the pedal is down waits for the lift). Its lift stops every voice of the
+    // channel whose key is up - also one already in its release, which would restart that release
+    // at full length. This override skips those, on the pedal path only: a note-on / note-off that
+    // stops a ringing voice again stays exactly as before (the null test).
+    class PedalSynth : public juce::Synthesiser
+    {
+    public:
+        void handleSustainPedal (int midiChannel, bool isDown) override
+        {
+            if (isDown)
+            {
+                juce::Synthesiser::handleSustainPedal (midiChannel, true);
+                return;
+            }
+            const juce::ScopedLock sl (lock);
+            for (auto* v : voices)
+                if (auto* sv = static_cast<SynthVoice*> (v); sv->isReleasing() && sv->isPlayingChannel (midiChannel))
+                    sv->setSkipTailStop (true);
+            juce::Synthesiser::handleSustainPedal (midiChannel, false);
+            for (auto* v : voices)
+                static_cast<SynthVoice*> (v)->setSkipTailStop (false);
+        }
+        // Would a note started on `midiChannel` now be held by the pedal? (JASS_Render --selftest:
+        // the synthesiser's pedal bits are private - a probe note on a free voice copies its bit,
+        // as startVoice does, and is stopped hard at once.) Offline only, never while rendering.
+        bool probeSustainForTest (int midiChannel)
+        {
+            const juce::ScopedLock sl (lock);
+            for (auto* v : voices)
+                if (! v->isVoiceActive())
+                {
+                    startVoice (v, sounds.getFirst(), midiChannel, 0, 0.5f);
+                    const bool held = v->isSustainPedalDown();
+                    v->stopNote (0.0f, false);
+                    return held;
+                }
+            return false;
+        }
+    };
+
     // What the instrument hands the patch for one block.
     struct BlockContext
     {
@@ -50,6 +91,42 @@ public:
     // Release every voice playing on `channel` (21.7 review: a host All-Notes-Off on channel 1 must
     // also stop the ARP / STEP SEQ voices, which play on the pattern channel).
     void releaseChannel (int channel)        { synth.allNotesOff (channel, true); }
+    // 22.24: the pedal up on every channel - before a panic or a preset-load kill (allNotesOff clears
+    // the synthesiser's pedal bits but not the voices' flags) and when a keyboard goes. Voices the
+    // pedal held release with their normal tail.
+    void pedalsUp()                          { for (int ch = 1; ch <= 16; ++ch) synth.handleSustainPedal (ch, false); }
+    // 22.24: a HOLD chord cut despite the pedal (step preview, a figure starting, KEYBOARD off...):
+    // the voice playing `note` on `channel` goes into its normal release now; the note-off the
+    // caller still emits finds it releasing.
+    void cutNote (int channel, int note)
+    {
+        for (auto* v : voiceRoster)
+            if (v->isVoiceActive() && ! v->isReleasing() && v->getCurrentlyPlayingNote() == note && v->isPlayingChannel (channel))
+                v->stopNote (1.0f, true);
+    }
+    // JASS_Render --selftest: bit `channel` (1..16) set where a new note would be held by the pedal.
+    std::uint32_t sustainedChannelsForTest()
+    {
+        std::uint32_t mask = 0;
+        for (int ch = 1; ch <= 16; ++ch)
+            if (synth.probeSustainForTest (ch)) mask |= 1u << ch;
+        return mask;
+    }
+    // 22.24 --selftest: voices that render, and those held by the pedal (key up, not releasing).
+    int activeVoices() const
+    {
+        int n = 0;
+        for (auto* v : voiceRoster)
+            if (v->isVoiceActive()) ++n;
+        return n;
+    }
+    int pedalHeldVoices() const
+    {
+        int n = 0;
+        for (auto* v : voiceRoster)
+            if (v->isVoiceActive() && ! v->isKeyDown() && v->isSustainPedalDown() && ! v->isReleasing()) ++n;
+        return n;
+    }
     // Voices whose key is still down (not in their release) — the --selftest's hang / mono check.
     int keysDown() const
     {
@@ -74,6 +151,7 @@ public:
             o->setProperty ("note", v->getCurrentlyPlayingNote());
             o->setProperty ("channel", channel);
             o->setProperty ("keyDown", v->isKeyDown());
+            o->setProperty ("sustain", v->isSustainPedalDown());   // 22.24: held by the pedal
             out.add (juce::var (o));
         }
         return out;
@@ -124,7 +202,7 @@ private:
     std::atomic<bool> rearmGlobalLfos { false };
     bool noteOnThisBlock = false;                // a key reached this layer (processGlide) — rearms the rings' One-Shot
 
-    juce::Synthesiser synth;
+    PedalSynth synth;   // 22.24: a juce::Synthesiser whose pedal lift skips voices already releasing
     // Flat list of the synth's voices, built once in the constructor and handed to every voice so a
     // note-on can reach its siblings (Story 12.7 choke groups). Non-owning — the synthesiser owns
     // them — and never mutated afterwards, so reading it on the audio thread needs no lock.

@@ -260,12 +260,29 @@ void PatchEngine::processGlide (juce::MidiBuffer& midiMessages, int droneChannel
     if (glideInfo.enabled && glideMono)
     {
         auto& rebuilt = glideRebuiltScratch; rebuilt.clear();   // reused member (no per-block alloc)
+        int offNote = -1, offChannel = 0;   // 22.24: the sounding note let go earlier in this block
         for (const auto meta : midiMessages)
         {
             const auto m = meta.getMessage();
             const int  sp = meta.samplePosition;
             if (m.isNoteOn() && m.getChannel() != droneChannel)
             {
+                // 22.24: mono stays mono under the sustain pedal - only the last note is held. The
+                // voices the pedal keeps (key up) go into their release, and so does the sounding
+                // note's in legato (its key is still down, so the note-off below would wait for the
+                // lift). Block-granular: at the block start, not at the note-on's sample. Without a
+                // pedal no voice is flagged, and nothing changes.
+                for (auto* v : voiceRoster)
+                    if (v->isVoiceActive() && ! v->isReleasing() && v->isSustainPedalDown() && ! v->isPlayingChannel (droneChannel)
+                        && (! v->isKeyDown()
+                            || (v->getCurrentlyPlayingNote() == monoSounding && v->isPlayingChannel (monoSoundingChannel)
+                                && (monoSounding != m.getNoteNumber() || monoSoundingChannel != m.getChannel()))
+                            // its key went up in this block: still down before the render, and its
+                            // note-off would wait for the lift
+                            || (v->getCurrentlyPlayingNote() == offNote && v->isPlayingChannel (offChannel)
+                                && (offNote != m.getNoteNumber() || offChannel != m.getChannel()))))
+                        v->stopNote (1.0f, true);
+                offNote = -1;
                 // On the channel the sounding note STARTED on — the synth matches note-offs by
                 // channel, and ARP / STEP SEQ notes play on the pattern channel (21.7 review).
                 if (monoSounding >= 0 && (monoSounding != m.getNoteNumber() || monoSoundingChannel != m.getChannel()))
@@ -277,7 +294,11 @@ void PatchEngine::processGlide (juce::MidiBuffer& midiMessages, int droneChannel
             else if (m.isNoteOff() && m.getChannel() != droneChannel)
             {
                 if (m.getNoteNumber() == monoSounding && m.getChannel() == monoSoundingChannel)
+                {
+                    offNote = monoSounding;
+                    offChannel = monoSoundingChannel;
                     monoSounding = -1;
+                }
                 rebuilt.addEvent (m, sp);
             }
             else

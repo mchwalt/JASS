@@ -66,6 +66,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Follows A / B / SPLIT** — das Keyboard spielt wie das Hauptkeyboard
 - **Always A / Always B** — seine Tasten spielen diesen Layer an jeder Stelle, mit und ohne SPLIT, wie ein zweites Manual; dieser Layer läuft dann immer
 - **Bend, Mod** — bewegen nur die Layer, die dieses Keyboard spielt
+- **Haltepedal** — an einem Keyboard eingesteckt, hält es die Töne dieses Keyboards und die des Arpeggios, bis du es loslässt; nach einer Panik oder einem Preset-Laden neu treten; hält es losgelassen statt getreten: seine Polarität am Keyboard umkehren — MiniLab 3 im MIDI Control Center (Device Settings → Pedal → Polarity), MPK Mini IV in seinem globalen Menü (Sust: Norm / Inv)
 - **Drehregler** — ein Keyboard mit festem Layer bewegt diesen Layer, auch den Zwilling des markierten Moduls dort; ein Modul ohne Zwilling (LAYERS, MASTER, PERC) ist für jedes Keyboard dasselbe und bewegt sich selbst
 - **Eine Markierung pro Layer** — A und B behalten je ihr eigenes markiertes Modul; Regler, Regler 8, Shift + Regler 8, Encoder-Druck, Record und Display eines Keyboards nutzen die Markierung seines Layers (Always A / B, sonst der Layer, den du bearbeitest; A+B: A)
 - **Zwei Rahmen** — Ansicht A+B zeigt beide Markierungen; Ansicht A oder B zeigt die des anderen Layers nur, solange ein Keyboard mit Profil auf diesem Layer steht; beide auf einem Modul: zwei Rahmen, A außen; die Farbe ist der Layer der Markierung, auch auf einem B-Modul in A+B
@@ -76,7 +77,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **No profile** — seine Noten auf Kanal 10 sind Tasten, seine Drehregler tun nichts
 - **Nicht verbunden** — die Zeile bleibt grau; Remove löscht sie
 - **Erkannt am Port-Namen** — eine andere USB-Buchse kann dem Keyboard einen neuen Namen geben und damit eine neue Zeile: diese einrichten und die alte mit Remove löschen
-- **Mehr als 8 Eingänge** — die übrigen folgen A / B / SPLIT ohne Profil
+- **Mehr als 8 Eingänge** — die übrigen folgen A / B / SPLIT ohne Profil und ohne Haltepedal
 
 **Akai MPK Mini IV**
 
