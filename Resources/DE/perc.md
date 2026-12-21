@@ -7,7 +7,7 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **LANE** — welche Spur die drei Regler daneben bearbeiten. Steht LANE auf einer verdeckten Spur, schaltet das Raster auf deren Hälfte um.
 - **NOTE** — welches Instrument die gewählte Spur spielt. Die Anzeige nennt es beim Namen (Kick, Snare, HH Closed).
 - **AMP** — Balance der gewählten Spur gegen die anderen. **PAN** platziert sie.
-- **SYNC / RATE / LEN** — Schrittlänge als Notenwert (oder frei), und nach wie vielen Schritten das Muster wiederholt. LEN 16 auf 1/8 sind zwei Takte.
+- **SYNC / RATE / LEN** — Schrittlänge als Notenwert (oder frei), und nach wie vielen Schritten das Muster wiederholt. LEN 16 auf 1/8 sind zwei Takte. SYNC unter einer laufenden STEP-SEQ-Figur geändert: beide beginnen beim nächsten Schritt der Figur wieder auf Schritt 1.
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
 - **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 

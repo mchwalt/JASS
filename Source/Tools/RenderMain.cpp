@@ -4324,6 +4324,46 @@ namespace
     // exist with the GM defaults, a four-lane preset leaves lanes 5-8 at their defaults and empty,
     // an eight-lane pattern survives a save / load and a DAW state, and the selected-lane knob
     // writes only the selected lane's parameter (and changing the lane moves no value).
+    // Code review 2026-12-14 (16.5): a SYNC change under running drums re-anchors them on the
+    // figure like a (re)start, so the drums' step 0 lands on the figure's step 0 again.
+    void percSyncChecks()
+    {
+        using namespace Parameters;
+        std::cout << "PERC SYNC change under a running figure" << std::endl;
+        Rig r; r.p->standaloneClockForTest();   // the drums and the figure negotiate their start (no host lock)
+        auto& st = r.p->getPatterns().steps[0];
+        for (int i = 0; i < 16; ++i) { st.setOn (i, true); st.setPitch (i, 0); }
+        r.set (ID::seqLength, 16.0f); r.set (ID::seqSync, (float) SyncDivision::kSixteenth);   // one bar
+        r.set (ID::seqOn, 1.0f);
+        r.p->startSeqLatch (0, 60);
+        r.run (0.3);
+        r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);
+        r.set (ID::percOn, 1.0f);
+        // Over `seconds`: the figure's downbeats, and how many of them the drums share.
+        auto downbeats = [&r] (double seconds, int& count, int& together)
+        {
+            count = together = 0;
+            int prev = r.p->getSeqStep (0);
+            for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i)
+            {
+                r.block();
+                const int s = r.p->getSeqStep (0);
+                if (s == 0 && prev != 0) { ++count; if (r.p->getPercStep() == 0) ++together; }
+                prev = s;
+            }
+        };
+        int n1 = 0, t1 = 0, n2 = 0, t2 = 0, n3 = 0, t3 = 0;
+        downbeats (4.7, n1, t1);   // ends mid-bar (a bar is 2 s at 120 BPM)
+        r.set (ID::percLength, 12.0f); r.set (ID::percSync, (float) SyncDivision::kEighthTriplet);   // still one bar
+        downbeats (5.3, n2, t2);   // ends mid-bar again
+        r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);     // and back
+        downbeats (6.0, n3, t3);
+        expect (n1 >= 2 && t1 == n1, "PERC started under a figure: its step 0 on the figure's step 0");
+        expect (n2 >= 2 && t2 == n2, "PERC SYNC 1/16 -> 1/8T (12 steps) mid-bar: the drums' step 0 back on the figure's");
+        expect (n3 >= 2 && t3 == n3, "PERC SYNC 1/8T -> 1/16 mid-bar: the same the other way");
+        r.set (ID::percOn, 0.0f); r.set (ID::seqOn, 0.0f);
+    }
+
     void percChecks()
     {
         using namespace Parameters;
@@ -5422,6 +5462,31 @@ namespace
             r.block();
             expect (r.p->isHoldOn() && r.p->isDroneSounding(), "PLUCK with nothing held and STRING on: HOLD on, a voice for the pluck");
         }
+        {   // 22.14 review (maybe-false): the FIRST pluck with HOLD off starts the drone and must be
+            // heard - the request is served in the very block whose drone onset skips the pluck.
+            // STRING alone, so the string is all there is to hear.
+            Rig r; r.p->allowDroneForTest();
+            for (int i = 1; i <= 3; ++i) setParam (*r.p, ID::oscOn (i), 0.0f);
+            r.set (ID::karplusOn, 1.0f);
+            r.run (0.1);
+            auto peakOver = [&r] (double seconds)
+            {
+                float pk = 0.0f;
+                for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i) { r.block(); pk = juce::jmax (pk, r.buf.getMagnitude (0, kBlock)); }
+                return pk;
+            };
+            const float before = peakOver (0.05);
+            r.p->pluckString();
+            const float first = peakOver (0.1);
+            r.run (1.0);
+            r.p->pluckString();
+            const float second = peakOver (0.1);
+            std::cout << "        first pluck peak " << first << ", second " << second << std::endl;
+            expect (r.p->isHoldOn() && r.p->isDroneSounding(), "PLUCK, HOLD off: HOLD on with its drone");
+            expect (before < 1.0e-6f && first > 1.0e-3f && first > second * 0.25f,
+                    "PLUCK with HOLD off: the first pluck sounds (STRING alone, first 100 ms)");
+            r.p->setHold (false);
+        }
         {
             Rig r;   // no seam: the host path
             r.p->setHold (true);
@@ -6172,6 +6237,37 @@ namespace
                 "a JSON line / plain garbage is no HTTP line");
         expect (okOf (cmd ("app.info")), "app.info -> ok");
 
+        // ---- command list vs tools/mcp/channel_commands.txt (the MCP bridge's list) ----
+        // A command registered here but missing from the list (or listed but gone) fails; the
+        // Python selftest compares the same file with jass_mcp.py's tool table.
+        {
+            const auto listFile = juce::File::getCurrentWorkingDirectory().getChildFile ("tools/mcp/channel_commands.txt");
+            if (! listFile.existsAsFile())
+                expect (false, "tools/mcp/channel_commands.txt found (run from the repo root)");
+            else
+            {
+                juce::StringArray listed;
+                for (auto line : juce::StringArray::fromLines (listFile.loadFileAsString()))
+                {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWithChar ('#')) continue;
+                    if (line.startsWithChar ('!')) line = line.substring (1);
+                    listed.add (line.upToFirstOccurrenceOf (" ", false, false).trim());
+                }
+                juce::StringArray registered;
+                const auto info = cmd ("app.info");   // kept: the array below points into it
+                if (const auto* arr = info["result"]["commands"].getArray())
+                    for (const auto& v : *arr) registered.add (v.toString());
+                juce::StringArray onlyHere, onlyListed;
+                for (const auto& n : registered) if (! listed.contains (n)) onlyHere.add (n);
+                for (const auto& n : listed)     if (! registered.contains (n)) onlyListed.add (n);
+                if (onlyHere.size() > 0)   std::cerr << "        registered, not in channel_commands.txt: " << onlyHere.joinIntoString (", ") << std::endl;
+                if (onlyListed.size() > 0) std::cerr << "        in channel_commands.txt, not registered: " << onlyListed.joinIntoString (", ") << std::endl;
+                expect (registered.size() > 0 && onlyHere.isEmpty() && onlyListed.isEmpty(),
+                        "app.info's command list == tools/mcp/channel_commands.txt");
+            }
+        }
+
         // ---- sessions: gating ----
         expect (errHas (cmd ("param.set", R"({"id":"filterCutoff","value":800})"), "session.begin"), "param.set outside a session -> refused");
         expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"X"}})"), "session.begin"), "pattern.set outside a session -> refused");
@@ -6629,6 +6725,7 @@ namespace
         mb ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) } });
         const float bendB = r.p->layerBendForTest (true), bendA = r.p->layerBendForTest (false);
         const float wheelB = r.p->layerWheelForTest (true), wheelA = r.p->layerWheelForTest (false);
+        const float ringB = r.p->getModWheelValue (true), ringA = r.p->getModWheelValue (false);   // the rings' feed
         mb ({ { 0, juce::MidiMessage::pitchWheel (1, 0) } });
         const float bendB2 = r.p->layerBendForTest (true), bendA2 = r.p->layerBendForTest (false);
         r.set (ID::layerFocus, 2.0f);
@@ -6639,6 +6736,7 @@ namespace
                    { 0, juce::MidiMessage::controllerEvent (1, 1, 0) } });
         expect (std::abs (bendB - 1.0f) < 1.0e-6f && std::abs (bendA) < 1.0e-6f && std::abs (wheelB - 1.0f) < 1.0e-6f && wheelA < 1.0e-6f,
                 "ch 2's bend and mod wheel move B only");
+        expect (std::abs (ringB - 1.0f) < 1.0e-6f && ringA < 1.0e-6f, "the ModWheel rings: B's show ch 2's wheel, A's show A's");
         expect (std::abs (bendA2 + 1.0f) < 1.0e-6f && std::abs (bendB2 - 1.0f) < 1.0e-6f, "ch 1's bend moves A only (selection A)");
         expect (std::abs (bendB3) < 1.0e-6f, "...and B too while B plays from ch 1 (A+B)");
         mb ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) },
@@ -7399,6 +7497,41 @@ namespace
             dev (r, 1, { pedal (0) });
             r.run (0.5);
             expect (leftHeld == 2 && leftGone == 0, "22.24 cut: SPLIT off ends the left HOLD side's chord despite the pedal");
+        }
+        {   // AC 6: the split moves under a key the right HOLD side keeps - pressed again it is the
+            // left side's, and the right side's voice is cut, pedal or not (latchHeldKey)
+            Rig r; fresh (r);
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (64) });
+            r.run (0.1);
+            // A key's voice on a layer (the HOLD drone, channel 16, left out: it comes back with 64).
+            auto keySounds = [&r] (bool layerB, int n)
+            {
+                const auto v = r.p->describeVoices();
+                if (const auto* arr = v[layerB ? "b" : "a"].getArray())
+                    for (const auto& x : *arr)
+                        if ((int) x["note"] == n && (int) x["channel"] != SP::kDroneChannel) return true;
+                return false;
+            };
+            const bool keptA = keySounds (false, 64);
+            r.set (ID::splitNote, 70.0f);   // 64 now lies left of the split (layer B)
+            r.run (0.05);
+            dev (r, 1, { on (64) });
+            r.run (1.5);
+            // Without the cut the right side's 64 got its note-off under the pedal and rang on.
+            const bool cutA = ! keySounds (false, 64) && held (r) == 0;
+            const bool playsB = keySounds (true, 64);
+            dev (r, 1, { off (64) }); dev (r, 1, { pedal (0) });
+            r.p->setHold (false);
+            r.run (1.5);
+            r.set (ID::layerMode, 0.0f);
+            expect (keptA && cutA && playsB && active (r) == 0 && active (r, true) == 0,
+                    "22.24 cut: the split moved under a HOLD key - pressed again on the other side, the old side's voice ends despite the pedal");
         }
         {   // AC 7: mono glide stays mono under the pedal
             Rig r; fresh (r);
@@ -8401,6 +8534,7 @@ int main (int argc, char* argv[])
         waveViewChecks();
         controllerChecks();
         percChecks();
+        percSyncChecks();
         percMidiChecks();
         padChecks();
         factorySeedChecks();

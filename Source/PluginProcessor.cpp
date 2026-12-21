@@ -1936,7 +1936,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     // (StepSequencer::syncToHost / PercSequencer::syncToHost - two instances on two tracks then
     // agree by construction) and stand while the host stands. A host without position info, and
     // the standalone, keep the free clocks exactly as before.
-    const bool hosted = isHostedByDaw();
+    const bool hosted = isHostedByDaw() && ! standaloneClockForTestOn;
     bool hostPlaying = true;
     juce::Optional<double> hostPpq;   // JUCE's own Optional (what getPpqPosition returns)
     if (auto* ph = getPlayHead())
@@ -2057,6 +2057,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         if (! anyPin) modWheelB = wA;   // no pinned keyboard: one wheel for both layers, as before
         follow (modWheelBus, wA);
         follow (modWheelBusB, modWheelB);   // 22.19: B's own (= A's with no pinned keyboard)
+        modWheelBShown.store (modWheelB);   // B's rings show B's wheel
     }
     std::array<double, ModMatrixConfig::kNumTargets> gMod {};
     {
@@ -2148,7 +2149,18 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
             // (legato, step 0 takes the voice over like a TIE) and drums start on the same sample.
             // An immediate jump cut the running step short — the "rhythmischer Ruck". With no
             // figure running the drums start now, and a figure entered later quantises to them.
-            if (percOn && ! perc.enabled)
+            // A SYNC change under running drums (by hand, or a LOAD that switches 1/16 <-> 1/8T)
+            // re-anchors them like a (re)start when a figure runs: the step index carried over
+            // from the old division put the drums' downbeat off the figure's bar until restarted
+            // (code review 2026-12-14). Standalone only - in a DAW the host lock below follows the
+            // new division by itself; with no figure running there is no bar to rejoin.
+            const int percSyncNow = (int) *apvts.getRawParameterValue(ID::percSync);
+            const bool percSyncMoved = percSyncSeen >= 0 && percSyncNow != percSyncSeen;
+            percSyncSeen = percSyncNow;
+            bool figureRunning = false;
+            for (auto& l : lanes)
+                figureRunning = figureRunning || (l.seq.enabled && l.seq.playingStep() >= 0);
+            if (percOn && (! perc.enabled || (percSyncMoved && ! hosted && figureRunning)))
             {
                 // Reset on the RISING edge as well: PercSequencer advances its sample counter even
                 // while disabled (the lanes keep rendering), so the falling-edge reset above had
@@ -2261,15 +2273,20 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 
     // Don't let the HOLD drone pluck the Karplus string (it's played via
     // the keyboard). Suppress the pluck only for the drone's own note-on.
+    // Manual PLUCK (button / spacebar): re-excite the Karplus string on every voice.
+    // RT-safe — the atomic flag is set on the message thread and consumed here.
+    const bool pluckNow = pluckRequested.exchange(false);
     if (droneJustTriggered)
     {
         engineA.setPluckEnabled(false);
         engineB.setPluckEnabled(false);
+        // A PLUCK with nothing sounding switched HOLD on, and its drone starts in this very block:
+        // the voice does not exist yet when pluck() runs below, so the drone's own onset plucks
+        // the edited layer's string - else the first SPACE was silent (22.14 review).
+        if (pluckNow)
+            focusedEngine().setPluckEnabled(true);
     }
-
-    // Manual PLUCK (button / spacebar): re-excite the Karplus string on every voice.
-    // RT-safe — the atomic flag is set on the message thread and consumed here.
-    if (pluckRequested.exchange(false))
+    if (pluckNow)
         focusedEngine().pluck();   // AD-16: the layer being edited
 
     // A host's All-Notes-Off / All-Sound-Off (any channel but the pattern's own) also releases the

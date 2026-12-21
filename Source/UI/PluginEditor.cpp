@@ -1232,7 +1232,7 @@ void SynthyEditor::timerCallback()
         lfoSrcVal[(size_t) kLfoSourceIdx[i]] = processor.getLfoDisplayValueOf(layerB, i);
     lfoSrcVal[(size_t) ModSource::ChaosX] = processor.getChaosDisplayValue(0);   // same snapshot the
     lfoSrcVal[(size_t) ModSource::ChaosY] = processor.getChaosDisplayValue(1);   // voices modulate with
-    lfoSrcVal[(size_t) ModSource::ModWheel] = processor.getModWheelValue();      // 22.2: the wheel stands where it stands, note or not
+    lfoSrcVal[(size_t) ModSource::ModWheel] = processor.getModWheelValue(layerB); // 22.2: the wheel stands where it stands, note or not; B's own (22.19)
     {
         const juce::String rp = layerB ? juce::String (Modules::kLayerBPrefix) : juce::String();
         const bool matrixOn = *apvts.getRawParameterValue(lid(rp, P::modMatrixOn)) > 0.5f;

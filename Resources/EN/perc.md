@@ -7,7 +7,7 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **LANE** — which track the three knobs beside it edit. Turning it to a hidden track switches the grid to that half.
 - **NOTE** — which instrument the selected track plays. The read-out names it (Kick, Snare, HH Closed).
 - **AMP** — the selected track's balance against the others. **PAN** places it.
-- **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars.
+- **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars. SYNC changed under a running STEP SEQ figure: both start again on step 1 at the figure's next step.
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
 - **VEL** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
 

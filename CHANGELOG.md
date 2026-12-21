@@ -71,6 +71,28 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the
   2026-12-10 kit-change fix, but the selftest's command list was not, so the selftest had failed
   since then without anyone running it; the first local run for the new CI found it.
+  The command list now lives in one file, `tools/mcp/channel_commands.txt`, and both selftests
+  check it in CI - `JASS_Render --selftest` against the commands JASS registers, the Python
+  selftest against the bridge's tools - so a command added on one side only fails CI instead
+  of going missing quietly again. A command the bridge leaves out on purpose has to say so there.
+- **The first PLUCK (SPACE) with HOLD off sounds.** With nothing playing, PLUCK switches HOLD on
+  so its drone gives the string a voice - but the pluck ran before that voice existed, and the
+  drone's own start skips the pluck by design, so the first press was silent and only the second
+  one plucked (measured: peak 0 in the first 100 ms with STRING alone). The drone that a PLUCK
+  starts now plucks the string itself. A drone started by the HOLD switch still does not.
+- **Layer B's ModWheel rings show layer B's wheel.** Since a keyboard can be pinned to B
+  (22.19 / 22.20) B has its own wheel, but the rings on B's knobs still moved with A's wheel -
+  the sound was right, the display was not. Display only.
+- **PERC stays on the figure's bar when its SYNC changes while it runs.** Turning PERC's SYNC
+  (or a PERC LOAD that switches between 1/16 and 1/8T) under a running STEP SEQ figure kept the
+  drums' step count from the old division, so their step 0 no longer fell on the figure's step 0
+  until PERC was stopped and started again. A SYNC change now re-anchors the drums the way
+  switching PERC on does: at the figure's next step both start again from step 0 together - the
+  figure jumps back to its step 0 there too, as it does when PERC starts. Without a running
+  figure nothing changes (there is no bar to rejoin), and in a DAW the host's position already
+  keeps the drums on the bar.
+- **Release zips no longer carry `JASS.exp` and `JASS.lib`** next to the VST3 binary - linker
+  leftovers of the Windows build, not part of JASS.
 
 ## [2026.12.3] – 2026-12-19
 

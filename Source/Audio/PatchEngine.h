@@ -230,6 +230,7 @@ private:
     std::vector<int> glideHeld;        // notes currently held down
     std::vector<int> glideLastChord;   // last non-empty held set (glide source after a gap)
     std::vector<int> glideNewNotes, glideOffNotes;   // per-block scratch (no RT realloc)
+    std::vector<int> glideSrcScratch;  // sorted glide source (no per-block copy alloc)
     juce::MidiBuffer glideRebuiltScratch;            // mono-glide rebuild (no per-block alloc)
     int monoSounding = -1;             // Mono glide: the note currently sounding (last-note priority)
     int monoSoundingChannel = 1;       // ...and its channel: live keys play 1, ARP / STEP SEQ the pattern channel

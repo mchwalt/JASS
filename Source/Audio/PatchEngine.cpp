@@ -40,7 +40,7 @@ void PatchEngine::prepare (double sampleRate, int samplesPerBlock)
 
     // Pre-size the glide note lists so the audio thread never reallocates.
     glideHeld.reserve (128); glideLastChord.reserve (128);
-    glideNewNotes.reserve (128); glideOffNotes.reserve (128);
+    glideNewNotes.reserve (128); glideOffNotes.reserve (128); glideSrcScratch.reserve (128);
     glideRebuiltScratch.ensureSize (2048);   // RT: no per-block MidiBuffer growth
 
     for (auto& l : uiLfos) l.setSampleRate (sampleRate);
@@ -226,7 +226,8 @@ void PatchEngine::processGlide (juce::MidiBuffer& midiMessages, int droneChannel
         const std::vector<int>& src0 = ! glideHeld.empty() ? glideHeld : glideLastChord;
         if (! src0.empty())
         {
-            std::vector<int> src = src0;
+            auto& src = glideSrcScratch;   // reused member: assign within the reserved 128 (notes are unique)
+            src.assign(src0.begin(), src0.end());
             std::sort(src.begin(), src.end());
             std::sort(glideNewNotes.begin(), glideNewNotes.end());
             const double c4 = juce::MidiMessage::getMidiNoteInHertz(60);

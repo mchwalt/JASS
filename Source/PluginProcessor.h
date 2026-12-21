@@ -248,6 +248,9 @@ public:
     // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
     // standalone-type processor would read and write the player's AppData). Lifts the gate.
     void allowDroneForTest() noexcept { droneForTest = true; }
+    // Selftest seam, same reason: the standalone's clock rules - drums and figures negotiate their
+    // starts among themselves, no host lock (processBlock's `hosted` = false).
+    void standaloneClockForTest() noexcept { standaloneClockForTestOn = true; }
 
     // Randomize all parameters (with guards so the result stays audible).
     void randomize();
@@ -461,6 +464,8 @@ public:
     int layerKeysDown (bool layerB) const { return (layerB ? engineB : engineA).keysDown(); }
     float getChaosDisplayValue(int i) const { return chaosDisplay[i & 1].load(); } // 0=X, 1=Y (for the rings)
     float getModWheelValue() const { return modWheel.load(); }                     // 22.2: CC 1, 0..1 (rings, selftest)
+    // The wheel layer B plays (its own while a keyboard is pinned, else A's) - for B's rings.
+    float getModWheelValue (bool layerB) const { return layerB ? modWheelBShown.load() : modWheel.load(); }
     // 22.2 addendum: the on-screen wheels in KEYBOARD (message thread). Not MIDI, so they also
     // work in a DAW; the last mover - mouse or hardware - wins.
     float getPitchBendShown() const { return pitchBendShown.load(); }              // -1..1
@@ -750,6 +755,7 @@ private:
     // keyboard's, a following one's while it plays B, and the no-device path's (channel 1, the
     // screen wheels) while B plays. No pinned keyboard: B uses A's (as before).
     float pitchBendB = 0.0f, modWheelB = 0.0f, modWheelBusB = 0.0f;   // audio thread only
+    std::atomic<float> modWheelBShown { 0.0f };   // modWheelB as of the last block, for the editor's rings
     float modWheelSeen = 0.0f;               // modWheel at the end of the last block (an on-screen move shows as a change)
     // 22.20: the last mover of each layer's bend and wheel (-1 = no device, else the slot) - a
     // device that goes recentres a layer only if it moved it last. Audio thread only.
@@ -1038,10 +1044,12 @@ private:
     void endDroneShown (bool layerB) noexcept { droneShown[layerB ? 1 : 0].store (0.0f); settleNoteRatio (layerB ? 1 : 0); }
     std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
     juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
+    int percSyncSeen = -1;                       // PERC's SYNC in the last block (-1 = none yet): a change re-anchors running drums; audio thread
     void latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2]);
     bool isAgentNote (int n) const noexcept
     { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
+    bool standaloneClockForTestOn = false;       // standaloneClockForTest: the selftest's standalone clock
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base

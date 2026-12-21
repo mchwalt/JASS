@@ -614,6 +614,12 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   unchanged (the channel checks them). The reply's `result` is the tool's
   text (JSON); a channel error is a tool error (`isError`) with the channel's
   message as it is. The session rule applies as for any client.
+- **Command list.** `tools/mcp/channel_commands.txt` lists every command the
+  channel registers; a command the bridge deliberately does not expose is
+  written `!name  reason`. `JASS_Render --selftest` compares `app.info`'s
+  list with the file and `tools/mcp/selftest.py` compares the bridge's tool
+  table with it, both in CI - a new command needs a line there and a tool
+  (or a `!` line), or CI fails.
 - **`measure {path, bpm?, grid?: 16, window?: [t0, t1], noteOff?}`** runs in the bridge
   (`tools/mcp/jass_measure.py`, also a command-line tool) and needs no JASS.
   `path` must be absolute; at most 10 min of audio (the longest render). It
