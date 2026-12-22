@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.4] – 2026-12-22
+
 ### Added
 - **GitHub runs the selftests on every push to `develop` and every pull request** (new workflow
   `ci.yml`, check `selftest`). Day-to-day work goes straight to `develop`, and until now nothing
@@ -84,8 +86,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   WAVETABLE AMP of at least 0.3 so a RingMod patch is not silent. A fourth SRC choice moves
   `mixSrcA`'s normalised values: a host automation lane, or anything else that sends SRC as a
   normalised value, points at different steps now (no shipped controller profile maps SRC). Checked
-  by the selftest and a null test of the shipped presets; the sound is for the ear at the
-  instrument.
+  by the selftest and a null test of the shipped presets, and accepted by ear at the instrument.
 - **CROSS MOD has a RATIO: the SRC locked to DEST (Story 21.15).** `FREE, 1/2, 1 ... 8`; with a
   number the SRC runs at DEST's frequency times that number, and its own FREQ knob is greyed. It
   comes from the ear test of 21.14: an FM patch with the WAVETABLE at 7169 Hz sounded different on
@@ -105,7 +106,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   keep `WAVETABLE` readable. Presets store it by label (`Ratio = "2"`), no format change - a
   preset without it loads as FREE. Hosts see two new stepped parameters (layer A and B); changing
   RATIO while a note sounds jumps the SRC's pitch. Checked by the selftest and null tests (the
-  shipped presets, and a set of CROSS MOD patches at FREE); not yet by ear.
+  shipped presets, and a set of CROSS MOD patches at FREE), and accepted at the instrument.
 
 ### Fixed
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the

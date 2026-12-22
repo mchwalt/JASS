@@ -406,6 +406,6 @@ JASS loads it straight from the upstream `.sfz` — no curated copy in between.
 Any other mapped `.sfz` kit works too — Alexander Holm's
 [**Salamander Drumkit**](https://archive.org/details/SalamanderDrumkit) (CC BY-SA
 3.0, ~370 MB) for instance. Note that its hi-hat choke is wired around a CC64
-pedal, which JASS has no equivalent for: as shipped, its closed hat silences
+pedal, which JASS's SFZ loader does not read: as shipped, its closed hat silences
 nothing. Adding `off_by=1` to the closed-hat groups and `group=1` to the open ones
 in your copy of the `.sfz` is enough to get the usual behaviour.
