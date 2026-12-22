@@ -217,8 +217,9 @@ Two independent version numbers — don't conflate them:
 ### Selftest on every push and PR (`ci.yml`, Story 9.4)
 
 - **Trigger**: push to `develop`; pull request to `main` or `develop`.
-  `paths-ignore` is only `docs/**` and root-level `*.md` — `Resources/**/*.md`
-  is help compiled into the binary and does run CI.
+  Pushes skip on `docs/**` and root-level `*.md` only — `Resources/**/*.md`
+  is help compiled into the binary and does run CI. Pull requests always run:
+  a required check that a path filter skips would block the PR forever.
 - **One job, check name `selftest`**, `windows-latest`, 30-minute timeout,
   read-only token, no secrets; a newer push on the same ref cancels the older
   run. It configures like the release build, builds only `JASS_Render`
@@ -245,8 +246,11 @@ Two independent version numbers — don't conflate them:
 - **Not caught here**: the Standalone / VST3 wrappers and the packaging —
   `release.yml` checks its own zips; the null test (`tools/rig/nulltest.py`,
   sound of the shipped presets) and the VST3 host clock test
-  (`tools/rig/clocktest.py`) do not run in CI. Not a required status check: a red
-  release PR is information, the maintainer merges by hand.
+  (`tools/rig/clocktest.py`) do not run in CI.
+- **Required on `main`** (repository ruleset, since 2026-12-22): a release PR
+  can only be merged once `selftest` is green, because the merge publishes a
+  release at once. Nobody can bypass it; if GitHub Actions is down, the rule
+  has to be switched off in the ruleset. `develop` is not affected.
 
 ### Principles guard for outside PRs (`pr-guard.yml`, Story 9.5)
 
