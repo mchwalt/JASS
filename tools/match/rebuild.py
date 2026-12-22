@@ -16,6 +16,7 @@ start   (no JASS) writes RUN\steps\state.json from one of the blueprint's builds
 step    (live, silences the speakers during renders - announce it) renders the state, then the
         same number of spread points per option of the plan, and writes up to `variants` different
         ones beside the state (variant-0.wav) and the reference into RUN\steps\step-<n>-<name>\,
+        with compare-<k>.wav / compare-all.wav (reference and variants in one file),
         with step.md (what to listen to) and step-details.md (what each one is - not to be quoted
         before the pick). Refused while a session is open and while the last step has no pick
         (--redo: its folder moves to ...-old<K>). The score only pre-sorts.
@@ -53,7 +54,11 @@ ChannelError = jass_match.ChannelError
 DEFAULT_BUDGET = 240          # renders per step, the state included (about a minute live)
 MAX_KNOBS = 4                 # searched knobs per option
 MAX_VARIANTS = 5              # beside the current state (maintainer 2026-12-23)
-MIN_DISTANCE = 1.5            # provisional: no two builds were judged against each other yet
+DEFAULT_VARIANTS = 3          # five were too many to keep apart (maintainer 2026-12-23)
+# Percent of loudness (features.ear_distance), set by ear on Warm Bite Bass 2026-12-23: variants 4.6 to 17
+# apart could not be told apart reliably, builds 23 and more apart got different verdicts.
+MIN_DISTANCE = 20.0
+GAP_S = 0.4                   # silence between the sounds of a compare file
 BAND_LOW = 0.75               # loudness: the band above this x f0 (the sine at f0 / 2 is not in it) ...
 BAND_RAMP = 0.65              # ... the high-pass rises from here
 PEAK_MAX = 0.99
@@ -62,8 +67,6 @@ MAX_NAME = 40                 # a plan name's length in a folder name (Windows p
 SAME = 1e-6                   # distances / score differences below this: the same sound
 PLAN_KEYS = {"name", "line", "options", "space", "limits", "weights", "variants", "minDistance", "comment"}
 OPTION_KEYS = {"label", "modules", "params", "space", "comment"}
-# Modules that neither sound nor change the sound by themselves (modulation sources, the envelope).
-QUIET_MODULES = {"envelopeadsr", "lfo", "lfo1", "lfo2", "lfo3", "lfo4", "chaos", "modmatrix", "glide"}
 STEP_DIR_RE = re.compile(r"^step-(\d+)-(.+)$")
 OLD_RE = re.compile(r"-old\d+$")
 
@@ -328,7 +331,7 @@ def check_plan(plan, bp, m):
         jass_match.check_weights(weights)
     except jass_match.UsageError as e:
         P.append(str(e))
-    variants = plan.get("variants", MAX_VARIANTS)
+    variants = plan.get("variants", min(MAX_VARIANTS, max(DEFAULT_VARIANTS, len(out))))
     if isinstance(variants, bool) or not isinstance(variants, int) or not 1 <= variants <= MAX_VARIANTS:
         P.append(f"variants: a whole number 1 .. {MAX_VARIANTS}")
     elif len(out) > variants:
@@ -416,14 +419,15 @@ def excess(missed):
 
 
 class Distances:
-    """features.compare with the default weights, averaged over both directions (it is asymmetric).
+    """features.ear_distance between candidates, not the score's metric: that one counts every band down
+    to -80 dB alike and called sounds far apart that the ear could not tell apart.
     Candidates come from their renders on disk; `keep` holds the chosen ones in memory."""
 
     def __init__(self, ref, rows):
         self.ref, self.rows, self.kept, self.cache = ref, rows, {}, {}
 
     def signal(self, i):
-        return self.kept[i] if i in self.kept else features.Signal(self.ref.load(self.rows[i]["path"]), self.ref.sr)
+        return self.kept[i] if i in self.kept else features.ear_pattern(self.ref.load(self.rows[i]["path"]), self.ref.sr)
 
     def keep(self, i):
         self.kept[i] = self.signal(i)
@@ -435,7 +439,7 @@ class Distances:
             a = self.signal(i)
             for j in need:
                 b = self.kept[j]
-                self.cache[(min(i, j), max(i, j))] = (self.ref.compare(a, b)[0] + self.ref.compare(b, a)[0]) / 2.0
+                self.cache[(min(i, j), max(i, j))] = features.ear_distance(a, b)
         return [self.cache[(min(i, j), max(i, j))] for j in others]
 
 
@@ -470,7 +474,7 @@ def choose(rows, plan, dist):
                 why = "nothing in its space changes the sound"
             else:
                 why = "its candidates sound too much like the current state or another variant"
-            left.append((label, why, f"its best, candidate {i}, is {ds[near]:.2f} from candidate {chosen[near]}, minDistance {dmin:g}"))
+            left.append((label, why, f"its best, candidate {i}, is {ds[near]:.1f} from candidate {chosen[near]}, minDistance {dmin:g}"))
             continue
         dist.keep(i)
         chosen.append(i)
@@ -525,34 +529,6 @@ def match_loudness(xs, ref):
 
 
 # ---- step ----------------------------------------------------------------------------------
-
-def modules_on(eng, state, bp):
-    """(what is on after reset + state, one text per module; warnings) - Design 6: start cannot see
-    offline which modules INIT leaves on."""
-    named = set()
-    for obj in [bp.get("frame") or {}] + [o for ln in bp["lines"] for o in [ln] + list(ln.get("alternatives") or [])]:
-        named.update(blueprint._switches(*blueprint._realisation(obj)))
-    ours = blueprint._switches(state["modules"], state["params"])
-    on, warn, seen = [], [], set()
-    for mod, pid in blueprint.MODULE_ENABLE.items():
-        if pid in seen:   # lfo / lfo1
-            continue
-        seen.add(pid)
-        try:
-            info = eng.call("param.get", {"id": pid})
-        except ChannelError as e:
-            if "unknown param" not in str(e).lower():
-                raise
-            warn.append(f"module '{mod}': this JASS has no switch {pid} (MODULE_ENABLE in blueprint.py is out of date)")
-            continue
-        if not info.get("value"):
-            continue
-        on.append(mod + ("" if pid in ours else " (left on by INIT, not set by the state)"))
-        if pid not in named and mod not in QUIET_MODULES:
-            warn.append(f"module '{mod}' is on after reset and state, but no blueprint line names it - it is part of every "
-                        "render; name it in the blueprint or switch it off there")
-    return on, warn
-
 
 def step(run, plan_path, budget, seed, redo, connect, out_stream=None):
     out_stream = out_stream or sys.stdout
@@ -685,7 +661,7 @@ def search(eng, ref, plan, base, bp, m, budget, seed, sdir, rows):
                             *("not measurable" if V.get(k) is None else f"{V[k]:.6g}" for k in plan["limits"])])
             f.flush()
         blueprint.set_build(eng, base["modules"], base["params"])
-        on, warnings = modules_on(eng, base, bp)
+        on, warnings = blueprint.modules_on(eng, base["modules"], base["params"])
         focus = eng.call("app.info").get("layerFocus", 0)
         if focus not in (0, None):
             raise UsageError(f"layer focus is {'B' if focus == 1 else 'A+B'}, not A: changes to layer A may be inaudible - "
@@ -714,6 +690,7 @@ def write_variants(rows, plan, raw_plan, base, ref, m, budget, seed, n, sdir, on
     chosen, left = choose(rows, plan, dist)
     order = [0] + [chosen[1 + k] for k in numbering(len(chosen) - 1, seed, n, raw_plan, base)]
     table = [dist.to(i, order) for i in order]
+    ear_ref = features.ear_pattern(ref.x, ref.sr)
     audio, gains, matched = match_loudness([ref.load(rows[i]["path"]) for i in order], ref)
     features.write_wav(os.path.join(sdir, "reference.wav"), ref.sr, audio[0])
     variants = []
@@ -726,8 +703,10 @@ def write_variants(rows, plan, raw_plan, base, ref, m, budget, seed, n, sdir, on
         except blueprint.UsageError:
             V = {}
         variants.append({"number": k, "file": name, "candidate": i, "option": r["option"], "values": r["values"],
-                         "score": r["score"], "missed": r["missed"], "gain": gains[k + 1], "matched": matched[k + 1],
+                         "score": r["score"], "earDistance": features.ear_distance(ear_ref, dist.signal(i)), "missed": r["missed"],
+                         "gain": gains[k + 1], "matched": matched[k + 1],
                          "measured": {key: V.get(key) for key in [*plan["limits"], *centroid_keys()]}, **r["sound"]})
+    write_compare(sdir, audio, ref.sr)
     res = {"step": n, "name": plan["name"], "budget": budget, "seed": seed, "plan": raw_plan, "base": base,
            "referenceMatched": matched[0], "minDistance": plan["minDistance"], "variants": variants, "distances": table,
            "leftOut": [{"option": a, "why": b, "detail": c} for a, b, c in left], "modulesOn": on, "warnings": warnings}
@@ -737,6 +716,19 @@ def write_variants(rows, plan, raw_plan, base, ref, m, budget, seed, n, sdir, on
         f.write(step_md(res, m))
     write_json(os.path.join(sdir, "variants.json"), res)   # last: pick needs it, so a torn step has none
     return res
+
+
+def write_compare(sdir, audio, sr):
+    """Files to listen to in one go: compare-<k>.wav = reference, variant k, twice; compare-all.wav =
+    reference, every variant in order, reference. audio: [reference, variant 0, ...]."""
+    gap = np.zeros((int(GAP_S * sr), audio[0].shape[1]))
+
+    def write(name, order):
+        parts = [p for k in order for p in (audio[k], gap)][:-1]
+        features.write_wav(os.path.join(sdir, name), sr, np.concatenate(parts))
+    for k in range(1, len(audio)):
+        write(f"compare-{k - 1}.wav", [0, k, 0, k])
+    write("compare-all.wav", [*range(len(audio)), 0])
 
 
 def centroid_keys():
@@ -768,6 +760,8 @@ def step_md(res, m):
             text += f" - **misses a limit**: `{x['key']}`" + (" (a must line: picking it needs --accept-must)" if x["must"] and v["number"] else "")
         text += "" if v["matched"] else NOT_MATCHED
         L.append(text)
+    L += ["", "To listen without switching files: `compare-<k>.wav` plays reference - variant k, twice; `compare-all.wav` plays "
+          "the reference, " + ", ".join(str(v["number"]) for v in res["variants"]) + ", the reference."]
     L.append("")
     if len(res["variants"]) == 1:
         L += ["**No variant beside the current state** - the reason is below.", ""]
@@ -787,13 +781,13 @@ def details_md(res, rows, plan, m, ref_gain):
          "**Not to be quoted to the maintainer before the pick** (only the mark for a missed limit).", ""]
     L.append(f"{len(rows)} renders (budget {res['budget']}, seed {res['seed']}); every value in `candidates.csv`. Scores against "
              "the reference with the plan's weights, lower is closer - they pre-sort, the ear decides.")
-    L += ["", "## Variants", "", "| Variant | Candidate | Option | Changed against the current state | Score | Gain |",
-          "|---|---|---|---|---|---|"]
+    L += ["", "## Variants", "", "| Variant | Candidate | Option | Changed against the current state | Score | Ear distance to the reference | Gain |",
+          "|---|---|---|---|---|---|---|"]
     base = {**res["base"]["modules"], **res["base"]["params"]}
     for v in res["variants"]:
         new = {**v["modules"], **v["params"]}
         changed = ", ".join(f"`{k}` {base.get(k, 'INIT')} -> {x}" for k, x in new.items() if base.get(k) != x) or "-"
-        L.append(f"| {v['number']} | {v['candidate']} | {v['option']} | {changed} | {v['score']:.3f} | "
+        L.append(f"| {v['number']} | {v['candidate']} | {v['option']} | {changed} | {v['score']:.3f} | {v['earDistance']:.1f} | "
                  f"{20 * math.log10(v['gain']):+.1f} dB |")
     L += ["", f"Loudness: equal RMS above {BAND_LOW:g} x f0 over the held part, then one common gain for all files "
           f"(reference.wav {20 * math.log10(ref_gain):+.1f} dB).", ""]
@@ -805,10 +799,10 @@ def details_md(res, rows, plan, m, ref_gain):
         cells = [num(v["measured"].get(key)) + (" (outside)" if any(x["key"] == key for x in v["missed"]) else "")
                  for v in res["variants"]]
         L.append(f"| `{key}` | {'-' if lim is None else '+-' + format(lim, 'g')} | {num(m.get(key))} | " + " | ".join(cells) + " |")
-    L += ["", f"## Distances (default weights, both directions averaged; minDistance {res['minDistance']:g})", "",
+    L += ["", f"## Distances (percent of loudness, features.ear_distance; minDistance {res['minDistance']:g})", "",
           "| | " + " | ".join(str(v["number"]) for v in res["variants"]) + " |", "|---|" + "---|" * len(res["variants"])]
     for v, row in zip(res["variants"], res["distances"]):
-        L.append(f"| {v['number']} | " + " | ".join(f"{d:.2f}" for d in row) + " |")
+        L.append(f"| {v['number']} | " + " | ".join(f"{d:.1f}" for d in row) + " |")
     L += ["", "## Options", ""]
     for o in plan["options"]:
         own = [r for r in rows[1:] if r["option"] == o["label"]]

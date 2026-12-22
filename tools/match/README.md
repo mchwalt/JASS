@@ -362,7 +362,7 @@ one or two sentences what it does before it runs:
               "params": {"osc3Wave": "Sine", "osc3Freq": 130.81}, "space": {"osc3Amp": [0.2, 1.0]}}],
  "space": {"osc1Amp": [0.2, 1.0], "distortionDrive": [0.2, 0.9]},
  "limits": {"M3.subOctave.early": 6, "M3.subOctave.late": 4},
- "weights": {"timbreAttack": 0.5}, "variants": 5, "minDistance": 1.5}
+ "weights": {"timbreAttack": 0.5}, "variants": 3, "minDistance": 20}
 ```
 
 - `name`: at most 40 characters (it becomes a folder name).
@@ -376,8 +376,8 @@ one or two sentences what it does before it runs:
   in the key's unit. Every `must` line of the
   blueprint needs one on at least one of its keys, in every plan - a step on other lines can bury
   the low sine too. A key a candidate does not have counts as outside.
-- `weights` as in run.json; `variants` 1-5 beside the current state (default 5, at least one per
-  option); `minDistance` (default 1.5, provisional): variants nearer than this would sound alike.
+- `weights` as in run.json; `variants` 1-5 beside the current state (default 3, at least one per
+  option); `minDistance` (default 20, provisional): variants nearer than this would sound alike.
 
 The state is rendered first, then the same number of spread points per option (fewer when a space
 of choices has fewer combinations). Variants: per option, the best-scoring candidate inside the
@@ -385,13 +385,17 @@ limits that keeps `minDistance` to the current state and the variants already ch
 whichever candidate from the better half of its own option is farthest from those already chosen.
 An option is left out, and named with the reason, only when none of its candidates keeps that
 distance - then move its range away from the state or lower `minDistance`. An option with nothing
-inside its limits offers its nearest candidate, marked. The distance is the score's default-weight
-metric, averaged over both directions. Distance and score normalise by plain RMS, while the files
-are matched above 0.75 x f0 (below), so what the ear hears as different is not exactly what the
-number says: `minDistance` is set by ear.
+inside its limits offers its nearest candidate, marked. The distance is not the score's metric but
+`features.ear_distance`: A-weighted mel bands per channel and frame, to the power 0.3, the
+difference in percent of the loudness. The score counts every band down to -80 dB alike and put
+variants far apart (up to 12) that the maintainer could hardly tell apart. In the new unit those he
+wavered between lie 4.5 to 17 apart, two builds he judged differently 24 - hence 20, set on one bass
+note only. `step-details.md` also gives each variant's ear distance to the reference, for information:
+the pre-sorting still uses the score.
 
 `steps/step-<n>-<name>/` then holds `variant-0.wav` (the current state), `variant-1.wav` ... in
-shuffled order, `reference.wav`, `step.md` (what to listen to, options left out, warnings, the
+shuffled order, `reference.wav`, `compare-<k>.wav` (reference - variant k, twice) and
+`compare-all.wav` (reference, every variant, reference) for listening without switching files, `step.md` (what to listen to, options left out, warnings, the
 modules that are on), `step-details.md` (what each variant is - not quoted before the pick),
 `candidates.csv` (every render), `plan.json` and `variants.json` (what `pick` reads). All WAVs
 have the same RMS **above 0.75 x f0** over the held part, so a step that varies a sine an octave
@@ -405,7 +409,9 @@ is untouched. It also refuses while the last step has no pick; `--redo` runs tha
 moves the old folder to `...-old<K>`. The same plan and seed render the same candidates again -
 change `--seed` or the plan for others. It stops at once when the current state renders silence or
 JASS's layer focus is not A; a step that stopped before its second render leaves no folder. It
-warns about a sounding or effect module that INIT leaves on and no blueprint line names.
+warns about a sounding or effect module that INIT leaves on and the state does not set - also one a
+blueprint line only names in an alternative: OSC 1-3 are on after `app.reset`, so a blueprint has to
+switch the unused ones off (`"osc2": false`, in its `frame`). `audition` gives the same warning.
 
 **pick** makes variant K the state (0 keeps the current one and never needs `--accept-must`);
 `none` keeps the state and records what is missing. Both refuse a step that was interrupted or

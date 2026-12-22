@@ -17,7 +17,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   missing is the tuning - and the old search is the wrong tool for it, because it follows one score
   to one optimum. The score and the ear agreed on the best build, but the score ranked another
   praised build near the bottom. So it may pre-sort, not decide: a step searches at most four
-  knobs per option, only of the blueprint lines it names, renders a spread of candidates and offers up to five variants that
+  knobs per option, only of the blueprint lines it names, renders a spread of candidates and offers a few variants that
   really differ - the best of each open alternative (SUB or OSC 3 for the low sine), then the ones
   farthest apart - beside the current state and the reference. The maintainer names one, the next
   step starts there; `none` and `back` are possible at any time. The numbers are shuffled and what a
@@ -26,8 +26,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   on purpose. Loudness is matched without the low sine: by plain RMS, a step that varies the sine
   would mostly make everything else louder or quieter. `state.json` alone reproduces the sound, every
   live command starts from INIT plus that file, and a step ends its session also after an error, so
-  the player's sound always comes back. Python outside the app, no new dependency; so far checked
-  against the selftest's fake synth only, not yet run live.
+  the player's sound always comes back. Python outside the app, no new dependency.
+  The first live step (Warm Bite Bass, 2026-12-23) changed three things, because its five variants were
+  "really hard to tell apart": (1) variants are now kept apart by an ear-weighted distance instead of
+  the score's metric, which counted inaudible treble as much as the tone itself; (2) three variants
+  instead of five, and files that play reference and variant in turn; (3) `step` and `audition` warn
+  about every sounding module INIT leaves on and the sound does not set - OSC 2 and OSC 3 had been part
+  of every build unnoticed.
 
 ## [2026.12.4] – 2026-12-22
 

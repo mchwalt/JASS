@@ -77,6 +77,8 @@ CONFIDENCES = ("high", "medium", "low")
 DEFAULT_VELOCITY = 100
 
 # Module id -> its enable parameter (the specs' enableParamId; not <id>On throughout).
+# Modules that neither sound nor change the sound by themselves (modulation sources, the envelope).
+QUIET_MODULES = {"envelopeadsr", "lfo", "lfo1", "lfo2", "lfo3", "lfo4", "chaos", "modmatrix", "glide"}
 MODULE_ENABLE = {
     "osc1": "osc1On", "osc2": "osc2On", "osc3": "osc3On", "sub": "subOn", "noise": "noiseOn",
     "wavetable": "wavetableOn", "sampler": "samplerOn", "stringkarplus": "karplusOn", "grain": "grainOn",
@@ -1020,6 +1022,31 @@ class RefNote:
         return features.compare(a, b, "note", weights, [self.onset], [(self.onset, self.hold)])
 
 
+def modules_on(eng, modules, params):
+    """(what is on after set_build, one text per module; warnings) - app.reset leaves modules on (OSC 1-3)
+    that sound in every render without being part of the build."""
+    ours = _switches(modules, params)
+    on, warn, seen = [], [], set()
+    for mod, pid in MODULE_ENABLE.items():
+        if pid in seen:   # lfo / lfo1
+            continue
+        seen.add(pid)
+        try:
+            info = eng.call("param.get", {"id": pid})
+        except jass_match.ChannelError as e:
+            if "unknown param" not in str(e).lower():
+                raise
+            warn.append(f"module '{mod}': this JASS has no switch {pid} (MODULE_ENABLE in blueprint.py is out of date)")
+            continue
+        if not info.get("value"):
+            continue
+        on.append(mod + ("" if pid in ours else " (left on by INIT, not set by the state)"))
+        if pid not in ours and mod not in QUIET_MODULES:
+            warn.append(f"module '{mod}' is on although the sound does not set it: INIT leaves it on, so it may be heard in "
+                        "the renders - switch it on or off in the blueprint (its frame, or a step's options)")
+    return on, warn
+
+
 def set_build(eng, modules, params):
     """A build from scratch: app.reset, the LAYERS pin, then its modules and params - never from
     what JASS happens to hold."""
@@ -1076,6 +1103,10 @@ def audition(run, connect, out_stream=None):
         jass_match.begin_session(eng, owner)
         for name, differs, mods, pars in builds(bp):
             set_build(eng, mods, pars)
+            if not rows:   # the first build: the default
+                warnings = modules_on(eng, mods, pars)[1]
+                for w in warnings:
+                    print(f"blueprint: warning - {w}", file=sys.stderr)
             raw = os.path.join(adir, f"{name}.render.wav")
             x = ref.render(eng, raw)
             os.remove(raw)
@@ -1096,11 +1127,11 @@ def audition(run, connect, out_stream=None):
     finally:
         close_session(eng, connect, owner)
     with open(os.path.join(run, "audition.md"), "w", encoding="utf-8") as f:
-        f.write(audition_md(bp, m, ref_V, rows))
+        f.write(audition_md(bp, m, ref_V, rows, warnings))
     return rows
 
 
-def audition_md(bp, m, ref_V, rows):
+def audition_md(bp, m, ref_V, rows, warnings=()):
     L = [f"# Audition - {m.get('meta.source', m.get('meta.reference'))}, note {m.get('meta.note')}", ""]
     L.append(f"Every build from `app.reset` (LAYERS pinned: A LVL 1, Single), the frame plus every line's "
              f"default; an alternative build replaces only its line's default. The note as in the "
@@ -1108,6 +1139,8 @@ def audition_md(bp, m, ref_V, rows):
              f"velocity {m.get('meta.velocity')}); each WAV loudness-matched to the reference (RMS over the "
              f"held part). Numbers are information only - the ear decides.")
     L.append("")
+    if warnings:
+        L += ["## Warnings (default build)", ""] + [f"- {w}" for w in warnings] + [""]
     L += ["## Builds", "", "| Build | What differs | Gain | Note |", "|---|---|---|---|"]
     for r in rows:
         L.append(f"| `{r['build']}.wav` | {r['differs']} | {20 * math.log10(r['gain']):+.1f} dB | {r['note'] or '-'} |")

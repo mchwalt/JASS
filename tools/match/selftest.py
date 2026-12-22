@@ -917,6 +917,13 @@ def blueprint_audition_checks():
             yr = blueprint._rms(y, sr2, m["M6.envelope.onsetS"], 1.0)
             check(f"19.5a audition: {n} loudness-matched", abs(20 * math.log10(yr / rr)) < 0.1, (yr, rr))
         md = open(os.path.join(run, "audition.md"), encoding="utf-8").read()
+        noisy = FakeJass(init={"subOn": 1})
+        code, txt = quiet(blueprint.main, ["audition", run], connect=lambda: noisy)
+        md2 = open(os.path.join(run, "audition.md"), encoding="utf-8").read()
+        check("19.5a audition: a module INIT leaves on is warned about, on screen and in audition.md", code == 0
+              and "'sub' is on" in txt and "'sub' is on" in md2 and "'sub' is on" not in md, (code, txt[:300]))
+        shutil.rmtree(os.path.join(run, "audition-1"))
+        os.remove(os.path.join(run, "audition-1.md"))
         for needle in ("`wave-alt1.wav`", "line cut: brighter", "## Attack centroids", "subOctave.early", "Filter sweep",
                        "timbreAttack", "remind of the original"):
             check(f"19.5a audition.md names {needle!r}", needle in md)
@@ -984,7 +991,7 @@ REBUILD_PLAN = {"name": "low-sine", "line": ["low-sine", "tone"],
                 "options": [{"label": "SLOPE 12", "modules": {"sub": True}, "params": {"filterSlope": "12"}},
                             {"label": "SLOPE 24", "modules": {"sub": True}, "params": {"filterSlope": "24"}}],
                 "space": {"subLevel": [0.1, 0.9], "filterCutoff": [300, 4000, "log"]},
-                "limits": {"M3.subOctave.early": 8}, "variants": 4}
+                "limits": {"M3.subOctave.early": 8}, "variants": 4, "minDistance": 4}   # the fake's sounds lie closer than real ones
 
 
 class RecordingJass(FakeJass):
@@ -1056,6 +1063,9 @@ def rebuild_plan_checks(d):
         p = rebuild.check_plan(good, bp, m)
         check("19.5b plan: the story's example passes, 3 options, 4 knobs in the last", len(p["options"]) == 3
               and [len(o["coords"]) for o in p["options"]] == [3, 3, 4], p)
+        p = rebuild.check_plan({k: x for k, x in good.items() if k != "variants"}, bp, m)
+        check("19.5b plan: 3 variants and MIN_DISTANCE unless the plan says otherwise", p["variants"] == 3
+              and p["minDistance"] == rebuild.MIN_DISTANCE, p)
     except rebuild.UsageError as e:
         check("19.5b plan: the story's example passes", False, str(e))
     cases = [
@@ -1172,7 +1182,8 @@ def rebuild_step_checks(d):
     vs = v["variants"]
     files = set(os.listdir(f1))
     check("19.5b step: its files, no render left", files == {"candidates.csv", "plan.json", "step.md", "step-details.md", "variants.json",
-                                                             "reference.wav"} | {f"variant-{k}.wav" for k in range(len(vs))}, files)
+                                                             "reference.wav", "compare-all.wav"}
+          | {f"{x}-{k}.wav" for k in range(len(vs)) for x in ("variant", "compare")}, files)
     rows = list(csv.DictReader(read_text(f1, "candidates.csv").splitlines()))
     check("19.5b step: candidates.csv has every render, the state first", len(rows) == 41 and rows[0]["option"] == "current state"
           and all(r["M3.subOctave.early"] and r["score"] for r in rows), rows[:1])
@@ -1187,7 +1198,7 @@ def rebuild_step_checks(d):
           (options, v["leftOut"], len(vs)))
     dd = v["distances"]
     check("19.5b step: every pairwise distance >= minDistance, variant-0 included", len(dd) == len(vs) and all(
-        dd[a][b] >= rebuild.MIN_DISTANCE for a in range(len(vs)) for b in range(len(vs)) if a != b), dd)
+        dd[a][b] >= REBUILD_PLAN["minDistance"] for a in range(len(vs)) for b in range(len(vs)) if a != b), dd)
     check("19.5b step: the variants lie inside the limits", all(not x["missed"] for x in vs[1:]), vs)
     half = {}
     for o in ("SLOPE 12", "SLOPE 24"):
@@ -1214,6 +1225,14 @@ def rebuild_step_checks(d):
         got = features.load_wav(os.path.join(f1, x["file"]))[1]
         check(f"19.5b step: {x['file']} is its candidate's render times its gain", got.shape == (len(y), 2)
               and np.abs(got - y[:, None]).max() < 1e-5, x["candidate"])
+    wavs = [features.load_wav(os.path.join(f1, x))[1] for x in ["reference.wav"] + [x["file"] for x in vs]]
+    gap = np.zeros((int(rebuild.GAP_S * SR), 2))
+    got = features.load_wav(os.path.join(f1, "compare-1.wav"))[1]
+    want = np.concatenate([wavs[0], gap, wavs[2], gap, wavs[0], gap, wavs[2]])
+    check("19.5b step: compare-1.wav is reference, variant 1, twice", got.shape == want.shape and np.abs(got - want).max() < 1e-6)
+    got = features.load_wav(os.path.join(f1, "compare-all.wav"))[1]
+    want = np.concatenate([y for x in wavs for y in (x, gap)] + [wavs[0]])
+    check("19.5b step: compare-all.wav is reference, every variant, reference", got.shape == want.shape and np.abs(got - want).max() < 1e-6)
     lev = []
     for name in ["reference.wav"] + [x["file"] for x in vs]:
         x = features.load_wav(os.path.join(f1, name))[1]
@@ -1392,7 +1411,7 @@ def rebuild_failure_checks(d):
     run, _ = rebuild_run(d, "must")
     sdir = rebuild.steps_dir(run)
     rb(run, "start", "--build", "default")
-    far = {"name": "far", "line": ["low-sine"], "space": {"subLevel": [0.0, 0.05]}, "limits": {"M3.subOctave.late": 2}}
+    far = {"name": "far", "line": ["low-sine"], "space": {"subLevel": [0.0, 0.05]}, "limits": {"M3.subOctave.late": 2}, "minDistance": 0.1}
     code, txt = rb_step(run, far, FakeJass(), "--budget", 5)
     f1 = os.path.join(sdir, "step-1-far")
     v = json.loads(read_text(f1, "variants.json"))["variants"]
@@ -1454,6 +1473,28 @@ def rebuild_failure_checks(d):
             code, txt = rb(run, "pick", *k)
             check(f"19.5b pick {k[0]}: after {name} refused", code == 2 and "interrupted" in txt, txt[:200])
         check(f"19.5b step: after {name} only with --redo", rb_step(run, REBUILD_PLAN, None)[0] == 2)
+
+    # the ear distance: loud parts count, quiet ones hardly, the level not at all
+    t = np.arange(SR) / SR
+    tones = lambda *a: sum(g * np.sin(2 * np.pi * f * t) for f, g in a)   # noqa: E731
+    pat = lambda x: features.ear_pattern(np.stack([x, x], 1), SR)   # noqa: E731
+    base = pat(tones((200, 0.3), (1000, 0.1)))
+    loud = features.ear_distance(base, pat(tones((200, 0.3), (1000, 0.4))))
+    faint = features.ear_distance(base, pat(tones((200, 0.3), (1000, 0.1), (5000, 0.0001))))
+    check("19.5b ear distance: a faint extra partial (-60 dB) counts far less than a loud change", faint < 0.25 * loud, (faint, loud))
+    check("19.5b ear distance: symmetric, zero for the same sound at another level", features.ear_distance(
+        base, pat(2 * tones((200, 0.3), (1000, 0.1)))) < 1e-6 and loud == features.ear_distance(
+        pat(tones((200, 0.3), (1000, 0.4))), base))
+    # a module the blueprint only names in an alternative, but INIT leaves on: heard, so warned about
+    eng = jass_match.Engine(FakeJass(init={"osc1On": 1, "subOn": 1}))
+    eng.call("session.begin")
+    blueprint.set_build(eng, {"filter": True}, {})
+    on, warn = blueprint.modules_on(eng, {"filter": True}, {})
+    check("19.5b modules: what INIT leaves on and the sound does not set is warned about, a set one is not",
+          any("'sub'" in w for w in warn) and any("'osc1'" in w for w in warn) and not any("'filter'" in w for w in warn), (on, warn))
+    blueprint.set_build(eng, {"osc1": True, "sub": False}, {})
+    check("19.5b modules: switched on or off by the sound - no warning", not any(
+        "'sub'" in w or "'osc1'" in w for w in blueprint.modules_on(eng, {"osc1": True, "sub": False}, {})[1]))
 
     # loudness: two sounds that differ only in the low sine
     ref = blueprint.RefNote(run, blueprint.load_run(run)[1], SR)
