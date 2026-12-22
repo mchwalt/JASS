@@ -106,6 +106,13 @@ public:
             dragger.dragComponent (this, e, &constrainer);
     }
 
+    // The body and the viewport let the mouse through, so the wheel lands here, not on the
+    // viewport: hand it over. Works anywhere on the panel, and never reaches the rack behind it.
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
+    {
+        view.useMouseWheelMoveIfNeeded (e, wheel);
+    }
+
     bool keyPressed (const juce::KeyPress& k) override
     {
         if (k == juce::KeyPress::escapeKey)
@@ -128,7 +135,7 @@ private:
     struct Body : juce::Component
     {
         juce::AttributedString attr;   // rendered Markdown; measured in setContent, drawn here
-        Body() { setInterceptsMouseClicks (false, false); }   // wheel scrolls, clicks pass through
+        Body() { setInterceptsMouseClicks (false, false); }   // mouse falls through to the panel
         void paint (juce::Graphics& g) override { attr.draw (g, getLocalBounds().toFloat()); }
     };
 

@@ -133,6 +133,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   keeps the drums on the bar.
 - **Release zips no longer carry `JASS.exp` and `JASS.lib`** next to the VST3 binary - linker
   leftovers of the Windows build, not part of JASS.
+- **The mouse wheel scrolls the help window.** A long help text showed a scrollbar, but the wheel
+  only worked with the pointer on the narrow bar itself: over the text the turn passed through to
+  the panel, which did nothing with it. It now scrolls anywhere on the window.
 
 ## [2026.12.3] – 2026-12-19
 
