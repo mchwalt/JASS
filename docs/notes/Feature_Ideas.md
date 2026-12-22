@@ -18,7 +18,7 @@ by accident.
 | **DUAL — detuned L/R pair per oscillator (Story 21.2)** — **→ built 2026-12-16** as two knobs DUAL (0-50 ct) + WIDTH on OSC 1-3 (SuperSaw first greyed, opened 2026-12-18), no bass option (a split bass keeps WIDTH 0); WAVETABLE DUAL is a possible follow-up | Each of OSC 1-3 renders a second instance DUAL cents apart (0 = off), the two spread left/right around PAN by WIDTH; both are matrix targets (a GLOBAL LFO breathes the image, S&H jumps it) — the UDO Super 6 "binaural" width without spending OSC 1 and OSC 2 on one stereo sound (Light Pad today). Measured 2026-11-11 on the maintainer's favourite demo: correlation 0.23-0.36 in the wide passages, balance jumps of 60+ dB, the bass mono. No automatic bass centring (a split bass keeps WIDTH 0); on the SuperSaw too since 2026-12-18. Not the Binaural output mode (10.3). | ★★★ | ★★★★★ |
 | **Super-Saw waveform** — **→ built: Story 21.10 (2026-12-04)**, detune curve and offsets from Szabo's JP-8000 measurement; the Gemini demo measurement asked for below was not done (optional follow-up: an ear check against it) | A WAVE choice "SuperSaw" on OSC 1–3: seven detuned saws in one oscillator (the Roland JP-8000 recipe — a centre saw plus three pairs, DETUNE spreading them, a MIX between centre and sides), as the UDO Super 6 / Super Gemini oscillators offer it (maintainer 2026-11-16, read about it). Today's UNISON gets near it but spends its voices evenly and has no centre/side mix; with DUAL (21.2) the pairs could go left/right. Belongs to Epic 21 (the Gemini line). Measure a Gemini super-saw demo first (spectrum spread, the side level against the centre) before choosing the detune curve. | ★★ | ★★★★ |
 | **Modal synthesis** | Resonator banks for bells and mallets — the Karplus-Strong extension. | ★★★ | ★★★★ |
-| **Sympathetic string resonance** | A bank of tuned waveguide resonators on the master bus (where PERC already sits), keyed by the held notes, fed a little of the piano's output — the strings of a real piano ringing along. Honest caveat: the effect shines with a sustain pedal, and there is none on this desk (CC64 is dropped for good) — only currently held notes would resonate, audible with chords but far less spectacular. | ★★★ | ★★ |
+| **Sympathetic string resonance** | A bank of tuned waveguide resonators on the master bus (where PERC already sits), keyed by the held notes, fed a little of the piano's output — the strings of a real piano ringing along. The effect shines with a sustain pedal — Story 22.24 (2026-12-20) brings one back; without it only currently held notes would resonate. | ★★★ | ★★ |
 | **Wavetable morphing A→B→C** | Morph across up to three banks instead of one bank's position axis. Roadmap candidate. | ★★★ | ★★★★ |
 | **SFZ `#include` / `#define`** | Parser support for the two preprocessor opcodes larger SFZ libraries use. | ★★ | ★★ |
 
@@ -72,22 +72,33 @@ by accident.
   narrow (±8 ct inaudible, ±25 ct dirty), and detune between voices only sounds "analog"
   on the *same* note — which is what UNISON DETUNE is for. Across chord notes it reads as
   dirt. The code is preserved in the tag `parked/voice-humanize-drift`. If ever revisited:
-  per-voice timbre/level variation, never pitch.
-- **Sustain pedal (CC64).** No pedal on this desk, and JUCE's standalone holds note-offs
-  itself. Dropped for good — do not bring it back.
-- **"Wave-scraping" — sampler output as audio-rate phase modulator of the wavetable**
-  (Gemini, 2026-08). Architecturally local (both generators live in the voice, an FM path
-  exists), but uncontrollable in practice: every sample breaks differently, nothing about
-  it is preset-able.
+  per-voice timbre/level variation, never pitch. Confirmed declined 2026-12-20 (P-SCOPE-2
+  review), the timbre/level variant included.
+- ~~**Sustain pedal (CC64).**~~ **Reopened 2026-12-20:** dropped while no pedal was on the desk;
+  both keyboards in use now (MiniLab 3, MPK Mini IV) take one — Story 22.24.
+- **"Wave-scraping" — the SAMPLER as a CROSS MOD source.** Declined 2026-08 as
+  uncontrollable; reopened 2026-12-20 (P-SCOPE-2 review), then three offline listening rounds
+  2026-12-21/22 (a drum loop on a saw at depth 2/4/8; Brass and Bass on a sine at 0.25-1;
+  one round through a 12 dB low-pass + ADSR): soft was inaudible, hard was harsh noise - the
+  sample's own rhythm, pitch and level decide the sound, not the player. Declined again; the
+  maintainer's intention was always the WAVETABLE as the source (Story 21.14, on `develop`, accepted by ear 2026-12-22).
 - **Audio-rate formant FM** (Gemini, 2026-08). The formant filter itself shipped 2026-07;
   modulating the formant frequencies at audio rate would need a direct engine path (the
-  matrix runs at block rate) — engine surgery for a niche growl sound.
+  matrix runs at block rate) — engine surgery for a niche growl sound. Offline listening
+  test 2026-12-20 (ratio 1 at three depths, ratio 1.41): none kept — only today's
+  block-rate LFO vowel sweep sounded interesting. Stays declined.
 - **"Vektor-Mischkreuz" as a stereo stepping stone** (Gemini, 2026-08). Recommended
   building a vector-mixing crossfade that JASS never had planned, to solve a stereo
   problem Epic 10 already solved differently (per-generator PAN, five output modes,
   Kunstkopf HRTF).
 
 ## Shipped since the last groom (removed above)
+
+- **WAVETABLE as the CROSS MOD source (Story 21.14, 2026-12-22)** — on `develop`,
+  accepted by ear 2026-12-22: `WAVETABLE` appended to CROSS MOD's SRC;
+  consumed as the modulator while CROSS MOD is on, its AMP is the FM depth (the OSC rule), POS
+  moves the timbre.
+- **CROSS MOD RATIO (Story 21.15, 2026-12-22)** — released in 2026.12.4: SRC locked to DEST × 1/2, 1–8; FREE = its own FREQ.
 
 - **LFO shapes S&H + One-Shot**, **Chaos mod source (Lorenz)** and the **QUANT scale
   mask** — the "LFO expansion" story, merged 2026-08-18 (PR #48).

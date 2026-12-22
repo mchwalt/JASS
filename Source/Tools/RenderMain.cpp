@@ -265,7 +265,7 @@ namespace
 {
     // --selftest (code review 2026-11-18): the routing the null test cannot see — all 24 presets
     // are Single / layer A, so the router, the Split key filter and the pattern channel never run
-    // there. Asserts destinations and "no key left down"; exit 4 on the first failure.
+    // there. Asserts destinations and "no key left down"; every check runs, exit 4 if any failed.
     int fails = 0;
     void expect (bool ok, const char* what)
     {
@@ -2481,6 +2481,481 @@ namespace
         }
     }
 
+    // ---- Story 21.14: the WAVETABLE as the CROSS MOD SRC --------------------------------------------
+    void wavetableSrcChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CROSS MOD SRC WAVETABLE (Story 21.14)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+
+        {   // the choices: SRC gains WAVETABLE at index 3, DEST stays the three OSCs
+            juce::StringArray src, dest;
+            for (const auto& ps : Modules::crossmod().params)
+            {
+                if (ps.id == juce::String (ID::mixSrcA)) src  = ps.choices;
+                if (ps.id == juce::String (ID::mixSrcB)) dest = ps.choices;
+            }
+            expect (src == juce::StringArray { "OSC 1", "OSC 2", "OSC 3", "WAVETABLE" } && dest == juce::StringArray { "OSC 1", "OSC 2", "OSC 3" },
+                    "SRC lists OSC 1-3 + WAVETABLE (4), DEST OSC 1-3 (3)");
+            Rig built;
+            setParam (*built.p, ID::mixSrcA, 3.0f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "wtsrc"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            expect (json.contains ("\"WAVETABLE\"") && juce::roundToInt (raw (fresh, ID::mixSrcA)) == 3,
+                    "save -> load: SrcA = 'WAVETABLE' written by label and read back");
+        }
+
+        // Three OSCs (sine C4, saw G4, triangle C3), the WAVETABLE at C4; CROSS MOD as asked. The
+        // WAVETABLE is switched on BEFORE CROSS MOD (the player's own, not an auto-enable). SRC is set
+        // before DEST, so SRC WAVETABLE never collides with DEST.
+        struct WtPatch { bool mixOn = true; int mode = (int) MixMode::FM; int src = 3; int dest = 0; float wtAmp = 0.8f;
+                         float destAmp = -1.0f; bool othersOn = true; float destDual = 0.0f; };
+        auto patch = [] (Rig& r, const juce::String& pre, const WtPatch& w)
+        {
+            const WaveformType waves[3] = { WaveformType::Sine, WaveformType::Sawtooth, WaveformType::Triangle };
+            const float freqs[3] = { 262.0f, 392.0f, 131.0f };
+            for (int i = 1; i <= 3; ++i)
+            {
+                setParam (*r.p, pre + ID::oscOn (i), 1.0f); setParam (*r.p, pre + ID::oscWave (i), (float) (int) waves[i - 1]);
+                setParam (*r.p, pre + ID::oscFreq (i), freqs[i - 1]); setParam (*r.p, pre + ID::oscUniVoices (i), 1.0f);
+                setParam (*r.p, pre + ID::oscPan (i), 0.0f); setParam (*r.p, pre + ID::oscDual (i), 0.0f);
+                setParam (*r.p, pre + ID::oscAmp (i), 0.6f);
+            }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn,
+                                     ID::bitcrushOn, ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) (int) OutputMode::StereoPan);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::wavetableOn, 1.0f);
+            setParam (*r.p, pre + ID::wavetableFreq, 262.0f);
+            setParam (*r.p, pre + ID::wavetableAmp, w.wtAmp);
+            setParam (*r.p, pre + ID::wavetablePan, 0.0f);
+            setParam (*r.p, pre + ID::mixSrcA, (float) w.src);
+            setParam (*r.p, pre + ID::mixSrcB, (float) w.dest);
+            setParam (*r.p, pre + ID::mixMode, (float) w.mode);
+            setParam (*r.p, pre + ID::mixModeOn, w.mixOn ? 1.0f : 0.0f);
+            if (w.destAmp >= 0.0f) setParam (*r.p, pre + ID::oscAmp (w.dest + 1), w.destAmp);
+            if (w.destDual > 0.0f) { setParam (*r.p, pre + ID::oscDual (w.dest + 1), w.destDual); setParam (*r.p, pre + ID::oscWidth (w.dest + 1), 1.0f); }
+            if (! w.othersOn)
+                for (int i = 1; i <= 3; ++i)
+                    if (i != w.dest + 1) setParam (*r.p, pre + ID::oscOn (i), 0.0f);
+        };
+        auto held = [&patch] (const WtPatch& w, bool layerB = false, int note = 60, double seconds = 1.0)
+        {
+            Rig r;
+            if (layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }   // B alone
+            patch (r, layerB ? juce::String (Modules::kLayerBPrefix) : juce::String(), w);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+            r.run (0.2);
+            return renderLR (r, seconds);
+        };
+        auto same = [] (const LR& x, const LR& y) { return x.l == y.l && x.r == y.r; };
+        auto peakOf = [] (const LR& x) { float p = 0.0f; for (size_t i = 0; i < x.l.size(); ++i) p = std::max ({ p, std::abs (x.l[i]), std::abs (x.r[i]) }); return p; };
+
+        {   // FM at LEVEL 0 is the additive sum bit for bit; LEVEL > 0 moves it
+            WtPatch fm0;  fm0.wtAmp = 0.0f;
+            WtPatch off0 = fm0; off0.mixOn = false;
+            WtPatch fm8;  fm8.wtAmp = 0.8f;
+            const auto a = held (fm0), b = held (off0), c = held (fm8);
+            expect (peakOf (a) > 0.01f && same (a, b), "FM, SRC WAVETABLE -> OSC 1, LEVEL 0: bit-identical to CROSS MOD off at LEVEL 0");
+            expect (! same (a, c) && allFinite (c), "FM, SRC WAVETABLE, LEVEL 0.8: the output differs");
+        }
+        {   // CROSS MOD off: SRC WAVETABLE changes nothing, the wavetable sounds dry
+            WtPatch wt;  wt.mixOn = false; wt.dest = 1;
+            WtPatch osc = wt; osc.src = 0;
+            const auto a = held (wt), b = held (osc);
+            expect (peakOf (a) > 0.01f && same (a, b), "CROSS MOD off: SRC WAVETABLE renders bit-identically to SRC OSC 1 (the wavetable sounds dry)");
+        }
+        {   // RingMod at LEVEL 0: DEST is silenced, the two other OSCs sound as without CROSS MOD
+            WtPatch ring; ring.mode = (int) MixMode::RingMod; ring.wtAmp = 0.0f;
+            WtPatch ref = ring; ref.mixOn = false; ref.destAmp = 0.0f;
+            const auto a = held (ring), b = held (ref);
+            float dmax = 0.0f;
+            for (size_t i = 0; i < a.l.size(); ++i) dmax = std::max ({ dmax, std::abs (a.l[i] - b.l[i]), std::abs (a.r[i] - b.r[i]) });
+            std::cout << "        RingMod LEVEL 0 vs the two other OSCs alone: max diff " << dmax << " (peak " << peakOf (b) << ")" << std::endl;
+            expect (peakOf (b) > 0.01f && dmax <= 1.0e-6f, "RingMod, SRC WAVETABLE, LEVEL 0: only the two other OSCs sound");
+        }
+        {   // consumed = not heard dry: RingMod at LEVEL 0.8, the other OSCs off, DEST AMP 0 -> silence
+            WtPatch ring; ring.mode = (int) MixMode::RingMod; ring.wtAmp = 0.8f; ring.othersOn = false; ring.destAmp = 0.0f;
+            const auto x = held (ring);
+            std::cout << "        RingMod LEVEL 0.8, DEST AMP 0, other OSCs off: peak " << peakOf (x) << std::endl;
+            expect (x.l.size() > 0 && peakOf (x) == 0.0f, "SRC WAVETABLE at LEVEL 0.8 with CROSS MOD on is not heard dry (DEST AMP 0 -> silence)");
+        }
+        {   // DEST with OSC DUAL (WIDTH 1), FM and RingMod: the pair takes the offset / product and stays wide
+            for (int mode : { (int) MixMode::FM, (int) MixMode::RingMod })
+            {
+                WtPatch w; w.mode = mode; w.othersOn = false; w.destDual = 20.0f;
+                const auto x = held (w, false, 60, 2.0);
+                std::cout << "        " << (mode == (int) MixMode::FM ? "FM" : "RING") << " WAVETABLE -> OSC 1 DUAL 20 / WIDTH 1: correlation "
+                          << correlationOf (x) << ", peak " << peakOf (x) << std::endl;
+                expect (allFinite (x) && peakOf (x) > 0.01f && correlationOf (x) < 0.9,
+                        mode == (int) MixMode::FM ? "FM, SRC WAVETABLE: a DEST pair sounds, wide" : "RING, SRC WAVETABLE: a DEST pair sounds, wide");
+            }
+        }
+        {   // layer B: the same FM, on B alone
+            WtPatch fm0; fm0.wtAmp = 0.0f;
+            WtPatch off0 = fm0; off0.mixOn = false;
+            WtPatch fm8; fm8.wtAmp = 0.8f;
+            const auto a = held (fm0, true), b = held (off0, true), c = held (fm8, true);
+            expect (peakOf (a) > 0.01f && same (a, b) && ! same (a, c) && allFinite (c),
+                    "layer B: FM, SRC WAVETABLE - LEVEL 0 bit-identical to CROSS MOD off, LEVEL 0.8 differs");
+        }
+        {   // full LEVEL at C7: finite, no blow-up (peak within the dry patch's reach)
+            WtPatch fm; fm.wtAmp = 1.0f;
+            WtPatch dry = fm; dry.mixOn = false;
+            WtPatch flat = fm; flat.wtAmp = 0.0f;
+            const auto x = held (fm, false, 96), d = held (dry, false, 96), z = held (flat, false, 96);
+            std::cout << "        FM full LEVEL at C7: peak " << peakOf (x) << " (dry " << peakOf (d) << ", LEVEL 0 " << peakOf (z)
+                      << "), power " << powerOf (x) << " / " << powerOf (d) << " / " << powerOf (z) << ", differs from LEVEL 0: " << ! same (x, z) << std::endl;
+            expect (allFinite (x) && peakOf (x) > 0.01f && peakOf (x) <= 1.5f * peakOf (d),
+                    "FM, SRC WAVETABLE at full LEVEL, C7: all samples finite, peak within 1.5 x the dry patch's peak");
+        }
+
+        // ---- couplings (message thread: the selftest runs on it) ----
+        for (const juce::String pre : { juce::String(), bp })
+        {
+            const char* lay = pre.isEmpty() ? "A" : "B";
+            {
+                Rig r;
+                setParam (*r.p, pre + ID::wavetableOn, 0.0f); setParam (*r.p, pre + ID::oscOn (3), 0.0f);
+                setParam (*r.p, pre + ID::mixSrcA, 3.0f); setParam (*r.p, pre + ID::mixSrcB, 0.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                const bool enabled = raw (r, pre + ID::wavetableOn) > 0.5f && raw (r, pre + ID::oscOn (3)) < 0.5f
+                                  && raw (r, pre + ID::oscOn (1)) > 0.5f;
+                setParam (*r.p, pre + ID::mixSrcA, 1.0f);   // SRC -> OSC 2 with CROSS MOD on
+                const bool undone = raw (r, pre + ID::wavetableOn) < 0.5f && raw (r, pre + ID::mixModeOn) > 0.5f
+                                 && raw (r, pre + ID::oscOn (2)) > 0.5f;
+                expect (enabled, (juce::String ("layer ") + lay + ": SRC WAVETABLE + CROSS MOD on enables wavetableOn, never OSC 3").toRawUTF8());
+                expect (undone, (juce::String ("layer ") + lay + ": SRC WAVETABLE -> OSC 2 with CROSS MOD on undoes the auto-enabled wavetableOn").toRawUTF8());
+            }
+            {
+                Rig r;
+                setParam (*r.p, pre + ID::mixSrcA, 3.0f); setParam (*r.p, pre + ID::mixSrcB, 0.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                setParam (*r.p, pre + ID::wavetableOn, 0.0f);
+                expect (raw (r, pre + ID::mixModeOn) < 0.5f,
+                        (juce::String ("layer ") + lay + ": WAVETABLE off while it is the SRC switches CROSS MOD off").toRawUTF8());
+            }
+            {
+                Rig r;   // an OSC as SRC: the wavetable switch is none of CROSS MOD's business
+                setParam (*r.p, pre + ID::mixSrcA, 0.0f); setParam (*r.p, pre + ID::mixSrcB, 1.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                setParam (*r.p, pre + ID::wavetableOn, 1.0f); setParam (*r.p, pre + ID::wavetableOn, 0.0f);
+                expect (raw (r, pre + ID::mixModeOn) > 0.5f,
+                        (juce::String ("layer ") + lay + ": SRC OSC 1 - a WAVETABLE toggle leaves CROSS MOD on").toRawUTF8());
+            }
+        }
+
+        {   // SRC back onto DEST: WAVETABLE -> OSC 1 while DEST is OSC 1 bumps DEST and undoes wavetableOn
+            Rig r;
+            setParam (*r.p, ID::wavetableOn, 0.0f);
+            setParam (*r.p, ID::mixSrcA, 3.0f); setParam (*r.p, ID::mixSrcB, 0.0f);
+            setParam (*r.p, ID::mixModeOn, 1.0f);
+            const bool on = raw (r, ID::wavetableOn) > 0.5f;
+            setParam (*r.p, ID::mixSrcA, 0.0f);
+            expect (on && juce::roundToInt (raw (r, ID::mixSrcA)) == 0 && juce::roundToInt (raw (r, ID::mixSrcB)) != 0
+                        && raw (r, ID::wavetableOn) < 0.5f && raw (r, ID::mixModeOn) > 0.5f,
+                    "SRC WAVETABLE -> OSC 1 onto DEST OSC 1: DEST bumped off OSC 1, the auto-enabled wavetableOn undone");
+        }
+        {   // 3b: the auto-enable memory of wavetableOn is shared with the MOD MATRIX (accepted, as for oscOn)
+            const int wtModule = ModDest::moduleIndexForLabel ("WAVETABLE");
+            auto route = [&] (Rig& r, bool on)
+            {
+                setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::LFO1);
+                setParam (*r.p, ID::modSlotParam (1), 3.0f);   // POS
+                setParam (*r.p, ID::modSlotModule (1), on ? (float) wtModule : 0.0f);
+            };
+            Rig r1;
+            setParam (*r1.p, ID::wavetableOn, 0.0f);
+            route (r1, true);                                   // the matrix switches the WAVETABLE on ...
+            const bool matrixOn = raw (r1, ID::wavetableOn) > 0.5f;
+            setParam (*r1.p, ID::mixSrcA, 3.0f); setParam (*r1.p, ID::mixModeOn, 1.0f);
+            route (r1, false);                                  // ... and off again - CROSS MOD goes with it
+            expect (wtModule >= 0 && matrixOn && raw (r1, ID::wavetableOn) < 0.5f && raw (r1, ID::mixModeOn) < 0.5f,
+                    "3b: removing the last MOD MATRIX WAVETABLE routing switches wavetableOn and with it CROSS MOD off");
+            Rig r2;
+            setParam (*r2.p, ID::wavetableOn, 0.0f);
+            setParam (*r2.p, ID::mixSrcA, 3.0f); setParam (*r2.p, ID::mixModeOn, 1.0f);   // CROSS MOD switches it on ...
+            route (r2, true);
+            setParam (*r2.p, ID::mixModeOn, 0.0f);              // ... and off, though the matrix still routes to it
+            expect (raw (r2, ID::wavetableOn) < 0.5f,
+                    "3b: CROSS MOD off undoes the wavetableOn it enabled, even while the matrix still uses it");
+        }
+
+        {   // RANDOM may roll SRC WAVETABLE - then with a real LEVEL
+            Rig r;
+            int seen = 0, rolls = 0; bool ok = true;
+            for (; rolls < 2000 && seen < 3; ++rolls)   // ~1 roll in 8 lands there: loop until 3 are seen
+            {
+                r.p->randomize();
+                if (raw (r, ID::mixModeOn) > 0.5f && juce::roundToInt (raw (r, ID::mixSrcA)) == 3)
+                {
+                    ++seen;
+                    ok = ok && raw (r, ID::wavetableAmp) >= 0.3f - 1.0e-6f && raw (r, ID::wavetableOn) > 0.5f;
+                }
+            }
+            std::cout << "        RANDOM: CROSS MOD on with SRC WAVETABLE in " << seen << " of " << rolls << " rolls" << std::endl;
+            expect (seen > 0 && ok, "RANDOM: rolls SRC WAVETABLE with CROSS MOD on, and then always with the WAVETABLE on at LEVEL >= 0.3");
+        }
+    }
+
+    // ---- Story 21.15: CROSS MOD RATIO - the SRC locked to DEST x a whole number -----------------------
+    void mixRatioChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CROSS MOD RATIO (Story 21.15)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        const juce::StringArray labels { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" };
+        const double factors[10] = { 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
+        enum { kFree = 0, kHalf = 1, kOne = 2, kTwo = 3, kThree = 4 };
+
+        {   // the choice: last in the body, FREE by default, labels == factors; when RATIO drives the SRC
+            const auto& ps = Modules::crossmod().params;
+            bool ok = ps.back().id == juce::String (ID::mixRatio) && ps.back().choices == labels && ps.back().defaultValue == 0.0f;
+            for (int i = 1; i < 10; ++i) ok = ok && mixRatioFactor (i) == factors[i];
+            Rig r;
+            expect (ok && raw (r, ID::mixRatio) == 0.0f && raw (r, bp + ID::mixRatio) == 0.0f,
+                    "RATIO is the last CROSS MOD control, FREE by default on A and B, label order == factor order");
+            expect (mixRatioDrivesSrc (true, 0, 1, kTwo) && mixRatioDrivesSrc (true, 3, 0, kHalf) && ! mixRatioDrivesSrc (true, 0, 1, kFree)
+                        && ! mixRatioDrivesSrc (false, 0, 1, kTwo) && ! mixRatioDrivesSrc (true, 1, 1, kTwo),
+                    "RATIO drives the SRC only with CROSS MOD on, SRC != DEST and a number set");
+        }
+        {   // persistence by label, A and B; a preset without the field keeps FREE
+            Rig built;
+            setParam (*built.p, ID::layerFocus, 2.0f);
+            setParam (*built.p, ID::mixRatio, (float) kHalf); setParam (*built.p, bp + ID::mixRatio, (float) kTwo);
+            const auto var = PresetIO::toVar (built.p->getAPVTS(), "ratio");
+            const auto json = juce::JSON::toString (var, false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            expect (var["LayerA"]["CrossMod"]["Ratio"].toString() == "1/2" && var["LayerB"]["CrossMod"]["Ratio"].toString() == "2"
+                        && juce::roundToInt (raw (fresh, ID::mixRatio)) == kHalf && juce::roundToInt (raw (fresh, bp + ID::mixRatio)) == kTwo,
+                    "save -> load: Ratio written as '1/2' (A) and '2' (B) and read back");
+            auto old = juce::JSON::parse (json);
+            for (const char* lay : { "LayerA", "LayerB" })
+                old[juce::Identifier (lay)]["CrossMod"].getDynamicObject()->removeProperty ("Ratio");
+            Rig older;
+            PresetIO::applyVar (older.p->getAPVTS(), old);
+            expect (raw (older, ID::mixRatio) == 0.0f && raw (older, bp + ID::mixRatio) == 0.0f, "a preset without Ratio loads as FREE");
+        }
+
+        // Sine SRC (crooked FREQ unless said) onto sine DEST at 262 Hz, nothing else sounding.
+        struct P { int ratio = 0; float srcFreq = 300.0f; int src = 1; int dest = 0; int mode = (int) MixMode::FM; bool mixOn = true;
+                   const char* slotModule = nullptr; int slotParam = 0; float srcDual = 0.0f, destDual = 0.0f; bool layerB = false;
+                   bool bend = false; float pitchEnv = 0.0f; bool fromNoteOn = false; bool sub = false; float destAmp = 0.6f; };
+        constexpr float kDestHz = 262.0f;
+        auto held = [&] (const P& p, int note = 60, double seconds = 2.0)
+        {
+            Rig r;
+            const juce::String pre = p.layerB ? bp : juce::String();
+            if (p.layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn,
+                                     ID::bitcrushOn, ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) (int) OutputMode::StereoPan);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::mixSrcA, (float) p.src); setParam (*r.p, pre + ID::mixSrcB, (float) p.dest);
+            setParam (*r.p, pre + ID::mixMode, (float) p.mode); setParam (*r.p, pre + ID::mixRatio, (float) p.ratio);
+            for (int i = 0; i < 3; ++i)
+            {
+                const juce::String on = pre + ID::oscOn (i + 1);
+                setParam (*r.p, on, i == p.src || i == p.dest ? 1.0f : 0.0f);
+                setParam (*r.p, pre + ID::oscWave (i + 1), (float) (int) WaveformType::Sine);
+                setParam (*r.p, pre + ID::oscFreq (i + 1), i == p.src ? p.srcFreq : kDestHz);
+                setParam (*r.p, pre + ID::oscUniVoices (i + 1), 1.0f); setParam (*r.p, pre + ID::oscUniDetune (i + 1), 0.0f);
+                setParam (*r.p, pre + ID::oscFeedback (i + 1), 0.0f);  setParam (*r.p, pre + ID::oscPan (i + 1), 0.0f);
+                setParam (*r.p, pre + ID::oscDual (i + 1), i == p.src ? p.srcDual : i == p.dest ? p.destDual : 0.0f);
+                setParam (*r.p, pre + ID::oscAmp (i + 1), i == p.dest ? p.destAmp : 0.6f);
+            }
+            setParam (*r.p, pre + ID::subOn, p.sub ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::pitchEnvOn, p.pitchEnv != 0.0f ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::pitchEnvAmount, p.pitchEnv); setParam (*r.p, pre + ID::pitchEnvTime, 0.5f);
+            setParam (*r.p, pre + ID::wavetableOn, p.src == 3 ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::wavetableFreq, p.srcFreq); setParam (*r.p, pre + ID::wavetableAmp, 0.6f);
+            setParam (*r.p, pre + ID::wavetablePan, 0.0f);
+            if (p.slotModule != nullptr)   // Velocity at 127 = a steady +1 octave on a FREQ
+            {
+                setParam (*r.p, pre + ID::modMatrixOn, 1.0f);
+                setParam (*r.p, pre + ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                setParam (*r.p, pre + ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel (p.slotModule));
+                setParam (*r.p, pre + ID::modSlotParam (1),  (float) p.slotParam);
+                setParam (*r.p, pre + ID::modSlotAmount (1), 1.0f);
+            }
+            setParam (*r.p, pre + ID::mixModeOn, p.mixOn ? 1.0f : 0.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 1.0f) } });
+            r.block ({ { 0, juce::MidiMessage::pitchWheel (1, p.bend ? 16383 : 8192) } });   // always a block: every render starts at the same time
+            if (! p.fromNoteOn) r.run (0.2);
+            return renderLR (r, seconds);
+        };
+        auto same = [] (const LR& x, const LR& y) { return powerOf (x) > 1.0e-4 && x.l == y.l && x.r == y.r; };
+        auto keyHz = [] (int note) { return kDestHz * std::pow (2.0, (note - 60) / 12.0); };
+        // The share of the (Hann-windowed) power that sits on the lines k x hz, k = 0..60 below Nyquist.
+        auto onGrid = [] (const LR& x, double hz)
+        {
+            const std::vector<double> v (x.l.begin(), x.l.end());
+            const double n = (double) v.size();
+            double total = 0.0, lines = 0.0;
+            for (size_t i = 0; i < v.size(); ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (n - 1.0));
+                total += v[i] * v[i] * w * w;
+            }
+            total *= 8.0 / (3.0 * n);   // the Hann window's own power
+            for (int k = 0; k <= 60 && k * hz < 0.5 * kSampleRate; ++k)
+            {
+                const double a = hannGoertzel (v, k * hz) * (k == 0 ? 2.0 : 4.0) / n;
+                lines += k == 0 ? a * a : 0.5 * a * a;
+            }
+            return lines / std::max (total, 1.0e-30);
+        };
+        // A line's level against the strongest of the first eight grid lines.
+        auto line = [] (const LR& x, double hz, double mult)
+        {
+            const std::vector<double> v (x.l.begin(), x.l.end());
+            double top = 0.0;
+            for (int k = 1; k <= 16; ++k) top = std::max (top, hannGoertzel (v, 0.5 * k * hz));
+            return hannGoertzel (v, mult * hz) / std::max (top, 1.0e-30);
+        };
+        constexpr double kPresent = 0.05, kAbsent = 0.002;
+
+        for (const int note : { 48, 72 })   // C3, C5
+        {
+            const double f = keyHz (note);
+            const juce::String key = note == 48 ? "C3" : "C5";
+            P p;
+            const auto free = held (p, note);
+            p.ratio = kOne;   const auto one  = held (p, note);
+            p.ratio = kTwo;   const auto two  = held (p, note);
+            p.ratio = kHalf;  const auto half = held (p, note);
+            std::cout << "        " << key << ", FM: power on the grid - FREE (300 Hz) " << onGrid (free, f) << ", 1 " << onGrid (one, f) << ", 2 "
+                      << onGrid (two, f) << ", 1/2 " << onGrid (half, 0.5 * f) << "; line 2f / 4f at 2: " << line (two, f, 2.0) << " / "
+                      << line (two, f, 4.0) << ", 2f at 1: " << line (one, f, 2.0) << ", 0.5f / 1.5f at 1/2: " << line (half, f, 0.5) << " / "
+                      << line (half, f, 1.5) << std::endl;
+            expect (onGrid (free, f) < 0.8 && onGrid (free, 0.5 * f) < 0.8, (key + ": FREE with a crooked SRC FREQ is off the grid (negative control)").toRawUTF8());
+            expect (onGrid (two, f) > 0.999 && line (two, f, 3.0) > kPresent && line (two, f, 2.0) < kAbsent && line (two, f, 4.0) < kAbsent,
+                    (key + ": RATIO 2 - on the grid, odd harmonics only (3f there, 2f and 4f not)").toRawUTF8());
+            expect (onGrid (one, f) > 0.999 && line (one, f, 2.0) > kPresent, (key + ": RATIO 1 - on the grid, 2f there").toRawUTF8());
+            expect (onGrid (half, 0.5 * f) > 0.999 && line (half, f, 0.5) > kPresent && line (half, f, 1.5) > kPresent,
+                    (key + ": RATIO 1/2 - on the grid of the SRC, 0.5f and 1.5f there").toRawUTF8());
+
+            P w; w.src = 3;
+            const auto wFree = held (w, note);
+            w.ratio = kThree; const auto wThree = held (w, note);
+            std::cout << "        " << key << ", SRC WAVETABLE: FREE " << onGrid (wFree, f) << ", 3 " << onGrid (wThree, f)
+                      << "; line 2f / 3f / 4f at 3: " << line (wThree, f, 2.0) << " / " << line (wThree, f, 3.0) << " / " << line (wThree, f, 4.0) << std::endl;
+            expect (onGrid (wFree, f) < 0.8 && onGrid (wThree, f) > 0.999 && line (wThree, f, 2.0) > kPresent && line (wThree, f, 4.0) > kPresent
+                        && line (wThree, f, 3.0) < kAbsent,
+                    (key + ": SRC WAVETABLE, RATIO 3 - on the grid with 2f and 4f, not 3f; FREE is off it").toRawUTF8());
+        }
+
+        // Exact: a ratio is what FREE plays with the SRC's FREQ dialled there (a factor of 2 is exact in
+        // binary) - every SRC / DEST order, both modes, pairs, layer B.
+        struct Case { const char* name; P p; };
+        std::vector<Case> cases;
+        for (const int mode : { (int) MixMode::FM, (int) MixMode::RingMod })
+        {
+            const bool fm = mode == (int) MixMode::FM;
+            P p; p.mode = mode;
+            cases.push_back ({ fm ? "FM OSC 2 -> 1" : "RING OSC 2 -> 1", p });
+            p.src = 0; p.dest = 2;  cases.push_back ({ fm ? "FM OSC 1 -> 3" : "RING OSC 1 -> 3", p });
+            p.src = 3; p.dest = 1;  cases.push_back ({ fm ? "FM WAVETABLE -> 2" : "RING WAVETABLE -> 2", p });
+            p.src = 1; p.dest = 0; p.srcDual = 20.0f;  cases.push_back ({ fm ? "FM DUAL SRC" : "RING DUAL SRC", p });
+            p.srcDual = 0.0f; p.destDual = 20.0f;      cases.push_back ({ fm ? "FM DUAL DEST" : "RING DUAL DEST", p });
+            p.destDual = 0.0f; p.layerB = true;        cases.push_back ({ fm ? "FM, layer B" : "RING, layer B", p });
+            p.src = 3;                                 cases.push_back ({ fm ? "FM WAVETABLE, layer B" : "RING WAVETABLE, layer B", p });
+        }
+        for (const auto& c : cases)
+        {
+            auto at = [&] (int ratio, float srcFreq) { P p = c.p; p.ratio = ratio; p.srcFreq = srcFreq; return held (p, 67, 0.5); };
+            const auto two = at (kTwo, 300.0f);
+            expect (same (at (kOne, kDestHz), at (kFree, kDestHz)), (juce::String (c.name) + ": RATIO 1 with SRC FREQ == DEST FREQ == FREE, bit for bit").toRawUTF8());
+            expect (same (two, at (kFree, 2.0f * kDestHz)) && same (at (kHalf, 300.0f), at (kFree, 0.5f * kDestHz))
+                        && ! same (two, at (kFree, 300.0f)),
+                    (juce::String (c.name) + ": RATIO 2 / 1/2 with SRC FREQ 300 == FREE with SRC FREQ at 2 x / 0.5 x DEST, bit for bit").toRawUTF8());
+        }
+
+        {   // the matrix: the SRC's own pitch slot rides on the ratio, the global one moves both once
+            auto with = [&] (int src, int ratio, const char* module, int param)
+            { P p; p.src = src; p.ratio = ratio; p.slotModule = module; p.slotParam = param; return held (p, 60, 0.5); };
+            for (const int src : { 1, 3 })
+            {
+                const bool osc = src == 1;
+                const auto plain = with (src, kOne, nullptr, 0);
+                const auto own = osc ? with (src, kOne, "OSC 2", 3) : with (src, kOne, "WAVETABLE", 2);
+                expect (same (own, with (src, kTwo, nullptr, 0)) && ! same (own, plain),
+                        osc ? "MOD MATRIX > OSC 2 (SRC) FREQ +1 octave: RATIO 1 plays as RATIO 2"
+                            : "MOD MATRIX > WAVETABLE (SRC) FREQ +1 octave: RATIO 1 plays as RATIO 2");
+                const auto dest = with (src, kOne, "OSC 1", 3);
+                expect (same (dest, with (src, kOne, "Alle OSC", 3)) && ! same (dest, plain),
+                        osc ? "MOD MATRIX > OSC 1 (DEST) FREQ +1 octave at RATIO 1: OSC 2 as SRC follows (== Alle OSC)"
+                            : "MOD MATRIX > OSC 1 (DEST) FREQ +1 octave at RATIO 1: the WAVETABLE as SRC follows (== Alle OSC)");
+            }
+            P pair; pair.ratio = kOne; pair.srcDual = 20.0f;
+            P pairSlot = pair; pairSlot.slotModule = "OSC 2"; pairSlot.slotParam = 3;
+            P pairTwo = pair; pairTwo.ratio = kTwo;
+            const auto slotted = held (pairSlot, 60, 0.5);
+            expect (same (slotted, held (pairTwo, 60, 0.5)) && ! same (slotted, held (pair, 60, 0.5)),
+                    "MOD MATRIX > a DUAL SRC's FREQ +1 octave: RATIO 1 plays as RATIO 2");
+            for (const int src : { 1, 3 })
+            {
+                P g; g.src = src; g.ratio = kTwo; g.slotModule = "Alle OSC"; g.slotParam = 3;
+                P ref = g; ref.ratio = kFree; ref.srcFreq = 2.0f * kDestHz;
+                expect (same (held (g, 60, 0.5), held (ref, 60, 0.5)),
+                        src == 1 ? "MOD MATRIX > Alle OSC FREQ: moves SRC and DEST together, once" : "MOD MATRIX > Alle OSC FREQ, SRC WAVETABLE: moves both together, once");
+            }
+        }
+        for (const int src : { 1, 3 })   // bend and PITCH ENV reach the SRC through DEST, once
+            for (const bool bend : { true, false })
+            {
+                P p; p.src = src; p.ratio = kTwo; p.fromNoteOn = ! bend;   // PITCH ENV: while it moves
+                P moved = p; moved.bend = bend; moved.pitchEnv = bend ? 0.0f : 12.0f;
+                P ref = moved; ref.ratio = kFree; ref.srcFreq = 2.0f * kDestHz;
+                const auto x = held (moved, 60, 0.4);
+                expect (same (x, held (ref, 60, 0.4)) && ! same (x, held (p, 60, 0.4)),
+                        (juce::String (bend ? "full pitch bend" : "PITCH ENV +12") + ", SRC " + (src == 1 ? "OSC 2" : "WAVETABLE")
+                         + ": RATIO 2 == FREE with SRC FREQ at 2 x DEST, bit for bit").toRawUTF8());
+            }
+        {   // SUB keeps OSC 1's own (greyed) FREQ while OSC 1 is the SRC; DEST silent, so only SUB sounds
+            P p; p.src = 0; p.dest = 1; p.sub = true; p.destAmp = 0.0f; p.ratio = kTwo;
+            P free = p; free.ratio = kFree;
+            P other = p; other.srcFreq = 400.0f;
+            const auto x = held (p, 60, 0.5);
+            expect (same (x, held (free, 60, 0.5)) && ! same (x, held (other, 60, 0.5)),
+                    "SUB with OSC 1 as SRC: RATIO 2 == FREE bit for bit, OSC 1's FREQ still moves it");
+        }
+        for (const int src : { 1, 3 })   // CROSS MOD off: the SRC plays its own FREQ
+        {
+            P off; off.src = src; off.mixOn = false;
+            P offTwo = off; offTwo.ratio = kTwo;
+            expect (same (held (offTwo, 60, 0.5), held (off, 60, 0.5)),
+                    src == 1 ? "CROSS MOD off with RATIO 2: OSC 2 plays its own FREQ (== FREE)" : "CROSS MOD off with RATIO 2: the WAVETABLE plays its own FREQ (== FREE)");
+        }
+        for (const bool onB : { false, true })   // RANDOM: a number whenever CROSS MOD is on
+        {
+            Rig r;
+            if (onB) setParam (*r.p, ID::layerFocus, 1.0f);
+            const juce::String pre = onB ? bp : juce::String();
+            int seen = 0, rolls = 0; bool ok = true;
+            for (; rolls < 2000 && seen < 60; ++rolls)   // without the rule FREE comes 1 time in 10
+            {
+                r.p->randomize();
+                if (raw (r, pre + ID::mixModeOn) > 0.5f)
+                {
+                    ++seen;
+                    const int ratio = juce::roundToInt (raw (r, pre + ID::mixRatio));
+                    ok = ok && ratio >= 1 && ratio <= 9;
+                }
+            }
+            std::cout << "        RANDOM on layer " << (onB ? "B" : "A") << ": CROSS MOD on in " << seen << " of " << rolls << " rolls" << std::endl;
+            expect (seen > 0 && ok, onB ? "RANDOM on layer B: CROSS MOD on -> RATIO is a number, never FREE" : "RANDOM: CROSS MOD on -> RATIO is a number, never FREE");
+        }
+    }
+
     void bendChecks()
     {
         using namespace Parameters;
@@ -4324,6 +4799,46 @@ namespace
     // exist with the GM defaults, a four-lane preset leaves lanes 5-8 at their defaults and empty,
     // an eight-lane pattern survives a save / load and a DAW state, and the selected-lane knob
     // writes only the selected lane's parameter (and changing the lane moves no value).
+    // Code review 2026-12-14 (16.5): a SYNC change under running drums re-anchors them on the
+    // figure like a (re)start, so the drums' step 0 lands on the figure's step 0 again.
+    void percSyncChecks()
+    {
+        using namespace Parameters;
+        std::cout << "PERC SYNC change under a running figure" << std::endl;
+        Rig r; r.p->standaloneClockForTest();   // the drums and the figure negotiate their start (no host lock)
+        auto& st = r.p->getPatterns().steps[0];
+        for (int i = 0; i < 16; ++i) { st.setOn (i, true); st.setPitch (i, 0); }
+        r.set (ID::seqLength, 16.0f); r.set (ID::seqSync, (float) SyncDivision::kSixteenth);   // one bar
+        r.set (ID::seqOn, 1.0f);
+        r.p->startSeqLatch (0, 60);
+        r.run (0.3);
+        r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);
+        r.set (ID::percOn, 1.0f);
+        // Over `seconds`: the figure's downbeats, and how many of them the drums share.
+        auto downbeats = [&r] (double seconds, int& count, int& together)
+        {
+            count = together = 0;
+            int prev = r.p->getSeqStep (0);
+            for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i)
+            {
+                r.block();
+                const int s = r.p->getSeqStep (0);
+                if (s == 0 && prev != 0) { ++count; if (r.p->getPercStep() == 0) ++together; }
+                prev = s;
+            }
+        };
+        int n1 = 0, t1 = 0, n2 = 0, t2 = 0, n3 = 0, t3 = 0;
+        downbeats (4.7, n1, t1);   // ends mid-bar (a bar is 2 s at 120 BPM)
+        r.set (ID::percLength, 12.0f); r.set (ID::percSync, (float) SyncDivision::kEighthTriplet);   // still one bar
+        downbeats (5.3, n2, t2);   // ends mid-bar again
+        r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);     // and back
+        downbeats (6.0, n3, t3);
+        expect (n1 >= 2 && t1 == n1, "PERC started under a figure: its step 0 on the figure's step 0");
+        expect (n2 >= 2 && t2 == n2, "PERC SYNC 1/16 -> 1/8T (12 steps) mid-bar: the drums' step 0 back on the figure's");
+        expect (n3 >= 2 && t3 == n3, "PERC SYNC 1/8T -> 1/16 mid-bar: the same the other way");
+        r.set (ID::percOn, 0.0f); r.set (ID::seqOn, 0.0f);
+    }
+
     void percChecks()
     {
         using namespace Parameters;
@@ -5422,6 +5937,31 @@ namespace
             r.block();
             expect (r.p->isHoldOn() && r.p->isDroneSounding(), "PLUCK with nothing held and STRING on: HOLD on, a voice for the pluck");
         }
+        {   // 22.14 review (maybe-false): the FIRST pluck with HOLD off starts the drone and must be
+            // heard - the request is served in the very block whose drone onset skips the pluck.
+            // STRING alone, so the string is all there is to hear.
+            Rig r; r.p->allowDroneForTest();
+            for (int i = 1; i <= 3; ++i) setParam (*r.p, ID::oscOn (i), 0.0f);
+            r.set (ID::karplusOn, 1.0f);
+            r.run (0.1);
+            auto peakOver = [&r] (double seconds)
+            {
+                float pk = 0.0f;
+                for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i) { r.block(); pk = juce::jmax (pk, r.buf.getMagnitude (0, kBlock)); }
+                return pk;
+            };
+            const float before = peakOver (0.05);
+            r.p->pluckString();
+            const float first = peakOver (0.1);
+            r.run (1.0);
+            r.p->pluckString();
+            const float second = peakOver (0.1);
+            std::cout << "        first pluck peak " << first << ", second " << second << std::endl;
+            expect (r.p->isHoldOn() && r.p->isDroneSounding(), "PLUCK, HOLD off: HOLD on with its drone");
+            expect (before < 1.0e-6f && first > 1.0e-3f && first > second * 0.25f,
+                    "PLUCK with HOLD off: the first pluck sounds (STRING alone, first 100 ms)");
+            r.p->setHold (false);
+        }
         {
             Rig r;   // no seam: the host path
             r.p->setHold (true);
@@ -6172,6 +6712,37 @@ namespace
                 "a JSON line / plain garbage is no HTTP line");
         expect (okOf (cmd ("app.info")), "app.info -> ok");
 
+        // ---- command list vs tools/mcp/channel_commands.txt (the MCP bridge's list) ----
+        // A command registered here but missing from the list (or listed but gone) fails; the
+        // Python selftest compares the same file with jass_mcp.py's tool table.
+        {
+            const auto listFile = juce::File::getCurrentWorkingDirectory().getChildFile ("tools/mcp/channel_commands.txt");
+            if (! listFile.existsAsFile())
+                expect (false, "tools/mcp/channel_commands.txt found (run from the repo root)");
+            else
+            {
+                juce::StringArray listed;
+                for (auto line : juce::StringArray::fromLines (listFile.loadFileAsString()))
+                {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWithChar ('#')) continue;
+                    if (line.startsWithChar ('!')) line = line.substring (1);
+                    listed.add (line.upToFirstOccurrenceOf (" ", false, false).trim());
+                }
+                juce::StringArray registered;
+                const auto info = cmd ("app.info");   // kept: the array below points into it
+                if (const auto* arr = info["result"]["commands"].getArray())
+                    for (const auto& v : *arr) registered.add (v.toString());
+                juce::StringArray onlyHere, onlyListed;
+                for (const auto& n : registered) if (! listed.contains (n)) onlyHere.add (n);
+                for (const auto& n : listed)     if (! registered.contains (n)) onlyListed.add (n);
+                if (onlyHere.size() > 0)   std::cerr << "        registered, not in channel_commands.txt: " << onlyHere.joinIntoString (", ") << std::endl;
+                if (onlyListed.size() > 0) std::cerr << "        in channel_commands.txt, not registered: " << onlyListed.joinIntoString (", ") << std::endl;
+                expect (registered.size() > 0 && onlyHere.isEmpty() && onlyListed.isEmpty(),
+                        "app.info's command list == tools/mcp/channel_commands.txt");
+            }
+        }
+
         // ---- sessions: gating ----
         expect (errHas (cmd ("param.set", R"({"id":"filterCutoff","value":800})"), "session.begin"), "param.set outside a session -> refused");
         expect (errHas (cmd ("pattern.set", R"({"lane":"A","attrs":{"on":"X"}})"), "session.begin"), "pattern.set outside a session -> refused");
@@ -6231,6 +6802,11 @@ namespace
             expect (slopeIs (R"({"id":"filterSlope","value":0})", 0.0f),    "param.set SLOPE 0 -> index 0");
             expect (slopeIs (R"({"id":"filterSlope","value":"1"})", 1.0f),  "param.set SLOPE '1' (text) -> index 1");
             expect (errHas (cmd ("param.set", R"({"id":"filterSlope","value":36})"), "choices"), "param.set SLOPE 36 -> error listing the choices");
+            // 21.15: RATIO's labels are numbers that differ from their indices.
+            expect (okOf (cmd ("param.set", R"({"id":"mixRatio","value":4})")) && raw (ID::mixRatio) == 5.0f,
+                    "param.set RATIO 4 (number) -> the choice '4', not index 4");
+            expect (okOf (cmd ("param.set", R"({"id":"mixRatio","value":"1/2"})")) && raw (ID::mixRatio) == 1.0f,
+                    "param.set RATIO '1/2' (text) -> the choice '1/2'");
         }
         {
             expect (okOf (cmd ("param.set", R"({"id":"filterOn","value":"off"})")) && raw (ID::filterOn) < 0.5f
@@ -6629,6 +7205,7 @@ namespace
         mb ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) } });
         const float bendB = r.p->layerBendForTest (true), bendA = r.p->layerBendForTest (false);
         const float wheelB = r.p->layerWheelForTest (true), wheelA = r.p->layerWheelForTest (false);
+        const float ringB = r.p->getModWheelValue (true), ringA = r.p->getModWheelValue (false);   // the rings' feed
         mb ({ { 0, juce::MidiMessage::pitchWheel (1, 0) } });
         const float bendB2 = r.p->layerBendForTest (true), bendA2 = r.p->layerBendForTest (false);
         r.set (ID::layerFocus, 2.0f);
@@ -6639,6 +7216,7 @@ namespace
                    { 0, juce::MidiMessage::controllerEvent (1, 1, 0) } });
         expect (std::abs (bendB - 1.0f) < 1.0e-6f && std::abs (bendA) < 1.0e-6f && std::abs (wheelB - 1.0f) < 1.0e-6f && wheelA < 1.0e-6f,
                 "ch 2's bend and mod wheel move B only");
+        expect (std::abs (ringB - 1.0f) < 1.0e-6f && ringA < 1.0e-6f, "the ModWheel rings: B's show ch 2's wheel, A's show A's");
         expect (std::abs (bendA2 + 1.0f) < 1.0e-6f && std::abs (bendB2 - 1.0f) < 1.0e-6f, "ch 1's bend moves A only (selection A)");
         expect (std::abs (bendB3) < 1.0e-6f, "...and B too while B plays from ch 1 (A+B)");
         mb ({ { 0, juce::MidiMessage::pitchWheel (2, 16383) }, { 0, juce::MidiMessage::controllerEvent (2, 1, 127) },
@@ -7174,6 +7752,428 @@ namespace
             if (! hadFile)
                 PresetIO::settingsFile().deleteFile();
             juce::ignoreUnused (ch2);
+        }
+    }
+
+    // Story 22.24 - the sustain pedal (CC 64) from the keyboards, injected through the device seams
+    // (no pedal on the desk yet). Counts: voices that render, voices the pedal holds (key up, not
+    // releasing), and the channels a new note would be held on (a probe note per channel).
+    void sustainPedalChecks()
+    {
+        using namespace Parameters;
+        using SP = SynthyProcessor;
+        std::cout << "Sustain pedal (22.24)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto on    = [] (int n) { return juce::MidiMessage::noteOn (1, n, 0.8f); };
+        auto off   = [] (int n) { return juce::MidiMessage::noteOff (1, n); };
+        auto pedal = [] (int v) { return juce::MidiMessage::controllerEvent (1, 64, v); };
+        auto fresh = [] (Rig& r)
+        {
+            r.p->allowDroneForTest();
+            r.run (0.05);
+            r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+            r.run (0.02);
+        };
+        auto dev = [] (Rig& r, int slot, std::initializer_list<juce::MidiMessage> msgs)
+        {
+            for (const auto& m : msgs) r.p->injectDeviceMidiForTest (slot, m, 0);
+            r.block();
+        };
+        auto active = [] (Rig& r, bool b = false) { return r.p->activeVoicesForTest (b); };
+        auto held   = [] (Rig& r, bool b = false) { return r.p->pedalHeldVoicesForTest (b); };
+        // The notes a layer's ARP plays (its pattern channel, key down) over `seconds`.
+        auto arpNotes = [] (Rig& r, bool layerB, double seconds)
+        {
+            std::set<int> notes;
+            for (int i = 0; i < (int) (seconds * kSampleRate / kBlock); ++i)
+            {
+                r.block();
+                const auto v = r.p->describeVoices();
+                if (const auto* arr = v[layerB ? "b" : "a"].getArray())
+                    for (const auto& x : *arr)
+                        if ((int) x["channel"] == (layerB ? SP::kPatternChannelB : SP::kPatternChannel) && (bool) x["keyDown"])
+                            notes.insert ((int) x["note"]);
+            }
+            return notes;
+        };
+
+        {   // AC 1 / 2: sustain and release; the threshold
+            Rig r; fresh (r);
+            dev (r, 1, { on (60), on (64), on (67) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64), off (67) });
+            r.run (0.5);
+            const int a1 = active (r), h1 = held (r);
+            dev (r, 1, { pedal (0) });
+            const int h2 = held (r);
+            r.run (1.0);
+            expect (a1 == 3 && h1 == 3 && h2 == 0 && active (r) == 0 && r.p->layerKeysDown (false) == 0,
+                    "22.24 pedal: a chord rings past its keys while the pedal is down, releases on the lift");
+            dev (r, 1, { pedal (63) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (0.6);
+            const int at63 = active (r);
+            dev (r, 1, { pedal (64) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (0.6);
+            const int at64 = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (at63 == 0 && at64 == 1 && active (r) == 0, "22.24 pedal: CC 64 = 63 does not hold, 64 does");
+        }
+        {   // AC 3: two keyboards, each pedal holds its own notes - pinned A / B, then both following with SPLIT
+            Rig r; fresh (r);
+            r.p->setDeviceRowForTest (1, nullptr, SP::kPinA);
+            r.p->setDeviceRowForTest (2, nullptr, SP::kPinB);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 2, { on (48) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60) }); dev (r, 2, { off (48) });
+            r.run (1.0);
+            const int aHeld = held (r), bActive = active (r, true);
+            dev (r, 1, { pedal (0) });
+            dev (r, 2, { pedal (127) });
+            dev (r, 1, { on (62) }); dev (r, 2, { on (50) });
+            dev (r, 1, { off (62) }); dev (r, 2, { off (50) });
+            r.run (1.0);
+            const int bHeld = held (r, true), aActive = active (r);
+            dev (r, 2, { pedal (0) });
+            r.run (1.0);
+            expect (aHeld == 1 && bActive == 0 && bHeld == 1 && aActive == 0 && active (r) == 0 && active (r, true) == 0,
+                    "22.24 pedal: keyboard on A holds only A's note, keyboard on B only B's");
+            r.p->setDeviceRowForTest (1, nullptr, SP::kFollow);
+            r.p->setDeviceRowForTest (2, nullptr, SP::kFollow);
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            dev (r, 1, { on (72) }); dev (r, 2, { on (48) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (72) }); dev (r, 2, { off (48) });
+            r.run (1.0);
+            const int sA = held (r), sB = active (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            r.set (ID::layerMode, 0.0f);
+            expect (sA == 1 && sB == 0 && active (r) == 0, "22.24 pedal, SPLIT: one keyboard's pedal holds its own note only");
+        }
+        {   // AC 4: the ARP plays the pedalled keys; replace rule per keyboard and lane
+            Rig r; fresh (r);
+            r.set (ID::arpOn, 1.0f); r.set (ID::arpOctaves, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60), on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64) });
+            const auto during = arpNotes (r, false, 1.0);
+            dev (r, 1, { on (67) }); dev (r, 1, { off (67) });   // a new key after the release replaces the chord
+            r.run (0.3);
+            const auto replaced = arpNotes (r, false, 1.0);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            const auto after = arpNotes (r, false, 0.5);
+            expect (during.count (60) == 1 && during.count (64) == 1, "22.24 ARP: chord let go under the pedal - the arpeggio goes on");
+            expect (replaced == std::set<int> { 67 }, "22.24 ARP: a new key after the release replaces the pedalled chord");
+            expect (after.empty(), "22.24 ARP: pedal up - the arpeggio stops");
+
+            r.p->setDeviceRowForTest (2, nullptr, SP::kFollow);   // a second keyboard's key joins
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (60) });
+            dev (r, 2, { on (67) });
+            r.run (0.1);
+            const auto joined = arpNotes (r, false, 1.0);
+            dev (r, 2, { off (67) }); dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (joined.count (60) == 1 && joined.count (67) == 1, "22.24 ARP: another keyboard's key joins the pedalled chord");
+
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);   // SPLIT: each side its own ARP
+            setParam (*r.p, bp + ID::arpOn, 1.0f); setParam (*r.p, bp + ID::arpOctaves, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (48), on (52) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (48), off (52) });
+            dev (r, 1, { on (72) });
+            r.run (0.1);
+            const auto left = arpNotes (r, true, 1.0);
+            dev (r, 1, { off (72) }); dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            r.set (ID::layerMode, 0.0f);
+            expect (left.count (48) == 1 && left.count (52) == 1, "22.24 ARP, SPLIT: a right-hand key leaves the left side's pedalled chord");
+        }
+        {   // AC 5: HOLD off and a new HOLD chord hand the notes to the pedal; no stacking after the lift
+            Rig r; fresh (r);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (60), on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (60), off (64) });
+            r.run (0.1);
+            r.p->setHold (false);
+            r.run (1.0);
+            const int handed = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            const int lifted = active (r);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (62) }); dev (r, 1, { off (62) });   // a new HOLD chord: 60 goes to the pedal
+            r.run (1.0);
+            const int both = active (r), pedalled = held (r);
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            const int kept = active (r);
+            r.p->setHold (false);
+            r.run (1.0);
+            expect (handed == 2 && lifted == 0, "22.24 HOLD off with the pedal down: the chord rings until the lift, then releases");
+            expect (both == 2 && pedalled == 1 && kept == 1 && active (r) == 0,
+                    "22.24 new HOLD chord under the pedal: the old note rings until the lift, the held one stays, nothing stacks");
+        }
+        {   // AC 6: step preview, figure start and KEYBOARD off cut the held chord, pedal or not
+            Rig r; fresh (r);
+            auto holdChord = [&]
+            {
+                r.p->setHold (true);
+                r.run (0.05);
+                dev (r, 1, { on (60), on (64) });
+                dev (r, 1, { pedal (127) });
+                dev (r, 1, { off (60), off (64) });
+                r.run (0.1);
+            };
+            holdChord();
+            r.block ({ { 0, juce::MidiMessage::noteOn (SP::kAuditionChannel, 72, 0.8f) } });
+            r.block ({ { 0, juce::MidiMessage::noteOff (SP::kAuditionChannel, 72) } });
+            r.run (1.0);
+            const int preview = active (r);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            holdChord();
+            r.p->startSeqLatch (0, 60);   // STEP SEQ off: nothing plays, HOLD ends
+            r.block();
+            r.p->stopSeqLatch();
+            r.run (1.0);
+            const int figure = active (r);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            holdChord();
+            r.set (ID::keyboardOn, 0.0f);
+            r.run (1.0);
+            const int keyboardOff = active (r);
+            r.set (ID::keyboardOn, 1.0f);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (preview == 0, "22.24 cut: a step preview ends the held chord despite the pedal");
+            expect (figure == 0, "22.24 cut: a figure starting ends the held chord despite the pedal");
+            expect (keyboardOff == 0, "22.24 cut: KEYBOARD off ends the held chord despite the pedal");
+            // The left HOLD side goes (SPLIT off, nothing pinned): its chord is cut, pedal or not.
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            r.p->setHoldLeft (true);
+            r.run (0.05);
+            dev (r, 1, { on (48), on (52) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (48), off (52) });
+            r.run (0.1);
+            const int leftHeld = active (r, true);
+            r.set (ID::layerMode, 0.0f);
+            r.run (1.5);
+            const int leftGone = active (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (0.5);
+            expect (leftHeld == 2 && leftGone == 0, "22.24 cut: SPLIT off ends the left HOLD side's chord despite the pedal");
+        }
+        {   // AC 6: the split moves under a key the right HOLD side keeps - pressed again it is the
+            // left side's, and the right side's voice is cut, pedal or not (latchHeldKey)
+            Rig r; fresh (r);
+            r.set (ID::layerMode, 2.0f); r.set (ID::splitNote, 60.0f);
+            r.run (0.05);
+            r.p->setHold (true);
+            r.run (0.05);
+            dev (r, 1, { on (64) });
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { off (64) });
+            r.run (0.1);
+            // A key's voice on a layer (the HOLD drone, channel 16, left out: it comes back with 64).
+            auto keySounds = [&r] (bool layerB, int n)
+            {
+                const auto v = r.p->describeVoices();
+                if (const auto* arr = v[layerB ? "b" : "a"].getArray())
+                    for (const auto& x : *arr)
+                        if ((int) x["note"] == n && (int) x["channel"] != SP::kDroneChannel) return true;
+                return false;
+            };
+            const bool keptA = keySounds (false, 64);
+            r.set (ID::splitNote, 70.0f);   // 64 now lies left of the split (layer B)
+            r.run (0.05);
+            dev (r, 1, { on (64) });
+            r.run (1.5);
+            // Without the cut the right side's 64 got its note-off under the pedal and rang on.
+            const bool cutA = ! keySounds (false, 64) && held (r) == 0;
+            const bool playsB = keySounds (true, 64);
+            dev (r, 1, { off (64) }); dev (r, 1, { pedal (0) });
+            r.p->setHold (false);
+            r.run (1.5);
+            r.set (ID::layerMode, 0.0f);
+            expect (keptA && cutA && playsB && active (r) == 0 && active (r, true) == 0,
+                    "22.24 cut: the split moved under a HOLD key - pressed again on the other side, the old side's voice ends despite the pedal");
+        }
+        {   // AC 7: mono glide stays mono under the pedal
+            Rig r; fresh (r);
+            r.set (ID::glideOn, 1.0f); r.set (ID::glideMode, 0.0f);
+            r.run (0.05);
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            dev (r, 1, { on (62) });
+            r.run (1.0);
+            const int stepped = active (r);
+            dev (r, 1, { on (64) });   // legato: 62 is still down
+            r.run (1.0);
+            const int legato = active (r);
+            dev (r, 1, { off (62), off (64) });
+            dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (stepped == 1 && legato == 1 && active (r) == 0, "22.24 mono glide under the pedal: one voice (key up, then legato)");
+            dev (r, 1, { pedal (127) });
+            dev (r, 1, { on (60) });
+            dev (r, 1, { off (60), on (62) });   // the old key up and the next one down in one block
+            r.run (1.0);
+            const int sameBlock = active (r);
+            dev (r, 1, { off (62) }); dev (r, 1, { pedal (0) });
+            r.run (1.0);
+            expect (sameBlock == 1 && active (r) == 0, "22.24 mono glide under the pedal: old key up + next key down in one block - one voice");
+        }
+        {   // AC 8: a pedal cycle during the release does not lengthen the tail
+            Rig r; fresh (r);
+            auto tail = [&] (bool cycle)
+            {
+                dev (r, 1, { on (60) });
+                r.run (0.1);
+                dev (r, 1, { off (60) });
+                int blocks = 1;
+                if (cycle) { dev (r, 1, { pedal (127) }); dev (r, 1, { pedal (0) }); blocks += 2; }
+                for (; active (r) > 0 && blocks < 1000; ++blocks) r.block();
+                return blocks;
+            };
+            const int plain = tail (false), cycled = tail (true);
+            std::cout << "        tail " << plain << " blocks plain, " << cycled << " with a pedal cycle" << std::endl;
+            expect (plain > 3 && std::abs (plain - cycled) <= 1, "22.24 pedal: the tail is as long with a pedal cycle as without (no double release)");
+        }
+        {   // AC 9: a keyboard that goes with its pedal down leaves nothing hanging
+            Rig r; fresh (r);
+            dev (r, 1, { on (60) }); dev (r, 1, { pedal (127) }); dev (r, 1, { off (60) });
+            r.p->setDeviceRowForTest (1, nullptr, SP::kPinB);   // its row changes
+            r.block();
+            r.run (1.0);
+            const int rowChange = active (r);
+            dev (r, 1, { on (62) }); dev (r, 1, { off (62) });   // the foot is still down: no sustain until pressed again
+            r.run (1.0);
+            const int noStale = active (r, true);
+            dev (r, 1, { pedal (127) }); dev (r, 1, { on (62) }); dev (r, 1, { off (62) });
+            r.p->releaseDeviceForTest (1);   // unplugged
+            r.block();
+            r.p->releaseDeviceForTest (-1);
+            r.run (1.0);
+            expect (rowChange == 0 && noStale == 0 && active (r, true) == 0 && r.p->carrierPedalsForTest() == 0,
+                    "22.24 release: row change and unplug with the pedal down - no voice left, no pedal state left");
+        }
+        {   // AC 10: an overflow input's pedal holds nothing
+            Rig r; fresh (r);
+            r.block ({ { 0, on (60) } });
+            r.p->injectOverflowMidiForTest (pedal (127), 0);
+            r.p->injectOverflowMidiForTest (juce::MidiMessage::controllerEvent (1, 66, 127), 0);
+            r.block();
+            r.block ({ { 0, off (60) } });
+            r.run (1.0);
+            expect (active (r) == 0 && (r.p->sustainedChannelsForTest (false) & 2u) == 0,
+                    "22.24 overflow input: its CC 64 / 66 hold no channel-1 note");
+        }
+        {   // AC 11: panics and preset-load kills leave no voice and no pedal behind, on A and B
+            Rig r; fresh (r);
+            r.set (ID::layerFocus, 2.0f);   // A+B: both layers play the keyboard
+            r.run (0.05);
+            auto setUp = [&]
+            {
+                dev (r, 1, { pedal (127) });
+                r.block ({ { 0, pedal (127) } });   // channel 1 (no-device path) too
+                dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+                r.block ({ { 0, on (64) } }); r.block ({ { 0, off (64) } });
+                r.run (0.1);
+            };
+            auto clean = [&] (const char* what)
+            {
+                r.run (1.5);
+                const bool silent = active (r) == 0 && active (r, true) == 0;
+                const bool noPedal = (r.p->sustainedChannelsForTest (false) & 0x3FEu) == 0 && (r.p->sustainedChannelsForTest (true) & 0x3FEu) == 0;
+                dev (r, 1, { on (62) }); dev (r, 1, { off (62) });
+                r.run (1.5);
+                expect (silent && noPedal && active (r) == 0 && active (r, true) == 0 && r.p->carrierPedalsForTest() == 0, what);
+            };
+            setUp();
+            const int beforeA = held (r), beforeB = held (r, true);
+            dev (r, 1, { juce::MidiMessage::allNotesOff (1) });
+            clean ("22.24 panic: a keyboard's CC 123 - no voice, no pedal on A or B");
+            expect (beforeA == 2 && beforeB == 2, "22.24 panic set-up: both layers hold the two notes");
+            setUp();
+            dev (r, 1, { juce::MidiMessage::allSoundOff (1) });
+            clean ("22.24 panic: a keyboard's CC 120 - no voice, no pedal on A or B");
+            setUp();
+            r.block ({ { 0, juce::MidiMessage::allNotesOff (1) } });
+            clean ("22.24 panic: channel 1 - no voice, no pedal on A or B");
+            setUp();
+            r.p->setPresetLoading (true); r.block(); r.p->setPresetLoading (false);
+            clean ("22.24 preset load (kill 1): no voice, no pedal on A or B");
+            setUp();
+            r.p->setLoadKeepsLayerB (true);
+            r.p->setPresetLoading (true); r.block(); r.p->setPresetLoading (false);
+            r.p->setLoadKeepsLayerB (false);
+            clean ("22.24 preset load keeping B (kill 2): no voice, no pedal on A or B");
+            r.set (ID::layerFocus, 0.0f);
+        }
+        {   // AC 12: layer B learns the pedal's state when it starts
+            Rig r; fresh (r);
+            r.run (0.5);
+            dev (r, 1, { pedal (127) });   // selection A: B silent, it misses this
+            r.set (ID::layerFocus, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (1.0);
+            const int bHeld = held (r, true);
+            dev (r, 1, { pedal (0) });
+            r.run (1.5);
+            dev (r, 1, { pedal (127) });   // B gets this one ...
+            r.set (ID::layerFocus, 0.0f);
+            r.run (0.5);
+            dev (r, 1, { pedal (0) });     // ... but not the lift
+            r.set (ID::layerFocus, 1.0f);
+            r.run (0.05);
+            dev (r, 1, { on (60) }); dev (r, 1, { off (60) });
+            r.run (1.5);
+            r.set (ID::layerFocus, 0.0f);
+            expect (bHeld == 1, "22.24 layer B started with the pedal down: B's note sustains");
+            expect (active (r, true) == 0, "22.24 pedal lifted while B was silent: B's note does not sustain");
+        }
+        {   // AC 13: CC 64 moves no knob (a profile maps CC 74 here)
+            Rig r; fresh (r);
+            ControllerProfiles::Profile knobs;
+            ControllerProfiles::parseText (R"({ "name": "knobs", "controls": [ { "name": "cutoff", "cc": 74, "param": "filterCutoff", "takeover": "jump" } ] })",
+                                           "knobs", nullptr, knobs);
+            r.p->setDeviceRowForTest (1, &knobs, SP::kFollow);
+            r.block();
+            auto* cut = r.p->getAPVTS().getParameter (ID::filterCutoff);
+            cut->setValueNotifyingHost (0.5f);
+            dev (r, 1, { pedal (127) });
+            r.p->pollControllersForTest();
+            const float v = cut->getValue();
+            dev (r, 1, { pedal (0) });
+            r.p->pollControllersForTest();
+            expect (std::abs (v - 0.5f) < 1.0e-3f && std::abs (cut->getValue() - 0.5f) < 1.0e-3f, "22.24 pedal: CC 64 moves no knob");
+        }
+        {   // Scope 12: the no-device path (a DAW track) - CC 64 on channel 1 holds, natively
+            Rig r;
+            r.run (0.05);
+            r.block ({ { 0, pedal (127) } });
+            r.block ({ { 0, on (60) } }); r.block ({ { 0, off (60) } });
+            r.run (1.0);
+            const int h = held (r);
+            r.block ({ { 0, pedal (0) } });
+            r.run (1.0);
+            expect (h == 1 && active (r) == 0, "22.24 no-device path (DAW track): CC 64 on channel 1 holds until the lift");
         }
     }
 
@@ -8005,14 +9005,18 @@ int main (int argc, char* argv[])
         bendChecks();
         holdChecks();
         deviceChecks();
+        sustainPedalChecks();
         presetChecks();
         superSawChecks();
         roundChecks();
         dualChecks();
+        wavetableSrcChecks();
+        mixRatioChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();
         percChecks();
+        percSyncChecks();
         percMidiChecks();
         padChecks();
         factorySeedChecks();

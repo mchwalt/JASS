@@ -53,6 +53,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     if (paramsStale && engine != nullptr)
         engine->refreshVoice(*this);
 
+    releasing = false;         // 22.24: a fresh note is not in its release
     noteVelocity = velocity;   // Velocity mod source (Story 8.1): 0..1, constant across the note.
 
     // All generators transpose relative to C4 (note 60); the FREQ knobs define
@@ -229,8 +230,13 @@ void SynthVoice::pluckKarplus()
 
 void SynthVoice::stopNote(float /*velocity*/, bool allowTailOff)
 {
+    // 22.24: the sustain pedal's lift skips a voice already in its release (PedalSynth) - a second
+    // tail-off would restart the release at full length from the current level.
+    if (allowTailOff && skipTailStop)
+        return;
     if (allowTailOff)
     {
+        releasing = true;
         envelope.gateOff();
         sampler.gateOff();   // Story 12.4: start the sampler's own release fade (zone/REL);
                              // the sustain pedal (CC64) delays this call until the pedal lifts
@@ -259,6 +265,7 @@ void SynthVoice::stopNote(float /*velocity*/, bool allowTailOff)
         bypassGate.setCurrentAndTargetValue(0.0f);
         clearCurrentNote();
         noteOn = false;
+        releasing = false;
     }
 }
 
@@ -645,12 +652,20 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         const double pitchEnvMul = pitchEnvOn
                                        ? std::pow(2.0, (pitchEnvAmount / 12.0) * pitchEnv.process())
                                        : 1.0;
+        // CROSS MOD operands. 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2).
+        // With a == 3 no OSC-indexed array is ever read with a. The WAVETABLE as SRC is consumed (not
+        // heard dry) only while CROSS MOD is on; it emits a zero at its own pan entry further down.
+        const int a = juce::jlimit(0, 3, mixSrcA);
+        const int b = juce::jlimit(0, 2, mixSrcB);
+        const bool wtConsumed = mixModeOn && a == 3;
+        double oscF[3];   // this sample's undetuned OSC frequencies (21.15: RATIO reads DEST's)
         // The GLOBAL octaves modulate EVERY pitched generator (osc + wavetable + sub); each oscillator
         // adds its own per-OSC offset, the wavetable its own WT-Freq offset, both clamped after summing.
         for (int i = 0; i < 3; ++i)
         {
             const double oct = std::clamp(gPitch + oscOffset.pitch[i], -kMaxPitchOct, kMaxPitchOct);
             const double f = baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul * bendMul;
+            oscF[i] = f;
             if (! pairAct[i])
             {
                 oscillators[i].setFrequency(f);
@@ -680,6 +695,25 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         }
         const double wtOct = std::clamp(gPitch + modOffset[(size_t) LFOTarget::WavetableFreq], -kMaxPitchOct, kMaxPitchOct);
         wavetable.setFrequency(baseWtFreq * ratio * std::pow(2.0, wtOct) * pitchEnvMul * bendMul);
+        // 21.15 CROSS MOD RATIO: the consumed SRC runs at DEST x ratio instead of its own FREQ. DEST's
+        // frequency already holds glide, bend, pitch env and the global pitch, so none is applied again;
+        // only the SRC's OWN matrix pitch rides on top (a ratio sweep). After the loop, as DEST may have
+        // the higher index; the pair's fade has run there and must not run twice.
+        if (mixRatioDrivesSrc(mixModeOn, a, b, mixRatio))
+        {
+            const double ownOct = a == 3 ? modOffset[(size_t) LFOTarget::WavetableFreq] : oscOffset.pitch[a];
+            const double fs = oscF[b] * mixRatioFactor(mixRatio) * std::pow(2.0, std::clamp(ownOct, -kMaxPitchOct, kMaxPitchOct));
+            if (a == 3)
+                wavetable.setFrequency(fs);
+            else if (! pairAct[a])
+                oscillators[a].setFrequency(fs);
+            else
+            {
+                pairF0[a] = fs;
+                oscillators[a].setFrequency(fs / pairMul[a]);
+                dual[a].setFrequency(fs * pairMul[a]);
+            }
+        }
         subOsc.setFrequency(baseFrequencies[0] * ratio * subMul
                             * std::pow(2.0, std::clamp(gPitch, -kMaxPitchOct, kMaxPitchOct)) * pitchEnvMul * bendMul);
 
@@ -776,7 +810,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // Mix oscillators according to the mix mode. When Mix-Mode is disabled (Story 2.4)
         // the OSCs are summed plainly, regardless of the selected mode.
         // Epic 5: A/B are user-selectable operands (0..2 => OSC 1/2/3); the third OSC
-        // (o = 3-a-b) is summed plainly. Defaults A=0,B=1,o=2 == the prior fixed OSC1<->OSC2.
+        // (o = 3-a-b) is summed plainly. 21.14: A = 3 => WAVETABLE - its own branch (wtConsumed)
+        // emits all three OSCs with DEST modulated, so there is no "third OSC" there. Defaults A=0,B=1,o=2 == the prior fixed OSC1<->OSC2.
         // EVERY oscillator is advanced exactly once per sample in every branch (no phase drift);
         // a==b falls back to plain additive so no oscillator is advanced twice.
         // Per-oscillator AMP (tremolo) gain: 1.0 unless a per-OSC AMP slot is routed to this OSC,
@@ -787,8 +822,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             oscGain[i] = oscAmpActive[i] ? std::clamp((1.0f + (float) oscOffset.amp[i]) * 0.5f, 0.0f, 1.0f)
                                          : 1.0f;   // clamp: stacked AMP slots must not boost >1 or invert phase
 
-        const int a = juce::jlimit(0, 2, mixSrcA);
-        const int b = juce::jlimit(0, 2, mixSrcB);
+        // The WAVETABLE as SRC is pulled ONCE here, before the mix (a, b, wtConsumed: see the pitch section).
+        const float wtMod = wtConsumed ? wavetable.nextSample() : 0.0f;
 
         // Mix the generators into the per-channel bus via each generator's PAN (Epic 10). Every
         // generator is still advanced EXACTLY once per sample (no phase drift). For nCh==1 every pan
@@ -885,7 +920,37 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             return (s1 * pairG1[i] + s2 * pairG2[i]) * oscGain[i];
         };
 
-        if (mixModeOn && a != b && mixMode == MixMode::FM)
+        if (wtConsumed)
+        {
+            // 21.14: the WAVETABLE modulates DEST. Its LEVEL is the depth (the OSC rule: offset =
+            // sample x its own frequency x 2), no per-OSC AMP gain and no DUAL on the modulator. All
+            // three OSCs are emitted in ascending order with DEST in place, so FM at LEVEL 0 is the
+            // additive sum bit for bit. A DEST pair takes the same offset / product as above.
+            const bool fm = mixMode == MixMode::FM;
+            const double fmOffset = fm ? wtMod * wavetable.getFrequency() * 2.0 : 0.0;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (i != b)
+                    addOsc(i);
+                else if (fm && ! pairAct[b])
+                    addPanned(oscillators[b].nextSample(fmOffset) * oscGain[b], PanOsc1 + b);
+                else if (fm)
+                {
+                    const float s1 = oscillators[b].nextSample(fmOffset), s2 = dual[b].nextSample(fmOffset);
+                    addPanned(s1 * pairG1[b] * oscGain[b], PanOsc1 + b);
+                    addPanned(s2 * pairG2[b] * oscGain[b], PanOsc1B + b);
+                }
+                else if (! pairAct[b])   // RingMod: WAVETABLE x DEST, panned by DEST
+                    addPanned(wtMod * (oscillators[b].nextSample() * oscGain[b]) * 2.0f, PanOsc1 + b);
+                else
+                {
+                    const float s1 = oscillators[b].nextSample(), s2 = dual[b].nextSample();
+                    addPanned(wtMod * (s1 * pairG1[b] * oscGain[b]) * 2.0f, PanOsc1 + b);
+                    addPanned(wtMod * (s2 * pairG2[b] * oscGain[b]) * 2.0f, PanOsc1B + b);
+                }
+            }
+        }
+        else if (mixModeOn && a != b && mixMode == MixMode::FM)
         {
             // FM: OSC A modulates OSC B's frequency; the third OSC is additive. The modulator (OSC A) is
             // consumed, not emitted → no pan; the carrier is panned by OSC B, the third OSC by its own pan.
@@ -931,7 +996,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // Noise + Karplus + wavetable + sub, each panned by its own generator pan.
         addPanned(noise.nextSample(),     PanNoise);
         addPanned(karplus.nextSample(),   PanKarplus);
-        addPanned(wavetable.nextSample(), PanWavetable);
+        // 21.14: consumed as the CROSS MOD SRC -> a zero keeps its binaural / HRTF lines advancing.
+        addPanned(wtConsumed ? 0.0f : wavetable.nextSample(), PanWavetable);
         addPanned(subOsc.nextSample(),    PanSub);
         {
             // SAMPLER (12.1): a stereo set renders as TWO panned sub-sources (own placement each);

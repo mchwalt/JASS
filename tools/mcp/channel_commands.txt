@@ -1,0 +1,30 @@
+# Every command the control channel registers (Source/Control/ControlCommands.cpp), one per
+# line, in no particular order. Two selftests compare against this file, so a command added on
+# one side only fails CI:
+#   - JASS_Render --selftest: app.info's command list == this file
+#   - tools/mcp/selftest.py:  jass_mcp.py's tool table == this file minus the "!" lines
+# A command the MCP bridge deliberately does not expose is written "!name  reason".
+session.begin
+session.end
+session.status
+app.info
+app.reset
+rack.reset
+param.list
+param.get
+param.set
+module.enable
+preset.list
+preset.load
+preset.save
+sampler.wait
+pattern.get
+pattern.set
+note.on
+note.off
+notes.off
+state.get
+voices
+state.set
+render
+window.capture

@@ -1232,7 +1232,7 @@ void SynthyEditor::timerCallback()
         lfoSrcVal[(size_t) kLfoSourceIdx[i]] = processor.getLfoDisplayValueOf(layerB, i);
     lfoSrcVal[(size_t) ModSource::ChaosX] = processor.getChaosDisplayValue(0);   // same snapshot the
     lfoSrcVal[(size_t) ModSource::ChaosY] = processor.getChaosDisplayValue(1);   // voices modulate with
-    lfoSrcVal[(size_t) ModSource::ModWheel] = processor.getModWheelValue();      // 22.2: the wheel stands where it stands, note or not
+    lfoSrcVal[(size_t) ModSource::ModWheel] = processor.getModWheelValue(layerB); // 22.2: the wheel stands where it stands, note or not; B's own (22.19)
     {
         const juce::String rp = layerB ? juce::String (Modules::kLayerBPrefix) : juce::String();
         const bool matrixOn = *apvts.getRawParameterValue(lid(rp, P::modMatrixOn)) > 0.5f;
@@ -3465,6 +3465,21 @@ void SynthyEditor::buildRack()
         addRackModule (std::move (d));
     }
 
+    // 21.15: while a CROSS MOD RATIO is set, the SRC runs at DEST x ratio, not at its own FREQ - greyed,
+    // by the voice's own rule (OSC 1's FREQ still tunes SUB: accepted, see the help). src: 0..2 = OSC 1-3, 3 = WAVETABLE (the SRC choice order).
+    auto freqActive = [&apvts] (const juce::String& layerPrefix, int src) -> std::function<bool()>
+    {
+        auto* on    = apvts.getRawParameterValue(lid(layerPrefix, P::mixModeOn));
+        auto* selA  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcA));
+        auto* selB  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcB));
+        auto* ratio = apvts.getRawParameterValue(lid(layerPrefix, P::mixRatio));
+        return [on, selA, selB, ratio, src]
+        {
+            return ! ((int) selA->load() == src
+                      && mixRatioDrivesSrc(on->load() > 0.5f, src, (int) selB->load(), (int) ratio->load()));
+        };
+    };
+
     // ---- GENERATORS ----
     // OSC 1-3 — spec-driven (OscSpecs.h). FREQ display-transform + AMP ring come from the spec.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
@@ -3485,6 +3500,7 @@ void SynthyEditor::buildRack()
                 if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
                 if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
                 if (k->paramId == lid(pre, P::oscWidth(i)))     k->activeWhen = panKnobsActive;
+                if (k->paramId == lid(pre, P::oscFreq(i)))      k->activeWhen = freqActive(pre, i - 1);   // 21.15
             }
         // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
         // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
@@ -3514,6 +3530,8 @@ void SynthyEditor::buildRack()
         {}, /*visualOnly*/ false, /*defaultVisible*/ false);     // hidden until switched on (2026-10-03)
     });
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
+    Knob wtFreq = Kmod(lid(pre, P::wavetableFreq), "FREQ", ModTarget::WavetableFreq);
+    wtFreq.activeWhen = freqActive(pre, 3);   // 21.15: greyed while a CROSS MOD RATIO drives the WAVETABLE
     // BANK: item index == store index == param value, so the combo must bypass the
     // ComboBoxAttachment (indexIsValue). With the attachment, 6 items were spread over the
     // full 0..63 range: "Digital" wrote 13, "Vocal" 38 … and getBank() clamped every one of
@@ -3535,7 +3553,7 @@ void SynthyEditor::buildRack()
                       { juce::String(lid(pre, P::wavetableBank)) },   // refresh the BANK combo after load
                       PresetIO::wavetablesFolder(), "*.wav",   // first run: the shipped examples folder
                       /*pickDirectory*/ false, "wavetable" },  // then: wherever LOAD WAV last picked
-          Kmod(lid(pre, P::wavetablePosition), "POS", ModTarget::WavetablePosition), Kmod(lid(pre, P::wavetableFreq), "FREQ", ModTarget::WavetableFreq),
+          Kmod(lid(pre, P::wavetablePosition), "POS", ModTarget::WavetablePosition), wtFreq,
           Kmod(lid(pre, P::wavetableUniVoices), "VOICES", ModTarget::WavetableVoices), Kmod(lid(pre, P::wavetableUniDetune), "DETUNE", ModTarget::WavetableDetune),
           Kmod(lid(pre, P::wavetableFeedback), "FB", ModTarget::WavetableFeedback),   // Self-FM depth (body order matches OSC: … DETUNE, FB, AMP, PAN)
           Kmod(lid(pre, P::wavetableAmp), "AMP", ModTarget::WavetableAmp),   // AMP·PAN grouped last as the output stage (rack-wide convention)
@@ -4103,20 +4121,22 @@ void SynthyEditor::buildRack()
     });
     addRackModule(makeModuleDescriptor(Modules::chaos()));   // LFO expansion — Lorenz mod source
     // CROSS MOD — spec-driven; the editor injects the derived lit/dim predicate (reads apvts atomics,
-    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operand OSCs enabled.
+    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operands enabled (21.14:
+    // SRC WAVETABLE reads wavetableOn).
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     {
         auto d = makeModuleDescriptor(LS(Modules::crossmod()));
         auto* selA = apvts.getRawParameterValue (lid(pre, P::mixSrcA));
         auto* selB = apvts.getRawParameterValue (lid(pre, P::mixSrcB));
-        std::array<std::atomic<float>*, 3> oscOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
+        std::array<std::atomic<float>*, 4> srcOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
                                                    apvts.getRawParameterValue (lid(pre, P::oscOn (2))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))) };
-        d.enabledWhen = [selA, selB, oscOn]
+                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
+                                                   apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
+        d.enabledWhen = [selA, selB, srcOn]
         {
-            const int a = juce::jlimit (0, 2, (int) selA->load());
+            const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE
             const int b = juce::jlimit (0, 2, (int) selB->load());
-            return oscOn[(size_t) a]->load() >= 0.5f && oscOn[(size_t) b]->load() >= 0.5f;
+            return srcOn[(size_t) a]->load() >= 0.5f && srcOn[(size_t) b]->load() >= 0.5f;
         };
         addRackModule(std::move(d));
     }

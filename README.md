@@ -268,9 +268,10 @@ cmake -B build -G "Visual Studio 17 2022"
 
 ### Testing
 
-There is no automated test rig. Verification is deliberate and low-tech: it
-builds, the app runs, and changes are confirmed **by eye and by ear** against
-measured references (see the CHANGELOG for the reasoning per change).
+The selftest (`JASS_Render --selftest` and the Python selftests) checks the
+logic and runs on GitHub for every push to `develop` and every PR; sound and
+look are still accepted **by ear and eye**, against measured references (see
+the CHANGELOG for the reasoning per change).
 
 The **plugin build** has one scripted check on top of that:
 [`tools/rig/clocktest.py`](tools/rig/clocktest.py) drives `JASS.vst3` headless in
@@ -405,6 +406,6 @@ JASS loads it straight from the upstream `.sfz` — no curated copy in between.
 Any other mapped `.sfz` kit works too — Alexander Holm's
 [**Salamander Drumkit**](https://archive.org/details/SalamanderDrumkit) (CC BY-SA
 3.0, ~370 MB) for instance. Note that its hi-hat choke is wired around a CC64
-pedal, which JASS has no equivalent for: as shipped, its closed hat silences
+pedal, which JASS's SFZ loader does not read: as shipped, its closed hat silences
 nothing. Adding `off_by=1` to the closed-hat groups and `group=1` to the open ones
 in your copy of the `.sfz` is enough to get the usual behaviour.

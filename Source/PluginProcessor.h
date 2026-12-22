@@ -133,7 +133,11 @@ public:
         if (! anyKeyDown()
             && *focusedEngine().params().karplusOn > 0.5f
             && ! isSeqLatched() && (! isHostedByDaw() || droneForTest))
-            holdSides[hasTwoHoldSides() && isFocusB() ? kHoldLeft : kHoldMain].on.store (true);   // 22.18: the edited layer's side
+        {
+            auto& h = holdSides[hasTwoHoldSides() && isFocusB() ? kHoldLeft : kHoldMain];   // 22.18: the edited layer's side
+            h.cut.store (false);   // 22.24: as setHold
+            h.on.store (true);
+        }
     }
 
     // Story 22.14 / 22.15 - KEYBOARD's HOLD switch: while on, the standalone holds a note on the
@@ -142,12 +146,18 @@ public:
     // start, never saved, not a DAW parameter; nothing turns it on but the switch and PLUCK. A
     // step preview or a started STEP SEQ figure ends it (the instrument is playing then). Any
     // thread; the audio thread reads it once per block.
-    void setHold (bool on) noexcept { holdSides[kHoldMain].on.store (on); }
+    // 22.24: switching on clears a cut no block consumed yet - the player's next HOLD off hands to the pedal.
+    void setHold (bool on) noexcept { if (on) holdSides[kHoldMain].cut.store (false); holdSides[kHoldMain].on.store (on); }
     // Story 22.18 - with SPLIT on, HOLD has a side each: setHold / isHoldOn is the one HOLD and,
     // with SPLIT, the right side's (layer A); the left side's (layer B) exists only with SPLIT on -
     // or, 22.20, while a keyboard is pinned to a layer (pinned B's keys are the left side's, pinned
     // A's the right side's, whatever their note).
-    void setHoldLeft (bool on) noexcept { holdSides[kHoldLeft].on.store (on && hasTwoHoldSides()); }
+    void setHoldLeft (bool on) noexcept
+    {
+        const bool v = on && hasTwoHoldSides();
+        if (v) holdSides[kHoldLeft].cut.store (false);   // 22.24: as setHold
+        holdSides[kHoldLeft].on.store (v);
+    }
     bool isHoldLeftOn() const noexcept  { return holdSides[kHoldLeft].on.load(); }
     bool isSplitOn() const              { return juce::roundToInt (apvts.getRawParameterValue (Parameters::ID::layerMode)->load()) == 2; }
     bool hasTwoHoldSides() const        { return isSplitOn() || anyPinnedA.load() || anyPinnedB.load(); }
@@ -211,7 +221,20 @@ public:
     // JASS_Render --selftest: the bend / mod wheel a layer played the last block with (22.19).
     float layerBendForTest (bool layerB) const noexcept  { return layerB ? pitchBendB : pitchBend; }
     float layerWheelForTest (bool layerB) const noexcept { return layerB ? modWheelB : modWheel.load(); }
-    void endHold() noexcept             { for (auto& h : holdSides) h.on.store (false); }
+    // HOLD ends to make room for something else (step preview, a figure starting, KEYBOARD off, an
+    // agent render): the held chord is CUT, sustain pedal or not (22.24). The flag goes first, so a
+    // block that sees HOLD off sees the cut too; latchHeldKey consumes it. HOLD's own switch
+    // (setHold / setHoldLeft) hands the notes to the pedal instead.
+    void endHold() noexcept             { for (auto& h : holdSides) { h.cut.store (true); h.on.store (false); } }
+    // 22.24 --selftest seams: an overflow input's message (a ninth keyboard: the no-device path),
+    // the voices that render / that the pedal holds, the channels a new note would be held on, the
+    // keyboards whose pedal is down (bit = carrier channel) and their pedalled keys.
+    void injectOverflowMidiForTest (const juce::MidiMessage& m, int offset);
+    int  activeVoicesForTest (bool layerB) const             { return (layerB ? engineB : engineA).activeVoices(); }
+    int  pedalHeldVoicesForTest (bool layerB) const          { return (layerB ? engineB : engineA).pedalHeldVoices(); }
+    std::uint32_t sustainedChannelsForTest (bool layerB)     { return (layerB ? engineB : engineA).sustainedChannelsForTest(); }
+    std::uint32_t carrierPedalsForTest() const noexcept      { return carrierPedalMask.load(); }
+    bool pedalledKeyForTest (int slot, int note) const noexcept { return isPedalled (kFirstCarrierChannel + slot, note); }
     // 22.15: a control-channel note (agent / MCP note.on) - HOLD never keeps it and it never becomes
     // HOLD's note, so note.off / notes.off / a dropped connection still silence it.
     void setAgentNote (int n, bool down) noexcept
@@ -225,6 +248,9 @@ public:
     // Selftest seam: the drone is standalone-only, and the render rig is no standalone (a
     // standalone-type processor would read and write the player's AppData). Lifts the gate.
     void allowDroneForTest() noexcept { droneForTest = true; }
+    // Selftest seam, same reason: the standalone's clock rules - drums and figures negotiate their
+    // starts among themselves, no host lock (processBlock's `hosted` = false).
+    void standaloneClockForTest() noexcept { standaloneClockForTestOn = true; }
 
     // Randomize all parameters (with guards so the result stays audible).
     void randomize();
@@ -438,6 +464,8 @@ public:
     int layerKeysDown (bool layerB) const { return (layerB ? engineB : engineA).keysDown(); }
     float getChaosDisplayValue(int i) const { return chaosDisplay[i & 1].load(); } // 0=X, 1=Y (for the rings)
     float getModWheelValue() const { return modWheel.load(); }                     // 22.2: CC 1, 0..1 (rings, selftest)
+    // The wheel layer B plays (its own while a keyboard is pinned, else A's) - for B's rings.
+    float getModWheelValue (bool layerB) const { return layerB ? modWheelBShown.load() : modWheel.load(); }
     // 22.2 addendum: the on-screen wheels in KEYBOARD (message thread). Not MIDI, so they also
     // work in a DAW; the last mover - mouse or hardware - wins.
     float getPitchBendShown() const { return pitchBendShown.load(); }              // -1..1
@@ -727,6 +755,7 @@ private:
     // keyboard's, a following one's while it plays B, and the no-device path's (channel 1, the
     // screen wheels) while B plays. No pinned keyboard: B uses A's (as before).
     float pitchBendB = 0.0f, modWheelB = 0.0f, modWheelBusB = 0.0f;   // audio thread only
+    std::atomic<float> modWheelBShown { 0.0f };   // modWheelB as of the last block, for the editor's rings
     float modWheelSeen = 0.0f;               // modWheel at the end of the last block (an on-screen move shows as a change)
     // 22.20: the last mover of each layer's bend and wheel (-1 = no device, else the slot) - a
     // device that goes recentres a layer only if it moved it last. Audio thread only.
@@ -926,6 +955,7 @@ private:
     struct HoldSide
     {
         std::atomic<bool> on { false };          // the switch (any thread)
+        std::atomic<bool> cut { false };         // 22.24: HOLD was ended to make room - cut the chord, do not hand it to the pedal
         // The last chord played on this side (the keys down together; one key is a chord of one) -
         // the drone's notes. Written by the audio thread (latchHeldKey); the render's guard
         // reads / restores it while processing is suspended. Main side: C4 before any.
@@ -1014,16 +1044,54 @@ private:
     void endDroneShown (bool layerB) noexcept { droneShown[layerB ? 1 : 0].store (0.0f); settleNoteRatio (layerB ? 1 : 0); }
     std::atomic<std::uint64_t> agentNotesLo { 0 }, agentNotesHi { 0 };   // control-channel notes: never latched
     juce::MidiBuffer latchScratch;               // RT: latchHeldKey's reused buffer (sized in prepareToPlay)
+    int percSyncSeen = -1;                       // PERC's SYNC in the last block (-1 = none yet): a change re-anchors running drums; audio thread
     void latchHeldKey (juce::MidiBuffer& midi, const bool (&hold)[2]);
     bool isAgentNote (int n) const noexcept
     { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
+    bool standaloneClockForTestOn = false;       // standaloneClockForTest: the selftest's standalone clock
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base
     // The keys down now (KeySet ids, any thread): the HOLD sides and PLUCK read them.
     std::array<std::atomic<std::uint64_t>, kKeyWords> keyDownBits {};
     bool anyKeyDown() const noexcept { for (const auto& w : keyDownBits) if (w.load() != 0) return true; return false; }
+    // Story 22.24 - the sustain pedal of each keyboard (CC 64 on its carrier). Bit `channel`: that
+    // carrier's pedal is down (end of the intake, block-granular). The pedalled keys (KeySet ids,
+    // like keyDownBits): a key that went up while its keyboard's pedal was down - the ARP keeps
+    // playing them; the lift, a release or a panic clears them, a key pressed again leaves them.
+    // Any thread that runs the keyboard state's listeners - hence atomics.
+    std::atomic<std::uint32_t> carrierPedalMask { 0 };
+    std::array<std::atomic<std::uint64_t>, kKeyWords> pedalledBits {};
+    bool isPedalled (int carrier, int note) const noexcept
+    {
+        const int kind = carrier - kFirstCarrierChannel + 1;
+        if (kind < 1 || kind >= kKeyKinds || note < 0 || note > 127) return false;
+        const int id = kind * 128 + note;
+        return ((pedalledBits[(size_t) (id >> 6)].load() >> (id & 63)) & 1u) != 0;
+    }
+    void clearPedalled (int carrier, int note) noexcept
+    {
+        const int id = (carrier - kFirstCarrierChannel + 1) * 128 + note;
+        pedalledBits[(size_t) (id >> 6)].fetch_and (~(1ULL << (id & 63)));
+    }
+    void setCarrierPedal (int carrier, bool down) noexcept
+    {
+        if (down) { carrierPedalMask.fetch_or (1u << carrier); return; }
+        carrierPedalMask.fetch_and (~(1u << carrier));
+        const int kind = carrier - kFirstCarrierChannel + 1;   // its 128 keys are two words
+        pedalledBits[(size_t) (kind * 2)].store (0);
+        pedalledBits[(size_t) (kind * 2 + 1)].store (0);
+    }
+    void clearAllPedalState() noexcept
+    {
+        carrierPedalMask.store (0);
+        for (auto& w : pedalledBits) w.store (0);
+    }
+    // Audio thread: CC 64 per channel 1..9 as the engines last got it (bit = channel), so layer B,
+    // which gets no MIDI while it is silent, is told the pedal's state when it starts again.
+    std::uint32_t enginePedalMask = 0;
+    bool layerBWasOn = false;
     KeySet keysDownNow() const noexcept { KeySet k; for (int i = 0; i < kKeyWords; ++i) k.w[i] = keyDownBits[(size_t) i].load(); return k; }
 
     void handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float) override;
@@ -1041,7 +1109,8 @@ private:
 
     // Epic 5: keep the two MIX MODE source selectors distinct (a==b would be a no-op / needs
     // self-FM which is a separate future feature). When one is set equal to the other, bump the
-    // other to a free OSC. Registered for mixSrcA/mixSrcB only.
+    // other to a free OSC. The CROSS MOD couplings react to mixModeOn, mixSrcA/mixSrcB, oscOn(1..3)
+    // and wavetableOn (21.14: the WAVETABLE as SRC), per layer.
     void parameterChanged(const juce::String& paramId, float newValue) override;
     std::atomic<bool> fixingMixSrc { false };   // reentrancy guard (shared by the CROSS-MOD couplings)
 
@@ -1109,7 +1178,7 @@ private:
     // with memory), and switch CROSS MOD off when a used operand OSC is turned off. Mirrors the
     // MOD-MATRIX auto-enable. matrixAutoEnabled's sibling for the two OSC operands.
     void syncCrossModEnables(const juce::String& changedParamId, const juce::String& layerPrefix);
-    std::map<juce::String, bool> crossModAutoEnabled;   // oscOn id -> true if CROSS MOD switched it on
+    std::map<juce::String, bool> crossModAutoEnabled;   // oscOn / wavetableOn (21.14) id -> true if CROSS MOD switched it on
 
     // Keep the matrix's SOURCE and TARGET modules in step with the routing: an active slot
     // (DEST != Off) needs both its source module (LFO/Envelope) AND its target module (e.g. the
@@ -1292,7 +1361,7 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override { rescanControllers (false); }
     // Audio thread: each block's device messages (pre-sized), the selftest's injected ones.
     std::array<juce::MidiBuffer, kMaxDevices> slotMidi, slotTestMidi;
-    juce::MidiBuffer overflowMidi;
+    juce::MidiBuffer overflowMidi, overflowTestMidi;   // 22.24: overflowTestMidi = injectOverflowMidiForTest's
     juce::CriticalSection testMidiLock;
     std::atomic<bool> testMidiPending { false };
     std::atomic<bool> overflowRelease { false };                 // an overflow input left (message -> audio thread)

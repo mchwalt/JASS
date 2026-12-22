@@ -1,0 +1,121 @@
+name: CI
+
+# Story 9.4: build JASS_Render and run the selftests on every push to develop and every PR, so a
+# broken build or a failed check shows up on the commit / PR before a release. Separate from
+# release.yml on purpose: read-only token, no secrets, no build-directory cache (an incremental
+# build on older objects is the ODR/ABI trap CLAUDE.md warns about - a false red or false green).
+# What this does NOT catch: the Standalone / VST3 wrappers and the packaging (release.yml checks
+# its own zips), the null test (tools/rig/nulltest.py, sound of the shipped presets) and the VST3
+# host clock test (tools/rig/clocktest.py).
+on:
+  push:
+    branches: [develop]
+    paths-ignore:      # root *.md only - Resources/**/*.md is help compiled into the binary
+      - 'docs/**'
+      - '*.md'
+  pull_request:
+    branches: [main, develop]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Configure
+        shell: bash
+        # Let CMake pick the installed VS generator (as release.yml: runner images drift).
+        run: cmake -B build
+
+      - name: Build JASS_Render
+        shell: bash
+        run: cmake --build build --config Release --target JASS_Render --parallel
+
+      # Every selftest runs from the repo root: JASS_Render reads DemoPresets/*.jass from the
+      # working directory. GitHub's bash runs with -o pipefail, so the exit code survives tee.
+      - name: JASS_Render --selftest
+        shell: bash
+        run: ./build/Release/JASS_Render.exe --selftest 2>&1 | tee render-selftest.log
+
+      # Python after the C++ steps, each with if: success() || failure(): a failed build still
+      # runs the Python selftests, and a failed pip install never skips the build.
+      - uses: actions/setup-python@v7
+        if: success() || failure()
+        with:
+          python-version: '3.13'
+
+      - name: Install Python packages
+        if: success() || failure()
+        shell: bash
+        run: python -m pip install -r tools/match/requirements.txt
+
+      - name: tools/match selftest
+        if: success() || failure()
+        shell: bash
+        run: python -I tools/match/selftest.py 2>&1 | tee match-selftest.log
+
+      - name: tools/mcp selftest
+        if: success() || failure()
+        shell: bash
+        run: python -I tools/mcp/selftest.py 2>&1 | tee mcp-selftest.log
+
+      - name: tools/patterns selftest
+        if: success() || failure()
+        shell: bash
+        run: python -I tools/patterns/jass_pattern.py --selftest 2>&1 | tee patterns-selftest.log
+
+      # Story 9.5: the PR guard's glob / regex / escaping checks and its throwaway-repo fixture.
+      - name: guard self-check
+        if: success() || failure()
+        shell: bash
+        run: python -I .github/pr-guard/guard.py --self-check 2>&1 | tee guard-selftest.log
+
+      # On a timeout or cancel failure() is false - cancelled() covers those runs.
+      - name: Failed checks to the summary
+        if: failure() || cancelled()
+        shell: bash
+        run: |
+          {
+            echo "## Failed checks"
+            echo
+            echo '```'
+            grep -HE '^\s*FAIL[ :]' ./*-selftest.log 2>/dev/null || echo "no FAIL lines in the selftest logs - see the log tails below and the failed step's log"
+            echo '```'
+            echo
+            echo "## Last lines of each selftest log"
+            found=0
+            for f in ./*-selftest.log; do
+              [ -f "$f" ] || continue
+              found=1
+              echo
+              echo "### ${f#./}"
+              echo '```'
+              tail -n 15 "$f"
+              echo '```'
+            done
+            [ "$found" = 1 ] || echo "no selftest logs - no selftest ran (a build or setup step failed, see its log)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-logs
+          path: '*-selftest.log'
+          retention-days: 7
+          if-no-files-found: ignore

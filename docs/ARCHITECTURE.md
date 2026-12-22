@@ -180,6 +180,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `lfoDisplayValues[kNumLFOs]` | last uiLFO values → mod rings + global mod path |
 | `noteRatio[2]`, `keysOnLayer[2]`, `keyLayersOf[kKeyIds]`, `keyDownBits[18]`, `latchedShown[2]`, `droneShown[2]`, `liveBlockLayers` | the FREQ knob display per layer (2026-12-10): each layer's played-note ratio; written where a key goes down / up (the keyboard state's listeners: audio or message thread), where HOLD keeps or lets go a key and where a drone starts or ends (audio thread); a key moves only the layers it reaches. 22.20: a key id is kind * 128 + note - kind 0 the no-device path (channel 1), 1 + slot a keyboard (its carrier channel 2 + slot) - 1152 ids; `keyDownBits` = every key down |
 | `slotActive[8]`, `slotPin[8]`, `slotRelease[8]`, `anyPinnedA/B`, `blockDeviceMask`, `blockPinMaskA/B`, `padLedSlotRT` | keyboards by device (Story 22.20): the message thread fills a slot (name, profile, layer: `deviceSlots`, `rowFor`, `assignDeviceSlots`) and publishes it; a changed or vanished keyboard sets `slotRelease` before its new pin, the audio thread ends its keys / pads / bend and clears the flag (the acknowledgement frees the slot). The MIDI thread queues each message into its slot's `MidiMessageCollector` by device name (`slotNameRT` under a spin lock); the block masks are the audio thread's reading, for the keyboard listeners |
+| `carrierPedalMask`, `pedalledBits[18]`, `holdSides[].cut` | the sustain pedal (Story 22.24): bit `channel` = that keyboard's CC 64 is down (end of the intake); the keys let go under it (KeySet ids, set in `handleNoteOff` on the audio or message thread) - the ARP keeps playing them, the lift / a release / a panic clears them; `cut` = HOLD was ended to make room (`endHold`, the left side gone, a figure), so `latchHeldKey` cuts the chord (`PatchEngine::cutNote`) instead of handing it to the pedal. The engines' `PedalSynth` skips voices already releasing on the lift; `pedalsUp()` runs before every panic (also before the panic's release of the pattern channels) and every preset-load kill |
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or a pinned keyboard only: the keys below the split and those of keyboards pinned to B, on B). 22.20: a key of a keyboard pinned to A goes to the main side and sounds on A; the main side's drone is A's then (`holdPinnedA`), its following keys keep the old rule (`holdKeysAreB`). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - `KeySet`s over the 1152 key ids (22.20; a held key's note-off goes out on its kind's channel) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
@@ -352,7 +353,7 @@ message-thread, checked by `JASS_Render --selftest`.
   holders, so the same pad held on two keyboards ends at the last release), its
   bend / wheel into the layers it plays (pinned: its layer; following: what the
   selection plays, or both while nothing is pinned - the old rule, bit-exact),
-  then its note on / off and CC 120 / 123 join the block on its **carrier
+  then its note on / off, CC 120 / 123 and (22.24) CC 64 join the block on its **carrier
   channel** 2 + slot. The router (`LayerRouter::Settings::liveMask / pinAMask /
   pinBMask`) and `PatternLane::KeyScope` read the carriers; the no-device path
   (DAW, agent renders, screen and computer keys) stays channel 1 with the old
@@ -699,7 +700,8 @@ Per sample:
 3. **Pitch**: global `Frequency` offset (octaves) + per-OSC pitch offsets,
    clamped to ±4 octaves (`kMaxPitchOct`); the pitch envelope multiplies
    osc + wavetable + sub (not Karplus — its string length is fixed at pluck
-   time).
+   time). With a CROSS MOD RATIO set (21.15) the consumed SRC then runs at
+   DEST's frequency × the ratio × its own matrix pitch instead of its own.
 4. Apply generator-target mods (wavetable pos/amp/…, sub/noise/sampler level,
    Karplus amp/damp/stretch, per-OSC detune/feedback/voices/amp).
 5. **Mix the generators into the per-channel bus via equal-power panning**
@@ -848,9 +850,14 @@ An active slot auto-enables its **source module** (LFO n / ADSR) and its
 **target module** (via `ModDest::enableIdOf`). The `matrixAutoEnabled` map
 records which modules *we* switched on, so auto-disable never turns off
 something the user enabled manually. The CROSS MOD sibling
-(`syncCrossModEnables`) keeps both operand OSCs on while cross-mod is active
-and switches CROSS MOD off when a used operand OSC is disabled. Both run on
-the message thread only (see [§3.2](#32-parameterchanged-deferral)).
+(`syncCrossModEnables`) keeps both operands on while cross-mod is active
+and switches CROSS MOD off when a used operand is disabled. Since 21.14 SRC can
+be the WAVETABLE: its operand enable is `wavetableOn` (the 7th coupled id per
+layer). The two memories (`crossModAutoEnabled`, `matrixAutoEnabled`) stay
+separate, but the parameter is shared — removing the last matrix WAVETABLE
+routing switches it, and with it CROSS MOD, off; CROSS MOD off undoes a
+`wavetableOn` it enabled even while the matrix uses it (as for `oscOn`). Both
+run on the message thread only (see [§3.2](#32-parameterchanged-deferral)).
 
 ### 5.5 Live [mod rings](Glossary.md#mod-ring)
 
@@ -1063,7 +1070,9 @@ its viewport only if it is still taller than the window.
 
 The formal architecture spine lives at
 `_bmad-output/planning-artifacts/architecture/architecture-JASS-2026-06-28/ARCHITECTURE-SPINE.md`
-(AD-1…AD-16). One-line summaries:
+(AD-1…AD-16). The rules that follow from these decisions — what a change,
+and above all a pull request from outside, must keep — are collected with ids
+in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
 
 | AD | Decision |
 |---|---|
@@ -1079,7 +1088,7 @@ The formal architecture spine lives at
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
 | AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels |
-| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is a family of single-purpose sound modules under their own names; **JASS** is the name of the standalone only |
+| AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is to become a family of single-purpose sound modules (rough plan, not scheduled), named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
 | AD-15 | **Partly superseded 2026-11-23:** the BASS box is removed — layer B, played by its own STEP SEQ, is the bass (AD-16); PERC stays the one box and the rule below still describes it. **A fixed box may play beside the patch — PERC's rule, generalised (decided 2026-11-08, Story 20.2).** The keyboard plays the patch (two layers since AD-16). Besides it, a *box* may sound if it has its own small engine at processor level, no part selector, sums dry into the master bus at PERC's point, and runs from its own sequencer (or, since Story 22.3, the controller's pads), never from the keyboard. ~~Two boxes are the limit: PERC and BASS~~ — since 2026-11-23 PERC (drums) is the one box. A further box or matrix targets into a box stay out, and so does a third layer (AD-16) — that music is DAW tracks |
@@ -1106,8 +1115,11 @@ The formal architecture spine lives at
   keeps its mute, level and tempo in the standalone. Consequences accepted: the track fader is
   the one level (a patch with VOL other than 0.5 comes in at the pad, not at its VOL); VOL
   tremolo is a standalone-only effect (route the LFO to the generator amplitudes instead).
-- **The plugin family.** The present `JASS.vst3` (the whole rack) is a transitional build. The
-  target is a set of small, single-purpose instruments cut from the same sources, each its own
+- **The plugin family.** *Revised 2026-12-20 (maintainer): the split stays the rough plan below,
+  not scheduled; `JASS.vst3` (the whole rack) carries the JASS name for now, and split plug-ins
+  would carry names that show their JASS origin. Since 2026-11-23 there is no BASS box, so a bass
+  cut would be layer B with its own STEP SEQ (AD-16).* The plan as recorded in 2026-10: the
+  present `JASS.vst3` is a transitional build. The target is a set of small, single-purpose instruments cut from the same sources, each its own
   CMake plugin target with its own plugin id, name and module set, so a track reads like a
   hardware rack: one box, one job. The append-only contract applies per plugin id. Two candidate
   first cuts: a **drum machine** from PERC + its kit store + the PERC grid (PERC already runs

@@ -141,6 +141,10 @@ jobs:
           echo "VST3:       $V3"
           [ -n "$SA" ] && cp -r "$SA"/. "stage/${OUT}/" || echo "WARN: no Standalone dir"
           [ -n "$V3" ] && cp -r "$V3"/. "stage/${OUT}/" || echo "WARN: no VST3 dir"
+          # MSVC leaves the import library and export file next to the plug-in binary
+          # (JASS.vst3/Contents/x86_64-win/JASS.exp, JASS.lib); they are linker leftovers, not
+          # part of the product (found in the v2026.12.3 zip, 2026-12-19).
+          find "stage/${OUT}" -type f \( -name '*.exp' -o -name '*.lib' \) -print -delete
           ls -R "stage/${OUT}"
           # Never publish a zip whose plug-in bundle holds no binary.
           if ! find "stage/${OUT}/JASS.vst3/Contents" -type f \( -name '*.vst3' -o -name '*.so' -o -name 'JASS' \) 2>/dev/null | grep -q .; then

@@ -1,0 +1,56 @@
+# PR guard (Story 9.5) - fundamental paths. A pull request from outside that changes a file
+# matching one of these globs gets a VIOLATION (red check):
+#   "touches <path> - fundamental (<P-id>): discuss in an issue first"
+# It says "talk first", not "wrong". The rule ids are in docs/PRINCIPLES.md.
+#
+# Format: one rule per line, glob<TAB>P-id (one TAB). Lines starting with # are comments.
+# Glob semantics (guard.py, glob_to_regex; unit examples in guard.py --self-check):
+#   *    any characters inside one path segment - never crosses '/'
+#   ?    one character inside one path segment
+#   **   any characters across segments; 'a/**/b' also matches 'a/b'
+#   everything else is literal; the glob must match the whole path (case-sensitive).
+#
+# Deliberately NOT listed: Source/Modules/*Specs.h - a new module touches the registry and
+# CMakeLists anyway (violation, discuss first); a knob tweak inside one spec is not fundamental.
+# New binary files under Samples/, Wavetables/, DemoPresets/ give a NOTE only (licence check by
+# hand, P-PROC-5) - that list lives in guard.py (BINARY_NOTE_GLOBS).
+
+# Rack and look
+Source/UI/rack/**	P-RACK-1..3
+Source/UI/SynthySlider.h	P-RACK-3
+
+# Module system and registration order
+Source/Modules/ModuleSpec.h	P-MOD-1..3
+Source/Modules/ParamSpec.h	P-MOD-1..3
+Source/Modules/ModuleRegistry.*	P-MOD-3
+Source/Modules/AllModules.h	P-MOD-3
+Source/Audio/Parameters.h	P-STATE-2
+
+# State
+Source/Audio/PresetIO.h	P-STATE-1/4
+Source/Audio/PatternStore.h	P-STATE-5
+Source/Audio/PatternLane.h	P-STATE-5
+
+# Modulation catalogue
+Source/DSP/ModTargets.h	P-STATE-1
+Source/DSP/ModMatrixCatalog.h	P-STATE-1
+
+# Layers
+Source/Audio/LayerRouter.h	P-SCOPE-1
+Source/Audio/PatchEngine.*	P-SCOPE-1
+
+# Build, supply chain, licence
+CMakeLists.txt	P-PROC-5
+.gitmodules	P-PROC-5
+JUCE	P-PROC-5
+Source/ThirdParty/**	P-PROC-5
+LICENSE	P-PROC-5
+
+# Process files
+.github/**	P-PROC-4
+.githooks/**	P-PROC-4
+.gitignore	P-PROC-4
+.claude/**	P-PROC-4
+CLAUDE.md	P-PROC-4
+CONTRIBUTING.md	P-PROC-4
+docs/PRINCIPLES.md	P-PROC-4

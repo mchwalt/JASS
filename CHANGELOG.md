@@ -10,6 +10,134 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.4] – 2026-12-22
+
+### Added
+- **GitHub runs the selftests on every push to `develop` and every pull request** (new workflow
+  `ci.yml`, check `selftest`). Day-to-day work goes straight to `develop`, and until now nothing
+  checked it before the release workflow built `main` - which only builds and runs no test. The
+  same evening that fixed 2026.12.3 showed what slips through: release zips without the VST3 for
+  weeks, and a selftest check that failed once on a random draw. The job builds `JASS_Render` on
+  Windows (cold, no build cache: an incremental build on old objects can give a false result) and
+  runs `JASS_Render --selftest` plus the three Python selftests; a failure turns the commit or PR
+  red, lists the failed checks on the run page and sends GitHub's usual mail. It checks the logic,
+  not the sound - that is still accepted by ear. Not covered: the Standalone / VST3 wrappers and
+  the packaging, which the release workflow checks itself, and the null test (sound of the
+  shipped presets) and the VST3 host clock test, which need presets or a host. `tools/match/requirements.txt` pins
+  numpy and cma exactly, because the matcher's seeded optimiser checks can shift with new versions.
+- **Pull requests from outside are checked against the project's written principles** (new
+  workflow `pr-guard.yml`, check `guard`; rules in `docs/PRINCIPLES.md`). The repo is public, and
+  a PR that wants to change something fundamental - the rack structure, the preset format, the
+  module system, the scope - should be flagged with the reason before anyone spends an evening
+  on it; until now those rules lived mostly in the maintainer's head, and a reviewer, human or
+  machine, can only check what is written down. The check is mechanical, with no AI and no
+  secrets: a fork PR that touches a fundamental file, has no Conventional Commits title, changes
+  shipped files (`Source/`, `Resources/`, demo presets, samples, wavetables) without a CHANGELOG
+  entry or a line `not user-visible` in its description, carries an AI attribution line, adds a
+  popup menu, bumps the preset format without a gated migration, or adds a help page in one
+  language only turns red with the rule id and the file. It is information, not a gate - no
+  comment, no label, no auto-close, not a required check; the maintainer decides. Release PRs
+  `develop` -> `main` skip it, because that work is already accepted. It runs the script from
+  the target branch, never the PR's code; since a fork PR could still edit the workflow itself,
+  the maintainer's local `/pr-check <n>` runs the same script from `develop` and adds a read of
+  the diff plus an English reply draft, without posting anything. `CONTRIBUTING.md` and a new PR
+  template point to the principles. A paid classifier (Claude Approvals) would fit the same
+  yardstick later but is not used for now. The guard's own self-check runs in `ci.yml` with the
+  other selftests.
+
+- **Sustain pedal from the keyboards (Story 22.24).** A pedal plugged into the MiniLab 3 or the
+  MPK Mini IV now holds the notes you let go of, as on a piano, until you lift it. CC 64 was
+  struck because no pedal was on the desk; both keyboards in use now have a pedal jack, and the
+  piano sets and chord pads miss it most. Since 22.20 the standalone filtered CC 64 out of the
+  keyboards; it now travels with the keys on the keyboard's own internal channel, so each
+  keyboard's pedal holds only that keyboard's notes - two keyboards on two layers do not hold
+  each other's. The ARP keeps playing the pedalled keys until the lift (a new key after letting
+  go replaces them, per keyboard and per SPLIT side), because a pedal that stops the arpeggio the
+  moment the hand leaves would be useless with it; the STEP SEQ is untouched. HOLD and the pedal
+  are independent: switching HOLD off or a new HOLD chord hands the old notes to the pedal, but
+  when JASS ends HOLD to make room - a step preview, a figure starting, KEYBOARD off, an agent
+  render - the chord is cut, pedal or not, so nothing rings under what comes next. Mono GLIDE
+  stays mono: only the last note is held. Lifting the pedal no longer restarts a release that
+  is already running (the old tail used to start over at full length). A panic, a preset load
+  or a keyboard that goes (unplugged, profile or layer changed) puts the pedal up on both
+  layers - press it again afterwards; a layer that starts later is told the pedal's state, so it
+  neither misses a held pedal nor keeps a stale one. A ninth keyboard (beyond the 8 slots)
+  gets no pedal: its CC 64 / 66 would hold every channel-1 note and nothing ended them when it
+  went. Built for the standard polarity (pressed = 127); the MPK Mini IV can invert its own in
+  its global menu (`Sust`). Checked by the selftest with injected CC 64 and a null test of the
+  shipped presets (bit-identical); not yet at the instrument - no pedal is on the desk yet. In a
+  DAW CC 64 on the track's channel already reached the engine; the panic, load and layer-B
+  fixes apply there too.
+- **CROSS MOD can take the WAVETABLE as its SRC (Story 21.14).** SRC lists `WAVETABLE` after
+  OSC 1-3; DEST stays an oscillator. With CROSS MOD on, the wavetable is no longer heard dry -
+  it drives DEST: in FM its AMP sets the depth by the same rule as an OSC modulator (no new
+  knob), its FREQ the ratio, and POS (by hand, LFO or MOD MATRIX) moves the timbre while the
+  note sounds; RingMod multiplies it with DEST (AMP 0 = DEST silent). Choosing it switches the
+  WAVETABLE on, switching the WAVETABLE off switches CROSS MOD off - as with the OSCs. The story
+  started as "the SAMPLER as a CROSS MOD source" (wave scraping): three offline listening rounds
+  on drum loops, brass and bass found nothing usable - soft was inaudible, hard was harsh noise -
+  and it turned out the maintainer had meant the wavetable all along. The difference is
+  control: a sample brings its own rhythm, pitch and level that change with every file and key,
+  while a wavetable is a pitched, key-tracked, peak-normalised cycle whose movement is a knob -
+  a modulator you can play and that a preset reproduces. The SAMPLER idea is declined again.
+  Presets store the choice by label (`SrcA = "WAVETABLE"`), no format change; an older JASS
+  does not know the label and keeps SRC at its default OSC 1 - if the preset's DEST is OSC 1
+  too, it plays plain additive with the wavetable heard dry. RANDOM may roll it, with a
+  WAVETABLE AMP of at least 0.3 so a RingMod patch is not silent. A fourth SRC choice moves
+  `mixSrcA`'s normalised values: a host automation lane, or anything else that sends SRC as a
+  normalised value, points at different steps now (no shipped controller profile maps SRC). Checked
+  by the selftest and a null test of the shipped presets, and accepted by ear at the instrument.
+- **CROSS MOD has a RATIO: the SRC locked to DEST (Story 21.15).** `FREE, 1/2, 1 ... 8`; with a
+  number the SRC runs at DEST's frequency times that number, and its own FREQ knob is greyed. It
+  comes from the ear test of 21.14: an FM patch with the WAVETABLE at 7169 Hz sounded different on
+  every note. The two pitches were not drifting apart - both FREQ knobs are key-tracked - but at a
+  ratio of about 1:27 the FM reaches past half the sample rate and folds back differently on each
+  key. At 262, 523 or 785 Hz every note was alike, only FREQ moves in whole Hz, so an exact ratio
+  could not be dialled, was not readable as one, and was lost as soon as DEST's FREQ moved. RATIO
+  gives all three. FREE stays the default and plays as before: crooked ratios for bells are made
+  there, and so are the wild fold-back tones, on purpose. There is no automatic guard against
+  fold-back: the usual bandwidth rule holds only for a sine on a sine, JASS's saws and squares
+  alias a little either way. A sine on a sine at ratio 8 starts to fold around A5 with DEST at
+  262 Hz and around A4 at 523 Hz; lower ratios reach higher.
+  The SRC's own MOD MATRIX FREQ routing still acts, as a sweep of the ratio, and a vibrato on
+  DEST's FREQ moves the SRC along with it. With OSC 1 as SRC the SUB keeps following OSC 1's
+  greyed FREQ. RANDOM picks a number whenever CROSS MOD is on. RATIO is the last control in the
+  module, so the controller numbers of MODE, SRC and DEST stay; the module is one column wider to
+  keep `WAVETABLE` readable. Presets store it by label (`Ratio = "2"`), no format change - a
+  preset without it loads as FREE. Hosts see two new stepped parameters (layer A and B); changing
+  RATIO while a note sounds jumps the SRC's pitch. Checked by the selftest and null tests (the
+  shipped presets, and a set of CROSS MOD patches at FREE), and accepted at the instrument.
+
+### Fixed
+- **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the
+  2026-12-10 kit-change fix, but the selftest's command list was not, so the selftest had failed
+  since then without anyone running it; the first local run for the new CI found it.
+  The command list now lives in one file, `tools/mcp/channel_commands.txt`, and both selftests
+  check it in CI - `JASS_Render --selftest` against the commands JASS registers, the Python
+  selftest against the bridge's tools - so a command added on one side only fails CI instead
+  of going missing quietly again. A command the bridge leaves out on purpose has to say so there.
+- **The first PLUCK (SPACE) with HOLD off sounds.** With nothing playing, PLUCK switches HOLD on
+  so its drone gives the string a voice - but the pluck ran before that voice existed, and the
+  drone's own start skips the pluck by design, so the first press was silent and only the second
+  one plucked (measured: peak 0 in the first 100 ms with STRING alone). The drone that a PLUCK
+  starts now plucks the string itself. A drone started by the HOLD switch still does not.
+- **Layer B's ModWheel rings show layer B's wheel.** Since a keyboard can be pinned to B
+  (22.19 / 22.20) B has its own wheel, but the rings on B's knobs still moved with A's wheel -
+  the sound was right, the display was not. Display only.
+- **PERC stays on the figure's bar when its SYNC changes while it runs.** Turning PERC's SYNC
+  (or a PERC LOAD that switches between 1/16 and 1/8T) under a running STEP SEQ figure kept the
+  drums' step count from the old division, so their step 0 no longer fell on the figure's step 0
+  until PERC was stopped and started again. A SYNC change now re-anchors the drums the way
+  switching PERC on does: at the figure's next step both start again from step 0 together - the
+  figure jumps back to its step 0 there too, as it does when PERC starts. Without a running
+  figure nothing changes (there is no bar to rejoin), and in a DAW the host's position already
+  keeps the drums on the bar.
+- **Release zips no longer carry `JASS.exp` and `JASS.lib`** next to the VST3 binary - linker
+  leftovers of the Windows build, not part of JASS.
+- **The mouse wheel scrolls the help window.** A long help text showed a scrollbar, but the wheel
+  only worked with the pointer on the narrow bar itself: over the text the turn passed through to
+  the panel, which did nothing with it. It now scrolls anywhere on the window.
+
 ## [2026.12.3] – 2026-12-19
 
 ### Changed
@@ -919,7 +1047,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   a slot; more follow the selection without a profile, the dialog says so. From a keyboard only
   notes, pitch bend, CC 1 (mod wheel), CC 120 / 123 (all off) and CC 121 (reset) reach the sound;
   every other CC goes to its profile only - before, a hardware CC such as CC 64 also reached the
-  engines unmapped (the sustain pedal is a struck feature in JASS, so nothing is lost there). In a
+  engines unmapped (the sustain pedal was a struck feature then; since Story 22.24 CC 64 reaches
+  the sound again, on the keyboard's own channel - see 22.24 under Unreleased). In a
   DAW, for agent renders and for the screen and computer keys nothing changes - a null test of all
   30 shipped presets is bit-identical. The
   control channel's `state.get` and `voices` report `devices` instead of `bChannel`.

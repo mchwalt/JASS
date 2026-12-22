@@ -56,8 +56,10 @@ apt dependency list and the Ninja invocation). The project has never been
 built locally on Linux — GCC gets JUCE's much stricter recommended warning set
 (`-Wconversion -Wsign-conversion -Wfloat-equal …`) that MSVC's `/W4` does not.
 
-**Verification model:** there are **no unit tests**. Verification = clean
-build + running the app (and ears). The `tools/` measurement scripts and
+**Verification model:** the selftest (`JASS_Render --selftest` and the Python
+selftests) checks the logic and runs on GitHub for every push to `develop` and
+every PR ([§5](#5-ci--releases)); sound and look are still accepted by ear and
+eye — clean build + running the app. The `tools/` measurement scripts and
 one-off console harnesses (a test `.cpp` that includes a DSP header directly,
 compiled with `cl.exe` from a VS dev prompt) are the way to isolate "user
 hears nothing" from "code broken" for DSP work.
@@ -165,8 +167,9 @@ DSP with your own FFT/cmath) — with **one exception: `tools/match/`** (Story
 19.4, maintainer decision 2026-12-05) uses **numpy and the `cma` package**
 (CMA-ES), because its loop scores hundreds of renders with log-mel spectra and
 needs a real optimiser; it is never imported by any other tool. Install once:
-`python -m pip install cma` (numpy comes with it if missing). No scipy, no ML
-framework.
+`python -m pip install -r tools/match/requirements.txt` (exact pins, the same
+CI uses — the seeded CMA-ES loop checks can shift with a new numpy or cma). No
+scipy, no ML framework.
 
 | Script | Purpose |
 |---|---|
@@ -209,7 +212,80 @@ Two independent version numbers — don't conflate them:
 
 ---
 
-## 5. CI & releases (`.github/workflows/release.yml`)
+## 5. CI & releases
+
+### Selftest on every push and PR (`ci.yml`, Story 9.4)
+
+- **Trigger**: push to `develop`; pull request to `main` or `develop`.
+  `paths-ignore` is only `docs/**` and root-level `*.md` — `Resources/**/*.md`
+  is help compiled into the binary and does run CI.
+- **One job, check name `selftest`**, `windows-latest`, 30-minute timeout,
+  read-only token, no secrets; a newer push on the same ref cancels the older
+  run. It configures like the release build, builds only `JASS_Render`
+  (Release) — **no build-directory cache**, every run is a cold build (an
+  incremental build on old objects is the ODR/ABI trap from §10) — and runs,
+  from the repo root:
+  1. `build/Release/JASS_Render.exe --selftest` (exit 4 if any check failed),
+  2. `python -I tools/match/selftest.py` (numpy + cma from
+     `tools/match/requirements.txt`, exact pins),
+  3. `python -I tools/mcp/selftest.py`,
+  4. `python -I tools/patterns/jass_pattern.py --selftest`,
+  5. `python -I .github/pr-guard/guard.py --self-check` (the PR guard, below).
+  The Python setup and selftests come after the C++ steps and also run when
+  an earlier step failed, so one red run shows all failures.
+- **Reading a red run** (also after a timeout or cancel): the run's *Summary*
+  page lists every `FAIL` line plus the last lines of each selftest log (so a
+  crash without a `FAIL` line shows its tail); the logs of the selftests that
+  ran are attached as artefact `selftest-logs` (kept 7 days — a build failure
+  writes no render log). A failure that shows only on the runner (clean
+  `%AppData%\JASS`, shared machine) is a real finding — fix the test or the
+  code, never add a skip flag or a blind retry.
+- **Mail**: GitHub's default notification mails a failed run to whoever
+  pushed; nothing is configured for it.
+- **Not caught here**: the Standalone / VST3 wrappers and the packaging —
+  `release.yml` checks its own zips; the null test (`tools/rig/nulltest.py`,
+  sound of the shipped presets) and the VST3 host clock test
+  (`tools/rig/clocktest.py`) do not run in CI. Not a required status check: a red
+  release PR is information, the maintainer merges by hand.
+
+### Principles guard for outside PRs (`pr-guard.yml`, Story 9.5)
+
+- **Trigger**: pull request to `develop` or `main` (`opened`, `synchronize`,
+  `reopened`, `edited` — title and body are checked). **Fork PRs only**; a
+  same-repo PR (the release PR, bots) shows the job as skipped.
+- **Check name `guard`**, `ubuntu-latest`, read-only token, no secrets, no AI.
+  It checks out the **base** commit (never the PR code), fetches
+  `refs/pull/N/head` and runs `python -I .github/pr-guard/guard.py`; title and
+  body come from the event file (`jq`, into temp files), the rest through
+  `env:` — never as an expression in the script text. Nothing from the PR is
+  built or run.
+- **What it flags** (yardstick: [`PRINCIPLES.md`](PRINCIPLES.md)): a changed
+  file on the list in `.github/pr-guard/fundamental-paths.txt` (rack, module
+  system, preset / pattern state, mod catalogue, layers, build and licence
+  files, process files) — "discuss in an issue first"; a title that is not
+  Conventional Commits; `Source/`, `Resources/`, `DemoPresets/`, `Samples/`
+  or `Wavetables/` changed without a CHANGELOG line under `## [Unreleased]`
+  (a note only if the description has a line that is just `not
+  user-visible`; HTML comments do not count); AI attribution lines; added popup / right-click menu code;
+  a `kFormatVersion` bump without a version-gated migration line; a help file
+  added or deleted in one language only. A **violation** turns the check red,
+  a **note** is shown only. Summary table on the run page; no comment, label
+  or close; not a required check.
+- **Same script, locally**: `python -I .github/pr-guard/guard.py --base
+  <rev> --head <rev> [--title=TEXT | --title-file FILE] [--body-file FILE]
+  [--summary OUT.md]` (exit 1 on a violation). `--self-check` tests the glob
+  semantics, the regexes, that the rules file parses, the summary escaping
+  and git path unquoting, and runs every check on a throwaway git repo
+  against exact expected results; `ci.yml` runs it. The
+  `/pr-check <n>` skill (`.claude/skills/pr-check/`) runs it from the local
+  `develop` copy and adds a read of the diff plus an English reply draft —
+  read-only.
+- **Limits**: GitHub runs the workflow file *from the PR*, so a fork PR can
+  edit it to report green — that is why `/pr-check` runs the script itself.
+  First-time contributors' runs wait for "Approve and run". The workflow acts
+  on PRs to `main` only once it is on `main` (next release).
+
+### Releases (`release.yml`)
 
 - **Trigger**: push to `main` (i.e. every PR merge), with `paths-ignore` for
   `**.md`, `docs/**`, `_bmad-output/**`, `.githooks/**` — docs-only merges
@@ -228,13 +304,17 @@ Two independent version numbers — don't conflate them:
   `CMakeLists.txt` + `.gitmodules`.
 - **Release job**: downloads both zips, `gh release create v<version>` with
   generated notes.
-- **There is no PR-time CI** — breakage is discovered on `main`. Build before
-  you open a PR.
+- The release build itself runs no test — the selftest runs earlier, in
+  `ci.yml` (above), on `develop` and on the release PR.
 
 ---
 
 ## 6. Git workflow & repo conventions
 
+- **Principles**: the rules every change keeps — rack, modules, preset
+  format, audio thread, scope, process — are in
+  [`PRINCIPLES.md`](PRINCIPLES.md), each with an id that a review can cite.
+  Outside PRs are checked against them (`pr-guard.yml`, §5).
 - **Branch model**: work on `develop` (or a feature branch) → PR → `main`.
   **Never push to `main` directly** — enable the local guard once per clone:
 
@@ -267,9 +347,10 @@ Two independent version numbers — don't conflate them:
 - `.gitattributes`: `* text=auto`; `*.sh` and `.githooks/**` forced LF;
   `*.wav`, `*.jass`, images marked binary.
 - `.gitignore` highlights: `/build/`, `.vs/`, `.claude/settings.local.json`,
+  `/.claude/skills/*` except the public `pr-check` skill,
   `/_bmad` (a junction to a globally installed BMAD core), `/_bmad-output/`,
   `__pycache__/`.
-- **`_bmad-output/`** (PRD, architecture spine AD-1…AD-12, epics, 30+
+- **`_bmad-output/`** (PRD, architecture spine AD-1…AD-16, epics, 30+
   per-story implementation notes) was removed from the repository and its
   entire history before the repo went public (2026-08-31, `git filter-repo`);
   it lives on only in the maintainer's local working copies. The `docs/`
@@ -533,6 +614,12 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   unchanged (the channel checks them). The reply's `result` is the tool's
   text (JSON); a channel error is a tool error (`isError`) with the channel's
   message as it is. The session rule applies as for any client.
+- **Command list.** `tools/mcp/channel_commands.txt` lists every command the
+  channel registers; a command the bridge deliberately does not expose is
+  written `!name  reason`. `JASS_Render --selftest` compares `app.info`'s
+  list with the file and `tools/mcp/selftest.py` compares the bridge's tool
+  table with it, both in CI - a new command needs a line there and a tool
+  (or a `!` line), or CI fails.
 - **`measure {path, bpm?, grid?: 16, window?: [t0, t1], noteOff?}`** runs in the bridge
   (`tools/mcp/jass_measure.py`, also a command-line tool) and needs no JASS.
   `path` must be absolute; at most 10 min of audio (the longest render). It

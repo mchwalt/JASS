@@ -46,7 +46,7 @@ import sys
 try:
     import numpy as np
 except ImportError:   # tools/match/ only: the one exception to the standard-library rule
-    raise ImportError("tools/match needs numpy and cma: python -m pip install cma numpy") from None
+    raise ImportError("tools/match needs numpy and cma: python -m pip install -r tools/match/requirements.txt") from None
 
 _MCP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp")
 if _MCP not in sys.path:

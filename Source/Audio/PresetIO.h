@@ -19,7 +19,7 @@ namespace PresetIO
 {
     inline const juce::StringArray kWaveform   { "Sine", "Sawtooth", "Square", "Triangle", "SuperSaw" };   // append-only (21.10)
     inline const juce::StringArray kMixMode    { "Additive", "RingMod", "FM" };
-    inline const juce::StringArray kMixSrc     { "OSC 1", "OSC 2", "OSC 3" };   // Epic 5
+    inline const juce::StringArray kMixSrc     { "OSC 1", "OSC 2", "OSC 3" };   // Epic 5 - legacy flat loader only; the current SRC list (with WAVETABLE, 21.14) lives in CrossModSpecs.h
     inline const juce::StringArray kFilterType { "Off", "Lowpass", "Highpass" };
     inline const juce::StringArray kDistortion { "Off", "SoftClip", "HardClip", "Foldback" };
     inline const juce::StringArray kLfoWave    { "Sine", "Triangle", "Square", "Sawtooth", "SampleHold", "OneShot" };   // append-only

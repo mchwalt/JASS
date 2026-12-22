@@ -65,6 +65,7 @@ struct PatternLane
     std::vector<int> arpHeld;              // reused per block (reserved in bind)
 
     // ---- state between blocks -------------------------------------------------------------------
+    std::uint32_t pedalKeysLast = 0;     // 22.24: keyboards (bit = carrier) with a key down on this lane last block - the pedal's replace rule
     bool seqKeyWasHeld = false;            // edge: a figure starting from silence (quantised entry)
     int  blockRoot = -1;                   // this block's held root (laneInput -> laneOutput)
     bool blockRequantize = false;          // this block restarts on the downbeat (laneInput -> laneOutput)

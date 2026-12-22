@@ -84,6 +84,7 @@ public:
     bool& getMixModeOnRef() { return mixModeOn; }
     int& getMixSrcARef() { return mixSrcA; }   // Epic 5: RingMod/FM operands
     int& getMixSrcBRef() { return mixSrcB; }
+    int& getMixRatioRef() { return mixRatio; }   // 21.15
     PitchEnvelope& getPitchEnv() { return pitchEnv; }
     double& getPitchEnvAmountRef() { return pitchEnvAmount; }
     bool& getPitchEnvOnRef() { return pitchEnvOn; }
@@ -162,6 +163,12 @@ public:
     // play a note. A skipped voice is marked stale and, when a note starts on it inside the block,
     // pulls the push first (startNote → PatchEngine::refreshVoice) — so it starts with exactly
     // what a push every block would have left behind.
+    // Story 22.24 - the sustain pedal. `releasing`: a tail-off stopNote started this voice's release
+    // (cleared by startNote and the hard stop). While `skipTailStop` is set a tail-off stopNote does
+    // nothing: PedalSynth sets it around the pedal lift on the voices already releasing, so the lift
+    // never restarts a running release (no double release). Audio thread.
+    bool isReleasing() const noexcept           { return releasing; }
+    void setSkipTailStop (bool skip) noexcept   { skipTailStop = skip; }
     void setEngine(PatchEngine* e) noexcept { engine = e; }
     void markParamsStale() noexcept         { paramsStale = true; }
     void clearParamsStale() noexcept        { paramsStale = false; }
@@ -237,8 +244,9 @@ private:
     MixMode mixMode = MixMode::RingMod;   // only meaningful when mixModeOn; off => additive
     bool adsrOn = true;      // false => envelope bypassed (constant gain) — Story 2.4
     bool mixModeOn = false;  // false => oscillators summed additively (the "Additive" default)
-    int mixSrcA = 0;         // Epic 5: RingMod/FM operand A (0..2 => OSC 1/2/3); default OSC1
+    int mixSrcA = 0;         // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14); default OSC1
     int mixSrcB = 1;         // operand B; default OSC2 (== prior fixed OSC1<->OSC2 coupling)
+    int mixRatio = 0;        // 21.15: 0 = FREE, else SRC = DEST x mixRatioFactor(mixRatio)
     double pitchEnvAmount = 0.0;  // semitones at full envelope (bipolar); 0 => no pitch sweep
     bool   pitchEnvOn = false;    // false => pitch envelope bypassed
 
@@ -300,4 +308,6 @@ private:
     // 12.4: with the ADSR module OFF, the bypass gate is held open while the SAMPLER plays its
     // own release fade (isRingingOut) — released when the fade is spent (see renderNextBlock).
     bool samplerTailHold = false;
+    bool releasing = false;      // 22.24: in the release a tail-off stopNote started
+    bool skipTailStop = false;   // 22.24: the pedal lift skips this voice (it is already releasing)
 };

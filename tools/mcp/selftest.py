@@ -29,11 +29,26 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import jass_measure   # noqa: E402
 
-# Every command Source/Control/ControlCommands.cpp registers (DEVELOPER_GUIDE §7.4).
-CHANNEL_COMMANDS = ["session.begin", "session.end", "session.status", "app.info", "app.reset", "rack.reset",
-                    "param.list", "param.get", "param.set", "module.enable", "preset.list", "preset.load",
-                    "preset.save", "sampler.wait", "pattern.get", "pattern.set", "note.on", "note.off",
-                    "notes.off", "state.get", "state.set", "render", "window.capture"]
+
+def read_channel_commands(path=os.path.join(HERE, "channel_commands.txt")):
+    """tools/mcp/channel_commands.txt: every command Source/Control/ControlCommands.cpp registers
+    (DEVELOPER_GUIDE §7.4; JASS_Render --selftest checks app.info against the same file).
+    Returns (all commands, the ones the bridge deliberately does not expose: "!name  reason")."""
+    every, hidden = [], []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name = line.lstrip("!").split()[0]
+            every.append(name)
+            if line.startswith("!"):
+                hidden.append(name)
+    return every, hidden
+
+
+CHANNEL_COMMANDS, HIDDEN_COMMANDS = read_channel_commands()
+EXPOSED_COMMANDS = [c for c in CHANNEL_COMMANDS if c not in HIDDEN_COMMANDS]
 SESSION_ERROR = "param.set changes the sound: send session.begin first (session.end brings the player's sound back)"
 
 failures = []
@@ -199,11 +214,13 @@ def bridge_checks():
 
         tools = c.request("tools/list").get("result", {}).get("tools", [])
         names = {t["name"] for t in tools}
-        for cmd in CHANNEL_COMMANDS:
+        for cmd in EXPOSED_COMMANDS:
             check(cmd.replace(".", "_") in names, f"tools/list: {cmd} present")
+        for cmd in HIDDEN_COMMANDS:
+            check(cmd.replace(".", "_") not in names, f"tools/list: {cmd} deliberately absent")
         check("measure" in names, "tools/list: measure present")
         check("help" in names, "tools/list: help present")
-        check(len(names) == len(CHANNEL_COMMANDS) + 2, f"tools/list: {len(names)} tools, expected {len(CHANNEL_COMMANDS) + 2}")
+        check(len(names) == len(EXPOSED_COMMANDS) + 2, f"tools/list: {len(names)} tools, expected {len(EXPOSED_COMMANDS) + 2}")
         mdesc = next((t.get("description", "") for t in tools if t["name"] == "measure"), "")
         for field in ("centroidHz", "hfRatioDb", "lowRatioDb", "widthCorr", "decayS"):
             check(field in mdesc, f"tools/list: measure description names {field}")
@@ -555,7 +572,20 @@ def timbre_checks(c, tmp, sr):
           ("centroidHz", "hfRatioDb", "lowRatioDb", "widthCorr", "decayS")), "silence: timbre fields null")
 
 
+def command_list_checks():
+    """The bridge's tool table against channel_commands.txt, both directions (no JASS needed)."""
+    import jass_mcp
+    table = [c[0] for c in jass_mcp.COMMANDS]
+    check(len(CHANNEL_COMMANDS) == len(set(CHANNEL_COMMANDS)), "channel_commands.txt: no command twice")
+    check(len(table) == len(set(table)), "jass_mcp.py: no command twice in the tool table")
+    missing = sorted(set(EXPOSED_COMMANDS) - set(table))
+    extra = sorted(set(table) - set(EXPOSED_COMMANDS))
+    check(not missing, f"channel_commands.txt commands without a tool in jass_mcp.py: {missing}")
+    check(not extra, f"jass_mcp.py tools for commands not in channel_commands.txt (or marked '!'): {extra}")
+
+
 def main():
+    command_list_checks()
     with tempfile.TemporaryDirectory() as tmp:
         busy_checks()
         c = bridge_checks()
