@@ -7,6 +7,12 @@
 enum class WaveformType { Sine, Sawtooth, Square, Triangle, SuperSaw };   // append-only (index == the WAVE choice)
 enum class MixMode { RingMod, FM };   // "Additive" (no coupling) = CROSS MOD module disabled (mixModeOn=false)
 
+// CROSS MOD RATIO (Story 21.15): the choice index -> SRC frequency / DEST frequency. 0 = FREE (the
+// SRC plays its own FREQ), 1 = 1/2, 2..9 = 1..8 (CrossModSpecs.h lists the labels in this order).
+inline double mixRatioFactor(int choice) { return choice == 1 ? 0.5 : (double) (choice - 1); }
+// Does RATIO set the SRC's frequency? The voice and the editor (greyed FREQ) ask the same question.
+inline bool mixRatioDrivesSrc(bool mixOn, int src, int dest, int choice) { return mixOn && src != dest && choice > 0; }
+
 class Oscillator
 {
 public:

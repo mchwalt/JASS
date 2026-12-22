@@ -77,7 +77,7 @@ COMMANDS = [
     ("param.list", "Every parameter: id, name, kind, plain value, text, min/max/default, choices. Layer B ids start with 'b'.",
      {"prefix": {"type": "string", "description": "only ids starting with this"}}, []),
     ("param.get", "One parameter by id.", {"id": {"type": "string"}}, ["id"]),
-    ("param.set", "A knob move in plain units (choice: its text first, else its index - 24 on SLOPE is the choice '24'; switch: true/false). Out of range is clamped and reported." + _SESSION,
+    ("param.set", "A knob move in plain units (choice: its text first, else its index - 24 on SLOPE is the choice '24'; write a choice back by its text, not by the value read; switch: true/false). Out of range is clamped and reported." + _SESSION,
      {"id": {"type": "string"}, "value": {"type": ["number", "string", "boolean"], "description": "number, choice text, or switch value"}}, ["id", "value"]),
     ("module.enable", "Switch a module on/off: module id (filter, osc1, bfilter = layer B) or its switch id (filterOn). On also shows it in the rack." + _SESSION,
      {"id": {"type": "string"}, "on": _SWITCH, "layer": {"type": "string", "enum": ["A", "B"]}}, ["id", "on"]),

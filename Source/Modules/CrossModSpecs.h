@@ -13,7 +13,7 @@ namespace Modules
         m.id = "mixmode"; m.title = "CROSS MOD"; m.persistObject = "CrossMod"; m.enableParamId = "mixModeOn";
         // CROSS MOD shapes the oscillators (RingMod/FM) — it is a modulator, not a sound source,
         // so it lives in the MODULATION zone (user decision 2026-07-19).
-        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W5H1;
+        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W6H1;   // W6 since 21.15: a 4th combo at W5 cuts "WAVETABLE" off
         m.defaultVisible = false;   // Story 7.3: used by no preset — see SubSpecs.h for the reasoning
         m.params = {
             { "mixModeOn", "On",   "",      ParamSpec::Kind::Bool },   // default off => additive
@@ -24,6 +24,9 @@ namespace Modules
             // consumed as the modulator while CROSS MOD is on; DEST stays an OSC.
             { "mixSrcA",   "SrcA", "SRC",  ParamSpec::Kind::Choice, {}, 0.0f, { "OSC 1", "OSC 2", "OSC 3", "WAVETABLE" } },
             { "mixSrcB",   "SrcB", "DEST", ParamSpec::Kind::Choice, {}, 1.0f, { "OSC 1", "OSC 2", "OSC 3" } },   // default OSC 2
+            // 21.15: SRC locked to DEST x ratio; FREE = the SRC's own FREQ. Last, so the controller
+            // numbers of MODE / SRC / DEST stay. Order == mixRatioFactor (DSP/Oscillator.h).
+            { "mixRatio",  "Ratio", "RATIO", ParamSpec::Kind::Choice, {}, 0.0f, { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" } },
         };
         return m;
     }

@@ -81,7 +81,7 @@ by accident.
   2026-12-21/22 (a drum loop on a saw at depth 2/4/8; Brass and Bass on a sine at 0.25-1;
   one round through a 12 dB low-pass + ADSR): soft was inaudible, hard was harsh noise - the
   sample's own rhythm, pitch and level decide the sound, not the player. Declined again; the
-  maintainer's intention was always the WAVETABLE as the source (Story 21.14, on `develop`, ear test pending).
+  maintainer's intention was always the WAVETABLE as the source (Story 21.14, on `develop`, accepted by ear 2026-12-22).
 - **Audio-rate formant FM** (Gemini, 2026-08). The formant filter itself shipped 2026-07;
   modulating the formant frequencies at audio rate would need a direct engine path (the
   matrix runs at block rate) — engine surgery for a niche growl sound. Offline listening
@@ -94,10 +94,11 @@ by accident.
 
 ## Shipped since the last groom (removed above)
 
-- **WAVETABLE as the CROSS MOD source (Story 21.14, 2026-12-22)** — on `develop`, ear test
-  pending (rolled back if it does not hold up): `WAVETABLE` appended to CROSS MOD's SRC;
+- **WAVETABLE as the CROSS MOD source (Story 21.14, 2026-12-22)** — on `develop`,
+  accepted by ear 2026-12-22: `WAVETABLE` appended to CROSS MOD's SRC;
   consumed as the modulator while CROSS MOD is on, its AMP is the FM depth (the OSC rule), POS
-  moves the timbre. Not accepted yet.
+  moves the timbre.
+- **CROSS MOD RATIO (Story 21.15, 2026-12-22)** — on `develop`, ear test pending: SRC locked to DEST × 1/2, 1–8; FREE = its own FREQ.
 
 - **LFO shapes S&H + One-Shot**, **Chaos mod source (Lorenz)** and the **QUANT scale
   mask** — the "LFO expansion" story, merged 2026-08-18 (PR #48).

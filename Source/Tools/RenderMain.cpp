@@ -2702,6 +2702,260 @@ namespace
         }
     }
 
+    // ---- Story 21.15: CROSS MOD RATIO - the SRC locked to DEST x a whole number -----------------------
+    void mixRatioChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CROSS MOD RATIO (Story 21.15)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        const juce::StringArray labels { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" };
+        const double factors[10] = { 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
+        enum { kFree = 0, kHalf = 1, kOne = 2, kTwo = 3, kThree = 4 };
+
+        {   // the choice: last in the body, FREE by default, labels == factors; when RATIO drives the SRC
+            const auto& ps = Modules::crossmod().params;
+            bool ok = ps.back().id == juce::String (ID::mixRatio) && ps.back().choices == labels && ps.back().defaultValue == 0.0f;
+            for (int i = 1; i < 10; ++i) ok = ok && mixRatioFactor (i) == factors[i];
+            Rig r;
+            expect (ok && raw (r, ID::mixRatio) == 0.0f && raw (r, bp + ID::mixRatio) == 0.0f,
+                    "RATIO is the last CROSS MOD control, FREE by default on A and B, label order == factor order");
+            expect (mixRatioDrivesSrc (true, 0, 1, kTwo) && mixRatioDrivesSrc (true, 3, 0, kHalf) && ! mixRatioDrivesSrc (true, 0, 1, kFree)
+                        && ! mixRatioDrivesSrc (false, 0, 1, kTwo) && ! mixRatioDrivesSrc (true, 1, 1, kTwo),
+                    "RATIO drives the SRC only with CROSS MOD on, SRC != DEST and a number set");
+        }
+        {   // persistence by label, A and B; a preset without the field keeps FREE
+            Rig built;
+            setParam (*built.p, ID::layerFocus, 2.0f);
+            setParam (*built.p, ID::mixRatio, (float) kHalf); setParam (*built.p, bp + ID::mixRatio, (float) kTwo);
+            const auto var = PresetIO::toVar (built.p->getAPVTS(), "ratio");
+            const auto json = juce::JSON::toString (var, false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            expect (var["LayerA"]["CrossMod"]["Ratio"].toString() == "1/2" && var["LayerB"]["CrossMod"]["Ratio"].toString() == "2"
+                        && juce::roundToInt (raw (fresh, ID::mixRatio)) == kHalf && juce::roundToInt (raw (fresh, bp + ID::mixRatio)) == kTwo,
+                    "save -> load: Ratio written as '1/2' (A) and '2' (B) and read back");
+            auto old = juce::JSON::parse (json);
+            for (const char* lay : { "LayerA", "LayerB" })
+                old[juce::Identifier (lay)]["CrossMod"].getDynamicObject()->removeProperty ("Ratio");
+            Rig older;
+            PresetIO::applyVar (older.p->getAPVTS(), old);
+            expect (raw (older, ID::mixRatio) == 0.0f && raw (older, bp + ID::mixRatio) == 0.0f, "a preset without Ratio loads as FREE");
+        }
+
+        // Sine SRC (crooked FREQ unless said) onto sine DEST at 262 Hz, nothing else sounding.
+        struct P { int ratio = 0; float srcFreq = 300.0f; int src = 1; int dest = 0; int mode = (int) MixMode::FM; bool mixOn = true;
+                   const char* slotModule = nullptr; int slotParam = 0; float srcDual = 0.0f, destDual = 0.0f; bool layerB = false;
+                   bool bend = false; float pitchEnv = 0.0f; bool fromNoteOn = false; bool sub = false; float destAmp = 0.6f; };
+        constexpr float kDestHz = 262.0f;
+        auto held = [&] (const P& p, int note = 60, double seconds = 2.0)
+        {
+            Rig r;
+            const juce::String pre = p.layerB ? bp : juce::String();
+            if (p.layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn,
+                                     ID::bitcrushOn, ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) (int) OutputMode::StereoPan);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::mixSrcA, (float) p.src); setParam (*r.p, pre + ID::mixSrcB, (float) p.dest);
+            setParam (*r.p, pre + ID::mixMode, (float) p.mode); setParam (*r.p, pre + ID::mixRatio, (float) p.ratio);
+            for (int i = 0; i < 3; ++i)
+            {
+                const juce::String on = pre + ID::oscOn (i + 1);
+                setParam (*r.p, on, i == p.src || i == p.dest ? 1.0f : 0.0f);
+                setParam (*r.p, pre + ID::oscWave (i + 1), (float) (int) WaveformType::Sine);
+                setParam (*r.p, pre + ID::oscFreq (i + 1), i == p.src ? p.srcFreq : kDestHz);
+                setParam (*r.p, pre + ID::oscUniVoices (i + 1), 1.0f); setParam (*r.p, pre + ID::oscUniDetune (i + 1), 0.0f);
+                setParam (*r.p, pre + ID::oscFeedback (i + 1), 0.0f);  setParam (*r.p, pre + ID::oscPan (i + 1), 0.0f);
+                setParam (*r.p, pre + ID::oscDual (i + 1), i == p.src ? p.srcDual : i == p.dest ? p.destDual : 0.0f);
+                setParam (*r.p, pre + ID::oscAmp (i + 1), i == p.dest ? p.destAmp : 0.6f);
+            }
+            setParam (*r.p, pre + ID::subOn, p.sub ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::pitchEnvOn, p.pitchEnv != 0.0f ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::pitchEnvAmount, p.pitchEnv); setParam (*r.p, pre + ID::pitchEnvTime, 0.5f);
+            setParam (*r.p, pre + ID::wavetableOn, p.src == 3 ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::wavetableFreq, p.srcFreq); setParam (*r.p, pre + ID::wavetableAmp, 0.6f);
+            setParam (*r.p, pre + ID::wavetablePan, 0.0f);
+            if (p.slotModule != nullptr)   // Velocity at 127 = a steady +1 octave on a FREQ
+            {
+                setParam (*r.p, pre + ID::modMatrixOn, 1.0f);
+                setParam (*r.p, pre + ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                setParam (*r.p, pre + ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel (p.slotModule));
+                setParam (*r.p, pre + ID::modSlotParam (1),  (float) p.slotParam);
+                setParam (*r.p, pre + ID::modSlotAmount (1), 1.0f);
+            }
+            setParam (*r.p, pre + ID::mixModeOn, p.mixOn ? 1.0f : 0.0f);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 1.0f) } });
+            r.block ({ { 0, juce::MidiMessage::pitchWheel (1, p.bend ? 16383 : 8192) } });   // always a block: every render starts at the same time
+            if (! p.fromNoteOn) r.run (0.2);
+            return renderLR (r, seconds);
+        };
+        auto same = [] (const LR& x, const LR& y) { return powerOf (x) > 1.0e-4 && x.l == y.l && x.r == y.r; };
+        auto keyHz = [] (int note) { return kDestHz * std::pow (2.0, (note - 60) / 12.0); };
+        // The share of the (Hann-windowed) power that sits on the lines k x hz, k = 0..60 below Nyquist.
+        auto onGrid = [] (const LR& x, double hz)
+        {
+            const std::vector<double> v (x.l.begin(), x.l.end());
+            const double n = (double) v.size();
+            double total = 0.0, lines = 0.0;
+            for (size_t i = 0; i < v.size(); ++i)
+            {
+                const double w = 0.5 - 0.5 * std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (n - 1.0));
+                total += v[i] * v[i] * w * w;
+            }
+            total *= 8.0 / (3.0 * n);   // the Hann window's own power
+            for (int k = 0; k <= 60 && k * hz < 0.5 * kSampleRate; ++k)
+            {
+                const double a = hannGoertzel (v, k * hz) * (k == 0 ? 2.0 : 4.0) / n;
+                lines += k == 0 ? a * a : 0.5 * a * a;
+            }
+            return lines / std::max (total, 1.0e-30);
+        };
+        // A line's level against the strongest of the first eight grid lines.
+        auto line = [] (const LR& x, double hz, double mult)
+        {
+            const std::vector<double> v (x.l.begin(), x.l.end());
+            double top = 0.0;
+            for (int k = 1; k <= 16; ++k) top = std::max (top, hannGoertzel (v, 0.5 * k * hz));
+            return hannGoertzel (v, mult * hz) / std::max (top, 1.0e-30);
+        };
+        constexpr double kPresent = 0.05, kAbsent = 0.002;
+
+        for (const int note : { 48, 72 })   // C3, C5
+        {
+            const double f = keyHz (note);
+            const juce::String key = note == 48 ? "C3" : "C5";
+            P p;
+            const auto free = held (p, note);
+            p.ratio = kOne;   const auto one  = held (p, note);
+            p.ratio = kTwo;   const auto two  = held (p, note);
+            p.ratio = kHalf;  const auto half = held (p, note);
+            std::cout << "        " << key << ", FM: power on the grid - FREE (300 Hz) " << onGrid (free, f) << ", 1 " << onGrid (one, f) << ", 2 "
+                      << onGrid (two, f) << ", 1/2 " << onGrid (half, 0.5 * f) << "; line 2f / 4f at 2: " << line (two, f, 2.0) << " / "
+                      << line (two, f, 4.0) << ", 2f at 1: " << line (one, f, 2.0) << ", 0.5f / 1.5f at 1/2: " << line (half, f, 0.5) << " / "
+                      << line (half, f, 1.5) << std::endl;
+            expect (onGrid (free, f) < 0.8 && onGrid (free, 0.5 * f) < 0.8, (key + ": FREE with a crooked SRC FREQ is off the grid (negative control)").toRawUTF8());
+            expect (onGrid (two, f) > 0.999 && line (two, f, 3.0) > kPresent && line (two, f, 2.0) < kAbsent && line (two, f, 4.0) < kAbsent,
+                    (key + ": RATIO 2 - on the grid, odd harmonics only (3f there, 2f and 4f not)").toRawUTF8());
+            expect (onGrid (one, f) > 0.999 && line (one, f, 2.0) > kPresent, (key + ": RATIO 1 - on the grid, 2f there").toRawUTF8());
+            expect (onGrid (half, 0.5 * f) > 0.999 && line (half, f, 0.5) > kPresent && line (half, f, 1.5) > kPresent,
+                    (key + ": RATIO 1/2 - on the grid of the SRC, 0.5f and 1.5f there").toRawUTF8());
+
+            P w; w.src = 3;
+            const auto wFree = held (w, note);
+            w.ratio = kThree; const auto wThree = held (w, note);
+            std::cout << "        " << key << ", SRC WAVETABLE: FREE " << onGrid (wFree, f) << ", 3 " << onGrid (wThree, f)
+                      << "; line 2f / 3f / 4f at 3: " << line (wThree, f, 2.0) << " / " << line (wThree, f, 3.0) << " / " << line (wThree, f, 4.0) << std::endl;
+            expect (onGrid (wFree, f) < 0.8 && onGrid (wThree, f) > 0.999 && line (wThree, f, 2.0) > kPresent && line (wThree, f, 4.0) > kPresent
+                        && line (wThree, f, 3.0) < kAbsent,
+                    (key + ": SRC WAVETABLE, RATIO 3 - on the grid with 2f and 4f, not 3f; FREE is off it").toRawUTF8());
+        }
+
+        // Exact: a ratio is what FREE plays with the SRC's FREQ dialled there (a factor of 2 is exact in
+        // binary) - every SRC / DEST order, both modes, pairs, layer B.
+        struct Case { const char* name; P p; };
+        std::vector<Case> cases;
+        for (const int mode : { (int) MixMode::FM, (int) MixMode::RingMod })
+        {
+            const bool fm = mode == (int) MixMode::FM;
+            P p; p.mode = mode;
+            cases.push_back ({ fm ? "FM OSC 2 -> 1" : "RING OSC 2 -> 1", p });
+            p.src = 0; p.dest = 2;  cases.push_back ({ fm ? "FM OSC 1 -> 3" : "RING OSC 1 -> 3", p });
+            p.src = 3; p.dest = 1;  cases.push_back ({ fm ? "FM WAVETABLE -> 2" : "RING WAVETABLE -> 2", p });
+            p.src = 1; p.dest = 0; p.srcDual = 20.0f;  cases.push_back ({ fm ? "FM DUAL SRC" : "RING DUAL SRC", p });
+            p.srcDual = 0.0f; p.destDual = 20.0f;      cases.push_back ({ fm ? "FM DUAL DEST" : "RING DUAL DEST", p });
+            p.destDual = 0.0f; p.layerB = true;        cases.push_back ({ fm ? "FM, layer B" : "RING, layer B", p });
+            p.src = 3;                                 cases.push_back ({ fm ? "FM WAVETABLE, layer B" : "RING WAVETABLE, layer B", p });
+        }
+        for (const auto& c : cases)
+        {
+            auto at = [&] (int ratio, float srcFreq) { P p = c.p; p.ratio = ratio; p.srcFreq = srcFreq; return held (p, 67, 0.5); };
+            const auto two = at (kTwo, 300.0f);
+            expect (same (at (kOne, kDestHz), at (kFree, kDestHz)), (juce::String (c.name) + ": RATIO 1 with SRC FREQ == DEST FREQ == FREE, bit for bit").toRawUTF8());
+            expect (same (two, at (kFree, 2.0f * kDestHz)) && same (at (kHalf, 300.0f), at (kFree, 0.5f * kDestHz))
+                        && ! same (two, at (kFree, 300.0f)),
+                    (juce::String (c.name) + ": RATIO 2 / 1/2 with SRC FREQ 300 == FREE with SRC FREQ at 2 x / 0.5 x DEST, bit for bit").toRawUTF8());
+        }
+
+        {   // the matrix: the SRC's own pitch slot rides on the ratio, the global one moves both once
+            auto with = [&] (int src, int ratio, const char* module, int param)
+            { P p; p.src = src; p.ratio = ratio; p.slotModule = module; p.slotParam = param; return held (p, 60, 0.5); };
+            for (const int src : { 1, 3 })
+            {
+                const bool osc = src == 1;
+                const auto plain = with (src, kOne, nullptr, 0);
+                const auto own = osc ? with (src, kOne, "OSC 2", 3) : with (src, kOne, "WAVETABLE", 2);
+                expect (same (own, with (src, kTwo, nullptr, 0)) && ! same (own, plain),
+                        osc ? "MOD MATRIX > OSC 2 (SRC) FREQ +1 octave: RATIO 1 plays as RATIO 2"
+                            : "MOD MATRIX > WAVETABLE (SRC) FREQ +1 octave: RATIO 1 plays as RATIO 2");
+                const auto dest = with (src, kOne, "OSC 1", 3);
+                expect (same (dest, with (src, kOne, "Alle OSC", 3)) && ! same (dest, plain),
+                        osc ? "MOD MATRIX > OSC 1 (DEST) FREQ +1 octave at RATIO 1: OSC 2 as SRC follows (== Alle OSC)"
+                            : "MOD MATRIX > OSC 1 (DEST) FREQ +1 octave at RATIO 1: the WAVETABLE as SRC follows (== Alle OSC)");
+            }
+            P pair; pair.ratio = kOne; pair.srcDual = 20.0f;
+            P pairSlot = pair; pairSlot.slotModule = "OSC 2"; pairSlot.slotParam = 3;
+            P pairTwo = pair; pairTwo.ratio = kTwo;
+            const auto slotted = held (pairSlot, 60, 0.5);
+            expect (same (slotted, held (pairTwo, 60, 0.5)) && ! same (slotted, held (pair, 60, 0.5)),
+                    "MOD MATRIX > a DUAL SRC's FREQ +1 octave: RATIO 1 plays as RATIO 2");
+            for (const int src : { 1, 3 })
+            {
+                P g; g.src = src; g.ratio = kTwo; g.slotModule = "Alle OSC"; g.slotParam = 3;
+                P ref = g; ref.ratio = kFree; ref.srcFreq = 2.0f * kDestHz;
+                expect (same (held (g, 60, 0.5), held (ref, 60, 0.5)),
+                        src == 1 ? "MOD MATRIX > Alle OSC FREQ: moves SRC and DEST together, once" : "MOD MATRIX > Alle OSC FREQ, SRC WAVETABLE: moves both together, once");
+            }
+        }
+        for (const int src : { 1, 3 })   // bend and PITCH ENV reach the SRC through DEST, once
+            for (const bool bend : { true, false })
+            {
+                P p; p.src = src; p.ratio = kTwo; p.fromNoteOn = ! bend;   // PITCH ENV: while it moves
+                P moved = p; moved.bend = bend; moved.pitchEnv = bend ? 0.0f : 12.0f;
+                P ref = moved; ref.ratio = kFree; ref.srcFreq = 2.0f * kDestHz;
+                const auto x = held (moved, 60, 0.4);
+                expect (same (x, held (ref, 60, 0.4)) && ! same (x, held (p, 60, 0.4)),
+                        (juce::String (bend ? "full pitch bend" : "PITCH ENV +12") + ", SRC " + (src == 1 ? "OSC 2" : "WAVETABLE")
+                         + ": RATIO 2 == FREE with SRC FREQ at 2 x DEST, bit for bit").toRawUTF8());
+            }
+        {   // SUB keeps OSC 1's own (greyed) FREQ while OSC 1 is the SRC; DEST silent, so only SUB sounds
+            P p; p.src = 0; p.dest = 1; p.sub = true; p.destAmp = 0.0f; p.ratio = kTwo;
+            P free = p; free.ratio = kFree;
+            P other = p; other.srcFreq = 400.0f;
+            const auto x = held (p, 60, 0.5);
+            expect (same (x, held (free, 60, 0.5)) && ! same (x, held (other, 60, 0.5)),
+                    "SUB with OSC 1 as SRC: RATIO 2 == FREE bit for bit, OSC 1's FREQ still moves it");
+        }
+        for (const int src : { 1, 3 })   // CROSS MOD off: the SRC plays its own FREQ
+        {
+            P off; off.src = src; off.mixOn = false;
+            P offTwo = off; offTwo.ratio = kTwo;
+            expect (same (held (offTwo, 60, 0.5), held (off, 60, 0.5)),
+                    src == 1 ? "CROSS MOD off with RATIO 2: OSC 2 plays its own FREQ (== FREE)" : "CROSS MOD off with RATIO 2: the WAVETABLE plays its own FREQ (== FREE)");
+        }
+        for (const bool onB : { false, true })   // RANDOM: a number whenever CROSS MOD is on
+        {
+            Rig r;
+            if (onB) setParam (*r.p, ID::layerFocus, 1.0f);
+            const juce::String pre = onB ? bp : juce::String();
+            int seen = 0, rolls = 0; bool ok = true;
+            for (; rolls < 2000 && seen < 60; ++rolls)   // without the rule FREE comes 1 time in 10
+            {
+                r.p->randomize();
+                if (raw (r, pre + ID::mixModeOn) > 0.5f)
+                {
+                    ++seen;
+                    const int ratio = juce::roundToInt (raw (r, pre + ID::mixRatio));
+                    ok = ok && ratio >= 1 && ratio <= 9;
+                }
+            }
+            std::cout << "        RANDOM on layer " << (onB ? "B" : "A") << ": CROSS MOD on in " << seen << " of " << rolls << " rolls" << std::endl;
+            expect (seen > 0 && ok, onB ? "RANDOM on layer B: CROSS MOD on -> RATIO is a number, never FREE" : "RANDOM: CROSS MOD on -> RATIO is a number, never FREE");
+        }
+    }
+
     void bendChecks()
     {
         using namespace Parameters;
@@ -6548,6 +6802,11 @@ namespace
             expect (slopeIs (R"({"id":"filterSlope","value":0})", 0.0f),    "param.set SLOPE 0 -> index 0");
             expect (slopeIs (R"({"id":"filterSlope","value":"1"})", 1.0f),  "param.set SLOPE '1' (text) -> index 1");
             expect (errHas (cmd ("param.set", R"({"id":"filterSlope","value":36})"), "choices"), "param.set SLOPE 36 -> error listing the choices");
+            // 21.15: RATIO's labels are numbers that differ from their indices.
+            expect (okOf (cmd ("param.set", R"({"id":"mixRatio","value":4})")) && raw (ID::mixRatio) == 5.0f,
+                    "param.set RATIO 4 (number) -> the choice '4', not index 4");
+            expect (okOf (cmd ("param.set", R"({"id":"mixRatio","value":"1/2"})")) && raw (ID::mixRatio) == 1.0f,
+                    "param.set RATIO '1/2' (text) -> the choice '1/2'");
         }
         {
             expect (okOf (cmd ("param.set", R"({"id":"filterOn","value":"off"})")) && raw (ID::filterOn) < 0.5f
@@ -8752,6 +9011,7 @@ int main (int argc, char* argv[])
         roundChecks();
         dualChecks();
         wavetableSrcChecks();
+        mixRatioChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

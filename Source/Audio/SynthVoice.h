@@ -84,6 +84,7 @@ public:
     bool& getMixModeOnRef() { return mixModeOn; }
     int& getMixSrcARef() { return mixSrcA; }   // Epic 5: RingMod/FM operands
     int& getMixSrcBRef() { return mixSrcB; }
+    int& getMixRatioRef() { return mixRatio; }   // 21.15
     PitchEnvelope& getPitchEnv() { return pitchEnv; }
     double& getPitchEnvAmountRef() { return pitchEnvAmount; }
     bool& getPitchEnvOnRef() { return pitchEnvOn; }
@@ -245,6 +246,7 @@ private:
     bool mixModeOn = false;  // false => oscillators summed additively (the "Additive" default)
     int mixSrcA = 0;         // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14); default OSC1
     int mixSrcB = 1;         // operand B; default OSC2 (== prior fixed OSC1<->OSC2 coupling)
+    int mixRatio = 0;        // 21.15: 0 = FREE, else SRC = DEST x mixRatioFactor(mixRatio)
     double pitchEnvAmount = 0.0;  // semitones at full envelope (bipolar); 0 => no pitch sweep
     bool   pitchEnvOn = false;    // false => pitch envelope bypassed
 

@@ -1354,6 +1354,11 @@ void SynthyProcessor::randomizeLayerA()
         && (int) *apvts.getRawParameterValue(ID::mixSrcA) == 3
         && *apvts.getRawParameterValue(ID::wavetableAmp) < 0.3f)
         set(ID::wavetableAmp, 0.3f + rng.nextFloat() * 0.5f);
+
+    // 21.15: with CROSS MOD on, RATIO is one of the numbers, never FREE - a random SRC FREQ against a
+    // random DEST FREQ is a crooked ratio; a number starts in tune (a matrix slot on the SRC's FREQ still bends it).
+    if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f)
+        set(ID::mixRatio, (float) rng.nextInt(juce::Range<int>(1, 10)));   // 1/2, 1..8
 }
 
 const std::vector<std::pair<juce::String, float>>& SynthyProcessor::initPatchOverrides()

@@ -86,6 +86,26 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   normalised value, points at different steps now (no shipped controller profile maps SRC). Checked
   by the selftest and a null test of the shipped presets; the sound is for the ear at the
   instrument.
+- **CROSS MOD has a RATIO: the SRC locked to DEST (Story 21.15).** `FREE, 1/2, 1 ... 8`; with a
+  number the SRC runs at DEST's frequency times that number, and its own FREQ knob is greyed. It
+  comes from the ear test of 21.14: an FM patch with the WAVETABLE at 7169 Hz sounded different on
+  every note. The two pitches were not drifting apart - both FREQ knobs are key-tracked - but at a
+  ratio of about 1:27 the FM reaches past half the sample rate and folds back differently on each
+  key. At 262, 523 or 785 Hz every note was alike, only FREQ moves in whole Hz, so an exact ratio
+  could not be dialled, was not readable as one, and was lost as soon as DEST's FREQ moved. RATIO
+  gives all three. FREE stays the default and plays as before: crooked ratios for bells are made
+  there, and so are the wild fold-back tones, on purpose. There is no automatic guard against
+  fold-back: the usual bandwidth rule holds only for a sine on a sine, JASS's saws and squares
+  alias a little either way. A sine on a sine at ratio 8 starts to fold around A5 with DEST at
+  262 Hz and around A4 at 523 Hz; lower ratios reach higher.
+  The SRC's own MOD MATRIX FREQ routing still acts, as a sweep of the ratio, and a vibrato on
+  DEST's FREQ moves the SRC along with it. With OSC 1 as SRC the SUB keeps following OSC 1's
+  greyed FREQ. RANDOM picks a number whenever CROSS MOD is on. RATIO is the last control in the
+  module, so the controller numbers of MODE, SRC and DEST stay; the module is one column wider to
+  keep `WAVETABLE` readable. Presets store it by label (`Ratio = "2"`), no format change - a
+  preset without it loads as FREE. Hosts see two new stepped parameters (layer A and B); changing
+  RATIO while a note sounds jumps the SRC's pitch. Checked by the selftest and null tests (the
+  shipped presets, and a set of CROSS MOD patches at FREE); not yet by ear.
 
 ### Fixed
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the

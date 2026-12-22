@@ -59,6 +59,7 @@ namespace Parameters
         constexpr const char* mixMode = "mixMode";
         constexpr const char* mixSrcA = "mixSrcA";   // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14)
         constexpr const char* mixSrcB = "mixSrcB";   // Epic 5: RingMod/FM operand B
+        constexpr const char* mixRatio = "mixRatio"; // 21.15: SRC = DEST x ratio (0 = FREE, append-only)
 
         // ADSR
         constexpr const char* attack    = "attack";
@@ -358,7 +359,7 @@ namespace Parameters
     // The lists hold what applyToVoice and the processor's per-patch block code read; instrument
     // modules (ARP, STEP SEQ, PERC, BASS, CHAOS, master bus) are not part of a patch.
     #define JASS_PATCH_SCALAR_PARAMS(X) \
-        X(modMatrixOn) X(mixMode) X(mixSrcA) X(mixSrcB) X(adsrOn) X(mixModeOn) \
+        X(modMatrixOn) X(mixMode) X(mixSrcA) X(mixSrcB) X(mixRatio) X(adsrOn) X(mixModeOn) \
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
@@ -427,7 +428,7 @@ namespace Parameters
                               SamplePlayer& sampler, double samplerLoopFrac,   // Story 12.1 (+ shared loop clock)
                               GrainEngine& grain,                              // Story 17.1
                               MixMode& mixMode, Oscillator& subOsc, int& subOctave,
-                              bool& adsrOn, bool& mixModeOn, int& mixSrcA, int& mixSrcB,
+                              bool& adsrOn, bool& mixModeOn, int& mixSrcA, int& mixSrcB, int& mixRatio,
                               PitchEnvelope& pitchEnv, double& pitchEnvAmount, bool& pitchEnvOn,
                               ModSlot* modSlots, bool& modMatrixOn,
                               int& outputModeOut, float* generatorPanOut,   // Epic 10: output mode + 7 pans
@@ -450,6 +451,7 @@ namespace Parameters
         mixMode = static_cast<MixMode>(static_cast<int>(*p.mixMode));
         mixSrcA = static_cast<int>(*p.mixSrcA);   // Epic 5
         mixSrcB = static_cast<int>(*p.mixSrcB);
+        mixRatio = static_cast<int>(*p.mixRatio);   // 21.15
         // Behavioural gates (Story 2.4): ADSR off => bypass envelope; Mix-Mode off => additive.
         adsrOn    = *p.adsrOn    > 0.5f;
         mixModeOn = *p.mixModeOn > 0.5f;

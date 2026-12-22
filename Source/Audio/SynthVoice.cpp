@@ -652,12 +652,20 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         const double pitchEnvMul = pitchEnvOn
                                        ? std::pow(2.0, (pitchEnvAmount / 12.0) * pitchEnv.process())
                                        : 1.0;
+        // CROSS MOD operands. 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2).
+        // With a == 3 no OSC-indexed array is ever read with a. The WAVETABLE as SRC is consumed (not
+        // heard dry) only while CROSS MOD is on; it emits a zero at its own pan entry further down.
+        const int a = juce::jlimit(0, 3, mixSrcA);
+        const int b = juce::jlimit(0, 2, mixSrcB);
+        const bool wtConsumed = mixModeOn && a == 3;
+        double oscF[3];   // this sample's undetuned OSC frequencies (21.15: RATIO reads DEST's)
         // The GLOBAL octaves modulate EVERY pitched generator (osc + wavetable + sub); each oscillator
         // adds its own per-OSC offset, the wavetable its own WT-Freq offset, both clamped after summing.
         for (int i = 0; i < 3; ++i)
         {
             const double oct = std::clamp(gPitch + oscOffset.pitch[i], -kMaxPitchOct, kMaxPitchOct);
             const double f = baseFrequencies[i] * ratio * std::pow(2.0, oct) * pitchEnvMul * bendMul;
+            oscF[i] = f;
             if (! pairAct[i])
             {
                 oscillators[i].setFrequency(f);
@@ -687,6 +695,25 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         }
         const double wtOct = std::clamp(gPitch + modOffset[(size_t) LFOTarget::WavetableFreq], -kMaxPitchOct, kMaxPitchOct);
         wavetable.setFrequency(baseWtFreq * ratio * std::pow(2.0, wtOct) * pitchEnvMul * bendMul);
+        // 21.15 CROSS MOD RATIO: the consumed SRC runs at DEST x ratio instead of its own FREQ. DEST's
+        // frequency already holds glide, bend, pitch env and the global pitch, so none is applied again;
+        // only the SRC's OWN matrix pitch rides on top (a ratio sweep). After the loop, as DEST may have
+        // the higher index; the pair's fade has run there and must not run twice.
+        if (mixRatioDrivesSrc(mixModeOn, a, b, mixRatio))
+        {
+            const double ownOct = a == 3 ? modOffset[(size_t) LFOTarget::WavetableFreq] : oscOffset.pitch[a];
+            const double fs = oscF[b] * mixRatioFactor(mixRatio) * std::pow(2.0, std::clamp(ownOct, -kMaxPitchOct, kMaxPitchOct));
+            if (a == 3)
+                wavetable.setFrequency(fs);
+            else if (! pairAct[a])
+                oscillators[a].setFrequency(fs);
+            else
+            {
+                pairF0[a] = fs;
+                oscillators[a].setFrequency(fs / pairMul[a]);
+                dual[a].setFrequency(fs * pairMul[a]);
+            }
+        }
         subOsc.setFrequency(baseFrequencies[0] * ratio * subMul
                             * std::pow(2.0, std::clamp(gPitch, -kMaxPitchOct, kMaxPitchOct)) * pitchEnvMul * bendMul);
 
@@ -795,13 +822,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             oscGain[i] = oscAmpActive[i] ? std::clamp((1.0f + (float) oscOffset.amp[i]) * 0.5f, 0.0f, 1.0f)
                                          : 1.0f;   // clamp: stacked AMP slots must not boost >1 or invert phase
 
-        // 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2). With a == 3 no
-        // OSC-indexed array is ever read with a - the branch below handles it on its own.
-        const int a = juce::jlimit(0, 3, mixSrcA);
-        const int b = juce::jlimit(0, 2, mixSrcB);
-        // The WAVETABLE as SRC is consumed (not heard dry) only while CROSS MOD is on; it is pulled
-        // ONCE here, before the mix, and emits a zero at its own pan entry further down.
-        const bool wtConsumed = mixModeOn && a == 3;
+        // The WAVETABLE as SRC is pulled ONCE here, before the mix (a, b, wtConsumed: see the pitch section).
         const float wtMod = wtConsumed ? wavetable.nextSample() : 0.0f;
 
         // Mix the generators into the per-channel bus via each generator's PAN (Epic 10). Every

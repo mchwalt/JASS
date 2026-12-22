@@ -700,7 +700,8 @@ Per sample:
 3. **Pitch**: global `Frequency` offset (octaves) + per-OSC pitch offsets,
    clamped to ±4 octaves (`kMaxPitchOct`); the pitch envelope multiplies
    osc + wavetable + sub (not Karplus — its string length is fixed at pluck
-   time).
+   time). With a CROSS MOD RATIO set (21.15) the consumed SRC then runs at
+   DEST's frequency × the ratio × its own matrix pitch instead of its own.
 4. Apply generator-target mods (wavetable pos/amp/…, sub/noise/sampler level,
    Karplus amp/damp/stretch, per-OSC detune/feedback/voices/amp).
 5. **Mix the generators into the per-channel bus via equal-power panning**
