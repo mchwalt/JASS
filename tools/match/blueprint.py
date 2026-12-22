@@ -591,6 +591,25 @@ def _realisation(obj):
     return (obj.get("modules") or {}), (obj.get("params") or {})
 
 
+def check_shape(obj, where, P):
+    """modules / params of a frame, line, alternative or a rebuild step's option; problems go to P."""
+    ok = True
+    for key in ("modules", "params"):
+        v = obj.get(key)
+        if v is not None and not isinstance(v, dict):
+            P.append(f"{where}: {key} must be an object")
+            ok = False
+    for mod, on in (obj.get("modules") or {}).items() if isinstance(obj.get("modules"), dict) else ():
+        if _module_param(mod) is None:
+            P.append(f"{where}: unknown module '{mod}' (known: {', '.join(sorted(MODULE_ENABLE))})")
+        if not isinstance(on, bool):
+            P.append(f"{where}: module '{mod}' is true or false")
+    for pid, v in (obj.get("params") or {}).items() if isinstance(obj.get("params"), dict) else ():
+        if not (isinstance(v, (str, bool)) or (isinstance(v, (int, float)) and math.isfinite(v))):
+            P.append(f"{where}: param '{pid}' needs a number, a text or true / false")
+    return ok
+
+
 def check_blueprint(bp, m):
     """Problems (list of one-line texts) and warnings."""
     P, W = [], []
@@ -614,26 +633,10 @@ def check_blueprint(bp, m):
         P.append("lines: a non-empty list")
         return P, W
 
-    def shape(obj, where):
-        ok = True
-        for key in ("modules", "params"):
-            v = obj.get(key)
-            if v is not None and not isinstance(v, dict):
-                P.append(f"{where}: {key} must be an object")
-                ok = False
-        for mod, on in (obj.get("modules") or {}).items() if isinstance(obj.get("modules"), dict) else ():
-            if _module_param(mod) is None:
-                P.append(f"{where}: unknown module '{mod}' (known: {', '.join(sorted(MODULE_ENABLE))})")
-            if not isinstance(on, bool):
-                P.append(f"{where}: module '{mod}' is true or false")
-        for pid, v in (obj.get("params") or {}).items() if isinstance(obj.get("params"), dict) else ():
-            if not (isinstance(v, (str, bool)) or (isinstance(v, (int, float)) and math.isfinite(v))):
-                P.append(f"{where}: param '{pid}' needs a number, a text or true / false")
-        return ok
     bad = sorted(set(frame) - {"modules", "params", "comment"})
     if bad:
         P.append(f"frame: unknown key(s) {', '.join(bad)}")
-    shape(frame, "frame")
+    check_shape(frame, "frame", P)
     seen = set()
     safe_names = {}
     good = []
@@ -666,7 +669,7 @@ def check_blueprint(bp, m):
             P.append(f"{where}: confidence '{ln.get('confidence')}' - one of {' / '.join(CONFIDENCES)}")
         if "must" in ln and not isinstance(ln["must"], bool):
             P.append(f"{where}: must is true or false")
-        if not shape(ln, where):
+        if not check_shape(ln, where, P):
             continue
         alts = ln.get("alternatives", [])
         if not isinstance(alts, list):
@@ -690,7 +693,7 @@ def check_blueprint(bp, m):
             bad = sorted(set(a) - {"label", "modules", "params", "comment"})
             if bad:
                 P.append(f"{aw}: unknown key(s) {', '.join(bad)}")
-            if not shape(a, aw):
+            if not check_shape(a, aw, P):
                 continue
             a_mod, a_par = _realisation(a)
             if ln.get("must") and not any(_switches(a_mod, a_par).values()):
@@ -977,6 +980,76 @@ def rotate_audition(run):
     return n
 
 
+class RefNote:
+    """The reference's held note as every build renders it: the audio at the render's rate and length,
+    the note window, the events."""
+
+    def __init__(self, run, m, sr):
+        ref_sr, x = features.load_wav(os.path.join(run, m.get("meta.reference", "reference.wav")))
+        self.sr = sr
+        self.note = m["meta.note"]
+        self.onset, self.hold = float(m["M6.envelope.onsetS"]), float(m["M6.envelope.holdEndS"])
+        self.seconds = len(x) / ref_sr
+        midi, self.f0 = note_f0(self.note)
+        self.events = [{"at": self.onset, "note": midi, "velocity": int(m.get("meta.velocity", DEFAULT_VELOCITY))}]
+        if self.hold < self.seconds:
+            self.events.append({"at": self.hold, "note": midi, "off": True})
+        self.x = self.fit(x, ref_sr)
+        self.signal = features.Signal(self.x, sr)
+
+    def fit(self, x, x_sr):
+        """Audio at this rate and length."""
+        x = features.resample(x, x_sr, self.sr) if x_sr != self.sr else x
+        return features.fit_audio(x, int(round(self.seconds * self.sr)))
+
+    def load(self, path):
+        x_sr, x = features.load_wav(path)
+        return self.fit(x, x_sr)
+
+    def render(self, eng, path):
+        """The note through the sound JASS holds now, as a WAV at path; returns the audio."""
+        path = os.path.abspath(path)
+        eng.call("render", {"seconds": self.seconds, "path": path, "overwrite": True, "events": self.events})
+        return self.load(path)
+
+    def analyse(self, x):
+        return analyse(x, self.sr, self.note, hold=self.hold, onset=self.onset)[0]
+
+    def compare(self, a, b, weights=None):
+        """features.compare in the note's window: (score, parts) of b against a."""
+        return features.compare(a, b, "note", weights, [self.onset], [(self.onset, self.hold)])
+
+
+def set_build(eng, modules, params):
+    """A build from scratch: app.reset, the LAYERS pin, then its modules and params - never from
+    what JASS happens to hold."""
+    eng.call("app.reset")
+    for pid, v in jass_match.LAYER_PINS:
+        eng.call("param.set", {"id": pid, "value": v})
+    jass_match.apply_start(eng, {"start": {"reset": False, "modules": modules, "params": params}, "stimulus": {}})
+
+
+def close_session(eng, connect, owner, tool="blueprint"):
+    """Ends the session if this run began it, then closes eng. eng None: a reply may be in flight on
+    the old connection - session.end goes over a fresh one. False when it could not be ended."""
+    ended, fresh = True, None
+    if owner.started_session:
+        try:
+            if eng is None:
+                fresh = jass_match.reconnect(connect)
+            (eng or fresh).call("session.end")
+            owner.started_session = False
+        except (jass_match.ChannelError, jass_match.UsageError, KeyboardInterrupt) as e:
+            ended = False
+            print(f"{tool}: session.end failed ({e or 'Ctrl+C'}) - send it by hand", file=sys.stderr)
+        finally:
+            if fresh is not None:
+                fresh.close()
+    if eng is not None:
+        eng.close()
+    return ended
+
+
 def audition(run, connect, out_stream=None):
     _need_numpy()
     out_stream = out_stream or sys.stdout
@@ -986,15 +1059,6 @@ def audition(run, connect, out_stream=None):
         raise UsageError("the blueprint does not pass check:\n  " + "\n  ".join(P))
     if jass_match.inside_repo(run):
         raise UsageError("audition renders audio - the run folder stays outside the repo")
-    ref_path = os.path.join(run, m.get("meta.reference", "reference.wav"))
-    ref_sr, ref_x = features.load_wav(ref_path)
-    note, velocity = m["meta.note"], int(m.get("meta.velocity", DEFAULT_VELOCITY))
-    onset, hold = float(m["M6.envelope.onsetS"]), float(m["M6.envelope.holdEndS"])
-    midi, _ = note_f0(note)
-    seconds = len(ref_x) / ref_sr
-    events = [{"at": onset, "note": midi, "velocity": velocity}]
-    if hold < seconds:
-        events.append({"at": hold, "note": midi, "off": True})
     adir = os.path.join(run, "audition")
     eng = jass_match.Engine(connect())
     owner = type("Owner", (), {"started_session": False})()
@@ -1003,38 +1067,26 @@ def audition(run, connect, out_stream=None):
         P = live_problems(bp, eng)   # preflight: every param and module exists in this JASS
         if P:
             raise UsageError("the blueprint does not pass check --live:\n  " + "\n  ".join(P))
-        rotate_audition(run)
-        os.makedirs(adir, exist_ok=True)
         sr = int(eng.call("app.info").get("sampleRate") or 48000)
-        ref = features.resample(ref_x, ref_sr, sr) if ref_sr != sr else ref_x
-        ref = features.fit_audio(ref, int(round(seconds * sr)))
-        ref_rms = _rms(ref, sr, onset, hold)
-        ref_sig = features.Signal(ref, sr)
-        ref_V, _ = analyse(ref, sr, note, hold=hold, onset=onset)
+        ref = RefNote(run, m, sr)
+        ref_rms = _rms(ref.x, sr, ref.onset, ref.hold)
+        ref_V = ref.analyse(ref.x)
+        rotate_audition(run)   # nothing moves before the reference was read
+        os.makedirs(adir, exist_ok=True)
         jass_match.begin_session(eng, owner)
         for name, differs, mods, pars in builds(bp):
-            eng.call("app.reset")
-            for pid, v in jass_match.LAYER_PINS:
-                eng.call("param.set", {"id": pid, "value": v})
-            jass_match.apply_start(eng, {"start": {"reset": False, "modules": mods, "params": pars}, "stimulus": {}})
-            raw = os.path.abspath(os.path.join(adir, f"{name}.render.wav"))
-            eng.call("render", {"seconds": seconds, "path": raw, "overwrite": True, "events": events})
-            rsr, x = features.load_wav(raw)
-            if rsr != sr:
-                x = features.resample(x, rsr, sr)
-            x = features.fit_audio(x, len(ref))
+            set_build(eng, mods, pars)
+            raw = os.path.join(adir, f"{name}.render.wav")
+            x = ref.render(eng, raw)
             os.remove(raw)
-            y, gain, gnote = loudness_match(x, sr, ref_rms, onset, hold)
+            y, gain, gnote = loudness_match(x, sr, ref_rms, ref.onset, ref.hold)
             features.write_wav(os.path.join(adir, f"{name}.wav"), sr, y)
             row = {"build": name, "differs": differs, "gain": gain, "note": gnote}
             if gnote.startswith("silent"):
                 row["silent"] = True
             else:
-                V, _ = analyse(y, sr, note, hold=hold, onset=onset)
-                row["V"] = V
-                cand = features.Signal(y, sr)
-                _, parts = features.compare(ref_sig, cand, "note", None, [onset], [(onset, hold)])
-                row["parts"] = parts
+                row["V"] = ref.analyse(y)
+                _, row["parts"] = ref.compare(ref.signal, features.Signal(y, sr))
             rows.append(row)
             print(f"audition: {name} rendered", file=out_stream)
     except (KeyboardInterrupt, jass_match.ChannelError):
@@ -1042,19 +1094,7 @@ def audition(run, connect, out_stream=None):
         eng = None
         raise
     finally:
-        if owner.started_session:
-            fresh = None
-            try:
-                if eng is None:
-                    fresh = jass_match.reconnect(connect)
-                (eng or fresh).call("session.end")
-            except (jass_match.ChannelError, jass_match.UsageError, KeyboardInterrupt) as e:
-                print(f"blueprint: session.end failed ({e or 'Ctrl+C'}) - send it by hand", file=sys.stderr)
-            finally:
-                if fresh is not None:
-                    fresh.close()
-        if eng is not None:
-            eng.close()
+        close_session(eng, connect, owner)
     with open(os.path.join(run, "audition.md"), "w", encoding="utf-8") as f:
         f.write(audition_md(bp, m, ref_V, rows))
     return rows

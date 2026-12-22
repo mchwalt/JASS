@@ -186,7 +186,8 @@ scipy, no ML framework.
 | `tools/match/jass_match.py` | **numpy + cma** - sound matching: move a small set of parameters until a render matches a reference clip (CMA-ES over the control channel, report per run) (§7.4, `tools/match/README.md`) |
 | `tools/match/features.py` | **numpy** - the matching metric: log-mel timbre, RMS envelope, per-note articulation, width; stage 2: attack brightness (spectral centroid in semitones, 0-150 ms), motion (RMS swing per half-octave band of the held part), width motion; spectral centroids for the report |
 | `tools/match/blueprint.py` | **numpy** - sound blueprint (Story 19.5a): `measure` one held note of a reference (partials on a grid from the known note, octaves, odd partials, per-partial motion and filter-sweep tracks, envelope, stereo combs, attack centroids - the WAV only, never a preset), `show` / `check` the agent's blueprint in JASS modules, `audition` its default build and one build per alternative (§7.4, `tools/match/README.md`) |
-| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth) and of the blueprint (measurements on synthetic notes, check / show, audition against the fake) |
+| `tools/match/rebuild.py` | **numpy** - sound rebuild (Story 19.5b): dial a blueprint build in step by step; a step spreads a few hundred renders over at most 4 knobs per option and offers up to 5 different variants, the ear picks (`start` / `step` / `pick` / `back` / `load`) (§7.4, `tools/match/README.md`) |
+| `tools/match/selftest.py` | selftest of the matcher (metric, run.json, the loop against a fake channel with a tiny synth), of the blueprint (measurements on synthetic notes, check / show, audition against the fake) and of the rebuild (plan refusals, state, steps, failures, load against the fake) |
 
 ---
 
@@ -783,6 +784,18 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   audio, so announce it to whoever listens**; the control slot must be free,
   as for a match run. The WAVs are loudness-matched to the reference;
   `session.end` restores the player's sound.
+- **Sound rebuild (Story 19.5b)** - `tools/match/rebuild.py` works in the same
+  run folder. `start` takes one blueprint build as the state
+  (`steps/state.json`: modules and params in full - that file alone reproduces
+  the sound); `step --plan` renders the state and a seeded spread of candidates
+  (no optimiser), moves only ids the plan's blueprint lines name, and writes up
+  to 5 variants that differ from each other and from the state by at least
+  `minDistance`; the maintainer listens, `pick` makes one the state, `back`
+  undoes. The score pre-sorts, it never vetoes; every plan's `limits` keep a must line's
+  energy in. `step` is live like `audition` - **about a minute of renders that
+  silence the live audio, so announce it** - refuses while a session is open
+  and always ends its own; `load` sets the state and leaves the session open
+  to play it until `load RUN --end`. `start`, `pick` and `back` need no JASS.
 - **Selftest:** `python -I tools/mcp/selftest.py` drives the server over stdio
   against a fake channel (initialize, tools/list, a call, a channel error, one
   connection, reconnect, a stalled command sent once, busy, JASS down,

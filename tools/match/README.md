@@ -10,9 +10,11 @@ numbers and leaves the best patch loaded for the A/B.
 - `features.py` - the metric (numpy).
 - `blueprint.py` - the blueprint (Story 19.5a): measure what one held note is made of, write it
   down in JASS modules, check it, listen to it ([below](#the-blueprint-story-195a)).
+- `rebuild.py` - the rebuild (Story 19.5b): dial the blueprint in step by step, the ear picks among
+  a few variants ([below](#the-rebuild-story-195b)).
 - `selftest.py` - metric, run.json parser, CLI refusals and the whole loop against a fake
   channel with a tiny synth; the blueprint's measurements on synthetic notes, check / show and
-  audition against the same fake. Never connects to JASS.
+  audition, and the rebuild's steps, against the same fake. Never connects to JASS.
 - `examples/` - run.json files for the self-tests (note, figure, beating), the Light in transit
   pad and Warm Bite Bass from INIT; `blueprint-example/` - the blueprint schema example.
 
@@ -226,7 +228,7 @@ The search above builds *something* that fits a few numbers; on real sounds it c
 remotely reminiscent", because it searched with the wrong parts. Before any search,
 `blueprint.py` finds out **what the sound is made of**: one held note is measured, the agent
 writes the result down as a blueprint in JASS modules, and the maintainer listens to it before
-anything is tuned (tuning is Story 19.5b).
+anything is tuned ([the rebuild](#the-rebuild-story-195b)).
 
     python -I tools/match/blueprint.py measure --ref <wav> --note C2 [--hold S] [--velocity V] [--out DIR]
     python -I tools/match/blueprint.py show <run>
@@ -326,3 +328,91 @@ attack centroids, the octave / odd-partial levels beside the reference's (the mu
 check), the filter-sweep peak times and the stage-2 score parts - information only; the
 maintainer writes what reminds of the original at its end. `session.end` closes. Listen in any
 player, `reference.wav` beside the builds.
+
+## The rebuild (Story 19.5b)
+
+From the blueprint's best build to the sound, one small step at a time: a step searches at most four
+knobs per option, only of the blueprint lines it names, renders a few **different** variants, and the maintainer
+picks one by ear. The score only pre-sorts - on Warm Bite Bass it agreed with the ear on the best
+build, but ranked a praised one near the bottom.
+
+    python -I tools/match/rebuild.py start <run> --build envelope-alt1 [--note TEXT]
+    python -I tools/match/rebuild.py step <run> --plan step.json [--budget N] [--seed N] [--redo] [--port N]
+    python -I tools/match/rebuild.py pick <run> <K> [--note TEXT] [--accept-must]
+    python -I tools/match/rebuild.py pick <run> none --note TEXT
+    python -I tools/match/rebuild.py back <run>
+    python -I tools/match/rebuild.py load <run> [--save NAME] [--port N]
+    python -I tools/match/rebuild.py load <run> --end [--port N]
+
+`<run>` is a blueprint run folder (refused inside the repo). `start`, `pick` and `back` need no
+JASS; `step` and `load` are live - announce them, the control slot must be free.
+
+**start** writes `steps/state.json`: that build's modules and params in full. The file alone
+reproduces the sound - every live command starts from `app.reset`, the LAYERS pin and the state,
+never from what JASS happens to hold. Its history keeps every pick with plan, values and note.
+
+**step** runs one plan (default 240 renders, about a minute). The agent writes the plan and says in
+one or two sentences what it does before it runs:
+
+```json
+{"name": "low-sine", "line": ["low-sine", "saw", "saturation"],
+ "options": [{"label": "SUB", "modules": {"sub": true, "osc3": false},
+              "params": {"subWave": "Sine", "subOctave": "-1 Oct"}, "space": {"subLevel": [0.2, 1.0]}},
+             {"label": "OSC 3", "modules": {"sub": false, "osc3": true},
+              "params": {"osc3Wave": "Sine", "osc3Freq": 130.81}, "space": {"osc3Amp": [0.2, 1.0]}}],
+ "space": {"osc1Amp": [0.2, 1.0], "distortionDrive": [0.2, 0.9]},
+ "limits": {"M3.subOctave.early": 6, "M3.subOctave.late": 4},
+ "weights": {"timbreAttack": 0.5}, "variants": 5, "minDistance": 1.5}
+```
+
+- `name`: at most 40 characters (it becomes a folder name).
+- `line`: the blueprint lines the step belongs to. Only ids those lines name (default or an
+  alternative) may be moved; to touch an earlier knob again, name its line too.
+- `options`: the step's open alternatives, each on top of the state; none = one option. A module
+  one option switches has to be switched in every option.
+- `space` (the plan's, plus each option's own): as in run.json, at most 4 knobs per option. Unison
+  VOICES and GLIDE's Mono / Poly are never searched; a module switch is an option, not a knob.
+- `limits`: how far a measurement (a full key of `measurements.json`) may lie from the reference's,
+  in the key's unit. Every `must` line of the
+  blueprint needs one on at least one of its keys, in every plan - a step on other lines can bury
+  the low sine too. A key a candidate does not have counts as outside.
+- `weights` as in run.json; `variants` 1-5 beside the current state (default 5, at least one per
+  option); `minDistance` (default 1.5, provisional): variants nearer than this would sound alike.
+
+The state is rendered first, then the same number of spread points per option (fewer when a space
+of choices has fewer combinations). Variants: per option, the best-scoring candidate inside the
+limits that keeps `minDistance` to the current state and the variants already chosen, then
+whichever candidate from the better half of its own option is farthest from those already chosen.
+An option is left out, and named with the reason, only when none of its candidates keeps that
+distance - then move its range away from the state or lower `minDistance`. An option with nothing
+inside its limits offers its nearest candidate, marked. The distance is the score's default-weight
+metric, averaged over both directions. Distance and score normalise by plain RMS, while the files
+are matched above 0.75 x f0 (below), so what the ear hears as different is not exactly what the
+number says: `minDistance` is set by ear.
+
+`steps/step-<n>-<name>/` then holds `variant-0.wav` (the current state), `variant-1.wav` ... in
+shuffled order, `reference.wav`, `step.md` (what to listen to, options left out, warnings, the
+modules that are on), `step-details.md` (what each variant is - not quoted before the pick),
+`candidates.csv` (every render), `plan.json` and `variants.json` (what `pick` reads). All WAVs
+have the same RMS **above 0.75 x f0** over the held part, so a step that varies a sine an octave
+below does not just make the rest louder or quieter; one common gain (down to -12 dB) keeps the
+peaks below 1. A file that would still clip gets its own smaller gain, one with nothing in that
+band keeps its level; `step.md` marks both as not loudness-matched.
+
+`step` refuses while a session is open (it may hold an unsaved sound) and always ends its own,
+also after an error or Ctrl+C - then `candidates.csv` stays, there are no variants and the state
+is untouched. It also refuses while the last step has no pick; `--redo` runs that step again and
+moves the old folder to `...-old<K>`. The same plan and seed render the same candidates again -
+change `--seed` or the plan for others. It stops at once when the current state renders silence or
+JASS's layer focus is not A; a step that stopped before its second render leaves no folder. It
+warns about a sounding or effect module that INIT leaves on and no blueprint line names.
+
+**pick** makes variant K the state (0 keeps the current one and never needs `--accept-must`);
+`none` keeps the state and records what is missing. Both refuse a step that was interrupted or
+rendered from another state. A variant outside a must line's limit needs `--accept-must --note`.
+**back** undoes the last pick or `none`; the step's folder stays, so another variant can be picked
+without rendering. **load** sets the state in JASS and leaves the session open to play it;
+`--save` stores a preset under a name the maintainer gave (an existing one is refused); `load
+<run> --end` brings the player's sound back.
+
+Exit codes: 0 done, 1 a channel / render error or Ctrl+C, 2 usage or something refused.

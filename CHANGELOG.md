@@ -10,6 +10,25 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+- **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
+  blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
+  of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was
+  missing is the tuning - and the old search is the wrong tool for it, because it follows one score
+  to one optimum. The score and the ear agreed on the best build, but the score ranked another
+  praised build near the bottom. So it may pre-sort, not decide: a step searches at most four
+  knobs per option, only of the blueprint lines it names, renders a spread of candidates and offers up to five variants that
+  really differ - the best of each open alternative (SUB or OSC 3 for the low sine), then the ones
+  farthest apart - beside the current state and the reference. The maintainer names one, the next
+  step starts there; `none` and `back` are possible at any time. The numbers are shuffled and what a
+  variant is stands in a separate file, so nothing suggests an answer. A sound's must-have (the low
+  sine) is guarded in every step by a limit on its measured level, and a variant that misses it can only be taken
+  on purpose. Loudness is matched without the low sine: by plain RMS, a step that varies the sine
+  would mostly make everything else louder or quieter. `state.json` alone reproduces the sound, every
+  live command starts from INIT plus that file, and a step ends its session also after an error, so
+  the player's sound always comes back. Python outside the app, no new dependency; so far checked
+  against the selftest's fake synth only, not yet run live.
+
 ## [2026.12.4] – 2026-12-22
 
 ### Added
