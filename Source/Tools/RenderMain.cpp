@@ -2481,6 +2481,227 @@ namespace
         }
     }
 
+    // ---- Story 21.14: the WAVETABLE as the CROSS MOD SRC --------------------------------------------
+    void wavetableSrcChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CROSS MOD SRC WAVETABLE (Story 21.14)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+
+        {   // the choices: SRC gains WAVETABLE at index 3, DEST stays the three OSCs
+            juce::StringArray src, dest;
+            for (const auto& ps : Modules::crossmod().params)
+            {
+                if (ps.id == juce::String (ID::mixSrcA)) src  = ps.choices;
+                if (ps.id == juce::String (ID::mixSrcB)) dest = ps.choices;
+            }
+            expect (src == juce::StringArray { "OSC 1", "OSC 2", "OSC 3", "WAVETABLE" } && dest == juce::StringArray { "OSC 1", "OSC 2", "OSC 3" },
+                    "SRC lists OSC 1-3 + WAVETABLE (4), DEST OSC 1-3 (3)");
+            Rig built;
+            setParam (*built.p, ID::mixSrcA, 3.0f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "wtsrc"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            expect (json.contains ("\"WAVETABLE\"") && juce::roundToInt (raw (fresh, ID::mixSrcA)) == 3,
+                    "save -> load: SrcA = 'WAVETABLE' written by label and read back");
+        }
+
+        // Three OSCs (sine C4, saw G4, triangle C3), the WAVETABLE at C4; CROSS MOD as asked. The
+        // WAVETABLE is switched on BEFORE CROSS MOD (the player's own, not an auto-enable). SRC is set
+        // before DEST, so SRC WAVETABLE never collides with DEST.
+        struct WtPatch { bool mixOn = true; int mode = (int) MixMode::FM; int src = 3; int dest = 0; float wtAmp = 0.8f;
+                         float destAmp = -1.0f; bool othersOn = true; float destDual = 0.0f; };
+        auto patch = [] (Rig& r, const juce::String& pre, const WtPatch& w)
+        {
+            const WaveformType waves[3] = { WaveformType::Sine, WaveformType::Sawtooth, WaveformType::Triangle };
+            const float freqs[3] = { 262.0f, 392.0f, 131.0f };
+            for (int i = 1; i <= 3; ++i)
+            {
+                setParam (*r.p, pre + ID::oscOn (i), 1.0f); setParam (*r.p, pre + ID::oscWave (i), (float) (int) waves[i - 1]);
+                setParam (*r.p, pre + ID::oscFreq (i), freqs[i - 1]); setParam (*r.p, pre + ID::oscUniVoices (i), 1.0f);
+                setParam (*r.p, pre + ID::oscPan (i), 0.0f); setParam (*r.p, pre + ID::oscDual (i), 0.0f);
+                setParam (*r.p, pre + ID::oscAmp (i), 0.6f);
+            }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn,
+                                     ID::bitcrushOn, ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) (int) OutputMode::StereoPan);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::wavetableOn, 1.0f);
+            setParam (*r.p, pre + ID::wavetableFreq, 262.0f);
+            setParam (*r.p, pre + ID::wavetableAmp, w.wtAmp);
+            setParam (*r.p, pre + ID::wavetablePan, 0.0f);
+            setParam (*r.p, pre + ID::mixSrcA, (float) w.src);
+            setParam (*r.p, pre + ID::mixSrcB, (float) w.dest);
+            setParam (*r.p, pre + ID::mixMode, (float) w.mode);
+            setParam (*r.p, pre + ID::mixModeOn, w.mixOn ? 1.0f : 0.0f);
+            if (w.destAmp >= 0.0f) setParam (*r.p, pre + ID::oscAmp (w.dest + 1), w.destAmp);
+            if (w.destDual > 0.0f) { setParam (*r.p, pre + ID::oscDual (w.dest + 1), w.destDual); setParam (*r.p, pre + ID::oscWidth (w.dest + 1), 1.0f); }
+            if (! w.othersOn)
+                for (int i = 1; i <= 3; ++i)
+                    if (i != w.dest + 1) setParam (*r.p, pre + ID::oscOn (i), 0.0f);
+        };
+        auto held = [&patch] (const WtPatch& w, bool layerB = false, int note = 60, double seconds = 1.0)
+        {
+            Rig r;
+            if (layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }   // B alone
+            patch (r, layerB ? juce::String (Modules::kLayerBPrefix) : juce::String(), w);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+            r.run (0.2);
+            return renderLR (r, seconds);
+        };
+        auto same = [] (const LR& x, const LR& y) { return x.l == y.l && x.r == y.r; };
+        auto peakOf = [] (const LR& x) { float p = 0.0f; for (size_t i = 0; i < x.l.size(); ++i) p = std::max ({ p, std::abs (x.l[i]), std::abs (x.r[i]) }); return p; };
+
+        {   // FM at LEVEL 0 is the additive sum bit for bit; LEVEL > 0 moves it
+            WtPatch fm0;  fm0.wtAmp = 0.0f;
+            WtPatch off0 = fm0; off0.mixOn = false;
+            WtPatch fm8;  fm8.wtAmp = 0.8f;
+            const auto a = held (fm0), b = held (off0), c = held (fm8);
+            expect (peakOf (a) > 0.01f && same (a, b), "FM, SRC WAVETABLE -> OSC 1, LEVEL 0: bit-identical to CROSS MOD off at LEVEL 0");
+            expect (! same (a, c) && allFinite (c), "FM, SRC WAVETABLE, LEVEL 0.8: the output differs");
+        }
+        {   // CROSS MOD off: SRC WAVETABLE changes nothing, the wavetable sounds dry
+            WtPatch wt;  wt.mixOn = false; wt.dest = 1;
+            WtPatch osc = wt; osc.src = 0;
+            const auto a = held (wt), b = held (osc);
+            expect (peakOf (a) > 0.01f && same (a, b), "CROSS MOD off: SRC WAVETABLE renders bit-identically to SRC OSC 1 (the wavetable sounds dry)");
+        }
+        {   // RingMod at LEVEL 0: DEST is silenced, the two other OSCs sound as without CROSS MOD
+            WtPatch ring; ring.mode = (int) MixMode::RingMod; ring.wtAmp = 0.0f;
+            WtPatch ref = ring; ref.mixOn = false; ref.destAmp = 0.0f;
+            const auto a = held (ring), b = held (ref);
+            float dmax = 0.0f;
+            for (size_t i = 0; i < a.l.size(); ++i) dmax = std::max ({ dmax, std::abs (a.l[i] - b.l[i]), std::abs (a.r[i] - b.r[i]) });
+            std::cout << "        RingMod LEVEL 0 vs the two other OSCs alone: max diff " << dmax << " (peak " << peakOf (b) << ")" << std::endl;
+            expect (peakOf (b) > 0.01f && dmax <= 1.0e-6f, "RingMod, SRC WAVETABLE, LEVEL 0: only the two other OSCs sound");
+        }
+        {   // consumed = not heard dry: RingMod at LEVEL 0.8, the other OSCs off, DEST AMP 0 -> silence
+            WtPatch ring; ring.mode = (int) MixMode::RingMod; ring.wtAmp = 0.8f; ring.othersOn = false; ring.destAmp = 0.0f;
+            const auto x = held (ring);
+            std::cout << "        RingMod LEVEL 0.8, DEST AMP 0, other OSCs off: peak " << peakOf (x) << std::endl;
+            expect (x.l.size() > 0 && peakOf (x) == 0.0f, "SRC WAVETABLE at LEVEL 0.8 with CROSS MOD on is not heard dry (DEST AMP 0 -> silence)");
+        }
+        {   // DEST with OSC DUAL (WIDTH 1), FM and RingMod: the pair takes the offset / product and stays wide
+            for (int mode : { (int) MixMode::FM, (int) MixMode::RingMod })
+            {
+                WtPatch w; w.mode = mode; w.othersOn = false; w.destDual = 20.0f;
+                const auto x = held (w, false, 60, 2.0);
+                std::cout << "        " << (mode == (int) MixMode::FM ? "FM" : "RING") << " WAVETABLE -> OSC 1 DUAL 20 / WIDTH 1: correlation "
+                          << correlationOf (x) << ", peak " << peakOf (x) << std::endl;
+                expect (allFinite (x) && peakOf (x) > 0.01f && correlationOf (x) < 0.9,
+                        mode == (int) MixMode::FM ? "FM, SRC WAVETABLE: a DEST pair sounds, wide" : "RING, SRC WAVETABLE: a DEST pair sounds, wide");
+            }
+        }
+        {   // layer B: the same FM, on B alone
+            WtPatch fm0; fm0.wtAmp = 0.0f;
+            WtPatch off0 = fm0; off0.mixOn = false;
+            WtPatch fm8; fm8.wtAmp = 0.8f;
+            const auto a = held (fm0, true), b = held (off0, true), c = held (fm8, true);
+            expect (peakOf (a) > 0.01f && same (a, b) && ! same (a, c) && allFinite (c),
+                    "layer B: FM, SRC WAVETABLE - LEVEL 0 bit-identical to CROSS MOD off, LEVEL 0.8 differs");
+        }
+        {   // full LEVEL at C7: finite, no blow-up (peak within the dry patch's reach)
+            WtPatch fm; fm.wtAmp = 1.0f;
+            WtPatch dry = fm; dry.mixOn = false;
+            WtPatch flat = fm; flat.wtAmp = 0.0f;
+            const auto x = held (fm, false, 96), d = held (dry, false, 96), z = held (flat, false, 96);
+            std::cout << "        FM full LEVEL at C7: peak " << peakOf (x) << " (dry " << peakOf (d) << ", LEVEL 0 " << peakOf (z)
+                      << "), power " << powerOf (x) << " / " << powerOf (d) << " / " << powerOf (z) << ", differs from LEVEL 0: " << ! same (x, z) << std::endl;
+            expect (allFinite (x) && peakOf (x) > 0.01f && peakOf (x) <= 1.5f * peakOf (d),
+                    "FM, SRC WAVETABLE at full LEVEL, C7: all samples finite, peak within 1.5 x the dry patch's peak");
+        }
+
+        // ---- couplings (message thread: the selftest runs on it) ----
+        for (const juce::String pre : { juce::String(), bp })
+        {
+            const char* lay = pre.isEmpty() ? "A" : "B";
+            {
+                Rig r;
+                setParam (*r.p, pre + ID::wavetableOn, 0.0f); setParam (*r.p, pre + ID::oscOn (3), 0.0f);
+                setParam (*r.p, pre + ID::mixSrcA, 3.0f); setParam (*r.p, pre + ID::mixSrcB, 0.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                const bool enabled = raw (r, pre + ID::wavetableOn) > 0.5f && raw (r, pre + ID::oscOn (3)) < 0.5f
+                                  && raw (r, pre + ID::oscOn (1)) > 0.5f;
+                setParam (*r.p, pre + ID::mixSrcA, 1.0f);   // SRC -> OSC 2 with CROSS MOD on
+                const bool undone = raw (r, pre + ID::wavetableOn) < 0.5f && raw (r, pre + ID::mixModeOn) > 0.5f
+                                 && raw (r, pre + ID::oscOn (2)) > 0.5f;
+                expect (enabled, (juce::String ("layer ") + lay + ": SRC WAVETABLE + CROSS MOD on enables wavetableOn, never OSC 3").toRawUTF8());
+                expect (undone, (juce::String ("layer ") + lay + ": SRC WAVETABLE -> OSC 2 with CROSS MOD on undoes the auto-enabled wavetableOn").toRawUTF8());
+            }
+            {
+                Rig r;
+                setParam (*r.p, pre + ID::mixSrcA, 3.0f); setParam (*r.p, pre + ID::mixSrcB, 0.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                setParam (*r.p, pre + ID::wavetableOn, 0.0f);
+                expect (raw (r, pre + ID::mixModeOn) < 0.5f,
+                        (juce::String ("layer ") + lay + ": WAVETABLE off while it is the SRC switches CROSS MOD off").toRawUTF8());
+            }
+            {
+                Rig r;   // an OSC as SRC: the wavetable switch is none of CROSS MOD's business
+                setParam (*r.p, pre + ID::mixSrcA, 0.0f); setParam (*r.p, pre + ID::mixSrcB, 1.0f);
+                setParam (*r.p, pre + ID::mixModeOn, 1.0f);
+                setParam (*r.p, pre + ID::wavetableOn, 1.0f); setParam (*r.p, pre + ID::wavetableOn, 0.0f);
+                expect (raw (r, pre + ID::mixModeOn) > 0.5f,
+                        (juce::String ("layer ") + lay + ": SRC OSC 1 - a WAVETABLE toggle leaves CROSS MOD on").toRawUTF8());
+            }
+        }
+
+        {   // SRC back onto DEST: WAVETABLE -> OSC 1 while DEST is OSC 1 bumps DEST and undoes wavetableOn
+            Rig r;
+            setParam (*r.p, ID::wavetableOn, 0.0f);
+            setParam (*r.p, ID::mixSrcA, 3.0f); setParam (*r.p, ID::mixSrcB, 0.0f);
+            setParam (*r.p, ID::mixModeOn, 1.0f);
+            const bool on = raw (r, ID::wavetableOn) > 0.5f;
+            setParam (*r.p, ID::mixSrcA, 0.0f);
+            expect (on && juce::roundToInt (raw (r, ID::mixSrcA)) == 0 && juce::roundToInt (raw (r, ID::mixSrcB)) != 0
+                        && raw (r, ID::wavetableOn) < 0.5f && raw (r, ID::mixModeOn) > 0.5f,
+                    "SRC WAVETABLE -> OSC 1 onto DEST OSC 1: DEST bumped off OSC 1, the auto-enabled wavetableOn undone");
+        }
+        {   // 3b: the auto-enable memory of wavetableOn is shared with the MOD MATRIX (accepted, as for oscOn)
+            const int wtModule = ModDest::moduleIndexForLabel ("WAVETABLE");
+            auto route = [&] (Rig& r, bool on)
+            {
+                setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::LFO1);
+                setParam (*r.p, ID::modSlotParam (1), 3.0f);   // POS
+                setParam (*r.p, ID::modSlotModule (1), on ? (float) wtModule : 0.0f);
+            };
+            Rig r1;
+            setParam (*r1.p, ID::wavetableOn, 0.0f);
+            route (r1, true);                                   // the matrix switches the WAVETABLE on ...
+            const bool matrixOn = raw (r1, ID::wavetableOn) > 0.5f;
+            setParam (*r1.p, ID::mixSrcA, 3.0f); setParam (*r1.p, ID::mixModeOn, 1.0f);
+            route (r1, false);                                  // ... and off again - CROSS MOD goes with it
+            expect (wtModule >= 0 && matrixOn && raw (r1, ID::wavetableOn) < 0.5f && raw (r1, ID::mixModeOn) < 0.5f,
+                    "3b: removing the last MOD MATRIX WAVETABLE routing switches wavetableOn and with it CROSS MOD off");
+            Rig r2;
+            setParam (*r2.p, ID::wavetableOn, 0.0f);
+            setParam (*r2.p, ID::mixSrcA, 3.0f); setParam (*r2.p, ID::mixModeOn, 1.0f);   // CROSS MOD switches it on ...
+            route (r2, true);
+            setParam (*r2.p, ID::mixModeOn, 0.0f);              // ... and off, though the matrix still routes to it
+            expect (raw (r2, ID::wavetableOn) < 0.5f,
+                    "3b: CROSS MOD off undoes the wavetableOn it enabled, even while the matrix still uses it");
+        }
+
+        {   // RANDOM may roll SRC WAVETABLE - then with a real LEVEL
+            Rig r;
+            int seen = 0, rolls = 0; bool ok = true;
+            for (; rolls < 2000 && seen < 3; ++rolls)   // ~1 roll in 8 lands there: loop until 3 are seen
+            {
+                r.p->randomize();
+                if (raw (r, ID::mixModeOn) > 0.5f && juce::roundToInt (raw (r, ID::mixSrcA)) == 3)
+                {
+                    ++seen;
+                    ok = ok && raw (r, ID::wavetableAmp) >= 0.3f - 1.0e-6f && raw (r, ID::wavetableOn) > 0.5f;
+                }
+            }
+            std::cout << "        RANDOM: CROSS MOD on with SRC WAVETABLE in " << seen << " of " << rolls << " rolls" << std::endl;
+            expect (seen > 0 && ok, "RANDOM: rolls SRC WAVETABLE with CROSS MOD on, and then always with the WAVETABLE on at LEVEL >= 0.3");
+        }
+    }
+
     void bendChecks()
     {
         using namespace Parameters;
@@ -8530,6 +8751,7 @@ int main (int argc, char* argv[])
         superSawChecks();
         roundChecks();
         dualChecks();
+        wavetableSrcChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

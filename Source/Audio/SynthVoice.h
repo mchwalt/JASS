@@ -243,7 +243,7 @@ private:
     MixMode mixMode = MixMode::RingMod;   // only meaningful when mixModeOn; off => additive
     bool adsrOn = true;      // false => envelope bypassed (constant gain) — Story 2.4
     bool mixModeOn = false;  // false => oscillators summed additively (the "Additive" default)
-    int mixSrcA = 0;         // Epic 5: RingMod/FM operand A (0..2 => OSC 1/2/3); default OSC1
+    int mixSrcA = 0;         // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14); default OSC1
     int mixSrcB = 1;         // operand B; default OSC2 (== prior fixed OSC1<->OSC2 coupling)
     double pitchEnvAmount = 0.0;  // semitones at full envelope (bipolar); 0 => no pitch sweep
     bool   pitchEnvOn = false;    // false => pitch envelope bypassed

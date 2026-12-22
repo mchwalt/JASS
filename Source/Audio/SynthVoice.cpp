@@ -783,7 +783,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // Mix oscillators according to the mix mode. When Mix-Mode is disabled (Story 2.4)
         // the OSCs are summed plainly, regardless of the selected mode.
         // Epic 5: A/B are user-selectable operands (0..2 => OSC 1/2/3); the third OSC
-        // (o = 3-a-b) is summed plainly. Defaults A=0,B=1,o=2 == the prior fixed OSC1<->OSC2.
+        // (o = 3-a-b) is summed plainly. 21.14: A = 3 => WAVETABLE - its own branch (wtConsumed)
+        // emits all three OSCs with DEST modulated, so there is no "third OSC" there. Defaults A=0,B=1,o=2 == the prior fixed OSC1<->OSC2.
         // EVERY oscillator is advanced exactly once per sample in every branch (no phase drift);
         // a==b falls back to plain additive so no oscillator is advanced twice.
         // Per-oscillator AMP (tremolo) gain: 1.0 unless a per-OSC AMP slot is routed to this OSC,
@@ -794,8 +795,14 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             oscGain[i] = oscAmpActive[i] ? std::clamp((1.0f + (float) oscOffset.amp[i]) * 0.5f, 0.0f, 1.0f)
                                          : 1.0f;   // clamp: stacked AMP slots must not boost >1 or invert phase
 
-        const int a = juce::jlimit(0, 2, mixSrcA);
+        // 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2). With a == 3 no
+        // OSC-indexed array is ever read with a - the branch below handles it on its own.
+        const int a = juce::jlimit(0, 3, mixSrcA);
         const int b = juce::jlimit(0, 2, mixSrcB);
+        // The WAVETABLE as SRC is consumed (not heard dry) only while CROSS MOD is on; it is pulled
+        // ONCE here, before the mix, and emits a zero at its own pan entry further down.
+        const bool wtConsumed = mixModeOn && a == 3;
+        const float wtMod = wtConsumed ? wavetable.nextSample() : 0.0f;
 
         // Mix the generators into the per-channel bus via each generator's PAN (Epic 10). Every
         // generator is still advanced EXACTLY once per sample (no phase drift). For nCh==1 every pan
@@ -892,7 +899,37 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             return (s1 * pairG1[i] + s2 * pairG2[i]) * oscGain[i];
         };
 
-        if (mixModeOn && a != b && mixMode == MixMode::FM)
+        if (wtConsumed)
+        {
+            // 21.14: the WAVETABLE modulates DEST. Its LEVEL is the depth (the OSC rule: offset =
+            // sample x its own frequency x 2), no per-OSC AMP gain and no DUAL on the modulator. All
+            // three OSCs are emitted in ascending order with DEST in place, so FM at LEVEL 0 is the
+            // additive sum bit for bit. A DEST pair takes the same offset / product as above.
+            const bool fm = mixMode == MixMode::FM;
+            const double fmOffset = fm ? wtMod * wavetable.getFrequency() * 2.0 : 0.0;
+            for (int i = 0; i < 3; ++i)
+            {
+                if (i != b)
+                    addOsc(i);
+                else if (fm && ! pairAct[b])
+                    addPanned(oscillators[b].nextSample(fmOffset) * oscGain[b], PanOsc1 + b);
+                else if (fm)
+                {
+                    const float s1 = oscillators[b].nextSample(fmOffset), s2 = dual[b].nextSample(fmOffset);
+                    addPanned(s1 * pairG1[b] * oscGain[b], PanOsc1 + b);
+                    addPanned(s2 * pairG2[b] * oscGain[b], PanOsc1B + b);
+                }
+                else if (! pairAct[b])   // RingMod: WAVETABLE x DEST, panned by DEST
+                    addPanned(wtMod * (oscillators[b].nextSample() * oscGain[b]) * 2.0f, PanOsc1 + b);
+                else
+                {
+                    const float s1 = oscillators[b].nextSample(), s2 = dual[b].nextSample();
+                    addPanned(wtMod * (s1 * pairG1[b] * oscGain[b]) * 2.0f, PanOsc1 + b);
+                    addPanned(wtMod * (s2 * pairG2[b] * oscGain[b]) * 2.0f, PanOsc1B + b);
+                }
+            }
+        }
+        else if (mixModeOn && a != b && mixMode == MixMode::FM)
         {
             // FM: OSC A modulates OSC B's frequency; the third OSC is additive. The modulator (OSC A) is
             // consumed, not emitted → no pan; the carrier is panned by OSC B, the third OSC by its own pan.
@@ -938,7 +975,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // Noise + Karplus + wavetable + sub, each panned by its own generator pan.
         addPanned(noise.nextSample(),     PanNoise);
         addPanned(karplus.nextSample(),   PanKarplus);
-        addPanned(wavetable.nextSample(), PanWavetable);
+        // 21.14: consumed as the CROSS MOD SRC -> a zero keeps its binaural / HRTF lines advancing.
+        addPanned(wtConsumed ? 0.0f : wavetable.nextSample(), PanWavetable);
         addPanned(subOsc.nextSample(),    PanSub);
         {
             // SAMPLER (12.1): a stereo set renders as TWO panned sub-sources (own placement each);

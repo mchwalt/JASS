@@ -66,6 +66,26 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   shipped presets (bit-identical); not yet at the instrument - no pedal is on the desk yet. In a
   DAW CC 64 on the track's channel already reached the engine; the panic, load and layer-B
   fixes apply there too.
+- **CROSS MOD can take the WAVETABLE as its SRC (Story 21.14).** SRC lists `WAVETABLE` after
+  OSC 1-3; DEST stays an oscillator. With CROSS MOD on, the wavetable is no longer heard dry -
+  it drives DEST: in FM its AMP sets the depth by the same rule as an OSC modulator (no new
+  knob), its FREQ the ratio, and POS (by hand, LFO or MOD MATRIX) moves the timbre while the
+  note sounds; RingMod multiplies it with DEST (AMP 0 = DEST silent). Choosing it switches the
+  WAVETABLE on, switching the WAVETABLE off switches CROSS MOD off - as with the OSCs. The story
+  started as "the SAMPLER as a CROSS MOD source" (wave scraping): three offline listening rounds
+  on drum loops, brass and bass found nothing usable - soft was inaudible, hard was harsh noise -
+  and it turned out the maintainer had meant the wavetable all along. The difference is
+  control: a sample brings its own rhythm, pitch and level that change with every file and key,
+  while a wavetable is a pitched, key-tracked, peak-normalised cycle whose movement is a knob -
+  a modulator you can play and that a preset reproduces. The SAMPLER idea is declined again.
+  Presets store the choice by label (`SrcA = "WAVETABLE"`), no format change; an older JASS
+  does not know the label and keeps SRC at its default OSC 1 - if the preset's DEST is OSC 1
+  too, it plays plain additive with the wavetable heard dry. RANDOM may roll it, with a
+  WAVETABLE AMP of at least 0.3 so a RingMod patch is not silent. A fourth SRC choice moves
+  `mixSrcA`'s normalised values: a host automation lane, or anything else that sends SRC as a
+  normalised value, points at different steps now (no shipped controller profile maps SRC). Checked
+  by the selftest and a null test of the shipped presets; the sound is for the ear at the
+  instrument.
 
 ### Fixed
 - **The MCP bridge selftest knows the `voices` command.** It was added to the bridge with the

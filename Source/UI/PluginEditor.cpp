@@ -4103,20 +4103,22 @@ void SynthyEditor::buildRack()
     });
     addRackModule(makeModuleDescriptor(Modules::chaos()));   // LFO expansion — Lorenz mod source
     // CROSS MOD — spec-driven; the editor injects the derived lit/dim predicate (reads apvts atomics,
-    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operand OSCs enabled.
+    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operands enabled (21.14:
+    // SRC WAVETABLE reads wavetableOn).
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     {
         auto d = makeModuleDescriptor(LS(Modules::crossmod()));
         auto* selA = apvts.getRawParameterValue (lid(pre, P::mixSrcA));
         auto* selB = apvts.getRawParameterValue (lid(pre, P::mixSrcB));
-        std::array<std::atomic<float>*, 3> oscOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
+        std::array<std::atomic<float>*, 4> srcOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
                                                    apvts.getRawParameterValue (lid(pre, P::oscOn (2))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))) };
-        d.enabledWhen = [selA, selB, oscOn]
+                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
+                                                   apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
+        d.enabledWhen = [selA, selB, srcOn]
         {
-            const int a = juce::jlimit (0, 2, (int) selA->load());
+            const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE
             const int b = juce::jlimit (0, 2, (int) selB->load());
-            return oscOn[(size_t) a]->load() >= 0.5f && oscOn[(size_t) b]->load() >= 0.5f;
+            return srcOn[(size_t) a]->load() >= 0.5f && srcOn[(size_t) b]->load() >= 0.5f;
         };
         addRackModule(std::move(d));
     }

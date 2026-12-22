@@ -7,3 +7,5 @@ Wavetable-Oszillator (Sammlung von Wellenformen zum Durchfahren), der durch eine
 - **DETUNE** (leichte Verstimmung) — spreizt sie für Breite.
 - **FB** (Selbst-FM) — die Welle moduliert ihre eigene Phase: mehr Biss, hohe Werte knurren. Reagiert je nach Tabelle und POS unterschiedlich: bei obertonreichen Tabellen (Harmonic, Vocal, PWM, Spectral) niedrig dosieren — hohe Werte zerfallen.
 - **AMP** (Lautstärke) — Pegel.
+
+Als CROSS-MOD-**SRC** moduliert der Wavetable einen OSC, statt selbst zu klingen — siehe CROSS MOD.

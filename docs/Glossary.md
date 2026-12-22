@@ -94,7 +94,7 @@ trägt dafür einen `<a id="…">`-Anker — beim Ergänzen bitte beibehalten.
 | <a id="karplus" name="karplus"></a>**Karplus / Pluck** | Karplus-Strong-Saitensynthese; **PLUCK** löst das Anzupfen aus (Button/Leertaste), gespielt über die Klaviatur. |
 | <a id="wavetable" name="wavetable"></a>**Wavetable** | Klangerzeugung aus einer Wellenform-Tabelle mit Positions-Morph; **LOAD WAV** importiert eigene Tabellen. |
 | <a id="sampler" name="sampler"></a>**SAMPLER** | Spielt eigene Aufnahmen (WAV/AIFF, ≤60 s) als Klangquelle durch die ganze Kette: ROOT-Transponierung, START/END, One-Shot/Loop/Reverse, SPEED; Stereo-Dateien als zwei platzierte Teilquellen; Presets referenzieren Samples per **Name**. |
-| <a id="crossmod" name="crossmod"></a>**CROSS MOD** | Kreuzmodulation zweier wählbarer OSCs (SRC → DEST): **RingMod** oder **FM**; Modul aus = additive Mischung. (Hieß früher „Mix Mode".) |
+| <a id="crossmod" name="crossmod"></a>**CROSS MOD** | Kreuzmodulation (SRC → DEST): SRC = OSC 1–3 oder der **WAVETABLE** (seit 21.14; dann klingt er nicht mehr trocken, sein AMP ist die Tiefe), DEST = ein OSC; **RingMod** oder **FM**; Modul aus = additive Mischung. (Hieß früher „Mix Mode".) |
 | <a id="adsr" name="adsr"></a>**ADSR** | Hüllkurve *Attack–Decay–Sustain–Release* — formt die Lautstärke über die Zeit; zugleich Mod-Matrix-Quelle. |
 | <a id="pitchenv" name="pitchenv"></a>**Pitch-Env** | Pitch-Hüllkurve — biegt die Tonhöhe beim Notenstart (osc/wavetable/sub). |
 | <a id="lfo" name="lfo"></a>**LFO** | *Low-Frequency Oscillator* — langsamer Oszillator (4 Stück, tempo-syncbar). Moduliert **ausschließlich** über die Mod-Matrix (kein eingebautes Ziel mehr). |

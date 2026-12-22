@@ -20,7 +20,6 @@ by accident.
 | **Modal synthesis** | Resonator banks for bells and mallets — the Karplus-Strong extension. | ★★★ | ★★★★ |
 | **Sympathetic string resonance** | A bank of tuned waveguide resonators on the master bus (where PERC already sits), keyed by the held notes, fed a little of the piano's output — the strings of a real piano ringing along. The effect shines with a sustain pedal — Story 22.24 (2026-12-20) brings one back; without it only currently held notes would resonate. | ★★★ | ★★ |
 | **Wavetable morphing A→B→C** | Morph across up to three banks instead of one bank's position axis. Roadmap candidate. | ★★★ | ★★★★ |
-| **SAMPLER as a CROSS MOD source ("wave scraping")** | The SAMPLER's output phase-modulates the CROSS MOD destination oscillator at audio rate — `SAMPLER` appended to CROSS MOD's SRC choices (`mixSrcA`, append-only), no special path. Declined in 2026-08 as uncontrollable; reopened 2026-12-20 after an offline listening test: only high depth is interesting (raw, noisy, the sample's rhythm scratching through the tone), low / mid add nothing. The sound depends on the sample and the key — a texture tool, not a preset-stable timbre. Story on demand. | ★★ | ★★ |
 | **SFZ `#include` / `#define`** | Parser support for the two preprocessor opcodes larger SFZ libraries use. | ★★ | ★★ |
 
 ## Engine
@@ -77,8 +76,12 @@ by accident.
   review), the timbre/level variant included.
 - ~~**Sustain pedal (CC64).**~~ **Reopened 2026-12-20:** dropped while no pedal was on the desk;
   both keyboards in use now (MiniLab 3, MPK Mini IV) take one — Story 22.24.
-- ~~**"Wave-scraping"**~~ **Reopened 2026-12-20** as an idea: SAMPLER as a CROSS MOD source
-  (see Sound generation).
+- **"Wave-scraping" — the SAMPLER as a CROSS MOD source.** Declined 2026-08 as
+  uncontrollable; reopened 2026-12-20 (P-SCOPE-2 review), then three offline listening rounds
+  2026-12-21/22 (a drum loop on a saw at depth 2/4/8; Brass and Bass on a sine at 0.25-1;
+  one round through a 12 dB low-pass + ADSR): soft was inaudible, hard was harsh noise - the
+  sample's own rhythm, pitch and level decide the sound, not the player. Declined again; the
+  maintainer's intention was always the WAVETABLE as the source (Story 21.14, on `develop`, ear test pending).
 - **Audio-rate formant FM** (Gemini, 2026-08). The formant filter itself shipped 2026-07;
   modulating the formant frequencies at audio rate would need a direct engine path (the
   matrix runs at block rate) — engine surgery for a niche growl sound. Offline listening
@@ -90,6 +93,11 @@ by accident.
   Kunstkopf HRTF).
 
 ## Shipped since the last groom (removed above)
+
+- **WAVETABLE as the CROSS MOD source (Story 21.14, 2026-12-22)** — on `develop`, ear test
+  pending (rolled back if it does not hold up): `WAVETABLE` appended to CROSS MOD's SRC;
+  consumed as the modulator while CROSS MOD is on, its AMP is the FM depth (the OSC rule), POS
+  moves the timbre. Not accepted yet.
 
 - **LFO shapes S&H + One-Shot**, **Chaos mod source (Lorenz)** and the **QUANT scale
   mask** — the "LFO expansion" story, merged 2026-08-18 (PR #48).

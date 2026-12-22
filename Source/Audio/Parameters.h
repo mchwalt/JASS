@@ -57,7 +57,7 @@ namespace Parameters
 
         // Mix mode
         constexpr const char* mixMode = "mixMode";
-        constexpr const char* mixSrcA = "mixSrcA";   // Epic 5: RingMod/FM operand A (0..2 => OSC 1/2/3)
+        constexpr const char* mixSrcA = "mixSrcA";   // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14)
         constexpr const char* mixSrcB = "mixSrcB";   // Epic 5: RingMod/FM operand B
 
         // ADSR

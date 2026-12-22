@@ -849,9 +849,14 @@ An active slot auto-enables its **source module** (LFO n / ADSR) and its
 **target module** (via `ModDest::enableIdOf`). The `matrixAutoEnabled` map
 records which modules *we* switched on, so auto-disable never turns off
 something the user enabled manually. The CROSS MOD sibling
-(`syncCrossModEnables`) keeps both operand OSCs on while cross-mod is active
-and switches CROSS MOD off when a used operand OSC is disabled. Both run on
-the message thread only (see [§3.2](#32-parameterchanged-deferral)).
+(`syncCrossModEnables`) keeps both operands on while cross-mod is active
+and switches CROSS MOD off when a used operand is disabled. Since 21.14 SRC can
+be the WAVETABLE: its operand enable is `wavetableOn` (the 7th coupled id per
+layer). The two memories (`crossModAutoEnabled`, `matrixAutoEnabled`) stay
+separate, but the parameter is shared — removing the last matrix WAVETABLE
+routing switches it, and with it CROSS MOD, off; CROSS MOD off undoes a
+`wavetableOn` it enabled even while the matrix uses it (as for `oscOn`). Both
+run on the message thread only (see [§3.2](#32-parameterchanged-deferral)).
 
 ### 5.5 Live [mod rings](Glossary.md#mod-ring)
 

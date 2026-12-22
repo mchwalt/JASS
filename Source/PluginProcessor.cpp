@@ -11,7 +11,7 @@
  #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #endif
 
-namespace { const std::array<juce::String, 12>& crossModIdTable(); }   // defined below
+namespace { const std::array<juce::String, 14>& crossModIdTable(); }   // defined below
 
 SynthyProcessor::SynthyProcessor()
     : AudioProcessor(BusesProperties()
@@ -896,13 +896,17 @@ void SynthyProcessor::syncCrossModEnables(const juce::String& changed, const juc
                 { if (auto* p = apvts.getParameter(id)) p->setValueNotifyingHost(v); };
     auto L = [&pre] (const juce::String& id) { return pre + id; };   // 21.6: the layer's own CROSS MOD
 
-    const int a = juce::jlimit(0, 2, (int) *apvts.getRawParameterValue(L(ID::mixSrcA)));
+    // 21.14: SRC may be the WAVETABLE (a == 3) - its operand enable is wavetableOn, never an OSC's.
+    const int a = juce::jlimit(0, 3, (int) *apvts.getRawParameterValue(L(ID::mixSrcA)));
     const int b = juce::jlimit(0, 2, (int) *apvts.getRawParameterValue(L(ID::mixSrcB)));
-    const juce::String oscA = L(ID::oscOn(a + 1));
+    const juce::String oscA = (a == 3) ? L(ID::wavetableOn) : L(ID::oscOn(a + 1));
     const juce::String oscB = L(ID::oscOn(b + 1));
     const bool mixOn = isOn(L(ID::mixModeOn));
 
-    const bool oscChanged = (changed == L(ID::oscOn(1)) || changed == L(ID::oscOn(2)) || changed == L(ID::oscOn(3)));
+    // An operand's enable moved: one of the OSCs, or the WAVETABLE while it is the SRC (a
+    // wavetableOn toggle with an OSC as SRC is none of CROSS MOD's business).
+    const bool oscChanged = (changed == L(ID::oscOn(1)) || changed == L(ID::oscOn(2)) || changed == L(ID::oscOn(3)))
+                         || (a == 3 && changed == L(ID::wavetableOn));
 
     // A used operand OSC was switched OFF → CROSS MOD can no longer work, so switch it off too
     // (previously it was only shown dimmed while mixModeOn stayed set). Then undo the operands we
@@ -955,19 +959,21 @@ namespace
 {
     // Encode a CROSS-MOD-relevant param id as a small int WITHOUT constructing a juce::String
     // (audio-thread safe). -1 = not a CROSS-MOD param. Reverse map below (message thread only).
-    // Codes 0..5 = layer A's six CROSS-MOD params, 6..11 = layer B's (21.6). The table is built
-    // once (warmed in the constructor, on the message thread), so the audio thread only compares.
-    const std::array<juce::String, 12>& crossModIdTable()
+    // Codes 0..6 = layer A's seven CROSS-MOD params, 7..13 = layer B's (21.6; wavetableOn is the
+    // 7th since 21.14 - the WAVETABLE can be the SRC). The table is built once (warmed in the
+    // constructor, on the message thread), so the audio thread only compares.
+    const std::array<juce::String, 14>& crossModIdTable()
     {
-        static const std::array<juce::String, 12> t = []
+        static const std::array<juce::String, 14> t = []
         {
             using namespace Parameters;
-            std::array<juce::String, 12> a;
-            const juce::String base[6] = { ID::mixModeOn, ID::mixSrcA, ID::mixSrcB, ID::oscOn(1), ID::oscOn(2), ID::oscOn(3) };
-            for (int i = 0; i < 6; ++i)
+            std::array<juce::String, 14> a;
+            const juce::String base[7] = { ID::mixModeOn, ID::mixSrcA, ID::mixSrcB, ID::oscOn(1), ID::oscOn(2), ID::oscOn(3),
+                                           ID::wavetableOn };
+            for (int i = 0; i < 7; ++i)
             {
                 a[(size_t) i]     = base[i];
-                a[(size_t) i + 6] = juce::String(Modules::kLayerBPrefix) + base[i];
+                a[(size_t) i + 7] = juce::String(Modules::kLayerBPrefix) + base[i];
             }
             return a;
         }();
@@ -976,13 +982,13 @@ namespace
     int crossModCode(const juce::String& id)
     {
         const auto& t = crossModIdTable();
-        for (int i = 0; i < 12; ++i)
+        for (int i = 0; i < 14; ++i)
             if (id == t[(size_t) i]) return i;
         return -1;
     }
     juce::String crossModIdFromCode(int c)   // message thread (juce::String construction OK)
     {
-        return juce::isPositiveAndBelow(c, 12) ? crossModIdTable()[(size_t) c] : juce::String();
+        return juce::isPositiveAndBelow(c, 14) ? crossModIdTable()[(size_t) c] : juce::String();
     }
 }
 
@@ -1102,7 +1108,7 @@ void SynthyProcessor::applyCrossModCoupling(const juce::String& paramId)
         return;
 
     // 21.6: which layer's CROSS MOD — B's ids carry the prefix.
-    const juce::String pre = (crossModCode(paramId) >= 6) ? juce::String(Modules::kLayerBPrefix) : juce::String();
+    const juce::String pre = (crossModCode(paramId) >= 7) ? juce::String(Modules::kLayerBPrefix) : juce::String();
     const juce::String srcA = pre + ID::mixSrcA, srcB = pre + ID::mixSrcB;
 
     // Keep the two operands distinct (Epic 5): a==b would be a no-op, so bump the OTHER to a free OSC.
@@ -1341,6 +1347,13 @@ void SynthyProcessor::randomizeLayerA()
         }
     }
 
+    // 21.14: the WAVETABLE as CROSS MOD SRC is consumed - its LEVEL is the depth. A near-silent
+    // wavetable would leave a RingMod patch silent on DEST, so give it a real level (after the
+    // matrix roll, which can still switch the WAVETABLE and with it CROSS MOD off).
+    if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f
+        && (int) *apvts.getRawParameterValue(ID::mixSrcA) == 3
+        && *apvts.getRawParameterValue(ID::wavetableAmp) < 0.3f)
+        set(ID::wavetableAmp, 0.3f + rng.nextFloat() * 0.5f);
 }
 
 const std::vector<std::pair<juce::String, float>>& SynthyProcessor::initPatchOverrides()
@@ -3072,7 +3085,7 @@ juce::StringArray SynthyProcessor::listenedParamIds() const
     juce::StringArray ids (Modules::layeredParamIds());
     const juce::String bp (Modules::kLayerBPrefix);
     for (const juce::String id : { juce::String(ID::mixSrcA), juce::String(ID::mixSrcB), juce::String(ID::mixModeOn),
-                                   ID::oscOn(1), ID::oscOn(2), ID::oscOn(3) })
+                                   ID::oscOn(1), ID::oscOn(2), ID::oscOn(3), juce::String(ID::wavetableOn) })   // 21.14: WAVETABLE as SRC
         ids.add(bp + id);
     for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
     {

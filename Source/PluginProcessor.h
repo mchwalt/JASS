@@ -1109,7 +1109,8 @@ private:
 
     // Epic 5: keep the two MIX MODE source selectors distinct (a==b would be a no-op / needs
     // self-FM which is a separate future feature). When one is set equal to the other, bump the
-    // other to a free OSC. Registered for mixSrcA/mixSrcB only.
+    // other to a free OSC. The CROSS MOD couplings react to mixModeOn, mixSrcA/mixSrcB, oscOn(1..3)
+    // and wavetableOn (21.14: the WAVETABLE as SRC), per layer.
     void parameterChanged(const juce::String& paramId, float newValue) override;
     std::atomic<bool> fixingMixSrc { false };   // reentrancy guard (shared by the CROSS-MOD couplings)
 
@@ -1177,7 +1178,7 @@ private:
     // with memory), and switch CROSS MOD off when a used operand OSC is turned off. Mirrors the
     // MOD-MATRIX auto-enable. matrixAutoEnabled's sibling for the two OSC operands.
     void syncCrossModEnables(const juce::String& changedParamId, const juce::String& layerPrefix);
-    std::map<juce::String, bool> crossModAutoEnabled;   // oscOn id -> true if CROSS MOD switched it on
+    std::map<juce::String, bool> crossModAutoEnabled;   // oscOn / wavetableOn (21.14) id -> true if CROSS MOD switched it on
 
     // Keep the matrix's SOURCE and TARGET modules in step with the routing: an active slot
     // (DEST != Off) needs both its source module (LFO/Envelope) AND its target module (e.g. the

@@ -20,7 +20,9 @@ namespace Modules
             { "mixMode",   "Mode", "MODE",  ParamSpec::Kind::Choice, {}, 0.0f, { "RingMod", "FM" } },
             // A = modulator, B = carrier: in FM, A modulates B's frequency (B is the DEST). In
             // RingMod (A×B) it is symmetric, so the SRC/DEST naming is just cosmetic there.
-            { "mixSrcA",   "SrcA", "SRC",  ParamSpec::Kind::Choice, {}, 0.0f, { "OSC 1", "OSC 2", "OSC 3" } },
+            // 21.14: SRC may also be the WAVETABLE (index 3, appended - persisted by label): it is
+            // consumed as the modulator while CROSS MOD is on; DEST stays an OSC.
+            { "mixSrcA",   "SrcA", "SRC",  ParamSpec::Kind::Choice, {}, 0.0f, { "OSC 1", "OSC 2", "OSC 3", "WAVETABLE" } },
             { "mixSrcB",   "SrcB", "DEST", ParamSpec::Kind::Choice, {}, 1.0f, { "OSC 1", "OSC 2", "OSC 3" } },   // default OSC 2
         };
         return m;
