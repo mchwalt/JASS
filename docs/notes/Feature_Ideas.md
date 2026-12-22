@@ -98,7 +98,7 @@ by accident.
   accepted by ear 2026-12-22: `WAVETABLE` appended to CROSS MOD's SRC;
   consumed as the modulator while CROSS MOD is on, its AMP is the FM depth (the OSC rule), POS
   moves the timbre.
-- **CROSS MOD RATIO (Story 21.15, 2026-12-22)** — on `develop`, ear test pending: SRC locked to DEST × 1/2, 1–8; FREE = its own FREQ.
+- **CROSS MOD RATIO (Story 21.15, 2026-12-22)** — on `develop`, accepted 2026-12-22: SRC locked to DEST × 1/2, 1–8; FREE = its own FREQ.
 
 - **LFO shapes S&H + One-Shot**, **Chaos mod source (Lorenz)** and the **QUANT scale
   mask** — the "LFO expansion" story, merged 2026-08-18 (PR #48).
