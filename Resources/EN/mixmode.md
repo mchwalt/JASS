@@ -4,7 +4,7 @@ Couples a source and an oscillator for metallic, FM (frequency modulation) and s
 - **SRC** — the modulator: OSC 1-3 or the **WAVETABLE**.
 - **DEST** — the oscillator it acts on (always kept different from SRC).
 - **RATIO** — locks the SRC to DEST's pitch times this number: the same sound on every key (high ratios can turn rough on the top keys), and it follows DEST's FREQ. The SRC's own FREQ is greyed. *FREE* = the SRC plays its own FREQ: crooked ratios for bells, and at very high FREQ wild tones that differ from note to note. No effect in SYNC.
-- **HQ** — runs SRC and DEST at 8 times the sample rate: less roughness on high notes and at high FM depth, more CPU. Off = the raw sound.
+- **HQ** — runs SRC and DEST at 8 times the sample rate: less roughness on high notes and at high FM depth, more CPU. On low notes you hear hardly any difference. Off = the raw sound.
 
 In **SYNC** the SRC sets the pitch and is heard at its own AMP (0 = only DEST sounds).
 

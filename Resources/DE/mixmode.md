@@ -4,7 +4,7 @@ Koppelt eine Quelle und einen Oszillator für metallische, FM- (Frequenzmodulati
 - **SRC** — der Modulator: OSC 1-3 oder der **WAVETABLE**.
 - **DEST** — der Oszillator, auf den er wirkt (immer verschieden von SRC gehalten).
 - **RATIO** — koppelt SRC an die Tonhöhe von DEST mal diese Zahl: auf jeder Taste derselbe Klang (hohe Werte können auf den obersten Tasten rau werden), und er folgt der FREQ von DEST. Die eigene FREQ der Quelle ist ausgegraut. *FREE* = die Quelle spielt ihre eigene FREQ: krumme Verhältnisse für Glocken, bei sehr hoher FREQ auch wilde Töne, die auf jeder Note anders klingen. In SYNC ohne Wirkung.
-- **HQ** — rechnet SRC und DEST mit 8-facher Abtastrate: weniger Rauheit auf hohen Noten und bei starker FM, mehr CPU-Last. Aus = der rohe Klang.
+- **HQ** — rechnet SRC und DEST mit 8-facher Abtastrate: weniger Rauheit auf hohen Noten und bei starker FM, mehr CPU-Last. Bei tiefen Noten hörst du kaum einen Unterschied. Aus = der rohe Klang.
 
 In **SYNC** bestimmt SRC die Tonhöhe und klingt mit seinem eigenen AMP mit (0 = nur DEST klingt).
 
