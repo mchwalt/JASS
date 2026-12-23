@@ -13,11 +13,8 @@ on:
     paths-ignore:      # root *.md only - Resources/**/*.md is help compiled into the binary
       - 'docs/**'
       - '*.md'
-  pull_request:
-    branches: [main, develop]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
+  pull_request:          # no paths-ignore: selftest is a required check on main, and a PR whose
+    branches: [main, develop]   # run is skipped by a path filter would wait for it forever
 
 permissions:
   contents: read

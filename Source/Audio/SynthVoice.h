@@ -85,6 +85,7 @@ public:
     int& getMixSrcARef() { return mixSrcA; }   // Epic 5: RingMod/FM operands
     int& getMixSrcBRef() { return mixSrcB; }
     int& getMixRatioRef() { return mixRatio; }   // 21.15
+    bool& getMixOversampleRef() { return mixOversample; }   // 21.16
     PitchEnvelope& getPitchEnv() { return pitchEnv; }
     double& getPitchEnvAmountRef() { return pitchEnvAmount; }
     bool& getPitchEnvOnRef() { return pitchEnvOn; }
@@ -247,6 +248,18 @@ private:
     int mixSrcA = 0;         // Epic 5: RingMod/FM operand A = SRC (0..2 => OSC 1/2/3, 3 => WAVETABLE, 21.14); default OSC1
     int mixSrcB = 1;         // operand B; default OSC2 (== prior fixed OSC1<->OSC2 coupling)
     int mixRatio = 0;        // 21.15: 0 = FREE, else SRC = DEST x mixRatioFactor(mixRatio)
+    double syncClock = 0.0;  // 21.16: SYNC's reset clock, cycles of the SRC's undetuned pitch since note-on
+    // 21.16: the CROSS MOD pair at 8 x the host rate (the HQ switch). pairRoute is what the state
+    // below belongs to (-1 = not oversampled): it is cleared when SRC, DEST, MODE or the switch moves.
+    bool mixOversample = false;
+    int  pairRoute = -1;
+    PairOversampling::Decimator srcDecimator[2], destDecimator[2];   // [1] = the DUAL twin
+    PairOversampling::DelayLine restDelay[kMaxOutChannels];          // every generator outside the pair
+    void resetPairOversampling() noexcept
+    {
+        for (int i = 0; i < 2; ++i) { srcDecimator[i].reset(); destDecimator[i].reset(); }
+        for (auto& d : restDelay) d.reset();
+    }
     double pitchEnvAmount = 0.0;  // semitones at full envelope (bipolar); 0 => no pitch sweep
     bool   pitchEnvOn = false;    // false => pitch envelope bypassed
 

@@ -68,6 +68,7 @@ ATTACK_WEIGHT = 4.0       # ... weigh this much more (the ear hears the attack f
 ONSET_MIN_GAP_S = 0.030
 ONSET_LEVEL_DB = -20.0   # the reference's mono mix is put at this RMS before the onset detector (-40 dBFS)
 EPS = 1e-20
+EAR_EXPONENT = 0.3        # loudness over power (Stevens); ear_pattern only, never the score
 
 # stage 2 - the short-hop spectrogram and the parts built on it
 SHORT_HOP = 256
@@ -187,8 +188,8 @@ def mel_bank(sr):
     return bank
 
 
-def mel_power(mono, sr):
-    """Mel power per frame, shape (frames, 64)."""
+def mel_power(mono, sr, weight=None):
+    """Mel power per frame, shape (frames, 64); weight: a power factor per FFT bin."""
     n = len(mono)
     frames = max(1, 1 + int(np.ceil(max(0, n - N_FFT) / HOP)))
     padded = np.zeros((frames - 1) * HOP + N_FFT)
@@ -196,6 +197,8 @@ def mel_power(mono, sr):
     idx = np.arange(N_FFT)[None, :] + HOP * np.arange(frames)[:, None]
     win = np.hanning(N_FFT)
     power = np.abs(np.fft.rfft(padded[idx] * win, axis=1)) ** 2
+    if weight is not None:
+        power = power * weight
     return power @ mel_bank(sr).T
 
 
@@ -266,6 +269,27 @@ class Signal:
     def shifted(self, samples):
         """The same clip rotated by `samples` (a looping figure that started at another step)."""
         return Signal(np.roll(self.x, samples, axis=0) / self.gain, self.sr) if samples else self
+
+
+def a_weight(freqs):
+    """The A curve (IEC 61672) as a power factor: how much less the ear hears of a frequency."""
+    f2 = np.asarray(freqs, dtype=float) ** 2
+    a = 12194.0 ** 2 * f2 ** 2 / ((f2 + 20.6 ** 2) * np.sqrt((f2 + 107.7 ** 2) * (f2 + 737.9 ** 2)) * (f2 + 12194.0 ** 2))
+    return (1.2589 * a) ** 2
+
+
+def ear_pattern(x, sr):
+    """Roughly what the ear gets of a clip: per channel, frame and mel band the A-weighted power, at
+    equal total, to the power 0.3 (loudness). A band 40 dB down counts 6 % of the loudest one."""
+    x = x[:, None] if x.ndim == 1 else x
+    w = a_weight(np.fft.rfftfreq(N_FFT, 1.0 / sr))
+    p = np.stack([mel_power(x[:, c], sr, w) for c in range(x.shape[1])])
+    return (p / max(float(p.sum()), EPS)) ** EAR_EXPONENT
+
+
+def ear_distance(a, b):
+    """How different two ear_patterns of one shape are, in percent of their loudness (0 .. 200)."""
+    return float(200.0 * np.abs(a - b).sum() / max(float(a.sum() + b.sum()), EPS))
 
 
 def _db(p, floor_db):

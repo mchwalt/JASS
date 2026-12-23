@@ -72,8 +72,8 @@ info** so nothing is hidden and every control explains itself.
   on request (WAVE in its title bar). **DUAL** turns one oscillator into a
   detuned left / right pair and **WIDTH** spreads it - width from one OSC
   instead of two panned ones, on every wave including the SuperSaw
-- **Cross-mod / mix modes** — additive, ring modulation, FM between selectable
-  sources
+- **Cross-mod / mix modes** — additive, ring modulation, FM and hard **SYNC**
+  between selectable sources, with an **HQ** switch (8x oversampling)
 - **Sub oscillator** — sine/square, −1/−2 octave, tracks OSC 1
 - **Wavetable oscillator** — 6 built-in banks (Basic, Digital, Harmonic, Vocal,
   PWM, Spectral), position morph, **WAV import**, own unison
@@ -163,7 +163,8 @@ info** so nothing is hidden and every control explains itself.
 - **Quick-access bank F1–F12** — one press loads, a double press assigns. **F8** is
   a plain grand piano, **F9** a grain cloud, **F11** `DAF Beat`: a bass figure
   measured off a 1981 record with the record's drum pattern underneath (needs the
-  free SamsSonor kit, see below).
+  free SamsSonor kit, see below). Not on a key: **SID Reminiscence, 2 and 3**, C-64 style
+  hard sync sounds, the third with a beat on the shipped **SIDDrums** kit.
 - **Randomize** the whole rack, **reset** a module, a zone or everything — a
   module's ↺ returns to the loaded preset, Shift + ↺ to the factory values
 

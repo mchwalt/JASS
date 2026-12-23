@@ -3,15 +3,23 @@
 #include <array>
 #include <algorithm>
 #include <cstdint>
+#include "PairDecimator.h"
 
 enum class WaveformType { Sine, Sawtooth, Square, Triangle, SuperSaw };   // append-only (index == the WAVE choice)
-enum class MixMode { RingMod, FM };   // "Additive" (no coupling) = CROSS MOD module disabled (mixModeOn=false)
+enum class MixMode { RingMod, FM, Sync };   // append-only (index == the MODE choice). "Additive" (no coupling) = CROSS MOD module disabled (mixModeOn=false)
 
 // CROSS MOD RATIO (Story 21.15): the choice index -> SRC frequency / DEST frequency. 0 = FREE (the
 // SRC plays its own FREQ), 1 = 1/2, 2..9 = 1..8 (CrossModSpecs.h lists the labels in this order).
 inline double mixRatioFactor(int choice) { return choice == 1 ? 0.5 : (double) (choice - 1); }
 // Does RATIO set the SRC's frequency? The voice and the editor (greyed FREQ) ask the same question.
-inline bool mixRatioDrivesSrc(bool mixOn, int src, int dest, int choice) { return mixOn && src != dest && choice > 0; }
+// Never in SYNC (21.16): there the SRC is the pitch, tying it to DEST would drag it along with a sweep.
+inline bool mixRatioDrivesSrc(bool mixOn, MixMode mode, int src, int dest, int choice)
+{
+    return mixOn && mode != MixMode::Sync && src != dest && choice > 0;
+}
+
+// A phase into [0, 1): x - floor(x), without the library call for the usual case of being there already.
+inline double wrapPhase(double x) { return x >= 0.0 && x < 1.0 ? x : x - std::floor(x); }
 
 class Oscillator
 {
@@ -32,7 +40,37 @@ public:
         }
         waveform = type;
     }
-    void setSampleRate(double sr) { sampleRate = sr; }
+    void setSampleRate(double sr) { sampleRate = sr; stepRate = sampleRate * oversampling; }
+    // CROSS MOD oversampling (Story 21.16): with factor PairOversampling::kFactor the oscillator is
+    // driven by renderSteps, with 1 by nextSample (bit-identical to before). FB keeps reading one and
+    // two HOST samples back in both, so it keeps its character.
+    void setOversampling(int factor)
+    {
+        if (factor == oversampling)
+            return;
+        if (oversampling == 1)
+        {
+            stepLast.fill(lastRaw);
+            stepPrev.fill(prevRaw);
+            for (auto& p : phases)   // extreme FM can leave one outside [0, 1); renderSteps counts on it
+                p = wrapPhase(p);
+        }
+        else
+        {
+            lastRaw = stepLast[0];
+            prevRaw = stepPrev[0];
+        }
+        oversampling = factor;
+        stepRate = sampleRate * factor;
+    }
+    using Steps = std::array<float, PairOversampling::kFactor>;
+    // One host sample as kFactor inner steps. `timing` places them (hard sync restarts included, at
+    // `restartPhase`); `fmOffsets` (Hz, one per step) or nullptr. Frequency and settings are held.
+    void renderSteps(const PairOversampling::StepTiming& timing, double restartPhase, const double* fmOffsets, Steps& out);
+    // Hard sync (Story 21.16): the SRC's cycle restarted alpha of a step ago (0..1) - every phase
+    // starts again at `offset`, advanced by its own increment for that part of the step. Phases only:
+    // FB history, ROUND and the SuperSaw's high-pass keep their state.
+    void hardSync(double alpha, double offset);
     void setUnisonCount(int count) { unisonCount = std::clamp(count, 1, maxUnison); }
     void setDetuneAmount(double cents) { detuneCents = cents; }
     // Self-FM (feedback): the oscillator's own previous output offsets its phase.
@@ -153,13 +191,36 @@ public:
 private:
     double generateSample(double ph) const;
     float nextSuperSaw(double fbOffset, double fmOffset);
+    double superSawHighPass(double x);
+    void updateLanes();
     void randomisePhases();
     double applyRound(double x);
+    void updateRound();
+    // The unison detune factors, recomputed only when VOICES or DETUNE changed (21.16).
+    void updateDetune()
+    {
+        if (unisonCount == detuneForCount && detuneCents == detuneForCents)
+            return;
+        detuneForCount = unisonCount; detuneForCents = detuneCents;
+        for (int i = 0; i < unisonCount; ++i)
+        {
+            // Symmetric detune: voice 0 = center, others spread ± evenly
+            double detuneOffset = 0.0;
+            if (unisonCount > 1)
+            {
+                // Map voice index to range -1..+1
+                double spread = (2.0 * i / (unisonCount - 1)) - 1.0;
+                detuneOffset = spread * detuneCents;
+            }
+            detuneMul[(size_t) i] = std::pow(2.0, detuneOffset / 1200.0);
+        }
+    }
     // The note-on state both resets clear (everything but the phases): FB history, the SuperSaw
     // high-pass, ROUND's low-pass. A new state member belongs here.
     void clearState()
     {
         lastRaw = 0.0; prevRaw = 0.0;
+        stepLast.fill(0.0); stepPrev.fill(0.0);
         hpIn = 0.0; hpOut = 0.0;
         roundY = 0.0;
     }
@@ -186,4 +247,17 @@ private:
     double roundY = 0.0;           // one-pole low-pass state (follows the input while bypassed)
     double roundForR = -1.0, roundForF = -1.0, roundForSr = -1.0;   // what the cached coefficients belong to
     double roundG = 1.0, roundComp = 1.0;   // y += g·(x − y); output × comp (H1 held)
+    // CROSS MOD oversampling (Story 21.16).
+    int    oversampling = 1;       // steps per host sample
+    double stepRate = 44100.0;     // sampleRate x oversampling: what the phases advance by
+    std::array<double, PairOversampling::kFactor> stepLast{}, stepPrev{};   // the raw outputs one and two host samples back
+    std::array<double, maxUnison> detuneMul{};   // cached factors of updateDetune
+    int    detuneForCount = 0;     // what they belong to (0 = none yet)
+    double detuneForCents = 0.0;
+    // Per sounding voice, for renderSteps: its phase step without FM (cycles) and its weight in the sum.
+    std::array<double, maxUnison> laneInc{}, laneGain{};
+    int lanes = 0;
+    double lanesForFreq = -1.0, lanesForRate = 0.0, lanesForCents = 0.0, lanesForCentre = 0.0;
+    int    lanesForCount = 0;
+    WaveformType lanesForWave = WaveformType::Sine;
 };

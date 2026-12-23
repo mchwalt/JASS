@@ -195,6 +195,26 @@ def _fmt(v):
     return str(v)
 
 
+def search_coords(space):
+    """The searched parameters of a space; a knob that changes the voice count is refused."""
+    coords = []
+    for pid, entry in space.items():
+        base = pid[1:] if pid.startswith("b") and pid[1:2].islower() else pid
+        if pid in DENIED_IDS or base in DENIED_IDS or pid.endswith(DENIED_SUFFIXES):
+            raise UsageError(f"space.{pid}: changes the voice count - the matcher never moves it")
+        coords.append(Coord(pid, entry))
+    return coords
+
+
+def check_weights(weights):
+    if not isinstance(weights, dict) or not all(_num(v) and v >= 0 for v in weights.values()):
+        raise UsageError("weights: {part: number >= 0}")
+    allowed = set().union(*(features.DEFAULT_WEIGHTS[m] for m in features.MODES))
+    bad = sorted(set(weights) - allowed)
+    if bad:
+        raise UsageError(f"weights: unknown part(s) {', '.join(bad)} - parts: {', '.join(sorted(allowed))}")
+
+
 def load_spec(path_or_dict):
     if isinstance(path_or_dict, dict):
         spec = path_or_dict
@@ -216,22 +236,12 @@ def load_spec(path_or_dict):
         raise UsageError("run.json needs \"space\": {param id: [lo, hi] or [choice, ...]}")
     if len(space) > MAX_PARAMS:
         raise UsageError(f"space names {len(space)} parameters - search a small subset (at most {MAX_PARAMS})")
-    coords = []
-    for pid, entry in space.items():
-        base = pid[1:] if pid.startswith("b") and pid[1:2].islower() else pid
-        if pid in DENIED_IDS or base in DENIED_IDS or pid.endswith(DENIED_SUFFIXES):
-            raise UsageError(f"space.{pid}: changes the voice count - the matcher never moves it")
-        coords.append(Coord(pid, entry))
+    coords = search_coords(space)
     mode = spec.get("mode", "note")
     if mode not in features.MODES:
         raise UsageError(f"mode is one of {', '.join(features.MODES)}")
     weights = spec.get("weights", {})
-    if not isinstance(weights, dict) or not all(_num(v) and v >= 0 for v in weights.values()):
-        raise UsageError("weights: {part: number >= 0}")
-    allowed = set().union(*(features.DEFAULT_WEIGHTS[m] for m in features.MODES))
-    bad = sorted(set(weights) - allowed)
-    if bad:
-        raise UsageError(f"weights: unknown part(s) {', '.join(bad)} - parts: {', '.join(sorted(allowed))}")
+    check_weights(weights)
     start = spec.get("start", {})
     if not isinstance(start, dict):
         raise UsageError("start must be an object")

@@ -1154,6 +1154,7 @@ void SynthyProcessor::randomize()
             {
                 // 21.8: B's STEP SEQ / ARP switches are performance, like A's (the A roll keeps both).
                 if (id == Parameters::ID::seqOn || id == Parameters::ID::arpOn) continue;
+                if (id == Parameters::ID::mixOversample) continue;   // 21.16: CROSS MOD HQ is a quality setting
                 if (id == Parameters::ID::bendRange) continue;   // 22.2: B's own BEND range is how B is played, too
                 if (auto* a = apvts.getParameter(id))
                     if (auto* b = apvts.getParameter(bp + id))
@@ -1207,6 +1208,7 @@ void SynthyProcessor::randomizeLayerA()
     const float keepSeqOn       = *apvts.getRawParameterValue(ID::seqOn);   // so is the STEP SEQ (review E2, 2026-11-24)
     const float keepGlideOn     = *apvts.getRawParameterValue(ID::glideOn); // glide = performance, not sound design
     const float keepBendRange   = *apvts.getRawParameterValue(ID::bendRange); // 22.2: so is the bend range (a random 0..24 would surprise the left hand)
+    const float keepOversample  = *apvts.getRawParameterValue(ID::mixOversample); // 21.16: quality, not sound design
     const float keepKeyboardOn  = *apvts.getRawParameterValue(ID::keyboardOn); // keyboard = input surface, not sound design
 
     // Random value for every parameter... (the MOD MATRIX is re-rolled CONTROLLED below —
@@ -1284,6 +1286,7 @@ void SynthyProcessor::randomizeLayerA()
     set(ID::glideOn,     keepGlideOn);
     set(ID::bendRange,   keepBendRange);
     set(ID::keyboardOn,  keepKeyboardOn);
+    set(ID::mixOversample, keepOversample);
 
     // Modulation matrix: RANDOM VARIES it too (it is the central movement layer). The blanket
     // dice above already wrote random slots; redo them CONTROLLED so patches move without blowing

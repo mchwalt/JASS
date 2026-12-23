@@ -10,6 +10,72 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.5] – 2026-12-23
+
+### Added
+- **CROSS MOD has a third MODE, SYNC: hard sync (Story 21.16).** Every cycle of SRC restarts DEST, so
+  the pitch is SRC's and DEST's FREQ becomes the timbre: swept by the envelope or an LFO it gives the
+  screaming sync lead and the biting, C-64 style bass. No other block does that - FM and RingMod do
+  not hold the pitch while the timbre moves. SRC is heard at its own AMP and PAN (0 = DEST alone),
+  the WAVETABLE as SRC too; RATIO is greyed and ignored, because it ties SRC to DEST and a sweep
+  would drag the pitch along. The restart falls on the exact time inside the sample, not on the
+  sample grid. UNISON, DUAL and the SuperSaw on DEST are lined up by every restart - that is what
+  hard sync does, so the movement has to come from the sweep or from SRC. Presets store the mode by
+  label (`Mode = "SYNC"`), no format change; an older JASS does not know the label and plays its
+  default, RingMod. A third MODE moves `mixMode`'s normalised values: a host automation lane that
+  held FM points at SYNC now. RANDOM may roll it.
+- **CROSS MOD has an HQ switch: SRC and DEST at 8 times the sample rate (Story 21.16).** The waves in
+  JASS are raw, and what lies above half the sample rate folds back as roughness that differs from
+  note to note - audible with high FM and with sync. Smoothing only the sync restarts was measured
+  and dropped (1 dB at most: DEST's own jumps are just as raw). Eight-fold oversampling takes 18 to
+  19 dB off that roughness in SYNC and FM, with the level and the pitch unchanged. It works in all
+  three modes, covers SRC, DEST and their DUAL twins only while CROSS MOD is on, and delays the whole
+  voice by 15 samples (0.3 ms) so OSC 3, SUB and the rest stay in step. Off by default: every older
+  preset renders bit for bit as before, and the raw sound has its own charm. It costs CPU: 2 x 8
+  voices of plain saws go from 16 to 27 % of real time on the maintainer's machine, UNISON 7 + DUAL +
+  FB + ROUND on both from 23 to 46 % (one core). RANDOM leaves the switch alone and it has no
+  automation lane - it is a quality setting. Per layer, saved with the preset (`Oversample`). The
+  CROSS MOD module is one unit wider for it.
+- **Demo preset SID Reminiscence: a C-64 style bass on hard sync (Story 21.16).** Two saws, SYNC, no
+  filter and no effects - the bite is the sync alone. OSC 1 is the SRC at AMP 0 and only sets the
+  pitch; OSC 2 falls about two octaves on every note, driven by two One-Shot LFOs of different speed.
+  Two, because the envelope is linear and the sound the maintainer picked by ear falls fast first and
+  slowly after: the envelope alone missed that curve by 0.28 octave (rms), the pair by 0.04. HQ is
+  off - the raw edge belongs to the sound. The STEP SEQ carries the figure; the key played is its root.
+- **Demo preset SID Reminiscence 2: the slow sync sweep (Story 21.16).** The same two saws, held
+  instead of played as a figure: OSC 2 glides 2.5 octaves up and down in four seconds while the pitch
+  stays. Two Triangle LFOs at 1 : 3 stand in for one sine, because a Sine LFO starts in the middle of
+  its travel and the sweep has to start at the bottom on every note.
+- **PERC kit SIDDrums: C-64 style drums.** Kick, snare, clap, rim, two hats, tom and crash, made the
+  way C-64 players made them: one voice whose waveform and pitch jump every 20 ms, a noise burst and
+  then a tone falling in hard steps. Computed from a model of the SID chip's oscillator, no
+  recordings (`tools/synth_sid_kit.py`). Hats and crash run above the real chip's range on purpose:
+  the corrected version was built, compared by ear and lost.
+- **Demo preset SID Reminiscence 3: the sync bass with a C-64 beat.** The figure of SID Reminiscence
+  over a two-bar pattern on the SIDDrums kit; the beat runs at once, A1 brings in the bass.
+- **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
+  blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
+  of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was
+  missing is the tuning - and the old search is the wrong tool for it, because it follows one score
+  to one optimum. The score and the ear agreed on the best build, but the score ranked another
+  praised build near the bottom. So it may pre-sort, not decide: a step searches at most four
+  knobs per option, only of the blueprint lines it names, renders a spread of candidates and offers a few variants that
+  really differ - the best of each open alternative (SUB or OSC 3 for the low sine), then the ones
+  farthest apart - beside the current state and the reference. The maintainer names one, the next
+  step starts there; `none` and `back` are possible at any time. The numbers are shuffled and what a
+  variant is stands in a separate file, so nothing suggests an answer. A sound's must-have (the low
+  sine) is guarded in every step by a limit on its measured level, and a variant that misses it can only be taken
+  on purpose. Loudness is matched without the low sine: by plain RMS, a step that varies the sine
+  would mostly make everything else louder or quieter. `state.json` alone reproduces the sound, every
+  live command starts from INIT plus that file, and a step ends its session also after an error, so
+  the player's sound always comes back. Python outside the app, no new dependency.
+  The first live step (Warm Bite Bass, 2026-12-23) changed three things, because its five variants were
+  "really hard to tell apart": (1) variants are now kept apart by an ear-weighted distance instead of
+  the score's metric, which counted inaudible treble as much as the tone itself; (2) three variants
+  instead of five, and files that play reference and variant in turn; (3) `step` and `audition` warn
+  about every sounding module INIT leaves on and the sound does not set - OSC 2 and OSC 3 had been part
+  of every build unnoticed.
+
 ## [2026.12.4] – 2026-12-22
 
 ### Added
