@@ -35,12 +35,14 @@ void SynthVoice::prepareToPlay(double sampleRate, int /*samplesPerBlock*/)
     for (auto& s : strips)
     {
         s.filter.setSampleRate(sampleRate);
+        s.comb.prepare(sampleRate);   // 21.17
         s.formant.prepare(sampleRate);
         s.phaser.prepare(sampleRate);
         s.delay.prepare(sampleRate);
         s.chorus.prepare(sampleRate);
         s.reverb.prepare(sampleRate);
     }
+    combTuneCoeff = 1.0 - std::exp(-1.0 / (0.01 * sampleRate));   // 21.17
     for (auto& b : binaural) b.prepare(sampleRate);   // 10.3: size the per-generator ITD delay lines once
     for (auto& h : hrtf)     h.prepare(sampleRate);   // 10.3: init HRIR panners (clear history, center kernel)
 }
@@ -102,6 +104,8 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     for (auto& b : binaural) b.reset();   // 10.3: clear ITD tails so a new note doesn't click
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
     for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
+    for (auto& s : strips)   s.comb.reset();   // 21.17: the line holds the last note's ring at full level
+    combTuneNow = comb.tune;
     // OSC DUAL (21.2): a pair that runs starts with the note - its second instance (and its panners,
     // cleared above with the rest) at the fixed start offset, no fade-in on every note.
     for (int i = 0; i < 3; ++i)
@@ -297,6 +301,10 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     // Base values for the additional LFO targets (captured once; the LFO modulates around them).
     const double baseReso  = filter.getResonance();
     const double baseFilterDrive = filter.getDrive();   // 21.1
+    const double baseCombTune = comb.tune;   // 21.17
+    const double baseCombFb   = comb.feedback;
+    const double baseCombDamp = comb.damping;
+    const double baseCombMix  = comb.mix;
     const double basePos   = wavetable.getPosition();
     const double baseVowel = formant.vowel;
     const double baseFold  = wavefolder.drive;
@@ -527,6 +535,9 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     const bool binauralMode = (outputMode == (int) OutputMode::Binaural);
     const bool hrtfMode     = (outputMode == (int) OutputMode::Kunstkopf);   // 10.3: HRIR convolution (2-ch)
     const int nCh = (outputMode == (int) OutputMode::StereoPan || binauralMode || hrtfMode) ? kMaxOutChannels : 1;
+    for (int c = combChannels; c < nCh; ++c)   // 21.17: back to two channels mid-note: no old ring
+        strips[(size_t) c].comb.reset();
+    combChannels = nCh;
     // The DUAL B entries (21.2) are left out here: they are placed with their pair below, only while it runs.
     for (int g = 0; g < kNumBasePanGenerators; ++g)
         positionToGains(generatorPan[(size_t) g], nCh, panGains[g]);
@@ -594,6 +605,10 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             s.filter.setResonance(std::clamp(baseReso * std::pow(2.0, modOffset[(size_t) LFOTarget::FilterResonance] * 1.5), 0.1, 10.0));
         if (tActive[(size_t) LFOTarget::FilterDrive])   // 21.1
             s.filter.setDrive(std::clamp(baseFilterDrive + modOffset[(size_t) LFOTarget::FilterDrive] * 0.5, 0.0, 1.0));
+        if (tActive[(size_t) LFOTarget::CombFeedback])   // 21.17 (TUNE and DAMP: once per voice, below)
+            s.comb.feedback = std::clamp(baseCombFb + modOffset[(size_t) LFOTarget::CombFeedback] * 0.4, 0.0, CombFilter::kMaxFeedback);
+        if (tActive[(size_t) LFOTarget::CombMix])
+            s.comb.mix = std::clamp(baseCombMix + modOffset[(size_t) LFOTarget::CombMix] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::WavefolderDrive])
             s.wavefolder.drive = std::clamp(baseFold + modOffset[(size_t) LFOTarget::WavefolderDrive] * 0.5, 0.0, 1.0);
         if (tActive[(size_t) LFOTarget::DelayTime])
@@ -1154,8 +1169,26 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                                   : 1.0f;
         const float envGain = (adsrOn ? envValue : gateG);
 
+        // COMB (21.17): one pitch and one DAMP per voice. It follows the note like the oscillators do -
+        // GLIDE, bend, PITCH ENV and the "Alle OSC" FREQ modulation - so its teeth stay on the harmonics.
+        if (comb.isEnabled())
+        {
+            if (combTuneNow != baseCombTune)
+            {
+                combTuneNow += combTuneCoeff * (baseCombTune - combTuneNow);
+                if (std::abs(combTuneNow - baseCombTune) < 1.0e-4) combTuneNow = baseCombTune;
+            }
+            const double oct = std::clamp(gPitch, -kMaxPitchOct, kMaxPitchOct) + combTuneNow / 12.0 + modOffset[(size_t) LFOTarget::CombTune] * 4.0;
+            const double damp = tActive[(size_t) LFOTarget::CombDamp]
+                                    ? std::clamp(baseCombDamp + modOffset[(size_t) LFOTarget::CombDamp] * 0.5, 0.0, 1.0)
+                                    : baseCombDamp;
+            combTuning.set(ratio * CombTuning::kReferenceHz * bendMul * pitchEnvMul * std::pow(2.0, oct), damp, currentSampleRate);
+        }
+        else
+            combTuneNow = baseCombTune;   // switched on later: at the knob, no slide from an old value
+
         // Per-channel effect chain: each panned channel runs its OWN strip. nCh==1 → strip 0 only, the
-        // exact chain + order as before. Wavefold → amp → filter → formant → envelope → dist → bitcrush
+        // exact chain + order as before. Wavefold → amp → comb (21.17) → filter → formant → envelope → dist → bitcrush
         // → phaser → chorus → delay → reverb → clamp. FX modulation (applyFxMods) is applied per strip.
         for (int ch = 0; ch < nCh; ++ch)
         {
@@ -1164,6 +1197,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             float x = channel[ch];
             x = st.wavefolder.process(x);
             x *= ampGain;
+            if (st.comb.isEnabled())
+                x = st.comb.process(x, combTuning);
             x = st.filter.process(x);
             x = st.formant.process(x);
             x *= envGain;
@@ -1214,6 +1249,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     filter.setCutoff(baseCutoff);
     filter.setResonance(baseReso);
     filter.setDrive(baseFilterDrive);   // 21.1
+    comb.feedback = baseCombFb;         // 21.17
+    comb.mix = baseCombMix;
     formant.vowel = baseVowel;
     wavefolder.drive = baseFold;
     delay.time = baseDelayTime;

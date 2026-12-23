@@ -70,6 +70,8 @@ namespace ModDest
         { "SAMPLER",    "samplerOn",    -1, { { "AMP",    LFOTarget::SamplerLevel }, { "PAN", LFOTarget::SamplerPan } }, 2 },   // label AMP (generator standard); param INDEX unchanged, so presets are safe
         // APPENDED (Story 17.1): GRAIN — per-voice like SAMPLER. PITCH here is the draw's CENTRE.
         { "GRAIN",      "grainOn",      -1, { { "AMP",    LFOTarget::GrainAmp }, { "PAN", LFOTarget::GrainPan }, { "PITCH", LFOTarget::GrainPitch }, { "POS", LFOTarget::GrainPosition }, { "SIZE", LFOTarget::GrainSize } }, 5 },
+        // APPENDED (Story 21.17): COMB, per voice, in display order.
+        { "COMB",       "combOn",       -1, { { "TUNE",   LFOTarget::CombTune }, { "FB", LFOTarget::CombFeedback }, { "DAMP", LFOTarget::CombDamp }, { "MIX", LFOTarget::CombMix } }, 4 },
     };
 
     inline constexpr int kNumModules = (int) (sizeof (modules) / sizeof (modules[0]));

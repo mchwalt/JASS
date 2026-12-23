@@ -4256,6 +4256,7 @@ void SynthyEditor::buildRack()
 
     // ---- PROCESSING (spec-driven) ----
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
+    addRackModule(makeModuleDescriptor(LS(Modules::comb())));   // 21.17: before FILTER, as in the voice
     addRackModule(makeModuleDescriptor(LS(Modules::filter())));
     // PROCESSING — spec-driven (Modules::*). Display-only combo labels (e.g. DISTORTION
     // "Soft Clip") live in the spec's displayChoices; canonical strings stay in choices.

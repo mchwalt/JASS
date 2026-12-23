@@ -3356,6 +3356,352 @@ namespace
         }
     }
 
+    // COMB (Story 21.17): the filter by itself, then the module in the synth.
+    void combChecks()
+    {
+        using namespace Parameters;
+        std::cout << "COMB (Story 21.17)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        auto midiHz = [] (double m) { return 440.0 * std::pow (2.0, (m - 69.0) / 12.0); };
+        // Strongest frequency within +/- `span` cents of hz, by a fine search on a Hann window.
+        auto peakHz = [&] (const std::vector<float>& x, double rate, double hz, double span)
+        {
+            auto power = [&] (double f)
+            {
+                const double w = 2.0 * pi * f / rate, c = 2.0 * std::cos (w);
+                double s1 = 0.0, s2 = 0.0;
+                for (size_t n = 0; n < x.size(); ++n)
+                {
+                    const double win = 0.5 - 0.5 * std::cos (2.0 * pi * (double) n / (double) x.size());
+                    const double s0 = win * x[n] + c * s1 - s2; s2 = s1; s1 = s0;
+                }
+                return s1 * s1 + s2 * s2 - c * s1 * s2;
+            };
+            double best = hz, step = span / 20.0;
+            for (int pass = 0; pass < 3; ++pass, step /= 10.0)
+            {
+                const double centre = best; double top = -1.0;
+                for (int k = -20; k <= 20; ++k)
+                {
+                    const double f = centre * std::pow (2.0, k * step / 1200.0), v = power (f);
+                    if (v > top) { top = v; best = f; }
+                }
+            }
+            return best;
+        };
+        auto cents = [] (double a, double b) { return 1200.0 * std::log2 (a / b); };
+
+        {   // (a1) an impulse rings at the set pitch, whatever the rate and DAMP. DAMP 1 cuts at 500 Hz:
+            // above A3 nothing rings there, so there is no pitch to measure.
+            double worst = 0.0, worst8k = 0.0;
+            for (double rate : { 44100.0, 96000.0, 192000.0 })
+                for (double damp : { 0.0, 0.25, 1.0 })
+                    for (double hz : { midiHz (33), midiHz (57), midiHz (81), 2000.0, 8000.0 })
+                    {
+                        if (damp == 1.0 && hz > 300.0) continue;
+                        CombFilter f; f.prepare (rate); f.setEnabled (true); f.feedback = 0.99;
+                        CombTuning t; t.set (hz, damp, rate);
+                        // skip the impulse itself; the window covers the ring
+                        std::vector<float> ring;
+                        const int skip = (int) (4.0 * rate / hz), len = (int) std::min (0.4 * rate, (damp == 1.0 ? 25.0 : 150.0) * rate / hz);
+                        for (int n = 0; n < skip + len; ++n)
+                        {
+                            const float y = f.process (n == 0 ? 1.0f : 0.0f, t);
+                            if (n >= skip) ring.push_back (y);
+                        }
+                        const double off = std::abs (cents (peakHz (ring, rate, hz, 60.0), hz));
+                        (hz < 5000.0 ? worst : worst8k) = std::max (hz < 5000.0 ? worst : worst8k, off);
+                    }
+            std::cout << "        ring against the set pitch: worst " << worst << " cents up to 2 kHz, " << worst8k << " at 8 kHz" << std::endl;
+            expect (worst < 2.0 && worst8k < 10.0, "COMB rings in tune at 44.1 / 96 / 192 kHz, DAMP 0, 0.25 and 1");
+        }
+
+        // Level, sweep and ring of the filter alone at 48 kHz.
+        auto rmsDb = [] (const std::vector<float>& x, size_t from, size_t to)
+        {
+            double e = 1.0e-20;
+            for (size_t n = from; n < to; ++n) e += (double) x[n] * x[n];
+            return 10.0 * std::log10 (e / (double) (to - from));
+        };
+        auto peakOf = [] (const std::vector<float>& x) { float p = 0.0f; for (float v : x) p = std::max (p, std::abs (v)); return p; };
+        auto sawOf = [&] (double hz, size_t n) { std::vector<float> x (n); for (size_t k = 0; k < n; ++k) { const double ph = hz * (double) k / kSampleRate; x[k] = (float) (0.5 * (2.0 * (ph - std::floor (ph)) - 1.0)); } return x; };
+        auto run = [&] (const std::vector<float>& x, double fb, const std::function<double (double)>& hz, double damp = 0.25)
+        {
+            CombFilter f; f.prepare (kSampleRate); f.setEnabled (true); f.feedback = fb;
+            CombTuning t;
+            std::vector<float> y (x.size());
+            for (size_t n = 0; n < x.size(); ++n) { t.set (hz ((double) n / kSampleRate), damp, kSampleRate); y[n] = f.process (x[n], t); }
+            return y;
+        };
+        const size_t two = (size_t) (2.0 * kSampleRate);
+        juce::Random rng (21);
+        std::vector<float> noise (two);
+        for (auto& v : noise) v = rng.nextFloat() - 0.5f;
+        {   // (b1)
+            double lo = 99.0, hi = -99.0, peak = -99.0, noisePeak = -99.0;
+            for (double fb : { 0.5, 0.85, 0.99 })
+                for (int src = 0; src < 4; ++src)
+                {
+                    const double hz = midiHz (src == 1 ? 57 : src == 2 ? 81 : src == 3 ? 57 : 33);
+                    const auto x = src == 3 ? noise : sawOf (hz, two);
+                    const auto y = run (x, fb, [hz] (double) { return hz; });
+                    const double d = rmsDb (y, two / 2, two) - rmsDb (x, two / 2, two);
+                    lo = std::min (lo, d); hi = std::max (hi, d);
+                    // ringing noise has random crests, a flat distribution has none: its own, wider limit
+                    double& top = src == 3 ? noisePeak : peak;
+                    top = std::max (top, 20.0 * std::log10 ((double) peakOf (y) / peakOf (x)));
+                }
+            std::cout << "        wet against dry, saws at TUNE 0 and noise, FB 0.5-0.99: " << lo << " .. " << hi << " dB, peak at most " << peak << " dB (noise " << noisePeak << ")" << std::endl;
+            expect (lo > -4.0 && hi < 1.0 && peak < 3.0 && noisePeak < 5.0, "make-up: the wet level stays near the dry one, peaks included");
+        }
+        {   // the tooth at 0 Hz: a narrow pulse carries DC, FB 0.99 would make it 100 times larger
+            std::vector<float> pulse (two);
+            for (size_t n = 0; n < two; ++n) { const double ph = 110.0 * (double) n / kSampleRate; pulse[n] = ph - std::floor (ph) < 0.1 ? 0.5f : -0.5f; }
+            const auto y = run (pulse, 0.99, [] (double) { return 110.0; });
+            double mean = 0.0;
+            for (size_t n = two / 2; n < two; ++n) mean += y[n];
+            mean /= (double) (two / 2);
+            const double level = rmsDb (y, two / 2, two);
+            std::cout << "        pulse with a DC of -0.4: wet DC " << mean << ", level " << level << " dB" << std::endl;
+            expect (std::abs (mean) < 0.02 && level > -20.0, "COMB does not ring on DC: the tone stays, the offset does not");
+        }
+        {   // (b2) the bite sweep keeps its movement, a ring outlives its input
+            const double hz = midiHz (33);
+            const auto x = sawOf (hz, two / 2);
+            const auto y = run (x, 0.85, [hz] (double s) { return hz * std::pow (2.0, 0.6 + 3.4 * std::exp (-s / 0.12)); });
+            double lo = 99.0, hi = -199.0;
+            for (size_t at = 960; at + 480 <= (size_t) (0.5 * kSampleRate); at += 480)
+            { const double d = rmsDb (y, at, at + 480); lo = std::min (lo, d); hi = std::max (hi, d); }
+            std::vector<float> burst (two / 2, 0.0f);
+            for (size_t n = 0; n < (size_t) (0.05 * kSampleRate); ++n) burst[n] = noise[n];
+            const double a3 = midiHz (57);
+            const auto ring = run (burst, 0.99, [a3] (double) { return a3; });
+            // the uncompensated filter, written out
+            std::vector<float> raw (burst.size(), 0.0f);
+            { CombTuning t; t.set (a3, 0.25, kSampleRate); float low = 0.0f; auto at = [&raw] (int k) { return k >= 0 ? raw[(size_t) k] : 0.0f; };
+              for (int n = 0; n < (int) raw.size(); ++n)
+              { const int i = n - t.whole; low += t.lp * (t.c0 * at (i + 1) + t.c1 * at (i) + t.c2 * at (i - 1) + t.c3 * at (i - 2) - low); raw[(size_t) n] = burst[(size_t) n] + 0.99f * low; } }
+            const size_t r0 = (size_t) (0.2 * kSampleRate), r1 = (size_t) (0.3 * kSampleRate);
+            const double kept = rmsDb (ring, r0, r1) - rmsDb (raw, r0, r1);
+            std::cout << "        bite sweep moves " << hi - lo << " dB; ring after a burst " << kept << " dB re uncompensated" << std::endl;
+            expect (hi - lo > 9.0 && kept > -18.0, "make-up: the sweep is not flattened, the ring is not swallowed");
+        }
+        {   // (e) wild modulation at the top of FB
+            const auto y = run (noise, 0.99, [&] (double s) { return 220.0 * std::pow (2.0, 4.0 * std::sin (2.0 * pi * 6.0 * s)); }, 0.0);
+            bool fine = true; for (float v : y) fine = fine && std::isfinite (v);
+            expect (fine && peakOf (y) < 2.0f, "FB 0.99 under a +/-4 octave LFO stays finite and bounded");
+        }
+
+        // --- in the synth: NOISE through COMB, everything else off
+        const juce::String bp (Modules::kLayerBPrefix);
+        struct P { bool on = true, layerB = false; float tune = 0.0f, fb = 0.98f; int out = (int) OutputMode::Mono; };
+        auto patch = [&] (Rig& r, const P& p)
+        {
+            const juce::String pre = p.layerB ? bp : juce::String();
+            if (p.layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn, ID::bitcrushOn,
+                                     ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn, ID::subOn, ID::pitchEnvOn,
+                                     ID::oscOn (1), ID::oscOn (2), ID::oscOn (3), ID::mixModeOn, ID::glideOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) p.out);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::noiseOn, 1.0f); setParam (*r.p, pre + ID::noiseAmp, 0.5f);
+            setParam (*r.p, pre + ID::combTune, p.tune); setParam (*r.p, pre + ID::combFb, p.fb);
+            setParam (*r.p, pre + ID::combOn, p.on ? 1.0f : 0.0f);
+        };
+        // Power at the note against the power half way to the next tooth.
+        auto toothDb = [&] (const std::vector<float>& x, double hz)
+        {
+            double on = 1.0e-20, off = 1.0e-20;
+            const std::vector<double> d (x.begin(), x.end());
+            for (int k = 1; k <= 4; ++k)
+            {   const double a = hannGoertzel (d, hz * k), b = hannGoertzel (d, hz * (k + 0.5)); on += a * a; off += b * b; }
+            return 10.0 * std::log10 (on / off);
+        };
+        auto held = [&] (const P& p, int note, double seconds = 2.0, std::function<void (Rig&)> tweak = {})
+        {
+            Rig r;
+            patch (r, p);
+            if (tweak) tweak (r);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+            r.run (0.3);
+            return renderLR (r, seconds).l;
+        };
+        {   // (a2)
+            const double a3 = midiHz (57);
+            P off; off.on = false;
+            P up;  up.tune = 12.0f;
+            P b;   b.layerB = true;
+            const double on1 = toothDb (held ({}, 57), a3), on2 = toothDb (held ({}, 69), midiHz (69)), dry = toothDb (held (off, 57), a3),
+                         oct = toothDb (held (up, 57), 2.0 * a3), lb = toothDb (held (b, 57), a3);
+            std::cout << "        noise, teeth over gaps: A3 " << on1 << ", A4 " << on2 << ", TUNE +12 " << oct << ", layer B " << lb << ", COMB off " << dry << " dB" << std::endl;
+            expect (on1 > 15.0 && on2 > 15.0 && oct > 15.0 && lb > 15.0 && dry < 8.0, "noise through COMB plays the note (A and B, TUNE +12); without COMB it does not");
+            // a tooth is a few cents wide: long enough to find its middle
+            const auto plain = held ({}, 57, 6.0);
+            const auto bent  = held ({}, 57, 6.0, [&] (Rig& r) { setParam (*r.p, ID::bendRange, 2.0f); r.block ({ { 0, juce::MidiMessage::pitchWheel (1, 16383) } }); });
+            const double knob = a3 * CombTuning::kReferenceHz / midiHz (60);   // the comb's A3: FREQ 262 is C4
+            const double p0 = cents (peakHz (plain, kSampleRate, knob, 60.0), knob), p1 = cents (peakHz (bent, kSampleRate, knob * std::pow (2.0, 2.0 / 12.0), 60.0), knob);
+            std::cout << "        A3 at " << p0 << " cents, bent up 2 st at " << p1 << " cents" << std::endl;
+            expect (std::abs (p0) < 6.0 && std::abs (p1 - 200.0) < 6.0, "COMB is in tune in the synth and follows the bend");
+            {   // a saw at the knob's 262 Hz: its upper harmonics sit on the teeth (against MIX 0)
+                auto saw = [&] (float mix) { P p; p.fb = 0.99f; return held (p, 45, 2.0, [&] (Rig& r)
+                {
+                    setParam (*r.p, ID::noiseOn, 0.0f); setParam (*r.p, ID::oscOn (1), 1.0f); setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::Sawtooth);
+                    setParam (*r.p, ID::oscFreq (1), 262.0f); setParam (*r.p, ID::oscAmp (1), 0.3f); setParam (*r.p, ID::oscUniVoices (1), 1.0f);
+                    setParam (*r.p, ID::combMix, mix);
+                }); };
+                const auto w = saw (1.0f), d = saw (0.0f);
+                const std::vector<double> wd (w.begin(), w.end()), dd (d.begin(), d.end());
+                const double hz = midiHz (45) * 262.0 / midiHz (60);
+                auto gain = [&] (int k) { return 20.0 * std::log10 (hannGoertzel (wd, hz * k) / hannGoertzel (dd, hz * k)); };
+                const double tilt = gain (4) - gain (1);
+                std::cout << "        saw at FREQ 262, FB 0.99: harmonic 4 against 1 changes by " << tilt << " dB" << std::endl;
+                expect (std::abs (tilt) < 3.0, "COMB and the oscillators share one C4: high FB keeps the upper harmonics");
+            }
+            {   // MIX, DAMP and their modulation reach the filter, on both channels; the other pitch movers too
+                auto lr = [&] (std::function<void (Rig&)> tweak, bool on = true)
+                {
+                    Rig r;
+                    P p; p.on = on; p.out = (int) OutputMode::StereoPan;
+                    patch (r, p);
+                    tweak (r);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 1.0f) } });
+                    r.run (0.3);
+                    return renderLR (r, 1.0);
+                };
+                auto slot = [&] (Rig& r, const char* module, int param, float amount)
+                {
+                    setParam (*r.p, ID::modMatrixOn, 1.0f); setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                    setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel (module));
+                    setParam (*r.p, ID::modSlotParam (1), (float) param); setParam (*r.p, ID::modSlotAmount (1), amount);
+                };
+                auto tooth = [&] (const std::vector<float>& x, double hz) { const std::vector<double> d (x.begin(), x.end()); double e = 0.0; for (double c = -4.0; c <= 4.0; c += 1.0) e += std::pow (hannGoertzel (d, hz + c), 2.0); return 10.0 * std::log10 (e + 1.0e-20); };
+                const auto off  = lr ([] (Rig&) {}, false);
+                const auto mix0 = lr ([] (Rig& r) { setParam (*r.p, ID::combMix, 0.0f); });
+                expect (off.l == mix0.l && off.r == mix0.r, "MIX 0 is COMB off, sample for sample");
+                const auto bright = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.0f); });
+                const auto dull   = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.7f); });
+                auto top = [&] (const std::vector<float>& x) { return tooth (x, knob * 8) - tooth (x, knob); };
+                expect (top (dull.l) < top (bright.l) - 10.0, "DAMP takes the upper teeth down");
+                const auto dampMod = lr ([&] (Rig& r) { setParam (*r.p, ID::combDamp, 0.2f); slot (r, "COMB", 2, 1.0f); });
+                const auto dampSet = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.7f); });
+                expect (std::abs (top (dampMod.l) - top (dampSet.l)) < 1.5 && std::abs (top (dampMod.r) - top (dampSet.r)) < 1.5, "MOD MATRIX > DAMP: amount 1 is +0.5, left and right");
+                const auto fbMod  = lr ([&] (Rig& r) { setParam (*r.p, ID::combFb, 0.5f); slot (r, "COMB", 1, 1.0f); });
+                const auto fbSet  = lr ([] (Rig& r) { setParam (*r.p, ID::combFb, 0.9f); });
+                const auto mixMod = lr ([&] (Rig& r) { setParam (*r.p, ID::combMix, 1.0f); slot (r, "COMB", 3, -1.0f); });
+                const auto mixSet = lr ([] (Rig& r) { setParam (*r.p, ID::combMix, 0.5f); });
+                auto close = [] (const LR& a, const LR& b)
+                {
+                    float m = 0.0f;
+                    for (size_t n = 0; n < a.l.size(); ++n) m = std::max ({ m, std::abs (a.l[n] - b.l[n]), std::abs (a.r[n] - b.r[n]) });
+                    return m < 1.0e-3f;
+                };
+                expect (close (fbMod, fbSet) && ! close (fbMod, lr ([] (Rig& r) { setParam (*r.p, ID::combFb, 0.5f); })), "MOD MATRIX > FB: amount 1 is +0.4, left and right");
+                expect (close (mixMod, mixSet) && ! close (mixSet, bright), "MOD MATRIX > MIX: amount -1 is -0.5, left and right");
+                const auto osc = lr ([&] (Rig& r) { slot (r, "Alle OSC", 3, 1.0f); });
+                expect (toothDb (osc.l, 2.0 * knob) > 15.0 && tooth (osc.l, knob) < tooth (osc.l, 2.0 * knob) - 10.0, "'Alle OSC' FREQ moves the comb with the oscillators");
+                const auto env = lr ([] (Rig& r) { setParam (*r.p, ID::pitchEnvOn, 1.0f); setParam (*r.p, ID::pitchEnvAmount, 12.0f); setParam (*r.p, ID::pitchEnvTime, 2.0f); });
+                expect (toothDb (env.l, knob) < 10.0, "PITCH ENV moves the comb");
+                const auto quant = lr ([&] (Rig& r) { slot (r, "COMB", 0, 0.255f); setParam (*r.p, ID::modSlotQuant (1), 1.0f); });   // 12.24 st -> 12
+                const auto plain12 = lr ([] (Rig& r) { setParam (*r.p, ID::combTune, 12.0f); });
+                expect (close (quant, plain12), "QUANT snaps a COMB TUNE row to semitones");
+            }
+            // MOD MATRIX: velocity on COMB > TUNE at +0.25 = one octave (velocity 1)
+            Rig m;
+            patch (m, {});
+            setParam (*m.p, ID::modMatrixOn, 1.0f);
+            setParam (*m.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+            setParam (*m.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("COMB"));
+            setParam (*m.p, ID::modSlotParam (1), 0.0f); setParam (*m.p, ID::modSlotAmount (1), 0.25f);
+            setParam (*m.p, ID::combOn, 1.0f);
+            m.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 1.0f) } });
+            m.run (0.3);
+            const auto mod = renderLR (m, 2.0).l;
+            const std::vector<double> modD (mod.begin(), mod.end());
+            expect (toothDb (mod, 2.0 * a3) > 15.0 && hannGoertzel (modD, a3) < 0.1 * hannGoertzel (modD, 2.0 * a3), "MOD MATRIX > COMB TUNE: amount 0.25 is one octave");
+            // GLIDE: a slow slide from A3 to A4 is still on its way after 0.3 s and arrives
+            Rig g;
+            patch (g, {});
+            setParam (*g.p, ID::glideOn, 1.0f); setParam (*g.p, ID::glideTime, 1.0f);
+            g.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 0.8f) } });
+            g.run (0.3);
+            g.block ({ { 0, juce::MidiMessage::noteOff (1, 57) }, { 1, juce::MidiMessage::noteOn (1, 69, 0.8f) } });
+            const auto way = renderLR (g, 0.2).l;
+            g.run (2.0);
+            const auto there = renderLR (g, 2.0).l;
+            expect (toothDb (way, midiHz (69)) < 6.0 && toothDb (there, midiHz (69)) > 15.0, "GLIDE slides the comb too");
+        }
+        {   // (a3) no old ring. NOISE off after the ring: only what the line still holds could sound.
+            auto level = [&] (Rig& r, double s) { const auto x = renderLR (r, s); return std::max (peakOf (x.l), peakOf (x.r)); };
+            P p; p.fb = 0.99f; p.out = (int) OutputMode::StereoPan;
+            Rig r;
+            patch (r, p);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } });
+            r.run (1.0);
+            setParam (*r.p, ID::combOn, 0.0f); setParam (*r.p, ID::noiseOn, 0.0f);
+            r.run (0.1);
+            setParam (*r.p, ID::combOn, 1.0f);
+            r.block ({});
+            const float again = level (r, 0.2);
+            // one channel and back: channel 2 joins with an empty line
+            Rig q;
+            patch (q, p);
+            q.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } });
+            q.run (1.0);
+            setParam (*q.p, ID::outputMode, (float) (int) OutputMode::Mono);
+            q.run (0.1);
+            setParam (*q.p, ID::noiseOn, 0.0f);
+            q.run (3.5);   // channel 1 rings out here, channel 2 keeps what it had
+            setParam (*q.p, ID::outputMode, (float) p.out);
+            q.block ({});
+            const auto back = renderLR (q, 0.2);
+            // a new note on the same voice
+            Rig n;
+            patch (n, p);
+            for (int k = 0; k < 24; ++k)   // more notes than voices: every voice has rung
+            {
+                n.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } }); n.run (0.1);
+                n.block ({ { 0, juce::MidiMessage::noteOff (1, 45) } });
+            }
+            n.run (6.0);
+            setParam (*n.p, ID::noiseOn, 0.0f);
+            n.run (0.1);
+            float stale = 0.0f;
+            for (int k = 0; k < 8; ++k) { n.block ({ { 0, juce::MidiMessage::noteOn (1, 48 + k, 0.8f) } }); stale = std::max (stale, level (n, 0.05)); }
+            std::cout << "        left over: switched on again " << again << ", second channel back " << peakOf (back.r) << " (first " << peakOf (back.l) << "), new notes " << stale << std::endl;
+            expect (again < 1.0e-5f && peakOf (back.r) < 1.0e-3f && stale < 1.0e-5f, "no old ring: COMB back on, output mode back, new note");
+        }
+        {   // the preset, and RANDOM
+            auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            Rig built;
+            setParam (*built.p, ID::layerFocus, 2.0f);
+            const float a[] = { 1.0f, 20.3f, 0.7f, 0.4f, 0.6f }, bb[] = { 1.0f, -7.0f, 0.2f, 0.9f, 0.3f };
+            const char* const ids[] = { ID::combOn, ID::combTune, ID::combFb, ID::combDamp, ID::combMix };
+            for (int k = 0; k < 5; ++k) { setParam (*built.p, ids[k], a[k]); setParam (*built.p, bp + ids[k], bb[k]); }
+            auto var = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "comb"), false, 12));
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            bool same = true;
+            for (int k = 0; k < 5; ++k)
+                same = same && std::abs (raw (fresh, ids[k]) - a[k]) < 0.006f && std::abs (raw (fresh, bp + ids[k]) - bb[k]) < 0.006f;
+            expect (same, "save -> load: COMB comes back, layers A and B");
+            for (const char* lay : { "LayerA", "LayerB" })
+                var[juce::Identifier (lay)].getDynamicObject()->removeProperty ("Comb");
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            expect (raw (fresh, ID::combOn) < 0.5f && raw (fresh, bp + ID::combOn) < 0.5f && std::abs (raw (fresh, ID::combFb) - 0.85f) < 1.0e-3f,
+                    "a preset without COMB loads with it off, at its defaults");
+            bool tame = true;
+            for (int k = 0; k < 30; ++k)
+            {
+                fresh.p->randomize();
+                const float fb = raw (fresh, ID::combFb), t = raw (fresh, ID::combTune);
+                tame = tame && fb > 0.29f && fb < 0.91f && (std::abs (t) < 0.01f || std::abs (t - 12.0f) < 0.01f || std::abs (t - 19.0f) < 0.01f || std::abs (t - 24.0f) < 0.01f);
+            }
+            expect (tame, "RANDOM keeps COMB's FB and TUNE in the musical range");
+        }
+    }
+
     void bendChecks()
     {
         using namespace Parameters;
@@ -9413,6 +9759,7 @@ int main (int argc, char* argv[])
         wavetableSrcChecks();
         mixRatioChecks();
         syncChecks();
+        combChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

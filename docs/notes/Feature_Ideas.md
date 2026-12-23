@@ -31,7 +31,6 @@ by accident.
 | **Gain-staging concept per module** | One deliberate **input → processing → output gain** rule for every module, instead of each new sound stage solving its own level problem ad hoc (ChatGPT, 2026-08). Self-FM, the wavefolder, cross-mod and a future granular engine all move the level massively; today the only guards are hard-coded scalars and the final clamp. Not glamorous, but it decides whether the engine stays controllable as it grows. | ★★★ | ★★ |
 | **Oversampling for the rest** | The CROSS MOD pair has it since Story 21.16 (HQ switch: 18-19 dB less aliasing, measured). Still raw: an OSC outside the pair, SUB and DISTORTION (ChatGPT, 2026-07). `DSP/PairDecimator.h` and `Oscillator::renderSteps` can be reused. | ★★★ | ★★ |
 | **Microtonal scales** | 19 / 31-TET, Arabic and Indian scales, Scala `.scl` import (ChatGPT, 2026-07). | ★★★ | ★★★★ |
-| **Comb filter / tuned resonator** | A short feedback delay tuned to the played note, fed by any generator: tubes, bells, sitar-like ringing out of noise or a wavetable (Gemini, 2026-12-23). KARPLUS is the same structure but only rings its own noise burst, and PHASER/FLANGER is not key-tracked. Open: a third FILTER TYPE (CUTOFF = pitch, RESO = feedback, TRACK = 100 %) or a module of its own. Related: modal synthesis above. | ★★★ | ★★★★ |
 | **12 dB filter with character (Sallen-Key, diode feedback)** | A second 12 dB model that screeches at high resonance, beside today's clean biquad (Gemini, 2026-12-23). The other half of that proposal, the ZDF ladder with saturation, is built (Story 21.1), as is DRIVE. Fits the maintainer's taste for bite; first compare offline against SLOPE 12 + DRIVE to see whether a third character is really audible. | ★★★ | ★★★ |
 
 ## Sequencer
@@ -99,6 +98,8 @@ by accident.
 
 ## Shipped since the last groom (removed above)
 
+- **Comb filter** (Story 21.17, 2026-12-23): module COMB, tuned to the note, before FILTER. Not
+  done: negative feedback (the hollow sound) - not picked in the listening round.
 - **Hard sync** and **oversampling for the CROSS MOD pair** (Story 21.16, 2026-12-23) — released
   in 2026.12.5: MODE SYNC and the HQ switch, demo presets SID Reminiscence, 2 and 3.
 - **GRAIN** (Stories 17.1 / 17.2) — released in 2026.10.0. The reviewers' patch idea lives on

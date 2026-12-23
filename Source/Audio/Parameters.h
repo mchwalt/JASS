@@ -77,6 +77,13 @@ namespace Parameters
         constexpr const char* filterSlope  = "filterSlope";   // 21.1: 12 | 24 dB/oct (append-only)
         constexpr const char* filterDrive  = "filterDrive";   // 21.1: saturation into the filter (append-only)
 
+        // Comb filter tuned to the played note (Story 21.17, append-only)
+        constexpr const char* combOn   = "combOn";
+        constexpr const char* combTune = "combTune";
+        constexpr const char* combFb   = "combFb";
+        constexpr const char* combDamp = "combDamp";
+        constexpr const char* combMix  = "combMix";
+
         // Distortion
         constexpr const char* distortionOn    = "distortionOn";
         constexpr const char* distortionType  = "distortionType";
@@ -363,6 +370,7 @@ namespace Parameters
         X(modMatrixOn) X(mixMode) X(mixSrcA) X(mixSrcB) X(mixRatio) X(mixOversample) X(adsrOn) X(mixModeOn) \
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
+        X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
@@ -521,6 +529,12 @@ namespace Parameters
         bitcrusher.bits    = *p.bitcrushBits;
         bitcrusher.rate    = *p.bitcrushRate;
         bitcrusher.mix     = *p.bitcrushMix;
+
+        strip.comb.setEnabled(*p.combOn > 0.5f);   // 21.17
+        strip.comb.tune     = *p.combTune;
+        strip.comb.feedback = *p.combFb;
+        strip.comb.damping  = *p.combDamp;
+        strip.comb.mix      = *p.combMix;
 
         phaser.enabled  = *p.phaserOn > 0.5f;
         phaser.type     = static_cast<PhaserType>(static_cast<int>(*p.phaserType));

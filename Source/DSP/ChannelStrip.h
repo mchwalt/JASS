@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include "BiquadFilter.h"
+#include "Comb.h"
 #include "Effects.h"
 
 // ── Spatialization (Epic 10) ─────────────────────────────────────────────────────────────────
@@ -38,6 +39,7 @@ inline constexpr int kNumBasePanGenerators = PanOsc1B;   // the generators every
 struct ChannelStrip
 {
     WavefolderEffect wavefolder;
+    CombFilter       comb;         // 21.17: before the filter
     BiquadFilter     filter;
     FormantFilter    formant;
     DistortionEffect distortion;

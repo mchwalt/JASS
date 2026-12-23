@@ -737,7 +737,7 @@ Per sample:
    `ChannelStrip`, so a left-panned generator also reverberates left:
 
    ```
-   applyFxMods → wavefolder → ×ampGain → filter → formant → ×envGain
+   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → ×envGain
    → distortion → bitcrusher → phaser → chorus → delay → reverb → clamp(±1)
    ```
 
@@ -1292,8 +1292,8 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
   keyboard) gives that.
 - **The rule.**
   1. **Two identical layers, A and B.** Every *patch module* exists twice; layer B is not a
-     reduced copy. Patch modules (29 specs since 21.8): OSC 1–3, SUB, NOISE, STRING,
-     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
+     reduced copy. Patch modules (30 specs since 21.17): OSC 1–3, SUB, NOISE, STRING,
+     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, COMB, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
      MOD MATRIX, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY, REVERB, STEP SEQ, ARP.
   2. **Instrument modules stay single** and serve both layers: MASTER, COMPRESSOR,
      STEREO (output mode, width, room), PERC, CHAOS, OSCILLOSCOPE, SPECTRUM, KEYBOARD,

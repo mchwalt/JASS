@@ -18,7 +18,7 @@ Praktisch jeder kontinuierliche Knopf jedes Moduls ist ein Ziel. Highlights:
 
 - **OSC 1 / OSC 2 / OSC 3** — moduliert einen EINZELNEN Oszillator: FREQ · AMP · DETUNE · FB · VOICES · PAN · ROUND · DUAL · WIDTH. Ein Routing hier bewegt nur diesen einen Oszillator.
 - **Alle OSC** — dieselben Parameter auf ALLE Oszillatoren gleichzeitig (klassisches globales Vibrato / Tremolo).
-- **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **FILTER** (CUTOFF · RESO · DRIVE), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
+- **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **COMB** (TUNE · FB · DAMP · MIX), **FILTER** (CUTOFF · RESO · DRIVE), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
 - **KARPLUS** bietet nur AMP · DAMP · STR — die Tonhöhe der Saite wird beim Anzupfen festgelegt, FREQ lässt sich während des Ausklingens also nicht modulieren.
 
 ### Master-Bus-Ziele (nur LFO, Chaos und Mod Wheel)
@@ -28,7 +28,7 @@ Praktisch jeder kontinuierliche Knopf jedes Moduls ist ein Ziel. Highlights:
 Ein gewähltes MODUL (außer „Alle OSC") wird automatisch aktiviert — und ein per-OSC-Routing schaltet genau diesen Oszillator an — damit das Routing hörbar ist; die Zeile löschen (MOD = Off) nimmt ein von JASS selbst gesetztes Aktivieren wieder zurück.
 
 - **AMT** — Stärke, bipolar: rechts addiert, links invertiert, Mitte (0) bewirkt nichts.
-- **QUANT** — rastet den Pitch-Anteil dieser Zeile auf eine Skala (Chrom / Major / Minor / Penta). Off = gleitende Oktaven (Vibrato, Drift). Mit S&H oder Chaos auf einem FREQ-Ziel werden aus Stufen Melodien. Wirkt nur, wenn die Zeile FREQ trifft; pro Zeile — ein glattes Vibrato kann neben einer gerasterten Melodie laufen.
+- **QUANT** — rastet den Pitch-Anteil dieser Zeile auf eine Skala (Chrom / Major / Minor / Penta). Off = gleitende Oktaven (Vibrato, Drift). Mit S&H oder Chaos auf einem FREQ-Ziel werden aus Stufen Melodien. Wirkt nur, wenn die Zeile FREQ, GRAIN PITCH oder COMB TUNE trifft; pro Zeile — ein glattes Vibrato kann neben einer gerasterten Melodie laufen.
 
 Hinweis: gestufte Parameter (VOICES, BITCRUSH BITS/RATE) modulieren in ganzen Schritten — sie ändern sich hörbar stufenweise statt gleitend.
 

@@ -232,6 +232,11 @@ private:
     ChorusEffect&     chorus     = strips[0].chorus;
     ReverbEffect&     reverb     = strips[0].reverb;
     FormantFilter&    formant    = strips[0].formant;   // vowel filter, applied right after the main filter
+    CombFilter&       comb       = strips[0].comb;      // 21.17: tuned comb, applied right before the main filter
+    CombTuning combTuning;            // this sample's delay, shared by the strips
+    double     combTuneNow = 0.0;     // the TUNE knob, smoothed: a stepped delay would click
+    double     combTuneCoeff = 1.0;
+    int        combChannels = 1;      // strips that ran last block (a strip joining mid-note starts empty)
     LFO lfos[kNumLFOs];   // indexed LFOs (each: own module + target + a matrix source)
     NoiseGenerator noise;
     KarplusStrong karplus;

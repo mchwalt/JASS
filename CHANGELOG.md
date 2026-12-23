@@ -10,6 +10,21 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+- **COMB: a comb filter tuned to the played note (Story 21.17).** A short feedback delay, one period
+  of the note long, so any sound put through it rings at the pitch you play: NOISE becomes a blown
+  tone, a sweep of TUNE gives a bass a bite the FILTER cannot make. KARPLUS has the same structure
+  but only rings its own noise burst, and the Flanger does not follow the keys. A module of its own
+  in front of FILTER, not a third FILTER type, because the two are wanted together. TUNE (semitones
+  above the note), FB, DAMP and MIX, all MOD MATRIX targets; TUNE at full amount moves four octaves.
+  It follows GLIDE, bend, PITCH ENV and an 'Alle OSC' FREQ modulation, because a tooth is only a few
+  cents wide and would lose the harmonics otherwise - for the same reason its C4 is the 262 Hz of the
+  FREQ knobs. QUANT snaps a TUNE row to a scale (S&H on noise plays a melody). Teeth on the harmonics of a saw make it up to 35 dB louder, teeth
+  between them change nothing, so no fixed gain fits: an automatic make-up holds the level near the
+  dry sound, only ever turns down, and leaves a ring that outlives its input alone. Hidden and off
+  by default, no format change: older presets render bit for bit as before. RANDOM may switch it on,
+  with FB and TUNE kept in a musical range.
+
 ## [2026.12.5] – 2026-12-23
 
 ### Added

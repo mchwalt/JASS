@@ -857,7 +857,8 @@ void SynthyProcessor::updateMatrixModuleEnables()
                                      ID::noiseOn, ID::karplusOn, ID::pitchEnvOn,
                                      ID::compOn, ID::stereoOn, ID::masterOn,
                                      ID::chaosOn,     // LFO expansion: Chaos X/Y source
-                                     ID::grainOn };   // Story 17.1: GRAIN targets
+                                     ID::grainOn,     // Story 17.1: GRAIN targets
+                                     ID::combOn };    // Story 21.17: COMB targets
     // ...for layer A as written, and layer B's copies of the patch ones (21.6).
     juce::StringArray managedAll;
     for (const auto& id : managed)
@@ -1277,6 +1278,11 @@ void SynthyProcessor::randomizeLayerA()
     set(ID::filterDrive, rng.nextFloat() * 0.5f);                         // 0..0.5
     if (*apvts.getRawParameterValue(ID::filterSlope) > 0.5f && *apvts.getRawParameterValue(ID::filterReso) > 6.0f)
         set(ID::filterReso, 6.0f);
+
+    // 21.17: COMB rings without whistling for ever, at an interval that fits the key (0, 12, 19, 24 st).
+    static constexpr float kCombTunes[] = { 0.0f, 12.0f, 19.0f, 24.0f };
+    set(ID::combFb,   0.3f + rng.nextFloat() * 0.6f);                     // 0.3..0.9
+    set(ID::combTune, kCombTunes[rng.nextInt(4)]);
 
     // Restore the whole MASTER BUS zone + the performance/input surfaces the dice roll overwrote.
     for (int i = 0; i < numMasterBus; ++i)

@@ -5,7 +5,7 @@ Die Effektkette — formt und färbt das gemischte Signal.
 > (über die MOD MATRIX). Ein interner LFO in Phaser/Chorus gehört zum Effekt, ist keine
 > Modulationsquelle.
 
-- Enthält FILTER, FORMANT, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY und REVERB.
+- Enthält COMB, FILTER, FORMANT, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY und REVERB.
 - Verarbeitung von oben nach unten; Module umsortieren (im MODULES-Panel ziehen) ändert die Kette.
 
 **Gruppenkopf-Bedienelemente**

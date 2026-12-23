@@ -124,6 +124,8 @@ info** so nothing is hidden and every control explains itself.
 **Processing & effects**
 - **Filter** (lowpass / highpass, **12 or 24 dB** slope, **DRIVE** in front,
   resonance, keytracking) + **formant filter**
+- **Comb filter** tuned to the played note: noise becomes a blown tone, a sweep
+  bites
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
 - **Compressor**, **phaser / flanger**, **chorus**, **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,
