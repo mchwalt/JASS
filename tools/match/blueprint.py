@@ -76,9 +76,9 @@ WIDTH_FRAME_S = 0.100
 CONFIDENCES = ("high", "medium", "low")
 DEFAULT_VELOCITY = 100
 
-# Module id -> its enable parameter (the specs' enableParamId; not <id>On throughout).
 # Modules that neither sound nor change the sound by themselves (modulation sources, the envelope).
 QUIET_MODULES = {"envelopeadsr", "lfo", "lfo1", "lfo2", "lfo3", "lfo4", "chaos", "modmatrix", "glide"}
+# Module id -> its enable parameter (the specs' enableParamId; not <id>On throughout).
 MODULE_ENABLE = {
     "osc1": "osc1On", "osc2": "osc2On", "osc3": "osc3On", "sub": "subOn", "noise": "noiseOn",
     "wavetable": "wavetableOn", "sampler": "samplerOn", "stringkarplus": "karplusOn", "grain": "grainOn",
