@@ -98,7 +98,7 @@ by accident.
 
 ## Shipped since the last groom (removed above)
 
-- **Comb filter** (Story 21.17, 2026-12-23): module COMB, tuned to the note, before FILTER. Not
+- **Comb filter** (Story 21.17, 2026-12-23): module COMB FILTER, tuned to the note, before FILTER. Not
   done: negative feedback (the hollow sound) - not picked in the listening round.
 - **Hard sync** and **oversampling for the CROSS MOD pair** (Story 21.16, 2026-12-23) — released
   in 2026.12.5: MODE SYNC and the HQ switch, demo presets SID Reminiscence, 2 and 3.

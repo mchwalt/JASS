@@ -11,7 +11,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [Unreleased]
 
 ### Added
-- **COMB: a comb filter tuned to the played note (Story 21.17).** A short feedback delay, one period
+- **COMB FILTER: a comb filter tuned to the played note (Story 21.17).** A short feedback delay, one period
   of the note long, so any sound put through it rings at the pitch you play: NOISE becomes a blown
   tone, a sweep of TUNE gives a bass a bite the FILTER cannot make. KARPLUS has the same structure
   but only rings its own noise burst, and the Flanger does not follow the keys. A module of its own
