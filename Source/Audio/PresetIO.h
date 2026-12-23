@@ -182,9 +182,14 @@ namespace PresetIO
         return slots;
     }
 
+    // Story 2.5 (JASS_Render --dump-rack): while set, nothing here writes a settings file - the tool
+    // builds the editor to read its descriptors and must leave the player's AppData as it found it.
+    inline bool& writesSuspended() { static bool suspended = false; return suspended; }
+
     // Persist the 12 slot assignments as a JSON array of strings.
     inline void savePresetBanks(const std::array<juce::String, kNumPresetSlots>& slots)
     {
+        if (writesSuspended()) return;
         juce::Array<juce::var> arr;
         for (const auto& s : slots)
             arr.add(s);
@@ -255,6 +260,7 @@ namespace PresetIO
 
     inline void setSetting(const juce::String& key, const juce::String& value)
     {
+        if (writesSuspended()) return;
         juce::var v;
         if (settingsFile().existsAsFile())
             v = juce::JSON::parse(settingsFile().loadFileAsString());
@@ -268,7 +274,7 @@ namespace PresetIO
     // leaves the file on the next write of the keyboards. Missing file or key: nothing to do.
     inline void removeSetting(const juce::String& key)
     {
-        if (! settingsFile().existsAsFile()) return;
+        if (writesSuspended() || ! settingsFile().existsAsFile()) return;
         auto v = juce::JSON::parse(settingsFile().loadFileAsString());
         auto* obj = v.getDynamicObject();
         if (obj == nullptr || ! obj->hasProperty(key)) return;
@@ -326,6 +332,7 @@ namespace PresetIO
 
     inline void saveRackLayout(const juce::var& layout)
     {
+        if (writesSuspended()) return;
         rackLayoutFile().replaceWithText(rackLayoutText(layout));   // hand-editable
     }
 

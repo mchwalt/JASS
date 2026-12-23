@@ -1,4 +1,5 @@
 #include "Rack.h"
+#include "DescriptorDump.h"     // Story 2.5: the descriptor tap
 #include "../HelpTextStore.h"   // has()/get() for zone info icons (Story 6.1 pattern)
 #include <array>
 #include <algorithm>
@@ -296,6 +297,7 @@ namespace rack
         const auto id   = desc.id;
         const bool vis  = desc.defaultVisible;              // factory visibility (Story 4.3)
         const bool alignR = desc.alignRight;                // per-module H-alignment within the zone
+        if (auto& tap = descriptorTap()) tap (desc);
         if (desc.pinnedOnReset) pinnedIds.push_back (id);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
         addAndMakeVisible (*f);
@@ -428,6 +430,7 @@ namespace rack
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
     {
         desc.layerB = true;
+        if (auto& tap = descriptorTap()) tap (desc);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
         addChildComponent (*f);   // hidden until B is focused (layout() decides)
         wireLayerSwitch (*f, layerAId);

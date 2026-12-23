@@ -38,6 +38,7 @@
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
+#include "../UI/rack/DescriptorDump.h"     // Story 2.5: --dump-rack
 #include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
@@ -10018,6 +10019,37 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    // Story 2.5, Stage 0: every descriptor the editor hands the rack, as text, in call order. The
+    // editor is built off screen on a processor no device plays (the HOSTED set: no REC, no HOLD -
+    // those exist standalone only). Nothing is written to the player's JASS folder in AppData.
+    if (argc >= 3 && juce::String (argv[1]) == "--dump-rack")
+    {
+        juce::ScopedJuceInitialiser_GUI juceInit;
+        PresetIO::writesSuspended() = true;
+        juce::String out;
+        int n = 0;
+        rack::descriptorTap() = [&out, &n] (const rack::ModuleDescriptor& d) { out << rack::dumpDescriptor (d) << "\n"; ++n; };
+        {
+            Rig r;
+            SynthyEditor editor (*r.p);
+            rack::descriptorTap() = nullptr;
+            juce::String names;
+            for (auto* p : r.p->getParameters())
+                if (auto* w = dynamic_cast<juce::AudioProcessorParameterWithID*> (p))
+                    names << w->paramID << " = " << w->getName (200) << "\n";
+            out << "HOST PARAMETER NAMES\n" << names;
+        }
+        const juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2]));
+        // ...and beside it what the specs alone would build (layer A): the difference between the two
+        // files is the list of what each module still gets from the editor.
+        juce::String specs;
+        for (const auto& m : Modules::all())
+            specs << rack::dumpDescriptor (makeModuleDescriptor (m)) << "\n";
+        f.getSiblingFile (f.getFileNameWithoutExtension() + ".specs" + f.getFileExtension()).replaceWithText (specs, false, false, "\n");
+        const bool ok = f.replaceWithText (out, false, false, "\n");
+        std::cout << "dump-rack: " << n << " descriptors -> " << f.getFullPathName() << (ok ? "" : "  (WRITE FAILED)") << std::endl;
+        return ok && n > 0 ? 0 : 5;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
