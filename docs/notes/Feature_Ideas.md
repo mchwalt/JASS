@@ -3,8 +3,8 @@
 Last groomed: 2026-12-23 (shipped ideas moved out, a Gemini review of the README sorted in). Legend: effort ★ (small) … ★★★★★ (large) · coolness ★ … ★★★★★
 
 This file carries **open ideas only**. Everything shipped lives in
-[`CHANGELOG.md`](../../CHANGELOG.md); the roadmap thread is in
-[`JASS_Ideen_Merge.md`](JASS_Ideen_Merge.md). Ideas that were tried or evaluated
+[`CHANGELOG.md`](../../CHANGELOG.md). (The July 2026 roadmap merge with
+ChatGPT's idea brief was folded in here and deleted 2026-12-23; git has it.) Ideas that were tried or evaluated
 and dropped are recorded at the bottom — with the reason — so they don't come back
 by accident.
 
@@ -19,6 +19,9 @@ by accident.
 | **Wavetable morphing A→B→C** | Morph across up to three banks instead of one bank's position axis. Roadmap candidate. | ★★★ | ★★★★ |
 | **SFZ `#include`** | Parser support for libraries split over several files; needs path resolution and a cycle guard. `#define` shipped 2026-08. | ★★ | ★★ |
 | **WAVETABLE DUAL** | The detuned left / right pair of OSC 1-3 (DUAL + WIDTH, Story 21.2) for the WAVETABLE too. | ★★ | ★★★ |
+| **Wavetable library** | A curated set of free single-cycle waves (AKWF, stated as CC0 in the July brief - check the licence before shipping), tagged by measured brightness / harmonics / noisiness so the list can be searched (ChatGPT, 2026-07). | ★★★ | ★★★ |
+| **Wavetable generator** | A few knobs (base shape, brightness, metallic, formant, symmetry) make a new wave that can be saved and morphed (ChatGPT, 2026-07). | ★★★★ | ★★★★★ |
+| **Spectral / FFT sounds** | Shift formants, morph spectra (ChatGPT, 2026-07). Demanding, long-term. | ★★★★★ | ★★★★★ |
 | **Hard sync** | OSC 1's cycle resets OSC 2's phase; sweeping OSC 2's FREQ with the envelope or an LFO gives the screaming sync lead (Gemini, 2026-12-23). No existing block does this. The reset itself is small; the catch is aliasing: JASS's saws are naive, and a hard reset adds a step at an arbitrary point of the cycle, so listen offline first and decide whether the reset needs band-limiting. Open: how it sits with CROSS MOD, UNISON, DUAL and SuperSaw. | ★★ | ★★★★ |
 | **Low-pass gate (LPG)** | The Buchla / vactrol idea: one struck, sluggish element is filter and VCA at once, so brightness and level die away together and the tail lingers - bongos, marimbas, woody basses (Gemini, 2026-12-23). Envelope → FILTER · CUTOFF plus a short ADSR gets near it today; what is missing is the vactrol's lag and its level-dependent decay. Try that patch first: only if it falls short is this a feature. | ★★★ | ★★★ |
 
@@ -27,6 +30,8 @@ by accident.
 | Idea | What it does | Effort | Coolness |
 |---|---|---|---|
 | **Gain-staging concept per module** | One deliberate **input → processing → output gain** rule for every module, instead of each new sound stage solving its own level problem ad hoc (ChatGPT, 2026-08). Self-FM, the wavefolder, cross-mod and a future granular engine all move the level massively; today the only guards are hard-coded scalars and the final clamp. Not glamorous, but it decides whether the engine stays controllable as it grows. | ★★★ | ★★ |
+| **Oversampling for FM and distortion** | Run the aliasing-prone stages at a higher rate for cleaner aggressive sounds (ChatGPT, 2026-07). Heard in practice 2026-12-22: a WAVETABLE at 1:27 as the CROSS MOD source aliases, every note differently. Would help hard sync too. Measure the CPU cost first. | ★★★ | ★★★ |
+| **Microtonal scales** | 19 / 31-TET, Arabic and Indian scales, Scala `.scl` import (ChatGPT, 2026-07). | ★★★ | ★★★★ |
 | **Comb filter / tuned resonator** | A short feedback delay tuned to the played note, fed by any generator: tubes, bells, sitar-like ringing out of noise or a wavetable (Gemini, 2026-12-23). KARPLUS is the same structure but only rings its own noise burst, and PHASER/FLANGER is not key-tracked. Open: a third FILTER TYPE (CUTOFF = pitch, RESO = feedback, TRACK = 100 %) or a module of its own. Related: modal synthesis above. | ★★★ | ★★★★ |
 | **12 dB filter with character (Sallen-Key, diode feedback)** | A second 12 dB model that screeches at high resonance, beside today's clean biquad (Gemini, 2026-12-23). The other half of that proposal, the ZDF ladder with saturation, is built (Story 21.1), as is DRIVE. Fits the maintainer's taste for bite; first compare offline against SLOPE 12 + DRIVE to see whether a third character is really audible. | ★★★ | ★★★ |
 
@@ -53,9 +58,10 @@ by accident.
 |---|---|---|---|
 | **Sound-design pass with the existing blocks** | Before building the next engine feature, deliberately author 10–20 "impossible" sounds from what is already there — wavetable + wavefolder + cross-FM + self-FM + chaos + S&H + QUANT (ChatGPT, 2026-08). Where the attempts hit a wall tells reliably which feature JASS actually needs next; the keepers become demo presets. | ★★ | ★★★ |
 | **Preset: GRAIN × CHAOS × QUANT × WAVEFOLD** | The combination two external reviewers called out after story 17.1 (2026-09-21): a GRAIN cloud on a sampled instrument, CHAOS X → POS wandering through the recording, per-grain pitches on a QUANT scale, and the WAVEFOLD folding the summed cloud into something no sample library sounds like. A candidate for the sound-design pass above, not a feature — every block exists. | ★ | ★★★★ |
+| **RANDOM with musical rules** | Instead of pure dice, roll towards a described kind of sound, e.g. a warm bass or a bright metallic pad (ChatGPT, 2026-07). Overlaps with sound from words (Story 19.2), but works without an agent. | ★★★ | ★★★★ |
 | **WAV export / recording** | Record what you play, from the UI. The control channel's `render` (Story 19.1) already writes an offline WAV; an export button can share that path. | ★★ | ★★★ |
 | **MIDI learn (Story 22.4)** | A visible LEARN button: click a JASS knob, move the hardware control, done. Knobs and faders already work through controller profiles (Story 22.1), but a mapping of your own means editing the profile's JSON by hand. Deferred by the maintainer 2026-11-28. | ★★★ | ★★★★ |
-| **Poly aftertouch / MPE** | Pressure (later pitch and timbre) per finger as matrix sources (Gemini, 2026-12-23; MPE is also in the roadmap, [`JASS_Ideen_Merge.md`](JASS_Ideen_Merge.md) §3). Story 22.2 kept both out of its scope; so far only the pads' pressure is read, for PERC rolls. Waits for a keyboard whose keys send it. | ★★★★ | ★★★ |
+| **Poly aftertouch / MPE** | Pressure (later pitch and timbre) per finger as matrix sources (Gemini, 2026-12-23). Story 22.2 kept both out of its scope; so far only the pads' pressure is read, for PERC rolls. Waits for a keyboard whose keys send it. | ★★★★ | ★★★ |
 | **MiniLab display pictograms** | The display's rest view (Story 22.13) has three pictogram slots the firmware does draw (play / record / arm; which code draws which was not pinned down at the device, 2026-12-04): play while a STEP SEQ or PERC runs, record while a step or live recording runs, arm while a recording waits. Mostly a summary of what pads B1-B3 already show per module in colour — worth it only if playing on pad bank A leaves the player without that overview. Maintainer 2026-12-04: note it, no story. | ★ | ★★ |
 | **Pulse width / rounded pulse** | OSC 1-3 offer only a 50 % square; there is no pulse width. FL Studio's 3x Osc 'rounded' shape, recorded 2026-12-04 (C4, single osc), measured as a narrow pulse (~1/6 low, 5/6 high) with a rounded rising edge: H2/H3 nearly as loud as H1, a gap at H5/H6, a hollow, nasal sound. A PW parameter (modulatable, PWM) would cover it and more. The 'Rounded Saw' wave was dropped (the name came from FL's shape list, the sound unspectacular); the soft-saw idea was built as Story 21.11, the pitch-tracked ROUND knob on OSC 1-3 (see CHANGELOG; a schematic wave view of the rounding is Story 21.12). Pulse width itself is still open. Gemini (2026-12-23) asks for it on SUB too, whose square is just as fixed; its other SUB wish, a +7 fifth mode, is reachable today by tuning OSC 2 or 3 a fifth up. | ★ | ★★ |
 | **Move modules between zones** | Reordering within a zone, show/hide and the saved layout shipped long ago (MODULES panel); what is left is dragging a module into another zone. | ★★★★ | ★★★ |
