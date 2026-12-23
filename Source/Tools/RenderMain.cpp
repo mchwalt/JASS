@@ -2816,6 +2816,168 @@ namespace
         }
     }
 
+    // ---- Every module spec against the parameter list (deferred since Stories 1.1 / 1.2) ---------------
+    // ModuleFrame builds its attachments straight from a descriptor's ids: an id that is no parameter
+    // crashes when the editor opens, a modulation ring on a target the matrix cannot route stays dead.
+    // No editor runs here, so the specs are walked instead - layer A's and, for patch modules, layer B's.
+    void moduleSpecChecks()
+    {
+        namespace AR = rack::activeRules;
+        std::cout << "Module specs against the parameter list (all modules, A and B)" << std::endl;
+        Rig r;
+        auto& apvts = r.p->getAPVTS();
+        const juce::String bp (Modules::kLayerBPrefix);
+        const auto specs = Modules::all();
+
+        juce::StringArray badParam, badEnable, badOrder, badBody, badPair, badCombo, badPersist, badRing, badCatalog, dupId, dupModule;
+        juce::StringArray seenIds, seenModules;
+        int nParams = 0, nBody = 0, nRings = 0;
+
+        auto kindMatches = [&apvts] (const ParamSpec& p) -> bool
+        {
+            auto* prm = apvts.getParameter (p.id);
+            if (prm == nullptr) return false;
+            switch (p.kind)
+            {
+                case ParamSpec::Kind::Bool:   return dynamic_cast<juce::AudioParameterBool*> (prm) != nullptr;
+                case ParamSpec::Kind::Int:    return dynamic_cast<juce::AudioParameterInt*> (prm) != nullptr;
+                case ParamSpec::Kind::Float:  return dynamic_cast<juce::AudioParameterFloat*> (prm) != nullptr;
+                case ParamSpec::Kind::Choice:
+                {
+                    auto* c = dynamic_cast<juce::AudioParameterChoice*> (prm);
+                    return c != nullptr && c->choices == p.choices && ! p.choices.isEmpty()
+                        && (p.displayChoices.isEmpty() || p.displayChoices.size() == p.choices.size());
+                }
+            }
+            return false;
+        };
+        auto exists = [&apvts] (const juce::String& id) { return apvts.getParameter (id) != nullptr; };
+
+        for (const auto& base : specs)
+        {
+            if (seenModules.contains (base.id)) dupModule.add (base.id);
+            seenModules.add (base.id);
+
+            // the matrix catalog's row for this module (by its on/off id), if it has one
+            const ModDest::Module* cat = nullptr;
+            for (int m = 0; m < ModDest::kNumModules; ++m)
+                if (base.enableParamId.isNotEmpty() && base.enableParamId == ModDest::modules[m].enableId)
+                    cat = &ModDest::modules[m];
+
+            for (const juce::String& pre : { juce::String(), bp })
+            {
+                if (pre.isNotEmpty() && ! base.layered) continue;
+                const ModuleSpec m = AR::layerSpec (pre, base);
+                const juce::String tag = (pre.isNotEmpty() ? "B " : "") + base.id + ": ";
+
+                // 1. every parameter exists, as the kind the spec says, once in the whole instrument
+                juce::StringArray keys;
+                for (const auto& p : m.params)
+                {
+                    ++nParams;
+                    if (! kindMatches (p)) badParam.add (tag + p.id);
+                    if (seenIds.contains (p.id)) dupId.add (tag + p.id);
+                    seenIds.add (p.id);
+                    if (p.persistKey.isEmpty() || keys.contains (p.persistKey)) badPersist.add (tag + p.id + " (" + p.persistKey + ")");
+                    keys.add (p.persistKey);
+                    if (p.legacyPersistKey.isNotEmpty()) { if (keys.contains (p.legacyPersistKey)) badPersist.add (tag + p.id + " (legacy " + p.legacyPersistKey + ")"); keys.add (p.legacyPersistKey); }
+                }
+
+                // 2. the header switch is a Bool of this module, and the registry names the same one
+                if (m.enableParamId.isNotEmpty())
+                {
+                    bool own = false;
+                    for (const auto& p : m.params) own = own || (p.id == m.enableParamId && p.kind == ParamSpec::Kind::Bool);
+                    bool layered = false;
+                    if (! own || Modules::moduleEnableParamId (base.id, &layered) != base.enableParamId || layered != base.layered)
+                        badEnable.add (tag + m.enableParamId);
+                }
+
+                // 3. bodyOrder names shown params of this module, each once
+                juce::StringArray ordered;
+                for (const auto& id : m.bodyOrder)
+                {
+                    if (id.isEmpty() || id.startsWith ("step:")) continue;
+                    bool shown = false;
+                    for (const auto& p : m.params) shown = shown || (p.id == id && p.showInBody && p.id != m.enableParamId);
+                    if (! shown || ordered.contains (id)) badOrder.add (tag + id);
+                    ordered.add (id);
+                }
+
+                // 4. the descriptor the rack gets: every id a control binds to is a parameter
+                const auto d = makeModuleDescriptor (m);
+                if (d.enableParam.isNotEmpty() && ! exists (d.enableParam)) badBody.add (tag + "enable " + d.enableParam);
+                std::vector<LFOTarget> rings;
+                for (const auto& el : d.body)
+                {
+                    if (auto* k = std::get_if<rack::Knob> (&el))
+                    {
+                        ++nBody;
+                        if (k->patternStep < 0 && ! exists (k->paramId)) badBody.add (tag + "knob '" + k->paramId + "'");
+                        for (const auto* extra : { &k->toggleParamId, &k->accentParamId, &k->altParamId })
+                            if (extra->isNotEmpty() && ! exists (*extra)) badBody.add (tag + "knob " + k->paramId + " -> " + *extra);
+                        if ((k->toDisplay != nullptr) != (k->fromDisplay != nullptr)) badPair.add (tag + k->paramId);
+                        // 5. a ring's target is one the MOD MATRIX can route to THIS module, and no two knobs share it
+                        if (k->modTarget != LFOTarget::Off)
+                        {
+                            ++nRings;
+                            bool routed = false;
+                            if (cat != nullptr)
+                                for (int i = 0; i < cat->numParams; ++i) routed = routed || cat->params[i].target == k->modTarget;
+                            if (! routed || std::find (rings.begin(), rings.end(), k->modTarget) != rings.end())
+                                badRing.add (tag + k->paramId);
+                            rings.push_back (k->modTarget);
+                        }
+                    }
+                    else if (auto* c = std::get_if<rack::Combo> (&el))
+                    {
+                        ++nBody;
+                        auto* prm = apvts.getParameter (c->paramId);
+                        if (prm == nullptr) { badBody.add (tag + "combo '" + c->paramId + "'"); continue; }
+                        // a plain combo maps by INDEX: as many items as the parameter has choices
+                        if (auto* items = std::get_if<juce::StringArray> (&c->items); items != nullptr && ! c->indexIsValue && ! c->itemValues)
+                            if (auto* ch = dynamic_cast<juce::AudioParameterChoice*> (prm); ch == nullptr || ch->choices.size() != items->size())
+                                badCombo.add (tag + c->paramId);
+                    }
+                    else if (auto* t = std::get_if<rack::Toggle> (&el))
+                    {
+                        ++nBody;
+                        if (dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (t->paramId)) == nullptr) badBody.add (tag + "toggle '" + t->paramId + "'");
+                    }
+                }
+            }
+        }
+
+        // 6. the other way round: a module the matrix lists has its switch in the instrument (and in B)
+        for (int m = 1; m < ModDest::kNumModules; ++m)
+        {
+            const juce::String en (ModDest::modules[m].enableId);
+            if (en.isEmpty()) continue;
+            if (dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (en)) == nullptr
+                || (Modules::isLayeredParamId (en) && ! exists (bp + en)))
+                badCatalog.add (juce::String (ModDest::modules[m].label) + " -> " + en);
+        }
+
+        auto report = [] (const juce::StringArray& bad, const juce::String& what)
+        {
+            if (! bad.isEmpty()) std::cout << "        " << bad.joinIntoString (", ") << std::endl;
+            expect (bad.isEmpty(), what.toRawUTF8());
+        };
+        std::cout << "        " << specs.size() << " modules, " << nParams << " parameters, " << nBody << " bound controls, " << nRings << " rings" << std::endl;
+        expect (specs.size() > 30 && nParams > 500 && nBody > 300 && nRings > 60, "the walk saw the instrument (modules, parameters, controls, rings)");
+        report (dupModule,  "module ids are unique");
+        report (badParam,   "every spec parameter exists as the kind the spec says (a Choice with the spec's choices)");
+        report (dupId,      "no parameter id is declared twice");
+        report (badPersist, "inside a module every parameter has its own preset key (legacy keys included)");
+        report (badEnable,  "a module's switch is a Bool of its own, and the registry names the same one");
+        report (badOrder,   "bodyOrder names shown parameters of the module, each once");
+        report (badBody,    "every knob, combo, toggle and corner switch of a spec-built body binds to a parameter");
+        report (badPair,    "a knob's display transform is a pair or absent");
+        report (badCombo,   "a plain combo has as many items as its parameter has choices");
+        report (badRing,    "a knob's modulation ring names a target the MOD MATRIX routes to that module, once per module");
+        report (badCatalog, "every module the MOD MATRIX lists has its switch as a parameter, on B too if it is a patch module");
+    }
+
     // ---- Story 21.15: CROSS MOD RATIO - the SRC locked to DEST x a whole number -----------------------
     void mixRatioChecks()
     {
@@ -9872,6 +10034,7 @@ int main (int argc, char* argv[])
         wavetableSrcChecks();
         mixRatioChecks();
         activeRuleChecks();
+        moduleSpecChecks();
         syncChecks();
         combChecks();
         filterChecks();
