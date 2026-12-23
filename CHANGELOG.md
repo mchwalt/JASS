@@ -49,6 +49,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   then a tone falling in hard steps. Computed from a model of the SID chip's oscillator, no
   recordings (`tools/synth_sid_kit.py`). Hats and crash run above the real chip's range on purpose:
   the corrected version was built, compared by ear and lost.
+- **Demo preset SID Reminiscence 3: the sync bass with a C-64 beat.** The figure of SID Reminiscence
+  over a two-bar pattern on the SIDDrums kit; the beat runs at once, A1 brings in the bass.
 - **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
   blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
   of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was

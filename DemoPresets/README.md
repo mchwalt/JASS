@@ -73,5 +73,8 @@ quick-access bank on **F1–F6** (in the order listed below).
 - **SID Reminiscence 2.jass** — the same sync pair as a slow sweep: hold A2 for four seconds or
   longer. LFO 1 (0.25 Hz) and LFO 2 (0.75 Hz) move OSC 2 FREQ together; keep their rates at 1 : 3.
 
+- **SID Reminiscence 3.jass** — SID Reminiscence with a beat: **PERC** on the **SIDDrums** kit (1/16,
+  two bars). The beat starts with the preset; press A1 to bring in the bass on its next downbeat.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.
