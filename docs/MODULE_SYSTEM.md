@@ -31,8 +31,8 @@ system *generates*:
 
 **Hand-written remains** (deliberately): the [DSP](Glossary.md#dsp) `process()` of each module
 (`Source/DSP/`), the param → DSP wiring in `Parameters::applyToVoice`, and the
-UI bodies of ~9 modules that need dynamic providers, file dialogs or injected
-display components (see [§6](#6-editor-bound-modules)).
+UI bodies of the modules that have not moved to the generic path yet
+(see [§6](#6-host-bind-and-ports)).
 
 The core compatibility contract everywhere in this system is
 **[append-only](Glossary.md#append-only)**:
@@ -234,25 +234,42 @@ simply pack more per row. Only "full width" is relative — those modules moved
 
 ---
 
-## 6. Editor-bound modules
+## 6. Host, bind and ports
 
-Nine modules need things a static spec cannot express (dynamic combo
-providers, file dialogs, injected `Display` components, predicates reading
-APVTS, action buttons). Their **parameters still come from the specs**, but
-their descriptors are hand-built in `SynthyEditor::buildRack()`
-(`Source/UI/PluginEditor.cpp`):
+**The rule (P-MOD-4): a module is complete in its own files, and every frame
+reaches the rack down one path.** There is no "editor-bound" kind of module.
 
-| Module | Why hand-built |
-|---|---|
-| PRESETS | injected `PresetBankPanel` display |
-| STRING – KARPLUS | PLUCK `Action` (mirrored by the Space key) |
-| WAVETABLE | dynamic BANK combo (`WavetableBankStore` provider), `FileAction` LOAD WAV, `onReset` → `resetToBuiltIns()` |
-| SAMPLER | dynamic SET combo with `indexIsValue`, `FileAction` LOAD (file or `.sfz`) + FOLDER (`pickDirectory`, multisample import — both copy into `%AppData%\JASS\Samples`), ROOT knob `activeWhen` (inert for mapped sets), STRETCH toggle = pitch/time decoupling via a per-voice vendored Signalsmith Stretch (Story 12.3) |
-| ENVELOPE – ADSR | injected `EnvelopeDisplay` |
-| MOD MATRIX | per-slot dynamic PARAM combos (`indexIsValue`), `ComboDependency`, `SlotActivity` |
-| OSCILLOSCOPE / SPECTRUM | injected display components |
-| KEYBOARD | injected `MidiKeyboardComponent`; enable enforced in the editor timer because JUCE's keyboard ignores `isEnabled` |
-| CROSS MOD | spec descriptor + injected `enabledWhen` (both selected operands enabled — SRC WAVETABLE reads `wavetableOn`, 21.14); its RATIO greys the SRC's FREQ through an injected `activeWhen` on OSC 1–3 and WAVETABLE (21.15, `mixRatioDrivesSrc`); RATIO itself is greyed in SYNC (21.16) |
+```
+<Name>Specs.h   the data: params, labels, order, rings, size, zone, visibility, fold, pin
+<Name>Bind.h    what data cannot say: predicates, list providers, actions, own components
+ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
+                = spec with the layer's ids -> spec.bind -> shared rules (PAN) -> layer B id / help
+```
+
+- **`ModuleHost`** (`Source/Modules/ModuleHost.h`) is what a `bind` hook may ask:
+  the APVTS, the layer (`id()`, `raw()`, `otherId()`), `hostedByDaw()`,
+  `own()` for a component the module built, and `port<T>()` for a service the
+  module declared itself. It is generic: adding a module never edits it. Two
+  hosts exist - the editor's (one per layer) and the headless one in
+  `JASS_Render --selftest`.
+- **`bind`** is declared in `<Name>Specs.h` (`void bindStereo (...)`), set on the
+  spec (`m.bind = &bindStereo;`) and defined in `<Name>Bind.h`, which only
+  `ModuleBuild.cpp` includes - the audio side never compiles bind code. A bind
+  addresses a control by its **parameter id** (`BindTools.h`: `knob`, `combo`,
+  `replace`), never by its position.
+- **Order** is `Modules::rackOrder()`; the selftest checks that the frames reach
+  the rack in it, layer A and layer B.
+- **The selftest** (`genericPathChecks`) builds every moved module with the
+  headless host and compares it field for field with what the editor hands the
+  rack; it also asserts that the frames built outside the path are exactly
+  `Modules::notYetFromSpec()`.
+
+**Not moved yet** (Story 2.5 in progress; the list is `notYetFromSpec()`, the
+code is still in `SynthyEditor::buildRack()`): PRESETS, LAYERS, OSC 1-3,
+STRING - KARPLUS, WAVETABLE, SAMPLER, ENVELOPE - ADSR, OSCILLOSCOPE, SPECTRUM,
+KEYBOARD, STEP SEQ, PERC. For these the notes below still apply. Moved: every
+other module - among them STEREO, LFO 1-4, ARP, DELAY, CROSS MOD, GRAIN and MOD
+MATRIX, whose rules now live in their `*Bind.h`.
 
 **Gotchas here:**
 
@@ -460,7 +477,7 @@ Rules:
   by every spec — all non-pure UI lives in `buildRack()` (a spec cannot
   capture `apvts`/`processor`).
 - `ModuleDescriptor::resetParams` is dead; reset derives from the body.
-- Spec `size`/`zone`/`helpId` are ignored for the hand-built modules ([§6](#6-editor-bound-modules)).
+- Spec `zone`/`helpId` are still ignored for the modules not moved yet (their `size` is true since Story 2.5) ([§6](#6-host-bind-and-ports)).
 - `_bmad-output/project-context.md` predates the AppData rebrand and the
   format evolution (it still says `%AppData%\Synthy` and `kFormatVersion = 1`)
   — where it conflicts with this document, this document wins.

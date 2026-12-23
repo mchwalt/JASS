@@ -13,6 +13,8 @@
 // ComboBoxAttachment maps by index). Amount is bipolar. Layout: W28H2 = 3 slots/row × 2 rows.
 namespace Modules
 {
+    void bindModMatrix (rack::ModuleDescriptor&, ModuleHost&);   // ModMatrixBind.h
+
     inline ModuleSpec modMatrix()
     {
         ModuleSpec m;
@@ -71,6 +73,7 @@ namespace Modules
         for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
             for (const char* part : { "Source", "Module", "Param", "Quant", "Amount" })
                 m.bodyOrder.push_back ("modSlot" + juce::String (n) + part);
+        m.bind = &bindModMatrix;
         return m;
     }
 }

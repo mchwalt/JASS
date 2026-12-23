@@ -327,6 +327,10 @@ namespace rack
         // marks itself (violet header tint + top strip) so it is never in doubt which layer a knob
         // belongs to. `id` is "b<layer A id>", `helpId` the layer-A module's help.
         bool layerB = false;
+        // Story 2.5: set by Modules::buildModuleDescriptor - the frame came down the one generic path
+        // (spec -> bind -> generic rules). The selftest asserts that exactly the modules on the list
+        // of not yet migrated ids lack it.
+        bool fromSpec = false;
         // Shown after every reset — header RESET, MODULES layout reset, zone reset — and in the
         // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
         // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.

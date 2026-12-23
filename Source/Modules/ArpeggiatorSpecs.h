@@ -5,6 +5,8 @@
 // ARPEGGIATOR. Body: MODE, SYNC, RATE, OCT, GATE (bodyOrder; SYNC is appended in registration).
 namespace Modules
 {
+    void bindArpeggiator (rack::ModuleDescriptor&, ModuleHost&);   // ArpeggiatorBind.h
+
     inline ModuleSpec arpeggiator()
     {
         ModuleSpec m;
@@ -25,6 +27,7 @@ namespace Modules
             { "arpSync",    "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 0.0f, SyncDivision::kNames },
         };
         m.bodyOrder = { "arpMode", "arpSync", "arpRate", "arpOctaves", "arpGate" };
+        m.bind = &bindArpeggiator;
         return m;
     }
 }

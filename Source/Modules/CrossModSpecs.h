@@ -6,6 +6,8 @@
 // atomics, so the EDITOR injects it after makeModuleDescriptor (a static spec can't capture apvts).
 namespace Modules
 {
+    void bindCrossMod (rack::ModuleDescriptor&, ModuleHost&);   // CrossModBind.h
+
     inline ModuleSpec crossmod()
     {
         ModuleSpec m;
@@ -33,6 +35,7 @@ namespace Modules
             { "mixOversample", "Oversample", "HQ", ParamSpec::Kind::Bool },
         };
         m.params.back().automatable = false;
+        m.bind = &bindCrossMod;
         return m;
     }
 }

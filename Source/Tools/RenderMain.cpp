@@ -38,6 +38,7 @@
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
+#include "../Modules/ModuleBuild.h"        // Story 2.5: the generic path, asked without an editor
 #include "../UI/rack/DescriptorDump.h"     // Story 2.5: --dump-rack
 #include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
@@ -2977,6 +2978,86 @@ namespace
         report (badCombo,   "a plain combo has as many items as its parameter has choices");
         report (badRing,    "a knob's modulation ring names a target the MOD MATRIX routes to that module, once per module");
         report (badCatalog, "every module the MOD MATRIX lists has its switch as a parameter, on B too if it is a patch module");
+    }
+
+    // ---- Story 2.5: one path from a module's files to the rack ------------------------------------------
+    // The host a module's bind hook gets when there is no editor: the same interface, nothing behind it
+    // but the parameters. What it builds must equal what the editor hands the rack, field for field.
+    struct HeadlessModuleHost final : ModuleHost
+    {
+        HeadlessModuleHost (SynthyProcessor& p, juce::String layer) : processor (p), pre (std::move (layer)) {}
+        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
+        juce::String layerPrefix() const override            { return pre; }
+        bool hostedByDaw() const override                    { return true; }
+        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
+        SynthyProcessor& processor;
+        juce::String pre;
+        juce::OwnedArray<juce::Component> owned;
+    };
+
+    void genericPathChecks()
+    {
+        std::cout << "Every module down one path: order, the list of modules not moved yet, headless == editor (Story 2.5)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        struct Seen { juce::String id; bool layerB, fromSpec; juce::String dump; };
+        std::vector<Seen> seen;
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;
+        rack::descriptorTap() = [&seen] (const rack::ModuleDescriptor& d) { seen.push_back ({ d.id, d.layerB, d.fromSpec, rack::dumpDescriptor (d) }); };
+        auto editor = std::make_unique<SynthyEditor> (*r.p);
+        rack::descriptorTap() = nullptr;
+        PresetIO::writesSuspended() = wasSuspended;
+
+        const auto specs = Modules::all();
+        const auto& order = Modules::rackOrder();
+        const auto& pending = Modules::notYetFromSpec();
+
+        juce::StringArray allIds, layeredOrder, seenA, seenB, unstampedA, unstampedB, pendingB;
+        for (const auto& m : specs) allIds.add (m.id);
+        for (const auto& id : order)
+            for (const auto& m : specs)
+                if (m.id == id && m.layered) { layeredOrder.add (id); if (pending.contains (id)) pendingB.add (id); }
+        for (const auto& s : seen)
+        {
+            const juce::String id = s.layerB ? s.id.substring (bp.length()) : s.id;
+            (s.layerB ? seenB : seenA).add (id);
+            if (! s.fromSpec) (s.layerB ? unstampedB : unstampedA).add (id);
+        }
+        auto sameSet = [] (juce::StringArray a, juce::StringArray b) { a.sort (false); b.sort (false); return a == b; };
+
+        expect (sameSet (order, allIds) && order.size() == allIds.size() && order[0] == "presets", "rackOrder() names every module of all() once, PRESETS first");
+        expect (seenA == order,        "layer A's frames reach the rack in rackOrder()");
+        expect (seenB == layeredOrder, "layer B's frames: the patch modules, in the same order");
+        expect (sameSet (unstampedA, pending) && sameSet (unstampedB, pendingB),
+                ("built outside the generic path: exactly notYetFromSpec() (" + juce::String (pending.size()) + " modules) - the editor: "
+                 + unstampedA.joinIntoString (" ")).toRawUTF8());
+        bool pendingKnown = true;
+        for (const auto& id : pending) pendingKnown = pendingKnown && allIds.contains (id);
+        expect (pendingKnown, "notYetFromSpec() names real modules only");
+
+        // The module files alone, no editor: the same descriptor.
+        HeadlessModuleHost hostA (*r.p, {}), hostB (*r.p, bp);
+        juce::StringArray differs;
+        int compared = 0;
+        for (const auto& m : specs)
+        {
+            if (pending.contains (m.id)) continue;
+            for (int li = 0; li < (m.layered ? 2 : 1); ++li)
+            {
+                auto d = Modules::buildModuleDescriptor (m, li == 0 ? hostA : hostB);
+                d.layerB = li == 1;
+                const juce::String mine = rack::dumpDescriptor (d);
+                bool found = false;
+                for (const auto& s : seen)
+                    if (s.id == d.id && s.layerB == d.layerB) { found = true; if (s.dump != mine) differs.add (d.id); }
+                if (! found) differs.add (d.id + "(missing)");
+                ++compared;
+            }
+        }
+        expect (differs.isEmpty() && compared > 0,
+                (juce::String (compared) + " descriptors built without an editor equal the editor's, field for field" + (differs.isEmpty() ? juce::String() : " - differ: " + differs.joinIntoString (" "))).toRawUTF8());
+        editor.reset();
     }
 
     // ---- Two module rules that live in editor closures today (Story 2.5, Stage 0) ----------------------
@@ -10364,6 +10445,7 @@ int main (int argc, char* argv[])
         mpkChecks();
         mpkDisplayChecks();
         controlChecks();
+        genericPathChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;

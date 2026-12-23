@@ -6,6 +6,7 @@
 #include "../Audio/Parameters.h"   // Parameters::ID for the rack
 #include "../Version.h"            // JASS::versionString() (CalVer)
 #include "../Modules/AllModules.h"  // spec-driven module descriptors (makeModuleDescriptor + Modules::*)
+#include "../Modules/ModuleBuild.h" // Story 2.5: the one generic path spec -> bind -> descriptor
 #include "rack/ActiveRules.h"       // the layer / operand dependent activeWhen rules (selftested)
 #include <map>
 #include <memory>
@@ -3264,6 +3265,25 @@ void SynthyEditor::mouseDown(const juce::MouseEvent& e)
                     });
 }
 
+// The editor's module host (Story 2.5): what a module's bind hook may ask for. One per layer. It is
+// generic - no module is named here; the ports modules declare are served in findPort.
+namespace
+{
+    struct EditorModuleHost final : ModuleHost
+    {
+        EditorModuleHost (SynthyProcessor& p, juce::OwnedArray<juce::Component>& o, juce::String layer)
+            : processor (p), owned (o), pre (std::move (layer)) {}
+        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
+        juce::String layerPrefix() const override            { return pre; }
+        bool hostedByDaw() const override                    { return processor.wrapperType != juce::AudioProcessor::wrapperType_Standalone; }
+        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
+
+        SynthyProcessor& processor;
+        juce::OwnedArray<juce::Component>& owned;
+        juce::String pre;
+    };
+}
+
 void SynthyEditor::buildRack()
 {
     // TEMP (Story 1.3): a throwaway population to verify the grid engine, zone headers
@@ -3323,6 +3343,18 @@ void SynthyEditor::buildRack()
         if (d.helpId.isEmpty()) d.helpId = aId;     // placed by A's layout entry
         d.id = pre + aId;
         rackBody->addLayerBModule (aId, std::move (d));
+    };
+
+    // Story 2.5: a module that is complete in its own files (spec + bind) takes the generic path. The
+    // modules still assembled below are listed in Modules::notYetFromSpec(); the selftest holds both
+    // lists against what really reaches the rack.
+    moduleHostA = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String());
+    moduleHostB = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String (Modules::kLayerBPrefix));
+    auto addSpec = [this, &pre] (const ModuleSpec& spec)
+    {
+        auto d = Modules::buildModuleDescriptor (spec, pre.isEmpty() ? *moduleHostA : *moduleHostB);
+        if (pre.isEmpty()) rackBody->addModule (std::move (d));
+        else               rackBody->addLayerBModule (spec.id, std::move (d));
     };
 
     // small builders to keep the descriptor list readable
@@ -3402,28 +3434,9 @@ void SynthyEditor::buildRack()
             P::presetBankOn, { Display{ panel, 8 } }, [this] { resetPresetBank(); });
     }
 
-    addRackModule(makeModuleDescriptor(Modules::compressor()));
-    // STEREO — spec-driven; the editor injects the per-knob relevance predicates (they read apvts
-    // atomics, which a static spec can't capture). WIDTH/TIME drive the Haas widener, which ONLY
-    // runs in Pseudo-Stereo; ROOM drives the Kunstkopf early-reflection stage (Story 10.4), which
-    // ONLY runs in Kunstkopf — in every other output mode the DSP ignores them, so the knobs are
-    // greyed out there instead of sitting there looking live.
-    {
-        auto d = makeModuleDescriptor(Modules::stereo());
-        auto* mode = apvts.getRawParameterValue (P::outputMode);
-        auto pseudoOnly    = [mode] { return (int) mode->load() == (int) OutputMode::PseudoStereo; };
-        auto kunstkopfOnly = [mode] { return (int) mode->load() == (int) OutputMode::Kunstkopf; };
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob> (&el))
-            {
-                if (k->paramId == P::stereoWidth || k->paramId == P::stereoTime)
-                    k->activeWhen = pseudoOnly;
-                else if (k->paramId == P::hrtfRoom)
-                    k->activeWhen = kunstkopfOnly;
-            }
-        addRackModule(std::move(d));
-    }
-    addRackModule(makeModuleDescriptor(Modules::master()));
+    addSpec(Modules::compressor());
+    addSpec(Modules::stereo());   // its greying rules: StereoBind.h
+    addSpec(Modules::master());
 
     // LAYERS (AD-16, Story 21.6; maintainer 2026-11-16: "der Layer Block ist ein Modul und gehört
     // auf den MasterBus") — an instrument module: which layer the rack edits (A, B or both =
@@ -3486,8 +3499,8 @@ void SynthyEditor::buildRack()
     // Added below with the other modulators so its default within-zone position is natural.
 
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::sub())));
-    addRackModule(makeModuleDescriptor(LS(Modules::noise())));
+    addSpec(Modules::sub());
+    addSpec(Modules::noise());
     });
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     add(Rack::Zone::Generators, SizeClass::W8H1, ModuleType::Generator, "STRING - KARPLUS", lid(pre, P::karplusOn),   // W8: PLUCK + 5 knobs incl. PAN
@@ -3704,27 +3717,9 @@ void SynthyEditor::buildRack()
         addRackModule(std::move(d));
     }
     });
-    // GRAIN (Story 17.1) — spec-driven, right after the SAMPLER whose SET it plays. Hidden by
-    // default (the rack is full); the rack menu shows it. 17.2: with KEY on the grain rate is the
-    // played note, so DENS greys out — same path as an LFO's RATE under Tempo-Sync (Bool reads 0/1).
+    // GRAIN (Story 17.1), right after the SAMPLER whose SET it plays (rules and header read-out: GrainBind.h).
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        auto d = makeModuleDescriptor(LS(Modules::grain()));
-        greyWhenSynced(d, lid(pre, P::grainDensity), lid(pre, P::grainKey));
-        // The material is the SAMPLER's SET, chosen over there — say so in GRAIN's own header
-        // (maintainer 2026-09-22: "woher sehe ich, welches Sample GRAIN verwendet?"). Same readout
-        // hook as STEP SEQ's step counter; blank when no set is selected.
-        d.headerReadout = [&apvts, pre]
-        {
-            const int idx = (int) *apvts.getRawParameterValue(lid(pre, P::samplerSet));
-            if (const auto* set = SampleBankStore::instance().getSet(idx); set != nullptr)
-                return set->getName();
-            return juce::String();
-        };
-        d.headerReadoutWidth   = 120;   // set names ("SalamanderPiano") need more than the step counter's 56
-        d.headerReadoutTooltip = "The SAMPLER set the cloud plays - pick it in the SAMPLER module";
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::grain());
     });
 
     // ---- MODULATION ----
@@ -3754,18 +3749,10 @@ void SynthyEditor::buildRack()
     // further LFOs hidden by default. MOD MATRIX builds its 4 SRC·DEST·AMT rows from the spec.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     for (int i = 1; i <= kNumLFOs; ++i)
-    {
-        auto d = makeModuleDescriptor(LS(Modules::lfo(i)));
-        greyWhenSynced(d, lid(pre, P::lfoRate(i)), lid(pre, P::lfoSyncDiv(i)));
-        addRackModule(std::move(d));
-    }
+        addSpec(Modules::lfo(i));
     });
     patch([&] {   // 21.8: each layer has its own ARP (built for A here, again for B at the end)
-    {
-        auto d = makeModuleDescriptor(LS(Modules::arpeggiator()));
-        greyWhenSynced(d, lid(pre, P::arpRate), lid(pre, P::arpSync));   // 21.9: RATE only on Free
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::arpeggiator());
     });
     // STEP SEQ (Story 15.1) — spec-driven; the editor only adds the mutual exclusion with the ARP.
     // Both REPLACE the held chord, so both running at once is not a thing; rather than a silent
@@ -4086,161 +4073,31 @@ void SynthyEditor::buildRack()
         addRackModule(std::move(d));
     }
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::glide())));
-    addRackModule(makeModuleDescriptor(LS(Modules::pitchEnv())));
+    addSpec(Modules::glide());
+    addSpec(Modules::pitchEnv());
     });
-    addRackModule(makeModuleDescriptor(Modules::chaos()));   // LFO expansion — Lorenz mod source
-    // CROSS MOD — spec-driven; the editor injects the derived lit/dim predicate (reads apvts atomics,
-    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operands enabled (21.14:
-    // SRC WAVETABLE reads wavetableOn).
+    addSpec(Modules::chaos());   // LFO expansion — Lorenz mod source
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        auto d = makeModuleDescriptor(LS(Modules::crossmod()));
-        auto* selA = apvts.getRawParameterValue (lid(pre, P::mixSrcA));
-        auto* selB = apvts.getRawParameterValue (lid(pre, P::mixSrcB));
-        std::array<std::atomic<float>*, 4> srcOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (2))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
-                                                   apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
-        // 21.16: RATIO does nothing in SYNC (mixRatioDrivesSrc) - greyed there.
-        for (auto& el : d.body)
-            if (auto* c = std::get_if<Combo> (&el); c != nullptr && c->paramId == lid(pre, P::mixRatio))
-                c->activeWhen = activeRules::mixRatioActive (apvts, pre);
-        d.enabledWhen = [selA, selB, srcOn]
-        {
-            const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE
-            const int b = juce::jlimit (0, 2, (int) selB->load());
-            return srcOn[(size_t) a]->load() >= 0.5f && srcOn[(size_t) b]->load() >= 0.5f;
-        };
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::crossmod());   // lit / dim and RATIO's greying: CrossModBind.h
     });
-    // MOD MATRIX — APVTS params are spec-driven (ModMatrixSpecs.h), but the BODY is hand-built here:
-    // each slot's PARAM combo is DEPENDENT on its MODULE selection (which params exist depends on the
-    // picked module), and a static spec can't read APVTS. The editor supplies the per-slot provider +
-    // ComboDependency (clamp PARAM if out of range, then re-list) where apvts is available.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        // Full rack width since QUANT: a fifth control per slot makes 24 cells per row, and the
-        // two columns W28 saved would push the combos below ~52 px. W30 keeps them at ~55 —
-        // still below the 62 px knob guideline, but the only knob (AMT) spans 2 cells and is
-        // capped by the row height anyway, so only combo text pays (the popup shows full names).
-        // Height: 7 quarter units = 207 px instead of 238 (Story 7.4). Two rows at the standard knob
-        // size, captions and value boxes intact — the maintainer's call: "Beschriftungen werden NICHT
-        // geopfert". (176 px is reachable, but only by dropping the repeated captions.)
-        d.sizeClass = SizeClass::W30U7; d.type = ModuleType::Modulator;   // 8 slots (4/row × 2),
-        d.id = "modmatrix"; d.title = "MOD MATRIX"; d.defaultZone = Rack::Zone::Modulation;   // roomy combos + knobs
-        d.enableParam = lid(pre, P::modMatrixOn);
-        d.defaultVisible = false;   // seed for RackLayout.json: Init switches the matrix OFF (2026-10-03). This
-                                    // descriptor is hand-built, so the flag in ModMatrixSpecs.h does not reach it.
-
-        static constexpr const char* srcNames[] { "LFO 1", "Envelope", "Velocity", "LFO 2", "LFO 3", "LFO 4", "Chaos X", "Chaos Y", "Mod Wheel" };   // == ModSource
-        static_assert (std::size (srcNames) == (size_t) ModMatrixConfig::kNumSources, "SRC must list every ModSource");
-        const juce::StringArray srcItems (srcNames, (int) std::size (srcNames));
-        // MOD lists the catalog's modules SORTED by name (maintainer 2026-11-08: the catalog is
-        // append-only, so COMPRESSOR … GRAIN had piled up behind WAVETABLE). The catalog index stays
-        // the persisted value; the combo shows items in display order and maps each position back
-        // to its index through itemValues — the PERC KIT pattern. Off first, then A→Z.
-        juce::Array<int> modOrder;
-        modOrder.add (0);
-        {
-            juce::Array<int> rest;
-            for (int i = 1; i < ModDest::kNumModules; ++i) rest.add (i);
-            std::sort (rest.begin(), rest.end(), [] (int a, int b)
-                       { return juce::String (ModDest::moduleLabel (a)).compareIgnoreCase (ModDest::moduleLabel (b)) < 0; });
-            modOrder.addArray (rest);
-        }
-        juce::StringArray modItems;
-        for (int i : modOrder) modItems.add (ModDest::moduleLabel (i));
-
-        for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
-        {
-            const juce::String modId = lid(pre, P::modSlotModule (n));
-            const juce::String parId = lid(pre, P::modSlotParam  (n));
-            d.body.push_back (C (lid(pre, P::modSlotSource (n)), "SRC", srcItems));
-            Combo modCombo = C (modId, "MOD", modItems);
-            modCombo.indexIsValue = true;                       // position ≠ value: see modOrder above
-            modCombo.itemValues   = [modOrder] { return modOrder; };
-            d.body.push_back (modCombo);
-            // PARAM: the params of whichever MODULE this slot currently selects (re-listed on change).
-            // indexIsValue: the selected item index IS the param value (0/1/2), so a 2-item module
-            // maps its 2nd entry to 1 (not the ComboBoxAttachment's index/(numItems-1) mismap).
-            Combo paramCombo { parId, "PARAM",
-                std::function<juce::StringArray()> ([this, modId]
-                {
-                    const int m = (int) processor.getAPVTS().getRawParameterValue (modId)->load();
-                    juce::StringArray items;
-                    for (int p = 0; p < ModDest::numParams (m); ++p) items.add (ModDest::paramLabel (m, p));
-                    return items;
-                }) };
-            paramCombo.indexIsValue = true;
-            d.body.push_back (paramCombo);
-            // AMT takes TWO slots (Story 7.5): a 1-slot cell here is 62 px wide but 100 px tall, and
-            // a knob is capped by the narrower side — so the row's height went to waste next to a
-            // small knob. Two slots make the cell 108 px and the knob reaches the 65 px the height
-            // offers. The module keeps its 28 columns; the combos give up 2 px of width for it.
-            // QUANT: per-slot scale mask for pitch routings (Off/Chrom/Major/Minor/Penta) — a
-            // stepped source (S&H, Chaos) on FREQ becomes a melody instead of detune. Items match
-            // the spec's Choice strings (attachment maps by index; kept short to fit the cell).
-            // Placed BEFORE AMT: the knob stays the routing's LAST control, so the green activity
-            // dot keeps anchoring beside AMT (paintOverChildren anchors to the group's final cell)
-            // and the four combos read as one cluster. The mask only acts on FREQ routings, so on
-            // any other target the combo is greyed via activeWhen (maintainer, 2026-08-18).
-            Combo quantCombo = C (lid(pre, P::modSlotQuant (n)), "QUANT",
-                                  juce::StringArray { "Off", "Chrom", "Major", "Minor", "Penta" });
-            auto* qMod = apvts.getRawParameterValue (modId);
-            auto* qPar = apvts.getRawParameterValue (parId);
-            quantCombo.activeWhen = [qMod, qPar]
-            {
-                return ModDest::targetOf ((int) qMod->load(), (int) qPar->load()) == LFOTarget::Frequency;
-            };
-            d.body.push_back (quantCombo);
-            Knob amt = K (lid(pre, P::modSlotAmount (n)), "AMT");
-            amt.slots = 2;
-            d.body.push_back (amt);
-            // MODULE changed → if PARAM is now beyond the new module's param count, snap it back to 0.
-            d.comboDeps.push_back (ComboDependency { modId, parId,
-                [this, parId] (int newModule)
-                {
-                    auto& a = processor.getAPVTS();
-                    if (auto* pp = a.getParameter (parId))
-                        if ((int) a.getRawParameterValue (parId)->load() >= ModDest::numParams (newModule))
-                            pp->setValueNotifyingHost (pp->convertTo0to1 (0.0f));
-                } });
-        }
-        // Per-slot activity highlight: a slot is "active" when its MOD combo != Off (index 0). The
-        // frame dims inactive slots and draws a lit dot on active ones (groupSize 5 =
-        // SRC/MOD/PARAM/AMT/QUANT — the group ALSO drives the row layout's gap logic, so a stale
-        // count here shifts every fifth control and clips the row's right edge).
-        d.slotActivity.groupSize = 5;
-        d.slotActivity.isActive  = [this, pre] (int slot)
-        {
-            return (int) processor.getAPVTS().getRawParameterValue (lid(pre, P::modSlotModule (slot + 1)))->load() != 0;
-        };
-        addRackModule (std::move (d));
-    }
+    addSpec(Modules::modMatrix());   // sorted MOD, dependent PARAM, QUANT's greying, the slot marker: ModMatrixBind.h
     });
 
     // ---- PROCESSING (spec-driven) ----
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::comb())));   // 21.17: before FILTER, as in the voice
-    addRackModule(makeModuleDescriptor(LS(Modules::filter())));
+    addSpec(Modules::comb());   // 21.17: before FILTER, as in the voice
+    addSpec(Modules::filter());
     // PROCESSING — spec-driven (Modules::*). Display-only combo labels (e.g. DISTORTION
     // "Soft Clip") live in the spec's displayChoices; canonical strings stay in choices.
-    addRackModule(makeModuleDescriptor(LS(Modules::formant())));
-    addRackModule(makeModuleDescriptor(LS(Modules::distortion())));
-    addRackModule(makeModuleDescriptor(LS(Modules::wavefold())));
-    addRackModule(makeModuleDescriptor(LS(Modules::bitcrush())));
-    addRackModule(makeModuleDescriptor(LS(Modules::phaser())));
-    addRackModule(makeModuleDescriptor(LS(Modules::chorus())));
-    {
-        // DELAY's free-running knob is TIME rather than RATE, but the relationship is identical.
-        auto d = makeModuleDescriptor(LS(Modules::delay()));
-        greyWhenSynced(d, lid(pre, P::delayTime), lid(pre, P::delaySyncDiv));
-        addRackModule(std::move(d));
-    }
-    addRackModule(makeModuleDescriptor(LS(Modules::reverb())));
+    addSpec(Modules::formant());
+    addSpec(Modules::distortion());
+    addSpec(Modules::wavefold());
+    addSpec(Modules::bitcrush());
+    addSpec(Modules::phaser());
+    addSpec(Modules::chorus());
+    addSpec(Modules::delay());
+    addSpec(Modules::reverb());
     });
     // Real visualizers (own instances, separate from the legacy ones behind the rack —
     // one-parent rule). setShowTitle(false): the module header already shows the title.

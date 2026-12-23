@@ -107,7 +107,7 @@ The rules that keep this true:
 |---|---|
 | APVTS parameter layout (`createLayout()` is one call: `Modules::createParameterLayout`, one parameter group per module) | DSP `process()` of every module (`Source/DSP/`) |
 | Rack UI descriptors (`makeModuleDescriptor`) | Param → DSP wiring (`Parameters::applyToVoice`) |
-| Nested `.jass` persistence (`Modules::writeState/readState`) | ~9 modules with editor-bound UI bodies (see MODULE_SYSTEM.md §6) |
+| Nested `.jass` persistence (`Modules::writeState/readState`) | the modules not yet moved to the generic path (`Modules::notYetFromSpec()`) (see MODULE_SYSTEM.md §6) |
 
 ---
 

@@ -10,6 +10,8 @@
 // table (ModTargets.h) — the modTarget fields below light the knobs' rings once they exist.
 namespace Modules
 {
+    void bindGrain (rack::ModuleDescriptor&, ModuleHost&);   // GrainBind.h
+
     inline ModuleSpec grain()
     {
         ModuleSpec m;
@@ -47,6 +49,7 @@ namespace Modules
         // only — the params list above stays in its append-only order.
         m.bodyOrder = { "grainQuant", "grainKey", "grainPos", "grainSpray", "grainSize", "grainDensity",
                         "grainPitch", "grainAmp", "grainPan" };
+        m.bind = &bindGrain;
         return m;
     }
 }

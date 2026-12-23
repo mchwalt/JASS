@@ -7,6 +7,8 @@
 // and the rack-descriptor generator. Pulls the rack headers, so this is included by the UI layer
 // and by the per-module <Name>Specs.h headers — NOT by Parameters.h (which uses ParamSpec.h only).
 
+struct ModuleHost;   // ModuleHost.h - what a bind hook asks for the parameter state, components, ports
+
 struct ModuleSpec
 {
     juce::String id;             // stable slug ("filter") — help id + layout key
@@ -45,6 +47,12 @@ struct ModuleSpec
     // the figure and the globals keeps the rows aligned and the border readable. Ids listed here
     // must exist and be showInBody; anything not listed gets no body cell.
     std::vector<juce::String> bodyOrder;
+
+    // Story 2.5 (P-MOD-4): the module completes its own descriptor where data cannot say it - the
+    // predicates that grey a control, list providers, actions, its own components. Declared beside
+    // the spec (<Name>Specs.h), defined in <Name>Bind.h, which only ModuleBuild.cpp compiles. Runs
+    // after the body was built from the params, with this layer's ids already in place.
+    std::function<void (rack::ModuleDescriptor&, ModuleHost&)> bind;
 };
 
 // Build the rack UI descriptor from a spec: the enable Bool becomes the header toggle; every other

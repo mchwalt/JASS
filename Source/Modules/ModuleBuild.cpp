@@ -1,0 +1,66 @@
+#include "ModuleBuild.h"
+#include "AllModules.h"
+#include "../UI/rack/ActiveRules.h"   // layerSpec
+#include "../DSP/ChannelStrip.h"      // OutputMode
+
+// The bind hooks. This is the ONLY translation unit that compiles them: ModuleRegistry.cpp (the
+// audio side's one TU with the specs) declares them through the Specs headers and never sees their code.
+#include "StereoBind.h"
+#include "LfoBind.h"
+#include "ArpeggiatorBind.h"
+#include "DelayBind.h"
+#include "CrossModBind.h"
+#include "GrainBind.h"
+#include "ModMatrixBind.h"
+
+namespace Modules
+{
+    void applySharedRules (rack::ModuleDescriptor& d, juce::AudioProcessorValueTreeState& apvts)
+    {
+        auto* outMode = apvts.getRawParameterValue (Parameters::ID::outputMode);
+        auto panKnobsActive = [outMode]
+        {
+            const int m = (int) outMode->load();
+            return m != (int) OutputMode::Mono && m != (int) OutputMode::PseudoStereo;
+        };
+        for (auto& el : d.body)
+            if (auto* k = std::get_if<rack::Knob> (&el))
+                if (k->activeWhen == nullptr && k->paramId.endsWith ("Pan"))   // a rule of the module's own is never overwritten
+                    k->activeWhen = panKnobsActive;
+    }
+
+    rack::ModuleDescriptor buildModuleDescriptor (const ModuleSpec& spec, ModuleHost& host)
+    {
+        const juce::String pre = host.layerPrefix();
+        auto d = makeModuleDescriptor (rack::activeRules::layerSpec (pre, spec));
+        if (spec.bind) spec.bind (d, host);
+        applySharedRules (d, host.apvts());
+        if (pre.isNotEmpty() && spec.layered)   // layer B: the same module, "b" id, A's help, placed by A's layout entry
+        {
+            if (d.helpId.isEmpty()) d.helpId = d.id;
+            d.id = pre + d.id;
+        }
+        d.fromSpec = true;
+        return d;
+    }
+
+    const juce::StringArray& rackOrder()
+    {
+        static const juce::StringArray order {
+            "presets", "compressor", "stereo", "master", "layers",
+            "osc1", "osc2", "osc3", "sub", "noise", "stringkarplus", "wavetable", "sampler", "grain",
+            "envelopeadsr", "lfo", "lfo2", "lfo3", "lfo4", "arpeggiator", "stepseq", "perc",
+            "glide", "pitchenv", "chaos", "mixmode", "modmatrix",
+            "comb", "filter", "formant", "distortion", "wavefold", "bitcrush", "phaser", "chorus", "delay", "reverb",
+            "oscilloscope", "spectrum", "keyboard" };
+        return order;
+    }
+
+    const juce::StringArray& notYetFromSpec()
+    {
+        static const juce::StringArray ids {
+            "presets", "layers", "osc1", "osc2", "osc3", "stringkarplus", "wavetable", "sampler",
+            "envelopeadsr", "stepseq", "perc", "oscilloscope", "spectrum", "keyboard" };
+        return ids;
+    }
+}

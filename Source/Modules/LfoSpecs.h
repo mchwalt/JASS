@@ -9,6 +9,8 @@
 // its content, so the cells are a touch narrower than the four-knob body the W6 note below describes.
 namespace Modules
 {
+    void bindLfo (rack::ModuleDescriptor&, ModuleHost&, int i);   // LfoBind.h
+
     inline ModuleSpec lfo (int i)
     {
         const juce::String p = "lfo" + juce::String (i);
@@ -58,6 +60,7 @@ namespace Modules
             const bool seconds = t.endsWithIgnoreCase ("s") && ! t.endsWithIgnoreCase ("hz");
             return (seconds && v > 0.0) ? 1.0 / v : v;
         };
+        m.bind = [i] (rack::ModuleDescriptor& d, ModuleHost& h) { bindLfo (d, h, i); };
         return m;
     }
 }

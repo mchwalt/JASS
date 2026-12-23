@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../PluginProcessor.h"
+#include "../Modules/ModuleHost.h"   // the generic module host (Story 2.5)
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "WaveformDisplay.h"
@@ -772,6 +773,9 @@ private:
     // components (ADSR curve, scope, spectrum, preset bank) that the rack's ModuleFrames reference
     // by raw pointer. rackBody MUST be declared AFTER rackOwned so it is destroyed FIRST — otherwise
     // the frames would dangle over already-freed Displays during teardown.
+    // Story 2.5: the module hosts (layer A, layer B). Bind closures hold raw pointers into them and
+    // their components land in rackOwned - declared BEFORE both, so they are destroyed last.
+    std::unique_ptr<ModuleHost> moduleHostA, moduleHostB;
     int shownSampleSets = -1;   // set count the SET combo was last listed with (12.6 background preload)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<rack::Rack> rackBody;

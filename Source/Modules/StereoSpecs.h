@@ -4,6 +4,8 @@
 // STEREO — pseudo-stereo master stage (mono engine → stereo). Values verbatim from Parameters.h.
 namespace Modules
 {
+    void bindStereo (rack::ModuleDescriptor&, ModuleHost&);       // StereoBind.h
+
     inline ModuleSpec stereo()
     {
         ModuleSpec m;
@@ -28,6 +30,7 @@ namespace Modules
             // fine-grained values snap to a detent on load. NOT a mod-matrix target (AC7).
             { "hrtfRoom",    "Room",    "ROOM",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.25f),  0.5f },
         };
+        m.bind = &bindStereo;
         return m;
     }
 }
