@@ -93,10 +93,17 @@ namespace rack
     }
 
     // The tap: Rack::addModule / addLayerBModule hand every descriptor here before it becomes a frame.
-    // Unset (the normal case) it costs one branch. JASS_Render --dump-rack sets it.
+    // Unset (the normal case) it costs one branch. JASS_Render --dump-rack sets it. The standalone has
+    // REC and HOLD, which a hosted editor does not build: started with the environment variable
+    // JASS_DUMP_RACK=<file>, any JASS appends its descriptors to that file as it builds its rack.
     inline std::function<void (const ModuleDescriptor&)>& descriptorTap()
     {
-        static std::function<void (const ModuleDescriptor&)> tap;
+        static std::function<void (const ModuleDescriptor&)> tap = []() -> std::function<void (const ModuleDescriptor&)>
+        {
+            const auto path = juce::SystemStats::getEnvironmentVariable ("JASS_DUMP_RACK", {});
+            if (path.isEmpty()) return {};
+            return [file = juce::File (path)] (const ModuleDescriptor& d) { file.appendText (dumpDescriptor (d) + "\n", false, false, "\n"); };
+        }();
         return tap;
     }
 }

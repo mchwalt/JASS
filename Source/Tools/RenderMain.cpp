@@ -10028,11 +10028,64 @@ int main (int argc, char* argv[])
         PresetIO::writesSuspended() = true;
         juce::String out;
         int n = 0;
-        rack::descriptorTap() = [&out, &n] (const rack::ModuleDescriptor& d) { out << rack::dumpDescriptor (d) << "\n"; ++n; };
+        std::vector<rack::ModuleDescriptor> kept;   // copies: their closures stay valid while the editor lives
+        rack::descriptorTap() = [&out, &n, &kept] (const rack::ModuleDescriptor& d) { out << rack::dumpDescriptor (d) << "\n"; ++n; kept.push_back (d); };
         {
             Rig r;
             SynthyEditor editor (*r.p);
             rack::descriptorTap() = nullptr;
+
+            // PROBES: what every relevance predicate answers over eight scenes. A scene sets each switch
+            // and each choice of the instrument (scene k: a Bool to bit 0 of k + its position, a Choice to
+            // index (k + position) mod its size), so neighbours differ and every mode comes up. Not swept:
+            // the lists that load files when they move (SET, KIT, BANK), and the sequencers' grids.
+            {
+                std::vector<juce::RangedAudioParameter*> swept;
+                for (auto* p : r.p->getParameters())
+                    if (auto* w = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    {
+                        const auto& id = w->paramID;
+                        if (id.containsIgnoreCase ("samplerSet") || id.containsIgnoreCase ("percKit") || id.containsIgnoreCase ("wavetableBank")
+                            || id.containsIgnoreCase ("Step") || id.startsWithIgnoreCase ("seq") || id.startsWithIgnoreCase ("bseq") || id.startsWithIgnoreCase ("perc"))
+                            continue;
+                        if (dynamic_cast<juce::AudioParameterBool*> (w) != nullptr || dynamic_cast<juce::AudioParameterChoice*> (w) != nullptr)
+                            swept.push_back (w);
+                    }
+                struct Probe { juce::String name; std::function<bool()> fn; juce::String bits; };
+                std::vector<Probe> probes;
+                for (const auto& d : kept)
+                {
+                    const juce::String mod = d.id + (d.layerB ? " (B)" : "");
+                    if (d.enabledWhen) probes.push_back ({ mod + " enabledWhen", d.enabledWhen, {} });
+                    if (d.slotActivity.isActive)
+                        for (int slot = 0; slot < 8; ++slot)
+                            probes.push_back ({ mod + " slotActive " + juce::String (slot), [f = d.slotActivity.isActive, slot] { return f (slot); }, {} });
+                    for (const auto& el : d.body)
+                    {
+                        if (auto* k = std::get_if<rack::Knob> (&el); k != nullptr && k->activeWhen)
+                            probes.push_back ({ mod + " knob " + k->paramId, k->activeWhen, {} });
+                        if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->activeWhen)
+                            probes.push_back ({ mod + " combo " + c->paramId, c->activeWhen, {} });
+                    }
+                }
+                for (int scene = 0; scene < 8; ++scene)
+                {
+                    int pos = 0;
+                    for (auto* w : swept)
+                    {
+                        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (w))
+                            w->setValueNotifyingHost (w->convertTo0to1 ((float) ((scene + pos) % juce::jmax (1, c->choices.size()))));
+                        else
+                            w->setValueNotifyingHost ((float) ((scene + pos) & 1));
+                        ++pos;
+                    }
+                    for (auto& pr : probes) pr.bits << (pr.fn() ? "1" : "0");
+                }
+                out << "PROBES (" << (int) swept.size() << " switches and choices swept over 8 scenes)\n";
+                for (const auto& pr : probes) out << "  " << pr.name << ": " << pr.bits << "\n";
+                out << "\n";
+            }
+            kept.clear();   // before the editor goes
             juce::String names;
             for (auto* p : r.p->getParameters())
                 if (auto* w = dynamic_cast<juce::AudioProcessorParameterWithID*> (p))
