@@ -3132,6 +3132,79 @@ namespace
             store.resetToBuiltIns();
             wav.deleteFile();
         }
+        // -- MOD MATRIX: PARAM lists the picked module's parameters; a MOD change snaps a PARAM out of range ----
+        // (The dump shows these two closures as "present" only - Story 2.5, review 2.)
+        for (int li = 0; li < 2; ++li)
+        {
+            const juce::String pre = li == 0 ? juce::String() : bp, other = li == 0 ? bp : juce::String();
+            const auto& d = mods[pre + "modmatrix"];
+            int bigModule = 1, smallModule = 1;   // catalog indices: most and fewest parameters
+            for (int m = 1; m < ModDest::kNumModules; ++m)
+            {
+                if (ModDest::numParams (m) > ModDest::numParams (bigModule))   bigModule = m;
+                if (ModDest::numParams (m) < ModDest::numParams (smallModule)) smallModule = m;
+            }
+            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true;
+            lists = lists && (int) d.comboDeps.size() == ModMatrixConfig::kNumSlots && d.slotActivity.groupSize == 5 && d.slotActivity.isActive != nullptr;
+            for (int n = 1; n <= ModMatrixConfig::kNumSlots && lists; ++n)
+            {
+                const juce::String modId = pre + ID::modSlotModule (n), parId = pre + ID::modSlotParam (n);
+                const rack::Combo *modCombo = nullptr, *parCombo = nullptr, *quantCombo = nullptr;
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el))
+                    {
+                        if (c->paramId == modId) modCombo = c;
+                        if (c->paramId == parId) parCombo = c;
+                        if (c->paramId == pre + ID::modSlotQuant (n)) quantCombo = c;
+                    }
+                const auto& dep = d.comboDeps[(size_t) (n - 1)];
+                auto* provider = parCombo != nullptr ? std::get_if<std::function<juce::StringArray()>> (&parCombo->items) : nullptr;
+                if (modCombo == nullptr || provider == nullptr || quantCombo == nullptr || ! quantCombo->activeWhen || ! modCombo->itemValues
+                    || dep.watchParamId != modId || dep.refreshParamId != parId || ! dep.onWatchChanged) { lists = false; break; }
+
+                // MOD: Off first, then by name; every catalog module once
+                const auto order = modCombo->itemValues();
+                const auto* names = std::get_if<juce::StringArray> (&modCombo->items);
+                sorted = sorted && modCombo->indexIsValue && names != nullptr && order.size() == ModDest::kNumModules && names->size() == order.size() && order[0] == 0;
+                for (int i = 0; sorted && i < order.size(); ++i)
+                    sorted = (*names)[i] == ModDest::moduleLabel (order[i]) && (i < 2 || (*names)[i - 1].compareIgnoreCase ((*names)[i]) <= 0);
+
+                for (int m : { 0, smallModule, bigModule })
+                {
+                    set (modId, (float) m);
+                    const auto items = (*provider)();
+                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m);
+                    for (int q = 0; lists && q < items.size(); ++q) lists = items[q] == ModDest::paramLabel (m, q);
+                    active = active && d.slotActivity.isActive (n - 1) == (m != 0);
+                }
+                set (other + ID::modSlotModule (n), 0.0f);
+                active = active && d.slotActivity.isActive (n - 1);              // still this layer's slot
+
+                const int last = ModDest::numParams (bigModule) - 1;
+                set (modId, (float) bigModule); set (parId, (float) last);
+                set (other + ID::modSlotParam (n), (float) last);
+                dep.onWatchChanged (bigModule);
+                keeps = keeps && (int) raw (parId) == last;                      // in range: untouched
+                dep.onWatchChanged (smallModule);
+                clamps = clamps && ((int) raw (parId) == (last < ModDest::numParams (smallModule) ? last : 0))
+                                && (int) raw (other + ID::modSlotParam (n)) == last;   // the other layer's slot is not this one's
+
+                // QUANT is live on a FREQ routing only
+                for (int m = 1; m < ModDest::kNumModules; ++m)
+                    for (int q = 0; q < ModDest::numParams (m); ++q)
+                    {
+                        set (modId, (float) m); set (parId, (float) q);
+                        quant = quant && quantCombo->activeWhen() == (ModDest::targetOf (m, q) == LFOTarget::Frequency);
+                    }
+                set (modId, 0.0f); set (parId, 0.0f); set (other + ID::modSlotParam (n), 0.0f);
+            }
+            const juce::String name = li == 0 ? "A" : "B";
+            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows").toRawUTF8());
+            expect (sorted, ("MOD MATRIX " + name + ": MOD shows Off, then every catalog module by name, mapped back to its index").toRawUTF8());
+            expect (keeps && clamps, ("MOD MATRIX " + name + ": a MOD change snaps a PARAM beyond the new module's list to 0, leaves one in range and the other layer alone").toRawUTF8());
+            expect (quant,  ("MOD MATRIX " + name + ": QUANT is live exactly on a FREQ routing").toRawUTF8());
+            expect (active, ("MOD MATRIX " + name + ": a slot counts as active when its MOD is not Off").toRawUTF8());
+        }
         mods.clear();     // the copies' closures point into the editor
         editor.reset();
     }
