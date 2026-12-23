@@ -3493,8 +3493,9 @@ void SynthyEditor::buildRack()
     add(Rack::Zone::Generators, SizeClass::W8H1, ModuleType::Generator, "STRING - KARPLUS", lid(pre, P::karplusOn),   // W8: PLUCK + 5 knobs incl. PAN
         { Action{ "PLUCK", [this, pre] { processor.pluckString(); }, {} },
           K(lid(pre, P::karplusFreq), "FREQ"),
-          K(lid(pre, P::karplusDamping), "DAMP"), K(lid(pre, P::karplusStretch), "STR"),
-          K(lid(pre, P::karplusAmp), "AMP"),   // AMP·PAN grouped last as the output stage (rack-wide convention)
+          // The rings (Story 2.5): the matrix has routed DAMP, STR and AMP all along - now the knobs show it.
+          Kmod(lid(pre, P::karplusDamping), "DAMP", ModTarget::KarplusDamping), Kmod(lid(pre, P::karplusStretch), "STR", ModTarget::KarplusStretch),
+          Kmod(lid(pre, P::karplusAmp), "AMP", ModTarget::KarplusAmp),   // AMP·PAN grouped last as the output stage (rack-wide convention)
           Kmod(lid(pre, P::karplusPan), "PAN", ModTarget::KarplusPan) },   // Epic 10: stereo placement + auto-pan target
         {}, /*visualOnly*/ false, /*defaultVisible*/ false);     // hidden until switched on (2026-10-03)
     });

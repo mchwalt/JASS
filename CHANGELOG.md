@@ -28,6 +28,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   module was built for, picked by ear before it existed: played noise, the falling bite and the slow
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
+### Fixed
+- **STRING - KARPLUS: DAMP, STR and AMP show their modulation ring (Story 2.5).** The MOD MATRIX has
+  routed all three for a long time, but only PAN showed a ring, so a modulated DAMP moved the sound
+  and nothing on the knob. Found while checking every module against its own description: the
+  description had the rings, the rack did not draw them. Nothing sounds different.
+
 ## [2026.12.5] – 2026-12-23
 
 ### Added
