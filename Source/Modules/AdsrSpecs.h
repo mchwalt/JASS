@@ -21,6 +21,7 @@ namespace Modules
             { "sustain",  "Sustain", "SUS", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.7f },
             { "release",  "Release", "REL", ParamSpec::Kind::Float, timeRange, 0.25f },
         };
+        m.collapseTitle = "CURVE"; m.collapsedSize = rack::SizeClass::W4H1; m.startCollapsed = true;   // the curve behind the CURVE latch
         return m;
     }
 }

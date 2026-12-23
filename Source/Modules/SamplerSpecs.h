@@ -13,6 +13,7 @@ namespace Modules
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "sampler"; m.title = "SAMPLER"; m.persistObject = "Sampler"; m.enableParamId = "samplerOn";
         m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W12H1;
+        m.defaultVisible = false;   // hidden until switched on (2026-10-03)
         m.params = {
             { "samplerOn",    "Enabled", "",      ParamSpec::Kind::Bool, {}, 0.0f },
             // SET = index into the session store (dynamic combo in the editor; not shown from spec).
@@ -40,6 +41,8 @@ namespace Modules
             { "samplerRelease", "Release", "REL", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 8.0f, 0.01f, 0.5f), 0.0f },
         };
         m.params[6].legacyPersistKey = "Level";   // pre-2026-08 presets store Sampler.Level; still read
+        m.bodyOrder = { "samplerMode", "samplerStretch", "samplerRoot", "samplerStart", "samplerEnd", "samplerSpeed",
+                        "samplerRelease", "samplerLevel", "samplerPan" };   // SET, LOAD, FOLDER stand in front (the editor adds them)
         return m;
     }
 }

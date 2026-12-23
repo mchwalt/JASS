@@ -40,6 +40,7 @@ namespace Modules
             { p + "Width",     "Width",        "WIDTH",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscWidth },
         };
         m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Dual", p + "Width", p + "Amp", p + "Pan" };
+        m.collapseTitle = "WAVE"; m.collapsedSize = rack::SizeClass::W10H1; m.startCollapsed = true;   // 21.12: the wave view starts folded
         return m;
     }
 }

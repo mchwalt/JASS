@@ -11,8 +11,8 @@ namespace Modules
     {
         ModuleSpec m;
         m.id = "layers"; m.title = "LAYERS"; m.persistObject = "Layers";
-        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::MasterBus; m.size = rack::SizeClass::W6H1;
-        m.defaultVisible = false;
+        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::MasterBus; m.size = rack::SizeClass::W10H1;
+        m.pinnedOnReset = true;   // back on screen after every reset (maintainer 2026-11-16)
         m.params = {
             // Split on / off since 2026-11-23 (the MODE knob is gone; the keyboard's SPLIT button
             // writes 0 or 2): 0 = no split, the A / B selection plays; 2 = SPLIT, below the split
@@ -32,6 +32,9 @@ namespace Modules
             { "layerBPan",   "BPan",   "B PAN", ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.001f), 0.0f },
         };
         m.params[2].automatable = false;   // layerFocus
+        m.params[0].showInBody = false;    // layerMode: the keyboard's SPLIT button writes it
+        m.params[2].showInBody = false;    // layerFocus: the A / B selector (a display) writes it
+        m.bodyOrder = { "splitNote", "layerALevel", "layerAPan", "layerBLevel", "layerBPan" };
         return m;
     }
 }
