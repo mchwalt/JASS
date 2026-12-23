@@ -2979,6 +2979,163 @@ namespace
         report (badCatalog, "every module the MOD MATRIX lists has its switch as a parameter, on B too if it is a patch module");
     }
 
+    // ---- Two module rules that live in editor closures today (Story 2.5, Stage 0) ----------------------
+    // Written BEFORE the bodies move out of the editor, against the descriptors the editor builds: the
+    // SAMPLER's pick rule (a mapped set is an instrument) and the WAVETABLE's reset rule. They touch only
+    // the parameters and a store, so they run without a window. After the move the same checks must pass.
+    void moduleRuleChecks()
+    {
+        using namespace Parameters;
+        std::cout << "Module rules in descriptor closures: SAMPLER pick, WAVETABLE reset (Story 2.5)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        std::map<juce::String, rack::ModuleDescriptor> mods;   // id (B's with the prefix) -> a copy; closures live while the editor does
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;                    // building the editor must not touch the player's settings files
+        rack::descriptorTap() = [&mods] (const rack::ModuleDescriptor& d) { mods[d.id] = d; };
+        auto editor = std::make_unique<SynthyEditor> (*r.p);
+        rack::descriptorTap() = nullptr;
+        PresetIO::writesSuspended() = wasSuspended;
+
+        auto raw = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        auto set = [&r] (const juce::String& id, float v) { setParam (*r.p, id, v); };
+        const juce::StringArray gens { ID::oscOn (1), ID::oscOn (2), ID::oscOn (3), ID::subOn, ID::noiseOn, ID::karplusOn, ID::wavetableOn };
+
+        // -- SAMPLER: the pick hook of SET ------------------------------------------------------------
+        auto pickOf = [&mods] (const juce::String& moduleId, const juce::String& setId) -> std::function<void (int)>
+        {
+            for (const auto& el : mods[moduleId].body)
+                if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == setId) return c->onUserSelect;
+            return {};
+        };
+        auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
+        expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
+        if (pickA && pickB)
+        {
+            auto& store = SampleBankStore::instance();
+            // Through the store's own loaders, from a temp folder: one file = a single sample, a folder of
+            // "<name>_<note>.wav" files = a mapped set.
+            const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-sets");
+            tmp.deleteRecursively();
+            auto writeWav = [] (const juce::File& f)
+            {
+                f.getParentDirectory().createDirectory();
+                juce::AudioBuffer<float> buf (1, 2048);
+                for (int i = 0; i < 2048; ++i) buf.setSample (0, i, std::sin ((float) i * 0.05f));
+                juce::WavAudioFormat fmt;
+                if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                    if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                    { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 2048); }
+            };
+            writeWav (tmp.getChildFile ("selftest-single.wav"));
+            writeWav (tmp.getChildFile ("selftest-mapped").getChildFile ("tone_C3.wav"));
+            writeWav (tmp.getChildFile ("selftest-mapped").getChildFile ("tone_C4.wav"));
+            // The store never unloads and holds 32 sets at most (a player's machine may be full): take a
+            // set of each kind that is already there, stage only the kind that is missing.
+            int single = -1, mapped = -1;
+            for (int i = 0; i < store.getNames().size(); ++i)
+                if (const auto* st = store.getSet (i))
+                    (st->isMapped() ? mapped : single) = i;
+            juce::String err1, err2;
+            if (single < 0) single = store.loadFile (tmp.getChildFile ("selftest-single.wav"), &err1);
+            if (mapped < 0) mapped = store.loadFolder (tmp.getChildFile ("selftest-mapped"), &err2);
+            if (single < 0 || mapped < 0)
+                std::cout << "        store holds " << store.getNames().size() << " sets; single: " << err1 << "; mapped: " << err2 << std::endl;
+            tmp.deleteRecursively();
+            auto arm = [&] (const juce::String& pre)   // a looping, stretched one-sample patch, nothing else sounding anywhere
+            {
+                for (const juce::String& l : { juce::String(), bp })
+                {
+                    set (l + ID::mixModeOn, 0.0f);
+                    for (const auto& g : gens) set (l + g, 0.0f);
+                    set (l + ID::samplerOn, 0.0f);
+                    set (l + ID::adsrOn, 1.0f);
+                    set (l + ID::samplerMode, 1.0f); set (l + ID::samplerStretch, 1.0f); set (l + ID::samplerRelease, 0.0f);
+                }
+                set (pre + ID::samplerOn, 1.0f);
+                set (ID::outputMode, (float) (int) OutputMode::Kunstkopf);
+            };
+            auto state = [&] (const juce::String& pre)
+            {
+                return std::tuple<int, bool, float, bool, int> { (int) raw (pre + ID::samplerMode), raw (pre + ID::samplerStretch) > 0.5f,
+                                                                 raw (pre + ID::samplerRelease), raw (pre + ID::adsrOn) > 0.5f, (int) raw (ID::outputMode) };
+            };
+            const int pan = (int) OutputMode::StereoPan, kk = (int) OutputMode::Kunstkopf;
+            auto near = [] (float a, float b) { return std::abs (a - b) < 0.01f; };
+            const bool staged = mapped >= 0 && single >= 0 && store.getSet (mapped)->isMapped() && ! store.getSet (single)->isMapped();
+            expect (staged, "a mapped and a single-sample set are in the store");
+            if (staged)
+
+            for (int li = 0; li < 2; ++li)
+            {
+                const juce::String pre = li == 0 ? juce::String() : bp, other = li == 0 ? bp : juce::String();
+                const auto& pick = li == 0 ? pickA : pickB;
+                const juce::String name = li == 0 ? "A" : "B";
+
+                arm (pre); pick (mapped);
+                auto [mode, stretch, rel, adsr, out] = state (pre);
+                const bool sole = mode == 0 && ! stretch && near (rel, 2.16f) && ! adsr && out == pan;
+                const bool otherLayerKept = state (other) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, pan };
+                expect (sole && otherLayerKept, ("SAMPLER " + name + ", mapped set, nothing else sounds: One-Shot, STRETCH off, REL 2.16 s, ENVELOPE off, Stereo-Pan - the other layer's SAMPLER and ENVELOPE untouched").toRawUTF8());
+
+                arm (pre); set (pre + ID::oscOn (2), 1.0f); pick (mapped);
+                std::tie (mode, stretch, rel, adsr, out) = state (pre);
+                expect (mode == 0 && ! stretch && near (rel, 2.16f) && adsr && out == kk, ("SAMPLER " + name + ", an oscillator of the layer on: the ENVELOPE and the output mode stay").toRawUTF8());
+
+                arm (pre); set (other + ID::noiseOn, 1.0f); pick (mapped);
+                std::tie (mode, stretch, rel, adsr, out) = state (pre);
+                expect (mode == 0 && ! adsr && out == kk, ("SAMPLER " + name + ", only the other layer sounds: ENVELOPE off, the output mode stays").toRawUTF8());
+
+                arm (pre); set (pre + ID::samplerRelease, 0.5f); pick (mapped);
+                expect (near (raw (pre + ID::samplerRelease), 0.5f), ("SAMPLER " + name + ": a REL the player set survives the pick").toRawUTF8());
+
+                arm (pre); pick (single);
+                expect (state (pre) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set: nothing changes").toRawUTF8());
+            }
+        }
+
+        // -- WAVETABLE: reset drops the loaded banks, unless the other layer plays one -------------------
+        {
+            auto& store = WavetableBankStore::instance();
+            const int builtIn = store.getBuiltInCount();
+            const auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-bank.wav");
+            wav.deleteFile();
+            {
+                juce::AudioBuffer<float> buf (1, 4096);
+                for (int i = 0; i < 4096; ++i) buf.setSample (0, i, std::sin ((float) i * 0.01f));
+                juce::WavAudioFormat fmt;
+                if (auto out = std::unique_ptr<juce::FileOutputStream> (wav.createOutputStream()))
+                    if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                    { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 4096); }
+            }
+            auto resetA = mods["wavetable"].onReset, resetB = mods["bwavetable"].onReset;
+            expect (resetA != nullptr && resetB != nullptr && builtIn > 0, "WAVETABLE A and B carry a reset rule");
+            if (resetA && resetB)
+            {
+                auto count = [&store] { return store.getNames().size(); };
+                bool ok = true;
+                for (int li = 0; li < 2; ++li)
+                {
+                    const juce::String other = li == 0 ? bp : juce::String();
+                    const auto& reset = li == 0 ? resetA : resetB;
+                    const int user = store.loadWav (wav);
+                    ok = ok && user == builtIn && count() == builtIn + 1;
+                    set (other + ID::wavetableBank, (float) user);
+                    reset();
+                    ok = ok && count() == builtIn + 1;          // the other layer plays the loaded bank: kept
+                    set (other + ID::wavetableBank, 0.0f);
+                    reset();
+                    ok = ok && count() == builtIn;              // nobody else needs it: back to the standard list
+                }
+                expect (ok, "WAVETABLE reset on A and on B: a loaded bank stays while the other layer plays it, else the list is the built-ins again");
+            }
+            store.resetToBuiltIns();
+            wav.deleteFile();
+        }
+        mods.clear();     // the copies' closures point into the editor
+        editor.reset();
+    }
+
     // ---- Story 21.15: CROSS MOD RATIO - the SRC locked to DEST x a whole number -----------------------
     void mixRatioChecks()
     {
@@ -10133,6 +10290,7 @@ int main (int argc, char* argv[])
         mpkChecks();
         mpkDisplayChecks();
         controlChecks();
+        moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }
