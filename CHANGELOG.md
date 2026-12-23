@@ -40,6 +40,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   Two, because the envelope is linear and the sound the maintainer picked by ear falls fast first and
   slowly after: the envelope alone missed that curve by 0.28 octave (rms), the pair by 0.04. HQ is
   off - the raw edge belongs to the sound. The STEP SEQ carries the figure; the key played is its root.
+- **Demo preset SID Reminiscence 2: the slow sync sweep (Story 21.16).** The same two saws, held
+  instead of played as a figure: OSC 2 glides 2.5 octaves up and down in four seconds while the pitch
+  stays. Two Triangle LFOs at 1 : 3 stand in for one sine, because a Sine LFO starts in the middle of
+  its travel and the sweep has to start at the bottom on every note.
 - **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
   blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
   of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was

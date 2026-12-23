@@ -70,5 +70,8 @@ quick-access bank on **F1–F6** (in the order listed below).
   the STEP SEQ off to play it by hand. Turn OSC 2 FREQ or the LFO rates for the bite, HQ on for a
   cleaner top.
 
+- **SID Reminiscence 2.jass** — the same sync pair as a slow sweep: hold A2 for four seconds or
+  longer. LFO 1 (0.25 Hz) and LFO 2 (0.75 Hz) move OSC 2 FREQ together; keep their rates at 1 : 3.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.
