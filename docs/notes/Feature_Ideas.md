@@ -100,7 +100,7 @@ by accident.
 ## Shipped since the last groom (removed above)
 
 - **Hard sync** and **oversampling for the CROSS MOD pair** (Story 21.16, 2026-12-23, not released
-  yet) - MODE SYNC and the HQ switch. The demo preset (C-64 style sync bass) waits for its name.
+  yet) - MODE SYNC and the HQ switch. Accepted 2026-12-23, demo presets SID Reminiscence and SID Reminiscence 2.
 - **GRAIN** (Stories 17.1 / 17.2) — released in 2026.10.0. The reviewers' patch idea lives on
   under Workflow (GRAIN × CHAOS × QUANT × WAVEFOLD).
 - **OSC DUAL + WIDTH** (Story 21.2, 2026.12.2) and **SuperSaw** (Story 21.10, 2026.12.0). Not done,
