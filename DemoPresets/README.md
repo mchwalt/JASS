@@ -76,5 +76,14 @@ quick-access bank on **F1–F6** (in the order listed below).
 - **SID Reminiscence 3.jass** — SID Reminiscence with a beat: **PERC** on the **SIDDrums** kit (1/16,
   two bars). The beat starts with the preset; press A1 to bring in the bass on its next downbeat.
 
+- **Comb Flute.jass** — **COMB FILTER** (Story 21.17) on plain NOISE: the filter alone makes the
+  notes. Play A3 for the original melody (STEP SEQ, 1/8). FB sets how airy it is, DAMP how bright.
+
+- **Comb Bite Bass.jass** — one dry saw through COMB FILTER; two One-Shot LFOs pull its TUNE down
+  from four octaves above the note at every step. Play A1 for the original figure.
+
+- **Comb Slow Ride.jass** — a held saw while LFO 1 (Sine, 0.25 Hz) moves TUNE over three octaves
+  and back. Hold A2 for four seconds or longer.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.

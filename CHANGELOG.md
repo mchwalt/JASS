@@ -19,11 +19,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   above the note), FB, DAMP and MIX, all MOD MATRIX targets; TUNE at full amount moves four octaves.
   It follows GLIDE, bend, PITCH ENV and an 'Alle OSC' FREQ modulation, because a tooth is only a few
   cents wide and would lose the harmonics otherwise - for the same reason its C4 is the 262 Hz of the
-  FREQ knobs. QUANT snaps a TUNE row to a scale (S&H on noise plays a melody). Teeth on the harmonics of a saw make it up to 35 dB louder, teeth
-  between them change nothing, so no fixed gain fits: an automatic make-up holds the level near the
+  FREQ knobs. QUANT snaps a TUNE row to a scale (S&H on noise plays a melody). Teeth on the harmonics
+  of a saw make it up to 35 dB louder, teeth between them change nothing, so no fixed gain fits: an automatic make-up holds the level near the
   dry sound, only ever turns down, and leaves a ring that outlives its input alone. Hidden and off
   by default, no format change: older presets render bit for bit as before. RANDOM may switch it on,
   with FB and TUNE kept in a musical range.
+- **Demo presets Comb Flute, Comb Bite Bass and Comb Slow Ride (Story 21.17).** The three sounds the
+  module was built for, picked by ear before it existed: played noise, the falling bite and the slow
+  sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ## [2026.12.5] – 2026-12-23
 
