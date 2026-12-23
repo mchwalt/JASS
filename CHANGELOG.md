@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.5] – 2026-12-23
+
 ### Added
 - **CROSS MOD has a third MODE, SYNC: hard sync (Story 21.16).** Every cycle of SRC restarts DEST, so
   the pitch is SRC's and DEST's FREQ becomes the timbre: swept by the envelope or an LFO it gives the
