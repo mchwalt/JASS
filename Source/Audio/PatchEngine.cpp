@@ -166,6 +166,7 @@ void PatchEngine::pushToVoice (SynthVoice& v)
                              voice->getSubOsc(), voice->getSubOctaveRef(),
                              voice->getAdsrOnRef(), voice->getMixModeOnRef(),
                              voice->getMixSrcARef(), voice->getMixSrcBRef(), voice->getMixRatioRef(),
+                             voice->getMixOversampleRef(),
                              voice->getPitchEnv(), voice->getPitchEnvAmountRef(),
                              voice->getPitchEnvOnRef(),
                              voice->getModSlots(), voice->getModMatrixOnRef(),

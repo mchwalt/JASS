@@ -99,6 +99,8 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 
 | Field | Since | Meaning |
 |---|---|---|
+| `CrossMod.Mode` = `"SYNC"` | 2026-12-23 (Story 21.16) | A third label beside `"RingMod"` and `"FM"`: hard sync. An older JASS does not know it and plays its default, `"RingMod"`. |
+| `CrossMod.Oversample` | 2026-12-23 (Story 21.16) | CROSS MOD's HQ switch: `true` runs SRC and DEST at 8 times the sample rate. **Absent ⇒ `false`**, the sound of every older file. Per layer. |
 | `CrossMod.Ratio` | 2026-12-22 (Story 21.15) | CROSS MOD's RATIO, by label: `"FREE"`, `"1/2"`, `"1"` … `"8"` (always a string). A number runs the SRC at DEST's frequency × that number instead of its own `Frequency`; **absent ⇒ `"FREE"`**. Per layer. |
 | `Perc.Lanes` lanes 5–8 | 2026-11-28 (Story 16.4) | PERC has **eight** lanes: the `Lanes` array carries eight lane objects (lanes 1–8, in order). A file with four loads lanes 5–8 at their defaults (Note 39, 37, 45, 49; Amp 0.8; Pan 0) and empty. The lane the NOTE / AMP / PAN knobs edit (`percLane`) is view state and is **not** written; a load leaves it where it is. |
 | `Glide.BendRange` | 2026-11-28 (Story 22.2) | The layer's pitch-bend range in semitones, integer **0–24**, up and down alike; **absent ⇒ 2**. Per layer (`LayerA.Glide`, `LayerB.Glide`) and independent of `Glide.Enabled`. The bend itself and the mod wheel's position are where the hardware stands and are never stored. |

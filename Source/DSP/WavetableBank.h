@@ -34,10 +34,11 @@ public:
         int frameB = std::min(frameA + 1, frameCount - 1);
         double frameMix = framePos - frameA;
 
-        double samplePos = std::fmod(phase, 1.0) * frameSize;
+        // fmod only when it has work to do: the oscillator hands over a wrapped phase.
+        double samplePos = (phase >= 0.0 && phase < 1.0 ? phase : std::fmod(phase, 1.0)) * frameSize;
         if (samplePos < 0) samplePos += frameSize;
         int idxA = (int) samplePos;
-        int idxB = (idxA + 1) % frameSize;
+        int idxB = idxA + 1 < frameSize ? idxA + 1 : 0;
         double sampleMix = samplePos - idxA;
 
         float a = (float) (frames[(size_t) frameA][(size_t) idxA] * (1 - sampleMix)
@@ -46,6 +47,27 @@ public:
                          + frames[(size_t) frameB][(size_t) idxB] * sampleMix);
 
         return (float) (a * (1 - frameMix) + b * frameMix);
+    }
+
+    // getSample for `count` phases in [0, 1), added to `sum`: the frames are looked up once.
+    void addSamples(const double* phases, int count, double position, double* sum) const
+    {
+        if (frameCount == 0 || frameSize == 0)
+            return;
+        const double framePos = juce::jlimit(0.0, 1.0, position) * (frameCount - 1);
+        const int frameA = (int) framePos;
+        const float* fa = frames[(size_t) frameA].data();
+        const float* fb = frames[(size_t) std::min(frameA + 1, frameCount - 1)].data();
+        const float frameMix = (float) (framePos - frameA);
+        for (int j = 0; j < count; ++j)
+        {
+            const double samplePos = phases[j] * frameSize;
+            const int idxA = (int) samplePos, idxB = idxA + 1 < frameSize ? idxA + 1 : 0;
+            const float mix = (float) (samplePos - idxA);
+            const float a = fa[idxA] + (fa[idxB] - fa[idxA]) * mix;
+            const float b = fb[idxA] + (fb[idxB] - fb[idxA]) * mix;
+            sum[j] += a + (b - a) * frameMix;
+        }
     }
 
     // ── Built-in bank generation (mathematically generated) ──

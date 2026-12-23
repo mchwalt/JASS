@@ -94,6 +94,8 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     for (auto& osc : oscillators)
         osc.reset();
     subOsc.reset();
+    syncClock = 0.0;            // 21.16
+    resetPairOversampling();
     for (auto& l : lfos) l.reset();
     noise.reset();
     wavetable.reset();
@@ -416,6 +418,50 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             anyPair = true;
         }
     }
+    // ── CROSS MOD operands ───────────────────────────────────────────────────────────────────────
+    // 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2). With a == 3 no
+    // OSC-indexed array is ever read with a. The WAVETABLE as SRC is consumed (not heard dry) only
+    // while CROSS MOD is on, and not in SYNC (21.16), where the SRC is heard at its own AMP and PAN;
+    // consumed, it emits a zero at its own pan entry further down.
+    const int a = juce::jlimit(0, 3, mixSrcA);
+    const int b = juce::jlimit(0, 2, mixSrcB);
+    const bool wtConsumed = mixModeOn && a == 3 && mixMode != MixMode::Sync;
+    // SYNC (21.16): each cycle of the SRC restarts DEST. A switched-off SRC restarts nothing.
+    const bool syncOn = mixModeOn && a != b && mixMode == MixMode::Sync
+                     && (a == 3 ? wavetable.isEnabled() : oscillators[a].isEnabled());
+    // HQ (21.16): SRC, DEST and their DUAL twins take 8 steps per host sample. Every rate is derived
+    // here each block, so an oscillator that leaves the pair is back at the host rate at once.
+    const bool pairOversampled = mixOversample && mixModeOn && a != b;
+    if (const int route = pairOversampled ? (int) mixMode * 16 + a * 4 + b : -1; route != pairRoute)
+    {
+        pairRoute = route;
+        resetPairOversampling();
+    }
+    if (a == 3 || ! pairAct[a]) srcDecimator[1].reset();   // a DUAL twin that starts mid-note finds no old tail
+    if (! pairAct[b])           destDecimator[1].reset();
+    for (int i = 0; i < 3; ++i)
+    {
+        const int steps = pairOversampled && (i == a || i == b) ? PairOversampling::kFactor : 1;
+        oscillators[i].setOversampling(steps);
+        dual[i].setOversampling(steps);
+    }
+    wavetable.setOversampling(pairOversampled && wtConsumed ? PairOversampling::kFactor : 1);
+    const double syncRate = currentSampleRate * (pairOversampled ? PairOversampling::kFactor : 1);
+    // The clock is a phase of its own at the SRC's undetuned pitch: its wave, unison, DUAL and FB do
+    // not matter. Returns true when it wrapped in the step just taken; the wrap then lies `alpha` of a
+    // step back, and DEST restarts there, not on the sample grid. A pair's instance 2 restarts at its
+    // own start offset.
+    auto clockWrapped = [&] (double srcHz, double& alpha)
+    {
+        const double inc = srcHz / syncRate;
+        syncClock += inc;
+        if (syncClock < 1.0)
+            return false;
+        syncClock -= std::floor(syncClock);
+        alpha = syncClock / inc;
+        return true;
+    };
+
     const bool dualModOn  = tActive[(size_t) LFOTarget::OscDual]  || anyOscDual;
     const bool widthModOn = tActive[(size_t) LFOTarget::OscWidth] || anyOscWidth;
     const float pairFadeStep = (float) (1.0 / (kPairFadeSeconds * currentSampleRate));
@@ -652,12 +698,6 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         const double pitchEnvMul = pitchEnvOn
                                        ? std::pow(2.0, (pitchEnvAmount / 12.0) * pitchEnv.process())
                                        : 1.0;
-        // CROSS MOD operands. 21.14: SRC may also be the WAVETABLE (a == 3); DEST stays an OSC (0..2).
-        // With a == 3 no OSC-indexed array is ever read with a. The WAVETABLE as SRC is consumed (not
-        // heard dry) only while CROSS MOD is on; it emits a zero at its own pan entry further down.
-        const int a = juce::jlimit(0, 3, mixSrcA);
-        const int b = juce::jlimit(0, 2, mixSrcB);
-        const bool wtConsumed = mixModeOn && a == 3;
         double oscF[3];   // this sample's undetuned OSC frequencies (21.15: RATIO reads DEST's)
         // The GLOBAL octaves modulate EVERY pitched generator (osc + wavetable + sub); each oscillator
         // adds its own per-OSC offset, the wavetable its own WT-Freq offset, both clamped after summing.
@@ -699,7 +739,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         // frequency already holds glide, bend, pitch env and the global pitch, so none is applied again;
         // only the SRC's OWN matrix pitch rides on top (a ratio sweep). After the loop, as DEST may have
         // the higher index; the pair's fade has run there and must not run twice.
-        if (mixRatioDrivesSrc(mixModeOn, a, b, mixRatio))
+        if (mixRatioDrivesSrc(mixModeOn, mixMode, a, b, mixRatio))
         {
             const double ownOct = a == 3 ? modOffset[(size_t) LFOTarget::WavetableFreq] : oscOffset.pitch[a];
             const double fs = oscF[b] * mixRatioFactor(mixRatio) * std::pow(2.0, std::clamp(ownOct, -kMaxPitchOct, kMaxPitchOct));
@@ -822,8 +862,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             oscGain[i] = oscAmpActive[i] ? std::clamp((1.0f + (float) oscOffset.amp[i]) * 0.5f, 0.0f, 1.0f)
                                          : 1.0f;   // clamp: stacked AMP slots must not boost >1 or invert phase
 
-        // The WAVETABLE as SRC is pulled ONCE here, before the mix (a, b, wtConsumed: see the pitch section).
-        const float wtMod = wtConsumed ? wavetable.nextSample() : 0.0f;
+        // The WAVETABLE as SRC is pulled ONCE here, before the mix (oversampled: per step, further down).
+        const float wtMod = wtConsumed && ! pairOversampled ? wavetable.nextSample() : 0.0f;
 
         // Mix the generators into the per-channel bus via each generator's PAN (Epic 10). Every
         // generator is still advanced EXACTLY once per sample (no phase drift). For nCh==1 every pan
@@ -881,20 +921,22 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             setHrtfPans();
 
         float channel[kMaxOutChannels] = {};
+        float rest[kMaxOutChannels] = {};   // 21.16: what waits for the oversampled pair's filter
+        float* bus = channel;
         auto addPanned = [&] (float s, int gen)
         {
             if (binauralMode)   // 10.3: per-generator ITD/ILD/head-shadow render to L/R (headphones 3D)
             {
                 const auto o = binaural[(size_t) gen].process(s, effPan[gen]);
-                channel[0] += o.l; channel[1] += o.r;
+                bus[0] += o.l; bus[1] += o.r;
             }
             else if (hrtfMode)  // 10.3: per-generator HRIR convolution → measured L/R (Kunstkopf 3D)
             {
                 const auto o = hrtf[(size_t) gen].process(s, effPan[gen]);
-                channel[0] += o.l; channel[1] += o.r;
+                bus[0] += o.l; bus[1] += o.r;
             }
             else
-                for (int c = 0; c < nCh; ++c) channel[c] += s * curGains[gen][c];
+                for (int c = 0; c < nCh; ++c) bus[c] += s * curGains[gen][c];
         };
 
         // OSC DUAL (21.2): an oscillator whose pair sounds emits two sources - instance 1 on its own
@@ -920,7 +962,74 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             return (s1 * pairG1[i] + s2 * pairG2[i]) * oscGain[i];
         };
 
-        if (wtConsumed)
+        if (pairOversampled)
+        {
+            // 21.16: the pair in 8 steps, with this sample's frequencies and gains held. FM and
+            // RingMod couple on every step and only what is emitted is filtered - never the modulator.
+            // Gain and pan follow the filter.
+            const bool fm = mixMode == MixMode::FM, sync = mixMode == MixMode::Sync;
+            const bool srcTwin = a != 3 && pairAct[a], destTwin = pairAct[b];
+            const double srcHz = a == 3 ? wavetable.getFrequency() : srcTwin ? pairF0[a] : oscillators[a].getFrequency();
+            constexpr int n = PairOversampling::kFactor;
+            Oscillator::Steps s1 {}, s2 {};
+            const PairOversampling::StepTiming free;
+            PairOversampling::StepTiming synced;
+            double fmOffsets[n];
+            float ring[n];
+            if (a == 3)
+            {
+                if (! sync) wavetable.renderSteps(s1);   // in SYNC it is heard, at the host rate (further down)
+            }
+            else
+            {
+                oscillators[a].renderSteps(free, 0.0, nullptr, s1);
+                if (srcTwin) dual[a].renderSteps(free, 0.0, nullptr, s2);
+            }
+            for (int j = 0; j < n; ++j)
+            {
+                const auto k = (size_t) j;
+                fmOffsets[j] = 0.0;
+                ring[j] = 1.0f;
+                if (sync)
+                {
+                    srcDecimator[0].push(j, s1[k]);
+                    srcDecimator[1].push(j, s2[k]);
+                    double alpha = 0.0;
+                    if (syncOn && clockWrapped(srcHz, alpha))
+                        synced.restartAfter(j, alpha);
+                    continue;
+                }
+                const float mod = a == 3 ? s1[k]   // as modulatorOf
+                                         : (srcTwin ? s1[k] * pairG1[a] + s2[k] * pairG2[a] : s1[k]) * oscGain[a];
+                if (fm) fmOffsets[j] = mod * srcHz * 2.0;
+                else    ring[j] = mod * 2.0f;
+            }
+            oscillators[b].renderSteps(synced, 0.0, fm ? fmOffsets : nullptr, s1);
+            if (destTwin) dual[b].renderSteps(synced, kPairStartPhase, fm ? fmOffsets : nullptr, s2);
+            for (int j = 0; j < n; ++j)
+            {
+                destDecimator[0].push(j, ring[j] * s1[(size_t) j]);
+                destDecimator[1].push(j, ring[j] * s2[(size_t) j]);
+            }
+            auto emit = [&] (PairOversampling::Decimator* d, int i)
+            {
+                const float s1 = d[0].pull();
+                if (! pairAct[i])
+                {
+                    addPanned(s1 * oscGain[i], PanOsc1 + i);
+                    return;
+                }
+                addPanned(s1 * pairG1[i] * oscGain[i], PanOsc1 + i);
+                addPanned(d[1].pull() * pairG2[i] * oscGain[i], PanOsc1B + i);
+            };
+            if (sync && a != 3) emit(srcDecimator, a);
+            emit(destDecimator, b);
+            bus = rest;   // everything from here on is delayed to match
+            for (int i = 0; i < 3; ++i)
+                if (i != a && i != b)
+                    addOsc(i);
+        }
+        else if (wtConsumed)
         {
             // 21.14: the WAVETABLE modulates DEST. Its LEVEL is the depth (the OSC rule: offset =
             // sample x its own frequency x 2), no per-OSC AMP gain and no DUAL on the modulator. All
@@ -989,8 +1098,15 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         }
         else
         {
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < 3; ++i)   // no coupling - and SYNC: SRC and DEST both sound
                 addOsc(i);
+            double alpha = 0.0;
+            if (syncOn && clockWrapped(a == 3 ? wavetable.getFrequency() : oscF[a], alpha))
+            {
+                oscillators[b].hardSync(alpha, 0.0);
+                if (pairAct[b])
+                    dual[b].hardSync(alpha, kPairStartPhase);
+            }
         }
 
         // Noise + Karplus + wavetable + sub, each panned by its own generator pan.
@@ -1026,6 +1142,10 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
             else
                 addPanned(gr.l, PanGrainL);
         }
+
+        if (pairOversampled)   // 21.16
+            for (int c = 0; c < kMaxOutChannels; ++c)   // all of them: an output mode change finds no old tail
+                channel[c] += restDelay[c].process(rest[c]);
 
         // Global "Alle OSC" amplitude (tremolo) — post-mix, same factor on every channel; and the
         // envelope gain (ADSR advanced once above; reused here, not re-advanced — bypass gate when off).

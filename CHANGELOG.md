@@ -11,6 +11,29 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [Unreleased]
 
 ### Added
+- **CROSS MOD has a third MODE, SYNC: hard sync (Story 21.16).** Every cycle of SRC restarts DEST, so
+  the pitch is SRC's and DEST's FREQ becomes the timbre: swept by the envelope or an LFO it gives the
+  screaming sync lead and the biting, C-64 style bass. No other block does that - FM and RingMod do
+  not hold the pitch while the timbre moves. SRC is heard at its own AMP and PAN (0 = DEST alone),
+  the WAVETABLE as SRC too; RATIO is greyed and ignored, because it ties SRC to DEST and a sweep
+  would drag the pitch along. The restart falls on the exact time inside the sample, not on the
+  sample grid. UNISON, DUAL and the SuperSaw on DEST are lined up by every restart - that is what
+  hard sync does, so the movement has to come from the sweep or from SRC. Presets store the mode by
+  label (`Mode = "SYNC"`), no format change; an older JASS does not know the label and plays its
+  default, RingMod. A third MODE moves `mixMode`'s normalised values: a host automation lane that
+  held FM points at SYNC now. RANDOM may roll it.
+- **CROSS MOD has an HQ switch: SRC and DEST at 8 times the sample rate (Story 21.16).** The waves in
+  JASS are raw, and what lies above half the sample rate folds back as roughness that differs from
+  note to note - audible with high FM and with sync. Smoothing only the sync restarts was measured
+  and dropped (1 dB at most: DEST's own jumps are just as raw). Eight-fold oversampling takes 18 to
+  19 dB off that roughness in SYNC and FM, with the level and the pitch unchanged. It works in all
+  three modes, covers SRC, DEST and their DUAL twins only while CROSS MOD is on, and delays the whole
+  voice by 15 samples (0.3 ms) so OSC 3, SUB and the rest stay in step. Off by default: every older
+  preset renders bit for bit as before, and the raw sound has its own charm. It costs CPU: 2 x 8
+  voices of plain saws go from 16 to 27 % of real time on the maintainer's machine, UNISON 7 + DUAL +
+  FB + ROUND on both from 23 to 46 % (one core). RANDOM leaves the switch alone and it has no
+  automation lane - it is a quality setting. Per layer, saved with the preset (`Oversample`). The
+  CROSS MOD module is one unit wider for it.
 - **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
   blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
   of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was

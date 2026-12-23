@@ -72,8 +72,8 @@ info** so nothing is hidden and every control explains itself.
   on request (WAVE in its title bar). **DUAL** turns one oscillator into a
   detuned left / right pair and **WIDTH** spreads it - width from one OSC
   instead of two panned ones, on every wave including the SuperSaw
-- **Cross-mod / mix modes** — additive, ring modulation, FM between selectable
-  sources
+- **Cross-mod / mix modes** — additive, ring modulation, FM and hard **SYNC**
+  between selectable sources, with an **HQ** switch (8x oversampling)
 - **Sub oscillator** — sine/square, −1/−2 octave, tracks OSC 1
 - **Wavetable oscillator** — 6 built-in banks (Basic, Digital, Harmonic, Vocal,
   PWM, Spectral), position morph, **WAV import**, own unison

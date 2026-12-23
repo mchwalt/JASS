@@ -37,6 +37,7 @@
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
+#include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
 #include "../UI/PluginEditor.h"          // Story 21.12: OscWaveDisplay (the wave view's feed mapping)
@@ -2713,16 +2714,19 @@ namespace
         const double factors[10] = { 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0 };
         enum { kFree = 0, kHalf = 1, kOne = 2, kTwo = 3, kThree = 4 };
 
-        {   // the choice: last in the body, FREE by default, labels == factors; when RATIO drives the SRC
-            const auto& ps = Modules::crossmod().params;
-            bool ok = ps.back().id == juce::String (ID::mixRatio) && ps.back().choices == labels && ps.back().defaultValue == 0.0f;
+        {   // the choice: after DEST, FREE by default, labels == factors; when RATIO drives the SRC
+            const auto spec = Modules::crossmod();
+            const auto& ratio = spec.params[spec.params.size() - 2];   // 21.16: only HQ comes after it
+            bool ok = ratio.id == juce::String (ID::mixRatio) && ratio.choices == labels && ratio.defaultValue == 0.0f;
             for (int i = 1; i < 10; ++i) ok = ok && mixRatioFactor (i) == factors[i];
             Rig r;
             expect (ok && raw (r, ID::mixRatio) == 0.0f && raw (r, bp + ID::mixRatio) == 0.0f,
-                    "RATIO is the last CROSS MOD control, FREE by default on A and B, label order == factor order");
-            expect (mixRatioDrivesSrc (true, 0, 1, kTwo) && mixRatioDrivesSrc (true, 3, 0, kHalf) && ! mixRatioDrivesSrc (true, 0, 1, kFree)
-                        && ! mixRatioDrivesSrc (false, 0, 1, kTwo) && ! mixRatioDrivesSrc (true, 1, 1, kTwo),
-                    "RATIO drives the SRC only with CROSS MOD on, SRC != DEST and a number set");
+                    "RATIO follows DEST, FREE by default on A and B, label order == factor order");
+            const auto fm = MixMode::FM;
+            expect (mixRatioDrivesSrc (true, fm, 0, 1, kTwo) && mixRatioDrivesSrc (true, MixMode::RingMod, 3, 0, kHalf)
+                        && ! mixRatioDrivesSrc (true, fm, 0, 1, kFree) && ! mixRatioDrivesSrc (false, fm, 0, 1, kTwo)
+                        && ! mixRatioDrivesSrc (true, fm, 1, 1, kTwo) && ! mixRatioDrivesSrc (true, MixMode::Sync, 0, 1, kTwo),
+                    "RATIO drives the SRC only with CROSS MOD on, SRC != DEST and a number set - and never in SYNC");
         }
         {   // persistence by label, A and B; a preset without the field keeps FREE
             Rig built;
@@ -2953,6 +2957,402 @@ namespace
             }
             std::cout << "        RANDOM on layer " << (onB ? "B" : "A") << ": CROSS MOD on in " << seen << " of " << rolls << " rolls" << std::endl;
             expect (seen > 0 && ok, onB ? "RANDOM on layer B: CROSS MOD on -> RATIO is a number, never FREE" : "RANDOM: CROSS MOD on -> RATIO is a number, never FREE");
+        }
+    }
+
+    // ---- Story 21.16: CROSS MOD SYNC (hard sync) and HQ (the pair at 8 x the sample rate) ------------
+    // Power below 20 kHz of a 2^16 sample stretch (Blackman-Harris), split into the lines k x hz
+    // (+- 6 bins) and everything between them. The metric of the story's off-grid figures.
+    struct Grid { double on = 0.0, off = 0.0; double offDb() const { return 10.0 * std::log10 (std::max (off, 1.0e-30) / std::max (on, 1.0e-30)); } };
+    std::vector<double> powerSpectrum (const std::vector<float>& x)   // the bins below 20 kHz
+    {
+        constexpr int n = 1 << 16;
+        if ((int) x.size() < n) return {};
+        std::vector<std::complex<double>> v ((size_t) n);
+        const double pi = juce::MathConstants<double>::pi;
+        for (int i = 0, j = 0; i < n; ++i)   // window, bit-reversed order
+        {
+            const double t = 2.0 * pi * i / n;
+            const double w = 0.35875 - 0.48829 * std::cos (t) + 0.14128 * std::cos (2.0 * t) - 0.01168 * std::cos (3.0 * t);
+            v[(size_t) j] = w * (double) x[x.size() - (size_t) n + (size_t) i];
+            int bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+        }
+        for (int len = 2; len <= n; len <<= 1)
+        {
+            const auto step = std::polar (1.0, -2.0 * pi / len);
+            for (int i = 0; i < n; i += len)
+            {
+                std::complex<double> w = 1.0;
+                for (int k = 0; k < len / 2; ++k, w *= step)
+                {
+                    const auto a = v[(size_t) (i + k)], c = v[(size_t) (i + k + len / 2)] * w;
+                    v[(size_t) (i + k)] = a + c; v[(size_t) (i + k + len / 2)] = a - c;
+                }
+            }
+        }
+        std::vector<double> power;
+        for (int i = 0; i * kSampleRate / n < 20000.0; ++i) power.push_back (std::norm (v[(size_t) i]));
+        return power;
+    }
+    // Power on the multiples of `gridHz` and on the single `lines` (either may be left out) against the rest.
+    Grid splitPower (const std::vector<double>& power, double gridHz, std::initializer_list<double> lines = {})
+    {
+        Grid g;
+        const double bin = kSampleRate / (1 << 16);
+        for (size_t i = 8; i < power.size(); ++i)   // from bin 8: DC and its window lobe are no tone
+        {
+            const double f = (double) i * bin;
+            bool on = gridHz > 0.0 && std::abs (f - std::round (f / gridHz) * gridHz) <= 6.0 * bin;
+            for (const double l : lines) on = on || std::abs (f - l) <= 6.0 * bin;
+            (on ? g.on : g.off) += power[i];
+        }
+        return g;
+    }
+    Grid gridPower (const std::vector<float>& x, double hz) { return splitPower (powerSpectrum (x), hz); }
+
+    void syncChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CROSS MOD SYNC + HQ (Story 21.16)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+
+        {   // the spec, and both fields through a preset
+            const auto spec = Modules::crossmod();
+            const auto& hq = spec.params.back();
+            expect (spec.params[1].choices == juce::StringArray { "RingMod", "FM", "SYNC" } && (int) MixMode::Sync == 2
+                        && hq.id == juce::String (ID::mixOversample) && hq.defaultValue == 0.0f && ! hq.automatable,
+                    "MODE lists SYNC last (== MixMode); HQ is the last control, off by default, not automatable");
+            Rig built;
+            setParam (*built.p, ID::layerFocus, 2.0f);
+            setParam (*built.p, ID::mixMode, 2.0f);       setParam (*built.p, ID::mixOversample, 1.0f);
+            setParam (*built.p, bp + ID::mixMode, 1.0f);  setParam (*built.p, bp + ID::mixOversample, 1.0f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "sync"), false, 12);
+            auto var = juce::JSON::parse (json);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            expect (var["LayerA"]["CrossMod"]["Mode"].toString() == "SYNC" && raw (fresh, ID::mixMode) == 2.0f && raw (fresh, bp + ID::mixMode) == 1.0f
+                        && raw (fresh, ID::mixOversample) > 0.5f && raw (fresh, bp + ID::mixOversample) > 0.5f,
+                    "save -> load: MODE 'SYNC' by label and HQ, layers A and B");
+            for (const char* lay : { "LayerA", "LayerB" })
+                var[juce::Identifier (lay)]["CrossMod"].getDynamicObject()->removeProperty ("Oversample");
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            expect (raw (fresh, ID::mixOversample) < 0.5f && raw (fresh, bp + ID::mixOversample) < 0.5f, "a preset without Oversample loads with HQ off");
+        }
+        {   // the filter: unity at DC, late by exactly kDelay host samples
+            PairOversampling::Decimator d;
+            float last = 0.0f;
+            for (int n = 0; n < 64; ++n)
+            {
+                for (int j = 0; j < PairOversampling::kFactor; ++j) d.push (j, 1.0f);
+                last = d.pull();
+            }
+            d.reset();
+            double worst = 0.0;
+            const double w = 2.0 * juce::MathConstants<double>::pi * 5000.0 / kSampleRate;
+            for (int n = 0; n < 400; ++n)
+            {
+                for (int j = 0; j < PairOversampling::kFactor; ++j) d.push (j, (float) std::sin (w * (n + j / 8.0)));
+                const double y = d.pull();
+                if (n > 64) worst = std::max (worst, std::abs (y - std::sin (w * (n - PairOversampling::kDelay))));
+            }
+            std::cout << "        decimator: DC gain " << last << ", 5 kHz sine vs the same sine 15 samples late: max error " << worst << std::endl;
+            expect (std::abs (last - 1.0f) < 1.0e-5f && worst < 1.0e-3, "HQ filter: DC gain 1, delay exactly 15 samples");
+        }
+
+        // SRC OSC 2 (or the WAVETABLE), DEST OSC 1, everything else off; captured from the block after note-on.
+        struct P { int mode = (int) MixMode::Sync; bool mixOn = true, hq = false, layerB = false; int src = 1, ratio = 0;
+                   float srcHz = 262.0f, destHz = 707.0f, srcAmp = 0.0f, destAmp = 0.3f; WaveformType destWave = WaveformType::Sawtooth;
+                   float voices = 1.0f, detune = 0.0f, dual = 0.0f, fb = 0.0f, round = 0.0f; bool sweep = false;
+                   float thirdHz = 0.0f; int out = (int) OutputMode::Mono; float srcDual = 0.0f, srcPan = 0.0f, destPan = 0.0f; };
+        auto patch = [&] (Rig& r, const P& p)
+        {
+            const juce::String pre = p.layerB ? bp : juce::String();
+            if (p.layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn, ID::bitcrushOn,
+                                     ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn, ID::subOn, ID::pitchEnvOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) p.out);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::mixSrcA, (float) p.src); setParam (*r.p, pre + ID::mixSrcB, 0.0f);
+            setParam (*r.p, pre + ID::mixMode, (float) p.mode); setParam (*r.p, pre + ID::mixRatio, (float) p.ratio);
+            setParam (*r.p, pre + ID::mixOversample, p.hq ? 1.0f : 0.0f);
+            for (int i = 1; i <= 3; ++i)
+            {
+                const bool dest = i == 1, src = i == 2 && p.src == 1, third = i == 3 && p.thirdHz > 0.0f;
+                setParam (*r.p, pre + ID::oscOn (i), dest || src || third ? 1.0f : 0.0f);
+                setParam (*r.p, pre + ID::oscWave (i), (float) (int) (dest ? p.destWave : WaveformType::Sine));
+                setParam (*r.p, pre + ID::oscFreq (i), dest ? p.destHz : i == 2 ? p.srcHz : juce::jmax (20.0f, p.thirdHz));
+                setParam (*r.p, pre + ID::oscAmp (i), i == 2 ? p.srcAmp : p.destAmp);
+                setParam (*r.p, pre + ID::oscUniVoices (i), dest ? p.voices : 1.0f); setParam (*r.p, pre + ID::oscUniDetune (i), dest ? p.detune : 0.0f);
+                setParam (*r.p, pre + ID::oscDual (i), dest ? p.dual : i == 2 ? p.srcDual : 0.0f); setParam (*r.p, pre + ID::oscWidth (i), 1.0f);
+                setParam (*r.p, pre + ID::oscFeedback (i), dest ? p.fb : 0.0f);      setParam (*r.p, pre + ID::oscRound (i), dest ? p.round : 0.0f);
+                setParam (*r.p, pre + ID::oscPan (i), dest ? p.destPan : i == 2 ? p.srcPan : 0.0f);
+            }
+            setParam (*r.p, pre + ID::wavetableOn, p.src == 3 ? 1.0f : 0.0f);
+            setParam (*r.p, pre + ID::wavetableFreq, p.srcHz); setParam (*r.p, pre + ID::wavetableAmp, p.srcAmp); setParam (*r.p, pre + ID::wavetablePan, p.srcPan);
+            if (p.sweep)   // Velocity at 127: DEST a steady octave up
+            {
+                setParam (*r.p, pre + ID::modMatrixOn, 1.0f);
+                setParam (*r.p, pre + ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                setParam (*r.p, pre + ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("OSC 1"));
+                setParam (*r.p, pre + ID::modSlotParam (1), 3.0f); setParam (*r.p, pre + ID::modSlotAmount (1), 1.0f);
+            }
+            setParam (*r.p, pre + ID::mixModeOn, p.mixOn ? 1.0f : 0.0f);
+        };
+        auto held = [&] (const P& p, double seconds = 2.0)
+        {
+            Rig r;
+            patch (r, p);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 1.0f) } });
+            return renderLR (r, seconds);
+        };
+        auto same = [] (const LR& x, const LR& y) { return powerOf (x) > 1.0e-5 && x.l == y.l && x.r == y.r; };
+        auto peakOf = [] (const LR& x)
+        {
+            float m = 0.0f;
+            for (size_t i = 0; i < x.l.size(); ++i) m = std::max ({ m, std::abs (x.l[i]), std::abs (x.r[i]) });
+            return m;
+        };
+        auto share = [] (const Grid& g) { return g.on / std::max (g.on + g.off, 1.0e-30); };
+
+        struct Closed { const char* name; double hz, start; float dual; bool right; };
+        const double twin = 1117.0 * std::pow (2.0, 20.0 / 2400.0);   // instance 2 of a DUAL 20 pair: 10 cents up
+        for (const Closed& c : { Closed { "DEST 707 Hz", 707.0, 0.0, 0.0f, false }, Closed { "DEST 1117 Hz", 1117.0, 0.0, 0.0f, false },
+                                 Closed { "DEST 1117 Hz, DUAL 20, instance 2", twin, 0.25, 20.0f, true } })   // a1: the closed form 2 x frac (start + fD x (t mod TS)) - 1
+        {
+            P p; p.destHz = c.hz < 1000.0 ? 707.0f : 1117.0f; p.dual = c.dual;
+            if (c.right) p.out = (int) OutputMode::StereoPan;   // WIDTH 1: instance 2 alone on the right
+            const auto rendered = held (p);
+            const auto& x = c.right ? rendered.r : rendered.l;
+            const double fs = 262.0;
+            auto errorAgainst = [&] (bool rounded)
+            {
+                double xy = 0.0, yy = 0.0, worst = 0.0, gain = 0.0;
+                for (int pass = 0; pass < 2; ++pass)
+                    for (size_t i = (size_t) kSampleRate; i < x.size(); ++i)
+                    {
+                        const double n = (double) (i + kBlock), cycles = n * fs / kSampleRate;
+                        double since = (cycles - std::floor (cycles)) / fs;                               // t mod TS
+                        if (rounded) since = (n - std::ceil (std::floor (cycles) / fs * kSampleRate)) / kSampleRate;
+                        const double ph = c.start + since * c.hz, fr = ph - std::floor (ph), y = 2.0 * fr - 1.0;
+                        if (fr < 1.0e-6 || fr > 1.0 - 1.0e-6 || since * fs < 1.0e-6 || since * fs > 1.0 - 1.0e-6) continue;   // on the jump itself
+                        if (pass == 0) { xy += x[i] * y; yy += y * y; }
+                        else worst = std::max (worst, std::abs (x[i] / gain - y));
+                        gain = xy / yy;
+                    }
+                return worst;
+            };
+            const double exact = errorAgainst (false), wrong = errorAgainst (true);
+            std::cout << "        SYNC 262 Hz / " << c.name << " vs the closed form: max error " << exact << " (reset on whole samples: " << wrong << ")" << std::endl;
+            expect (exact < 1.0e-3 && wrong > 1.0e-2, (juce::String ("SYNC: ") + c.name + " restarts at the exact time inside the sample").toRawUTF8());
+        }
+        {   // the same restart inside HQ's steps: alpha of a step before step 3, with instance 2's start phase
+            Oscillator o;
+            o.setSampleRate (kSampleRate); o.setEnabled (true); o.setAmplitude (1.0); o.setWaveform (WaveformType::Sawtooth);
+            o.setFrequency (5000.0); o.reset(); o.setOversampling (PairOversampling::kFactor);
+            PairOversampling::StepTiming t;
+            t.restartAfter (2, 0.4);
+            Oscillator::Steps first {}, second {};
+            o.renderSteps (t, 0.25, nullptr, first);
+            o.renderSteps (PairOversampling::StepTiming(), 0.25, nullptr, second);
+            const double inc = 5000.0 / (8.0 * kSampleRate);
+            double worst = 0.0;
+            for (int j = 0; j < 16; ++j)
+            {
+                const double ph = j < 3 ? j * inc : 0.25 + (0.4 + j - 3) * inc;
+                worst = std::max (worst, std::abs ((double) (j < 8 ? first[(size_t) j] : second[(size_t) j - 8]) - (2.0 * (ph - std::floor (ph)) - 1.0)));
+            }
+            expect (worst < 1.0e-5, "HQ: a restart lands on its exact time between two inner steps and carries into the next sample");
+        }
+        for (const bool hq : { false, true })   // a2, a3
+        {
+            const juce::String tag = hq ? " (HQ)" : "";
+            P saw; saw.hq = hq; saw.out = (int) OutputMode::StereoPan;
+            struct Case { const char* name; P p; };
+            std::vector<Case> cases { { "saw", saw }, { "UNISON 5", saw }, { "DUAL 20", saw }, { "SuperSaw", saw }, { "FREQ an octave up by the matrix", saw },
+                                      { "SRC WAVETABLE", saw }, { "layer B", saw }, { "DEST below SRC", saw } };
+            cases[1].p.voices = 5.0f; cases[1].p.detune = 0.3f; cases[2].p.dual = 20.0f;
+            cases[3].p.destWave = WaveformType::SuperSaw; cases[3].p.detune = 0.5f; cases[4].p.sweep = true;
+            cases[5].p.src = 3; cases[6].p.layerB = true; cases[7].p.destHz = 180.0f;
+            for (const auto& c : cases)
+            {
+                P off = c.p; off.mixOn = false;
+                const auto x = held (c.p);
+                const double with = std::min (share (gridPower (x.l, 262.0)), share (gridPower (x.r, 262.0))), without = share (gridPower (held (off).l, 262.0));
+                std::cout << "        " << c.name << tag << ": power on SRC's lines " << with << ", CROSS MOD off " << without << std::endl;
+                expect (allFinite (x) && peakOf (x) > 0.01f && with > 0.93 && without < 0.6,
+                        (juce::String ("SYNC, ") + c.name + tag + ": repeats at SRC's period; without CROSS MOD it does not").toRawUTF8());
+            }
+            const auto plain = held (saw, 0.5);
+            for (const int src : { 1, 3 })   // with the SRC heard: a retuned SRC would show
+            {
+                P free = saw; free.src = src; free.srcAmp = 0.3f;
+                P two = free; two.ratio = 3;
+                expect (same (held (two, 0.5), held (free, 0.5)),
+                        (juce::String ("SYNC, SRC ") + (src == 1 ? "OSC 2" : "WAVETABLE") + ": RATIO 2 == FREE bit for bit" + tag).toRawUTF8());
+                P panned = free; panned.srcPan = -1.0f; panned.destPan = 1.0f; panned.destAmp = 0.0f;
+                const auto x = held (panned, 0.5);
+                float l = 0.0f, right = 0.0f;
+                for (size_t i = 0; i < x.l.size(); ++i) { l = std::max (l, std::abs (x.l[i])); right = std::max (right, std::abs (x.r[i])); }
+                expect (l > 0.05f && right < 1.0e-5f, (juce::String ("SYNC, SRC ") + (src == 1 ? "OSC 2" : "WAVETABLE") + ": SRC sounds at its own PAN" + tag).toRawUTF8());
+            }
+            expect (! same (held (cases[4].p, 0.5), plain), ("SYNC: DEST's FREQ still changes the sound" + tag).toRawUTF8());
+            for (const int src : { 1, 3 })   // heard at its AMP, gone at 0
+            {
+                P loud = saw; loud.src = src; loud.destAmp = 0.0f; loud.srcAmp = 0.6f;
+                P silent = loud; silent.srcAmp = 0.0f;
+                P dry = loud; dry.mixOn = false;
+                const auto x = held (loud, 0.5), y = held (silent, 0.5), z = held (dry, 0.5);
+                expect (peakOf (x) > 0.05f && peakOf (y) < 1.0e-6f && std::abs (10.0 * std::log10 (powerOf (x) / powerOf (z))) < 0.2,
+                        (juce::String ("SYNC: SRC ") + (src == 1 ? "OSC 2" : "WAVETABLE") + " is heard at its own AMP, silent at 0" + tag).toRawUTF8());
+            }
+        }
+
+        // e1: less off-grid energy, the same pitch and level
+        struct Tone { const char* name; P p; bool clean; };
+        std::vector<Tone> tones;
+        for (const float hz : { 262.0f, 1047.0f })
+        {
+            P sync; sync.srcHz = hz; sync.destHz = std::round (hz * 4.3f);
+            P fm; fm.mode = (int) MixMode::FM; fm.srcHz = hz; fm.destHz = 2.0f * hz; fm.srcAmp = 0.5f;
+            P ring = fm; ring.mode = (int) MixMode::RingMod;
+            P wt = fm; wt.src = 3;
+            tones.push_back ({ hz < 500.0f ? "SYNC 262" : "SYNC 1047", sync, true });
+            tones.push_back ({ hz < 500.0f ? "FM 262" : "FM 1047", fm, true });
+            tones.push_back ({ hz < 500.0f ? "RING 262" : "RING 1047", ring, true });
+            tones.push_back ({ hz < 500.0f ? "FM WAVETABLE 262" : "FM WAVETABLE 1047", wt, false });
+        }
+        P shaped = tones[0].p; shaped.fb = 0.5f; shaped.round = 0.5f;
+        P shapedFm = tones[1].p; shapedFm.fb = 0.5f; shapedFm.round = 0.5f;
+        P superSaw = tones[0].p; superSaw.destWave = WaveformType::SuperSaw; superSaw.detune = 0.4f;
+        tones.push_back ({ "SYNC 262, FB + ROUND 0.5", shaped, false });
+        tones.push_back ({ "FM 262, FB + ROUND 0.5", shapedFm, false });
+        tones.push_back ({ "SYNC 262, SuperSaw", superSaw, false });
+        for (auto& t : tones)
+        {
+            const auto off = gridPower (held (t.p).l, t.p.srcHz);
+            t.p.hq = true;
+            const auto x = held (t.p);
+            const auto on = gridPower (x.l, t.p.srcHz);
+            const double level = 10.0 * std::log10 (on.on / off.on);
+            std::cout << "        " << t.name << ": off-grid " << off.offDb() << " dB, HQ " << on.offDb() << " dB; level " << level << " dB" << std::endl;
+            expect (allFinite (x) && std::abs (level) < 0.5 && on.offDb() < off.offDb() - (t.clean ? 15.0 : 6.0),
+                    (juce::String ("HQ, ") + t.name + (t.clean ? ": at least 15 dB less off the grid, level within 0.5 dB" : ": cleaner, level within 0.5 dB")).toRawUTF8());
+        }
+        for (const int mode : { (int) MixMode::FM, (int) MixMode::RingMod })   // the pair's twins, UNISON and RATIO keep depth and level
+        {
+            P base; base.mode = mode; base.srcAmp = 0.3f; base.destHz = 524.0f; base.out = (int) OutputMode::StereoPan;
+            std::vector<std::pair<const char*, P>> variants { { "DUAL on SRC", base }, { "DUAL on DEST", base }, { "UNISON on DEST", base }, { "RATIO 2", base }, { "RATIO 2 + DUAL on SRC", base } };
+            variants[0].second.srcDual = 20.0f; variants[1].second.dual = 20.0f; variants[2].second.voices = 5.0f; variants[2].second.detune = 0.3f;
+            variants[3].second.ratio = 3; variants[4].second.ratio = 3; variants[4].second.srcDual = 20.0f;
+            for (auto& [name, p] : variants)
+            {
+                const auto off = held (p);
+                p.hq = true;
+                const auto on = held (p);
+                // Level alone would miss a wrong FM depth, which moves power between the lines: compare the
+                // spectra in 100 Hz bands up to 5 kHz, where the raw path is still clean.
+                double worst = 0.0;
+                for (const bool right : { false, true })
+                {
+                    const auto a = powerSpectrum (right ? off.r : off.l), b = powerSpectrum (right ? on.r : on.l);
+                    const size_t band = (size_t) (100.0 * (1 << 16) / kSampleRate);
+                    double sum = 0.0, diff = 0.0;
+                    for (size_t k = 0; k * kSampleRate / (1 << 16) < 5000.0; k += band)
+                    {
+                        double pa = 0.0, pb = 0.0;
+                        for (size_t q = k; q < k + band; ++q) { pa += a[q]; pb += b[q]; }
+                        sum += pa; diff += std::abs (pa - pb);
+                    }
+                    worst = std::max (worst, diff / std::max (sum, 1.0e-30));
+                }
+                const juce::String label = juce::String (mode == (int) MixMode::FM ? "FM" : "RING") + ", " + name;
+                std::cout << "        HQ vs off, " << label << ": power moved between the bands " << 100.0 * worst << " %" << std::endl;
+                expect (peakOf (on) > 0.01f && worst < 0.05, ("HQ, " + label + ": the same spectrum below 5 kHz as with HQ off").toRawUTF8());
+            }
+        }
+        {   // e2: the rest of the voice waits for the filter
+            P p; p.mode = (int) MixMode::FM; p.destWave = WaveformType::Sine; p.destHz = 5000.0f; p.thirdHz = 5000.0f;
+            P hq = p; hq.hq = true;
+            const double d = 10.0 * std::log10 (powerOf (held (hq)) / powerOf (held (p)));
+            std::cout << "        DEST + OSC 3, both 5 kHz: HQ vs off " << d << " dB" << std::endl;
+            expect (std::abs (d) < 0.05, "HQ: DEST and a third OSC stay aligned (5 kHz sines add up as with HQ off)");
+        }
+        {   // e3: changes during a held note leave every pitch where it was. Three heard sines: 900, 1500, 2100 Hz.
+            Rig r;
+            P p; p.hq = true; p.srcHz = 1500.0f; p.destHz = 900.0f; p.thirdHz = 2100.0f; p.destWave = WaveformType::Sine; p.srcAmp = 0.3f;
+            patch (r, p);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, 1.0f) } });
+            // In SYNC: DEST on the multiples of SRC's pitch, SRC and the free OSC on their own lines. Every
+            // line that must be there is asked for by itself - an OSC at 8 times its pitch may land on the grid.
+            bool all = true;
+            auto look = [&] (const char* move, double gridHz, std::initializer_list<double> lines)
+            {
+                r.run (0.1);
+                const auto power = powerSpectrum (renderLR (r, 1.5).l);
+                const double s = share (splitPower (power, gridHz, lines));
+                double least = 1.0;
+                for (const double l : lines) least = std::min (least, share (splitPower (power, 0.0, { l })));
+                std::cout << "        " << move << ": on the expected lines " << s << ", weakest expected line " << least << std::endl;
+                all = all && s > 0.95 && least > 0.1;
+            };
+            auto set = [&] (const char* id, float v) { setParam (*r.p, id, v); };
+            look ("SYNC OSC 2 -> 1, HQ", 1500.0, { 1500.0, 2100.0 });
+            set (ID::mixModeOn, 0.0f);     look ("CROSS MOD off", 0.0, { 900.0, 1500.0, 2100.0 });
+            set (ID::mixModeOn, 1.0f);     look ("CROSS MOD on", 1500.0, { 1500.0, 2100.0 });
+            set (ID::mixSrcA, 2.0f);       look ("SRC OSC 3", 2100.0, { 2100.0, 1500.0 });
+            set (ID::mixSrcB, 1.0f);       look ("DEST OSC 2", 2100.0, { 2100.0, 900.0 });
+            set (ID::mixOversample, 0.0f); look ("HQ off", 2100.0, { 2100.0, 900.0 });
+            set (ID::mixOversample, 1.0f); look ("HQ on", 2100.0, { 2100.0, 900.0 });
+            set (ID::mixSrcA, 0.0f);       look ("SRC OSC 1", 900.0, { 900.0, 2100.0 });
+            set (ID::mixMode, 1.0f);       look ("MODE FM", 300.0, { 2100.0 });
+            set (ID::mixModeOn, 0.0f);     look ("CROSS MOD off", 0.0, { 900.0, 1500.0, 2100.0 });
+            expect (all, "HQ, SRC / DEST / MODE / CROSS MOD changed during a note: every pitch stays");
+        }
+        for (const bool onB : { false, true })   // RANDOM leaves HQ alone, on and off
+        {
+            Rig r;
+            const juce::String pre = onB ? bp : juce::String();
+            if (onB) setParam (*r.p, ID::layerFocus, 1.0f);
+            bool ok = true, sawSync = false;
+            for (int i = 0; i < 60; ++i)
+            {
+                const float want = (i & 1) ? 1.0f : 0.0f;
+                setParam (*r.p, pre + ID::mixOversample, want);
+                r.p->randomize();
+                ok = ok && raw (r, pre + ID::mixOversample) == want;
+                sawSync = sawSync || juce::roundToInt (raw (r, pre + ID::mixMode)) == (int) MixMode::Sync;
+            }
+            expect (ok && sawSync, onB ? "RANDOM on layer B keeps HQ and rolls SYNC, too" : "RANDOM keeps HQ and rolls SYNC, too");
+        }
+        // e4: the cost, printed only - a shared CI machine proves nothing about time
+        for (const int kind : { 0, 1, 2, 3, 4, 5 })   // 4 / 5: FM from a UNISON 7 WAVETABLE
+        {
+            Rig r;
+            P p; p.srcAmp = 0.3f; p.out = (int) OutputMode::StereoPan; p.hq = kind & 1;
+            if (kind >= 4) { p.mode = (int) MixMode::FM; p.src = 3; }
+            if (kind >= 2) { p.voices = 7.0f; p.detune = 0.3f; p.dual = 20.0f; p.fb = 0.3f; p.round = 0.5f; }
+            P onB = p; onB.layerB = true;
+            patch (r, onB); patch (r, p);
+            setParam (*r.p, ID::layerFocus, 2.0f); setParam (*r.p, ID::layerALevel, 0.5f);
+            if (kind >= 2)
+                for (const juce::String& pre : { juce::String(), bp })
+                {
+                    setParam (*r.p, pre + ID::oscUniVoices (2), 7.0f); setParam (*r.p, pre + ID::oscUniDetune (2), 0.3f); setParam (*r.p, pre + ID::oscDual (2), 20.0f);
+                    setParam (*r.p, pre + ID::wavetableUniVoices, 7.0f); setParam (*r.p, pre + ID::wavetableFeedback, 0.3f);
+                    setParam (*r.p, pre + ID::oscFeedback (2), 0.3f);  setParam (*r.p, pre + ID::oscWave (2), 1.0f);      setParam (*r.p, pre + ID::oscRound (2), 0.5f);
+                }
+            for (int n = 0; n < 8; ++n) r.block ({ { 0, juce::MidiMessage::noteOn (1, 48 + 3 * n, 0.8f) } });
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto x = renderLR (r, 2.0);
+            const double load = (juce::Time::getMillisecondCounterHiRes() - t0) / 20.0;
+            std::cout << "        CPU, " << (kind >= 4 ? "FM WAVETABLE" : "SYNC") << ", 2 x 8 voices, " << (kind >= 2 ? "UNISON 7 + DUAL + FB + ROUND on both" : "plain saw") << (p.hq ? ", HQ" : "")
+                      << ": " << load << " % of real time" << std::endl;
+            expect (allFinite (x) && peakOf (x) > 0.01f, "2 x 8 voices: finite and audible");
         }
     }
 
@@ -9012,6 +9412,7 @@ int main (int argc, char* argv[])
         dualChecks();
         wavetableSrcChecks();
         mixRatioChecks();
+        syncChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

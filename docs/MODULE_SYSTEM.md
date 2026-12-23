@@ -252,7 +252,7 @@ their descriptors are hand-built in `SynthyEditor::buildRack()`
 | MOD MATRIX | per-slot dynamic PARAM combos (`indexIsValue`), `ComboDependency`, `SlotActivity` |
 | OSCILLOSCOPE / SPECTRUM | injected display components |
 | KEYBOARD | injected `MidiKeyboardComponent`; enable enforced in the editor timer because JUCE's keyboard ignores `isEnabled` |
-| CROSS MOD | spec descriptor + injected `enabledWhen` (both selected operands enabled — SRC WAVETABLE reads `wavetableOn`, 21.14); its RATIO greys the SRC's FREQ through an injected `activeWhen` on OSC 1–3 and WAVETABLE (21.15, `mixRatioDrivesSrc`) |
+| CROSS MOD | spec descriptor + injected `enabledWhen` (both selected operands enabled — SRC WAVETABLE reads `wavetableOn`, 21.14); its RATIO greys the SRC's FREQ through an injected `activeWhen` on OSC 1–3 and WAVETABLE (21.15, `mixRatioDrivesSrc`); RATIO itself is greyed in SYNC (21.16) |
 
 **Gotchas here:**
 

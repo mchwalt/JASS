@@ -700,14 +700,16 @@ Per sample:
 3. **Pitch**: global `Frequency` offset (octaves) + per-OSC pitch offsets,
    clamped to ±4 octaves (`kMaxPitchOct`); the pitch envelope multiplies
    osc + wavetable + sub (not Karplus — its string length is fixed at pluck
-   time). With a CROSS MOD RATIO set (21.15) the consumed SRC then runs at
-   DEST's frequency × the ratio × its own matrix pitch instead of its own.
+   time). With a CROSS MOD RATIO set (21.15, not in SYNC) the consumed SRC then
+   runs at DEST's frequency × the ratio × its own matrix pitch instead of its own.
 4. Apply generator-target mods (wavetable pos/amp/…, sub/noise/sampler level,
    Karplus amp/damp/stretch, per-OSC detune/feedback/voices/amp).
 5. **Mix the generators into the per-channel bus via equal-power panning**
    (`addPanned`), in this order: [cross-mod](Glossary.md#crossmod) branch
    (FM: OSC A modulates OSC B's phase, only the carrier is emitted; RingMod:
-   `a·b·2`; otherwise all three OSCs additive) → noise →
+   `a·b·2`; otherwise all three OSCs additive — SYNC (21.16) too, where a
+   clock phase at SRC's undetuned pitch restarts DEST's phases at the exact
+   time inside the sample, `Oscillator::hardSync`) → noise →
    [Karplus](Glossary.md#karplus) → [wavetable](Glossary.md#wavetable) → sub →
    [sampler](Glossary.md#sampler) (stereo sample sets render as two placed
    sub-sources `PanSamplerL/R`; a multisample set's zone — key range + own
@@ -723,6 +725,13 @@ Per sample:
    content is not transposed — pitch-synchronous granular / FOF, the sample's
    formants stay put; the rate follows the glided ratio per sample like the
    oscillators do).
+   With **HQ** (21.16, `mixOversample`) the SRC / DEST pair is computed in eight
+   inner steps per sample (`Oscillator::renderSteps`, `DSP/PairDecimator.h`) and
+   each emitted source goes through its own 255-tap decimator. That filter is late
+   by exactly 15 samples, so all other generators are panned into a second bus that
+   is delayed by the same 15 before the strips. FB still reads one and two *host*
+   samples back. The pair and its rates are derived every block; a change of SRC,
+   DEST, MODE or the switch clears the filters.
 6. Global amplitude tremolo, then the envelope/gate gain.
 7. **Per-channel effect chain** — each output channel owns a full
    `ChannelStrip`, so a left-panned generator also reverberates left:

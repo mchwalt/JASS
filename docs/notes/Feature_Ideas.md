@@ -22,7 +22,6 @@ by accident.
 | **Wavetable library** | A curated set of free single-cycle waves (AKWF, stated as CC0 in the July brief - check the licence before shipping), tagged by measured brightness / harmonics / noisiness so the list can be searched (ChatGPT, 2026-07). | ★★★ | ★★★ |
 | **Wavetable generator** | A few knobs (base shape, brightness, metallic, formant, symmetry) make a new wave that can be saved and morphed (ChatGPT, 2026-07). | ★★★★ | ★★★★★ |
 | **Spectral / FFT sounds** | Shift formants, morph spectra (ChatGPT, 2026-07). Demanding, long-term. | ★★★★★ | ★★★★★ |
-| **Hard sync** | OSC 1's cycle resets OSC 2's phase; sweeping OSC 2's FREQ with the envelope or an LFO gives the screaming sync lead (Gemini, 2026-12-23). No existing block does this. **→ Story 21.16 (draft)**: a third CROSS MOD MODE, SYNC. Measured offline 2026-12-23: 1-6 dB more aliasing than today's plain saw, and band-limiting only the reset gains at most 1 dB. Offline ear test passed 2026-12-23. | ★★ | ★★★★ |
 | **Low-pass gate (LPG)** | The Buchla / vactrol idea: one struck, sluggish element is filter and VCA at once, so brightness and level die away together and the tail lingers - bongos, marimbas, woody basses (Gemini, 2026-12-23). Envelope → FILTER · CUTOFF plus a short ADSR gets near it today; what is missing is the vactrol's lag and its level-dependent decay. Try that patch first: only if it falls short is this a feature. | ★★★ | ★★★ |
 
 ## Engine
@@ -30,7 +29,7 @@ by accident.
 | Idea | What it does | Effort | Coolness |
 |---|---|---|---|
 | **Gain-staging concept per module** | One deliberate **input → processing → output gain** rule for every module, instead of each new sound stage solving its own level problem ad hoc (ChatGPT, 2026-08). Self-FM, the wavefolder, cross-mod and a future granular engine all move the level massively; today the only guards are hard-coded scalars and the final clamp. Not glamorous, but it decides whether the engine stays controllable as it grows. | ★★★ | ★★ |
-| **Oversampling for FM and distortion** | Run the aliasing-prone stages at a higher rate for cleaner aggressive sounds (ChatGPT, 2026-07). Heard in practice 2026-12-22: a WAVETABLE at 1:27 as the CROSS MOD source aliases, every note differently. Would help hard sync too. Measure the CPU cost first. | ★★★ | ★★★ |
+| **Oversampling for the rest** | The CROSS MOD pair has it since Story 21.16 (HQ switch: 18-19 dB less aliasing, measured). Still raw: an OSC outside the pair, SUB and DISTORTION (ChatGPT, 2026-07). `DSP/PairDecimator.h` and `Oscillator::renderSteps` can be reused. | ★★★ | ★★ |
 | **Microtonal scales** | 19 / 31-TET, Arabic and Indian scales, Scala `.scl` import (ChatGPT, 2026-07). | ★★★ | ★★★★ |
 | **Comb filter / tuned resonator** | A short feedback delay tuned to the played note, fed by any generator: tubes, bells, sitar-like ringing out of noise or a wavetable (Gemini, 2026-12-23). KARPLUS is the same structure but only rings its own noise burst, and PHASER/FLANGER is not key-tracked. Open: a third FILTER TYPE (CUTOFF = pitch, RESO = feedback, TRACK = 100 %) or a module of its own. Related: modal synthesis above. | ★★★ | ★★★★ |
 | **12 dB filter with character (Sallen-Key, diode feedback)** | A second 12 dB model that screeches at high resonance, beside today's clean biquad (Gemini, 2026-12-23). The other half of that proposal, the ZDF ladder with saturation, is built (Story 21.1), as is DRIVE. Fits the maintainer's taste for bite; first compare offline against SLOPE 12 + DRIVE to see whether a third character is really audible. | ★★★ | ★★★ |
@@ -99,6 +98,8 @@ by accident.
 
 ## Shipped since the last groom (removed above)
 
+- **Hard sync** and **oversampling for the CROSS MOD pair** (Story 21.16, 2026-12-23, not released
+  yet) - MODE SYNC and the HQ switch. The demo preset (C-64 style sync bass) waits for its name.
 - **GRAIN** (Stories 17.1 / 17.2) — released in 2026.10.0. The reviewers' patch idea lives on
   under Workflow (GRAIN × CHAOS × QUANT × WAVEFOLD).
 - **OSC DUAL + WIDTH** (Story 21.2, 2026.12.2) and **SuperSaw** (Story 21.10, 2026.12.0). Not done,

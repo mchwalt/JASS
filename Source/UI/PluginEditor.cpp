@@ -3473,10 +3473,11 @@ void SynthyEditor::buildRack()
         auto* selA  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcA));
         auto* selB  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcB));
         auto* ratio = apvts.getRawParameterValue(lid(layerPrefix, P::mixRatio));
-        return [on, selA, selB, ratio, src]
+        auto* mode  = apvts.getRawParameterValue(lid(layerPrefix, P::mixMode));
+        return [on, selA, selB, ratio, mode, src]
         {
             return ! ((int) selA->load() == src
-                      && mixRatioDrivesSrc(on->load() > 0.5f, src, (int) selB->load(), (int) ratio->load()));
+                      && mixRatioDrivesSrc(on->load() > 0.5f, (MixMode) (int) mode->load(), src, (int) selB->load(), (int) ratio->load()));
         };
     };
 
@@ -4132,6 +4133,11 @@ void SynthyEditor::buildRack()
                                                    apvts.getRawParameterValue (lid(pre, P::oscOn (2))),
                                                    apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
                                                    apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
+        // 21.16: RATIO does nothing in SYNC (mixRatioDrivesSrc) - greyed there.
+        auto* mode = apvts.getRawParameterValue (lid(pre, P::mixMode));
+        for (auto& el : d.body)
+            if (auto* c = std::get_if<Combo> (&el); c != nullptr && c->paramId == lid(pre, P::mixRatio))
+                c->activeWhen = [mode] { return (int) mode->load() != (int) MixMode::Sync; };
         d.enabledWhen = [selA, selB, srcOn]
         {
             const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE
