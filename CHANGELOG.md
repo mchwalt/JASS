@@ -44,6 +44,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   instead of played as a figure: OSC 2 glides 2.5 octaves up and down in four seconds while the pitch
   stays. Two Triangle LFOs at 1 : 3 stand in for one sine, because a Sine LFO starts in the middle of
   its travel and the sweep has to start at the bottom on every note.
+- **PERC kit SIDDrums: C-64 style drums.** Kick, snare, clap, rim, two hats, tom and crash, made the
+  way C-64 players made them: one voice whose waveform and pitch jump every 20 ms, a noise burst and
+  then a tone falling in hard steps. Computed from a model of the SID chip's oscillator, no
+  recordings (`tools/synth_sid_kit.py`). Hats and crash run above the real chip's range on purpose:
+  the corrected version was built, compared by ear and lost.
 - **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
   blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
   of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was

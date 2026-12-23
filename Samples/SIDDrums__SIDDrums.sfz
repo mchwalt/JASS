@@ -1,0 +1,11 @@
+// SIDDrums - C-64 style drums, computed from a model of the SID chip by tools/synth_sid_kit.py
+// (no recordings): one voice per drum, waveform and pitch rewritten every 20 ms.
+
+<region> key=36 sample=Kick.wav
+<region> key=38 sample=Snare.wav
+<region> key=39 sample=Clap.wav
+<region> key=37 sample=Rim.wav
+<region> key=42 sample=HatClosed.wav group=1 off_by=1
+<region> key=46 sample=HatOpen.wav group=1 off_by=1
+<region> key=45 sample=Tom.wav
+<region> key=49 sample=Crash.wav
