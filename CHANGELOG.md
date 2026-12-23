@@ -34,6 +34,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   FB + ROUND on both from 23 to 46 % (one core). RANDOM leaves the switch alone and it has no
   automation lane - it is a quality setting. Per layer, saved with the preset (`Oversample`). The
   CROSS MOD module is one unit wider for it.
+- **Demo preset SID Reminiscence: a C-64 style bass on hard sync (Story 21.16).** Two saws, SYNC, no
+  filter and no effects - the bite is the sync alone. OSC 1 is the SRC at AMP 0 and only sets the
+  pitch; OSC 2 falls about two octaves on every note, driven by two One-Shot LFOs of different speed.
+  Two, because the envelope is linear and the sound the maintainer picked by ear falls fast first and
+  slowly after: the envelope alone missed that curve by 0.28 octave (rms), the pair by 0.04. HQ is
+  off - the raw edge belongs to the sound. The STEP SEQ carries the figure; the key played is its root.
 - **Rebuilding a sound step by step, the ear decides: `tools/match/rebuild.py` (Story 19.5b).** The
   blueprint (19.5a) showed that the parts of Warm Bite Bass can be read from the audio: untuned, one
   of its builds already sounded "very similar to the reference" (maintainer 2026-12-23). What was

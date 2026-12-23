@@ -64,5 +64,11 @@ quick-access bank on **F1–F6** (in the order listed below).
   Pseudo-Stereo's short delay is a fixed comb. A/B the two; turn WIDTH to 0 and the width is gone,
   DUAL still beats.
 
+- **SID Reminiscence.jass** — **hard sync** (CROSS MOD MODE SYNC, Story 21.16) as a dry C-64 style
+  bass: OSC 1 (AMP 0) sets the pitch, OSC 2 is restarted by it and falls about two octaves on every
+  note through two One-Shot LFOs. Play A1 for the original figure (STEP SEQ, 1/8 at 120 BPM); switch
+  the STEP SEQ off to play it by hand. Turn OSC 2 FREQ or the LFO rates for the bite, HQ on for a
+  cleaner top.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.
