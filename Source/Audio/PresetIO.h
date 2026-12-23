@@ -186,6 +186,10 @@ namespace PresetIO
     // builds the editor to read its descriptors and must leave the player's AppData as it found it.
     inline bool& writesSuspended() { static bool suspended = false; return suspended; }
 
+    // While set, loading an old-format file keeps no copy in PresetsBackup. For JASS_Render --selftest:
+    // its old-format files are temp files, and every run used to leave three copies in the player's folder.
+    inline bool& backupsSuspended() { static bool suspended = false; return suspended; }
+
     // Persist the 12 slot assignments as a JSON array of strings.
     inline void savePresetBanks(const std::array<juce::String, kNumPresetSlots>& slots)
     {
@@ -1657,9 +1661,12 @@ namespace PresetIO
             // place at the current version (same scheme as the startup convertOldPresets). This is
             // the direct-LOAD counterpart to that batch pass, so a hand-picked old file is upgraded
             // dependably instead of silently mis-loading (e.g. a flat file through the nested reader).
-            const juce::File backupDir = jassFolder().getChildFile("PresetsBackup");
-            backupDir.createDirectory();
-            file.copyFileTo(backupDir.getChildFile(file.getFileName()));
+            if (! backupsSuspended())
+            {
+                const juce::File backupDir = jassFolder().getChildFile("PresetsBackup");
+                backupDir.createDirectory();
+                file.copyFileTo(backupDir.getChildFile(file.getFileName()));
+            }
 
             if (r.fileVersion < 3) applyVarFlatLegacy(a, v);   // flat legacy → apvts
             else                   applyVar(a, v, keepLayerB); // nested v3 → apvts

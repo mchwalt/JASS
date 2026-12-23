@@ -10263,6 +10263,7 @@ int main (int argc, char* argv[])
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
+        PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in the player's PresetsBackup
         routerChecks();
         processorChecks();
         bendChecks();
