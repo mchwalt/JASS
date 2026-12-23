@@ -6,6 +6,7 @@
 #include "../Audio/Parameters.h"   // Parameters::ID for the rack
 #include "../Version.h"            // JASS::versionString() (CalVer)
 #include "../Modules/AllModules.h"  // spec-driven module descriptors (makeModuleDescriptor + Modules::*)
+#include "rack/ActiveRules.h"       // the layer / operand dependent activeWhen rules (selftested)
 #include <map>
 #include <memory>
 #include <vector>
@@ -31,7 +32,7 @@ static constexpr const char* kControllerHelpTitle = "CONTROLLER";
 // exist per layer; an instrument param (STEREO's outputMode, the sequencers, …) is the same for both.
 static juce::String lid (const juce::String& pre, const juce::String& id)
 {
-    return (pre.isNotEmpty() && Modules::isLayeredParamId (id)) ? pre + id : id;
+    return rack::activeRules::layerParamId (pre, id);
 }
 
 namespace EditorGeom
@@ -3304,11 +3305,7 @@ void SynthyEditor::buildRack()
     auto patch = [&patchBuilders] (std::function<void()> build) { build(); patchBuilders.push_back (std::move (build)); };
     auto LS = [&pre] (ModuleSpec m)   // a patch module's spec with layer B's ids
     {
-        if (pre.isEmpty() || ! m.layered) return m;
-        for (auto& p : m.params) p.id = lid (pre, p.id);
-        if (m.enableParamId.isNotEmpty()) m.enableParamId = lid (pre, m.enableParamId);
-        for (auto& id : m.bodyOrder) if (id.isNotEmpty() && ! id.startsWith ("step:")) id = lid (pre, id);
-        return m;
+        return activeRules::layerSpec (pre, std::move (m));
     };
 
     auto addRackModule = [this, panKnobsActive, &pre] (ModuleDescriptor d)
@@ -3465,44 +3462,15 @@ void SynthyEditor::buildRack()
         addRackModule (std::move (d));
     }
 
-    // 21.15: while a CROSS MOD RATIO is set, the SRC runs at DEST x ratio, not at its own FREQ - greyed,
-    // by the voice's own rule (OSC 1's FREQ still tunes SUB: accepted, see the help). src: 0..2 = OSC 1-3, 3 = WAVETABLE (the SRC choice order).
-    auto freqActive = [&apvts] (const juce::String& layerPrefix, int src) -> std::function<bool()>
-    {
-        auto* on    = apvts.getRawParameterValue(lid(layerPrefix, P::mixModeOn));
-        auto* selA  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcA));
-        auto* selB  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcB));
-        auto* ratio = apvts.getRawParameterValue(lid(layerPrefix, P::mixRatio));
-        auto* mode  = apvts.getRawParameterValue(lid(layerPrefix, P::mixMode));
-        return [on, selA, selB, ratio, mode, src]
-        {
-            return ! ((int) selA->load() == src
-                      && mixRatioDrivesSrc(on->load() > 0.5f, (MixMode) (int) mode->load(), src, (int) selB->load(), (int) ratio->load()));
-        };
-    };
-
     // ---- GENERATORS ----
     // OSC 1-3 — spec-driven (OscSpecs.h). FREQ display-transform + AMP ring come from the spec.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     for (int i = 1; i <= 3; ++i)
     {
-        // 21.10: the SuperSaw is always seven saws (VOICES greyed); MIX only acts on the SuperSaw.
-        // 21.11: ROUND softens corners - the sine has none, so ROUND is greyed there.
-        // 21.2: WIDTH is greyed like every generator PAN in Mono / Pseudo-Stereo, where it does nothing.
-        // DUAL works on every wave, the SuperSaw included (2026-12-18).
+        // The greying rules (SuperSaw VOICES / MIX, sine ROUND, WIDTH, CROSS MOD RATIO's FREQ) live in
+        // rack/ActiveRules.h, where the selftest asks them too.
         auto d = makeModuleDescriptor(LS(Modules::osc(i)));
-        auto* wave = apvts.getRawParameterValue(lid(pre, P::oscWave(i)));
-        auto isSuperSaw = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::SuperSaw; };
-        auto isSine     = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::Sine; };
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob>(&el))
-            {
-                if (k->paramId == lid(pre, P::oscUniVoices(i))) k->activeWhen = [isSuperSaw] { return ! isSuperSaw(); };
-                if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
-                if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
-                if (k->paramId == lid(pre, P::oscWidth(i)))     k->activeWhen = panKnobsActive;
-                if (k->paramId == lid(pre, P::oscFreq(i)))      k->activeWhen = freqActive(pre, i - 1);   // 21.15
-            }
+        activeRules::injectOsc(d, apvts, pre, i, panKnobsActive);
         // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
         // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
         // 12 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 10 knobs
@@ -3532,7 +3500,7 @@ void SynthyEditor::buildRack()
     });
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     Knob wtFreq = Kmod(lid(pre, P::wavetableFreq), "FREQ", ModTarget::WavetableFreq);
-    wtFreq.activeWhen = freqActive(pre, 3);   // 21.15: greyed while a CROSS MOD RATIO drives the WAVETABLE
+    wtFreq.activeWhen = activeRules::wavetableFreqActive(apvts, pre);   // 21.15: greyed while a CROSS MOD RATIO drives the WAVETABLE
     // BANK: item index == store index == param value, so the combo must bypass the
     // ComboBoxAttachment (indexIsValue). With the attachment, 6 items were spread over the
     // full 0..63 range: "Digital" wrote 13, "Vocal" 38 … and getBank() clamped every one of
@@ -4134,10 +4102,9 @@ void SynthyEditor::buildRack()
                                                    apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
                                                    apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
         // 21.16: RATIO does nothing in SYNC (mixRatioDrivesSrc) - greyed there.
-        auto* mode = apvts.getRawParameterValue (lid(pre, P::mixMode));
         for (auto& el : d.body)
             if (auto* c = std::get_if<Combo> (&el); c != nullptr && c->paramId == lid(pre, P::mixRatio))
-                c->activeWhen = [mode] { return (int) mode->load() != (int) MixMode::Sync; };
+                c->activeWhen = activeRules::mixRatioActive (apvts, pre);
         d.enabledWhen = [selA, selB, srcOn]
         {
             const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE

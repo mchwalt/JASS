@@ -37,6 +37,7 @@
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
+#include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
 #include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
@@ -2700,6 +2701,118 @@ namespace
             }
             std::cout << "        RANDOM: CROSS MOD on with SRC WAVETABLE in " << seen << " of " << rolls << " rolls" << std::endl;
             expect (seen > 0 && ok, "RANDOM: rolls SRC WAVETABLE with CROSS MOD on, and then always with the WAVETABLE on at LEVEL >= 0.3");
+        }
+    }
+
+    // ---- The editor's greying rules (rack/ActiveRules.h): 21.10 / 21.11 / 21.2 / 21.15 / 21.16 ---------
+    // The editor injects exactly these functions; a greyed control is also not moved by a controller knob.
+    void activeRuleChecks()
+    {
+        using namespace Parameters;
+        namespace AR = rack::activeRules;
+        std::cout << "Greying rules of OSC 1-3, WAVETABLE FREQ and CROSS MOD RATIO (rack/ActiveRules.h)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        auto& apvts = r.p->getAPVTS();
+        bool pan = true;
+
+        struct Layer
+        {
+            juce::String pre;
+            std::array<rack::ModuleDescriptor, 3> osc;
+            std::function<bool()> wtFreq, ratio;
+        };
+        auto build = [&] (const juce::String& pre)
+        {
+            Layer l; l.pre = pre;
+            for (int i = 1; i <= 3; ++i)
+            {
+                l.osc[(size_t) i - 1] = makeModuleDescriptor (AR::layerSpec (pre, Modules::osc (i)));
+                AR::injectOsc (l.osc[(size_t) i - 1], apvts, pre, i, [&pan] { return pan; });
+            }
+            l.wtFreq = AR::wavetableFreqActive (apvts, pre);
+            l.ratio  = AR::mixRatioActive (apvts, pre);
+            return l;
+        };
+        Layer layers[2] = { build ({}), build (bp) };
+
+        auto rule = [] (const Layer& l, int i, const juce::String& id) -> std::function<bool()>
+        {
+            for (const auto& el : l.osc[(size_t) i - 1].body)
+                if (auto* k = std::get_if<rack::Knob> (&el))
+                    if (k->paramId == AR::layerParamId (l.pre, id)) return k->activeWhen;
+            return {};
+        };
+        auto set = [&] (const Layer& l, const juce::String& id, float raw) { setParam (*r.p, AR::layerParamId (l.pre, id), raw); };
+
+        {   // every rule found its knob - a renamed id would drop the rule silently
+            bool ok = true;
+            for (const auto& l : layers)
+                for (int i = 1; i <= 3; ++i)
+                    for (const auto& id : { ID::oscUniVoices (i), ID::oscSsMix (i), ID::oscRound (i), ID::oscWidth (i), ID::oscFreq (i) })
+                        ok = ok && rule (l, i, id) != nullptr;
+            expect (ok && AR::layerParamId (bp, ID::oscFreq (1)) == bp + ID::oscFreq (1) && AR::layerParamId (bp, ID::outputMode) == juce::String (ID::outputMode),
+                    "OSC 1-3 on A and B: VOICES, MIX, ROUND, WIDTH and FREQ each carry a rule; a B id is prefixed, an instrument id is not");
+        }
+
+        for (int li = 0; li < 2; ++li)
+        {
+            const Layer& l = layers[li];
+            const Layer& other = layers[1 - li];
+            const juce::String name = li == 0 ? "A" : "B";
+
+            // WAVE: the SuperSaw greys VOICES and lights MIX, the sine greys ROUND - on that oscillator of that layer only
+            for (const auto& x : layers) for (int i = 1; i <= 3; ++i) set (x, ID::oscWave (i), (float) (int) WaveformType::Sawtooth);
+            bool saw = true;
+            for (int i = 1; i <= 3; ++i)
+                saw = saw && rule (l, i, ID::oscUniVoices (i))() && ! rule (l, i, ID::oscSsMix (i))() && rule (l, i, ID::oscRound (i))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::SuperSaw);
+            const bool super = ! rule (l, 2, ID::oscUniVoices (2))() && rule (l, 2, ID::oscSsMix (2))() && rule (l, 2, ID::oscRound (2))()
+                            && rule (l, 1, ID::oscUniVoices (1))() && ! rule (l, 3, ID::oscSsMix (3))()
+                            && rule (other, 2, ID::oscUniVoices (2))() && ! rule (other, 2, ID::oscSsMix (2))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::Sine);
+            const bool sine = ! rule (l, 2, ID::oscRound (2))() && rule (l, 2, ID::oscUniVoices (2))() && ! rule (l, 2, ID::oscSsMix (2))()
+                           && rule (l, 1, ID::oscRound (1))() && rule (l, 3, ID::oscRound (3))() && rule (other, 2, ID::oscRound (2))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::Sawtooth);
+            expect (saw && super && sine, ("layer " + name + ": SuperSaw greys VOICES and lights MIX, sine greys ROUND - on OSC 2 alone, the other layer untouched").toRawUTF8());
+
+            pan = false;
+            const bool widthOff = ! rule (l, 1, ID::oscWidth (1))() && ! rule (l, 3, ID::oscWidth (3))();
+            pan = true;
+            expect (widthOff && rule (l, 1, ID::oscWidth (1))(), ("layer " + name + ": WIDTH follows the generator PAN rule").toRawUTF8());
+
+            // CROSS MOD RATIO: the SRC's FREQ is greyed, nobody else's
+            auto freq = [&] (const Layer& x) { return std::array<bool, 4> { rule (x, 1, ID::oscFreq (1))(), rule (x, 2, ID::oscFreq (2))(), rule (x, 3, ID::oscFreq (3))(), x.wtFreq() }; };
+            const std::array<bool, 4> all { true, true, true, true };
+            auto only = [] (int src) { std::array<bool, 4> a { true, true, true, true }; a[(size_t) src] = false; return a; };
+            for (const auto& x : layers)
+            {
+                set (x, ID::mixModeOn, 0.0f); set (x, ID::mixMode, (float) (int) MixMode::FM);
+                set (x, ID::mixSrcA, 0.0f); set (x, ID::mixSrcB, 1.0f); set (x, ID::mixRatio, 0.0f);
+            }
+            bool ok = freq (l) == all;
+            set (l, ID::mixModeOn, 1.0f);
+            ok = ok && freq (l) == all;                       // RATIO FREE
+            set (l, ID::mixRatio, 3.0f);                      // x2
+            bool each = true;
+            for (int src = 0; src < 4; ++src)
+            {
+                set (l, ID::mixSrcA, (float) src);
+                set (l, ID::mixSrcB, src == 0 ? 1.0f : 0.0f);
+                each = each && freq (l) == only (src) && freq (other) == all;
+            }
+            expect (ok && each, ("layer " + name + ": a RATIO greys the FREQ of its SRC (OSC 1, 2, 3, WAVETABLE in turn) and no other, the other layer untouched").toRawUTF8());
+
+            // (SRC == DEST cannot be set: the processor keeps the operands distinct)
+            set (l, ID::mixSrcA, 1.0f); set (l, ID::mixSrcB, 0.0f);
+            const bool ratioLit = l.ratio() && freq (l) == only (1);
+            set (l, ID::mixMode, (float) (int) MixMode::Sync);
+            const bool sync = freq (l) == all && ! l.ratio() && other.ratio();
+            set (l, ID::mixMode, (float) (int) MixMode::RingMod);
+            const bool ring = freq (l) == only (1) && l.ratio();
+            set (l, ID::mixModeOn, 0.0f);
+            expect (ratioLit && sync && ring && freq (l) == all,
+                    ("layer " + name + ": FREQ is free again in SYNC (RATIO itself greyed there, not the other layer's) and with CROSS MOD off; RingMod greys like FM").toRawUTF8());
         }
     }
 
@@ -9758,6 +9871,7 @@ int main (int argc, char* argv[])
         dualChecks();
         wavetableSrcChecks();
         mixRatioChecks();
+        activeRuleChecks();
         syncChecks();
         combChecks();
         filterChecks();

@@ -267,6 +267,12 @@ their descriptors are hand-built in `SynthyEditor::buildRack()`
 - A central hook in `addRackModule` installs the PAN-knob relevance predicate
   on every knob whose `paramId` ends in `"Pan"` (inactive in Mono /
   Pseudo-Stereo), unless the knob already has an explicit `activeWhen`.
+- The rules that depend on a layer prefix or an operand index (OSC 1–3:
+  SuperSaw VOICES / MIX, sine ROUND, WIDTH, CROSS MOD RATIO's FREQ; WAVETABLE
+  FREQ; RATIO in SYNC) are free functions in `Source/UI/rack/ActiveRules.h`.
+  The editor only calls them; `JASS_Render --selftest` (`activeRuleChecks`)
+  builds the same descriptors for A and B and asks the same predicates. Put a
+  new rule of that kind there, not in a lambda in `buildRack`.
 
 ---
 
