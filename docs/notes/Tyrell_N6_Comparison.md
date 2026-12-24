@@ -1,6 +1,6 @@
 # u-he Tyrell N6 against JASS — what it has that JASS has not
 
-Written 2026-12-24, corrected the same day after a Fable story review (§6). A feature comparison, not a plan: it feeds
+Written 2026-12-24, corrected the same day after a Fable story review (§6); a first listening round is in §7. A feature comparison, not a plan: it feeds
 [`Feature_Ideas.md`](Feature_Ideas.md) and is meant to be handed to a story reviewer together
 with the Tyrell user guide.
 
@@ -241,7 +241,7 @@ sweep, a full velocity-to-level response.
    and gain-staging ideas; the unison index against 'Unison spread around the head'; LFO DELAY
    against VIA (VIA with a rising source covers it).
 
-**The reviewer's shortlist** — a recommendation; the maintainer has not decided
+**The reviewer's shortlist** — a recommendation; the maintainer has not decided (but see §7 for its first pick)
 
 1. Second envelope as a module.
 2. VIA, with the velocity-to-level finding discussed in the same story.
@@ -256,3 +256,27 @@ Drop or park: per-note Random, unison index, parameter lock, duo, two free contr
 **Found on the way, outside this note:** the Declined entry for audio-rate formant FM in
 `Feature_Ideas.md` gives 'the matrix runs at block rate' as its reason. The verdict rested on a
 listening test and stands; the reason was wrong and is corrected there.
+## 7. Listening round, 2026-12-24
+
+The test the review asked for before a second-envelope story. Five offline renders (the pre-2.6
+`JASS_Render`, the tool's fixed note script, 9 s) of one bare patch: one saw, FILTER Lowpass 24,
+CUTOFF 300 Hz, RESO 1.6, TRACK 50, one matrix row onto CUTOFF at AMT 0.7. Brightness (spectral
+centroid) and level measured over the first held note, C4:
+
+| Render | Source on CUTOFF | Measured |
+|---|---|---|
+| 1 | One-Shot LFO, RATE 2 | 615 → 285 Hz, level steady at −24 dB |
+| 2 | One-Shot LFO, RATE 6.5 | closed after 0.1 s, level steady |
+| 3 | Envelope, SUS 0.85 | stays open, 680 → 600 Hz |
+| 4 | Envelope, DEC 0.5, SUS 0.15 | closes, and the level falls 15 dB with it |
+| 5 | One-Shot LFO, level ATK 0.25 s | the note fades in while the filter already closes |
+
+The numbers confirm the review: the One-Shot gives the closing sweep at full level (1, 2), the
+level envelope as a source only stays open (3) or gets quieter (4).
+
+**The maintainer's ear:** 3 and 4 are the more interesting sounds, 1 and 2 less so, 5 'somewhat
+overdone'. So the sounds JASS makes with its one envelope pleased more than the case a second
+envelope exists for. Read with care - one bare saw, and a sweep that ends on little more than the
+fundamental - but from this round the second envelope earns no priority. Render 4, brightness
+and level dying together, is the patch the low-pass-gate idea in `Feature_Ideas.md` asks to be
+tried first.
