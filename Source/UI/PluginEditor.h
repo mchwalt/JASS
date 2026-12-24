@@ -535,11 +535,12 @@ private:
     Modules::KeyboardPort keyboardPort;
     Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
     Modules::PercPort percPort;
-    int shownSampleSets = -1;   // set count the SET combo was last listed with (12.6 background preload)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<rack::Rack> rackBody;
     bool shiftShownOnReset = false;   // 7.6: last Shift state shown on the module ↺ icons
-    void buildRack();
+    void buildRack();           // the rack, its two layer hosts, the modules' descriptors handed on - nothing of a module
+    void serveModulePorts();    // the instrument's side of the ports the modules declare
+    void loadPresetBank();      // PRESETS' F-key assignments: a file of the installation
 
     // Online help (Story 6.1): a header language selector + one shared movable HelpPanel.
     juce::ComboBox langBox;                 // EN / DE

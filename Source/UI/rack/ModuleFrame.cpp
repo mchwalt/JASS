@@ -209,6 +209,7 @@ namespace rack
             || ! condKnobs.empty() || ! markedKnobs.empty() || markerLen != nullptr
             || desc.paging.pageCount > 1
             || ! laneKnobs.empty()   // 16.4: the selected lane is polled
+            || std::any_of (dynCombos.begin(), dynCombos.end(), [] (const auto& dc) { return dc.version != nullptr; })   // 2.6: a list that follows a store
             || std::any_of (desc.headerActions.begin(), desc.headerActions.end(),
                             [] (const auto& a) { return a.onToggle && a.isOn; }))   // 22.6: a latch set elsewhere
         {
@@ -961,7 +962,7 @@ namespace rack
                 else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
                 {
                     if (*provider) box->addItemList ((*provider)(), 1);
-                    dynCombos.push_back ({ c->paramId, box, *provider });   // re-pollable via refreshCombo
+                    dynCombos.push_back ({ c->paramId, box, *provider, c->providerVersion });   // re-pollable via refreshCombo
                 }
                 addAndMakeVisible (*box);
                 if (c->itemValues)
@@ -1901,6 +1902,18 @@ namespace rack
             else if (now != listBuiltFor[i])
                 refreshCombo (dep.refreshParamId);   // filled in between for another value (see header)
         }
+
+        // Provider lists that follow something outside the rack (SET, KIT: sets arrive from a
+        // background thread, 12.6). BEFORE the resync below: a parameter that already points at a
+        // set the list did not have yet must find its item in the same tick, or the box keeps
+        // reading "(no kit)" while the drums run (maintainer 2026-08-11).
+        for (auto& dc : dynCombos)
+            if (dc.version)
+                if (const int v = dc.version(); v != dc.lastVersion)
+                {
+                    dc.lastVersion = v;
+                    refreshCombo (dc.paramId);
+                }
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
         // automation) — they have no attachment, so nothing else would update their displayed item.

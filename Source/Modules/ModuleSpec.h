@@ -22,6 +22,7 @@ struct ModuleSpec
     rack::SizeClass  size {};
     bool defaultVisible = true;
     bool alignRight = false;     // pack right within the zone row (MASTER BUS: STEREO/MASTER/COMPRESSOR)
+    bool lockedWhenHosted = false;   // AD-13: in a DAW the host owns what this module sets (MASTER) - its frame is locked there
     // Frame facts that are plain data (Story 2.5): they belong to the module, not to the editor.
     bool visualOnly = false;             // nothing can be heard from it (OSCILLOSCOPE, SPECTRUM): hiding frees its height
     bool pinnedOnReset = false;          // back on screen after every MODULES reset (LAYERS)
@@ -33,11 +34,6 @@ struct ModuleSpec
     // false = an INSTRUMENT module (master bus, sequencers, boxes, displays, keyboard): one for both.
     bool layered = false;
     std::vector<ParamSpec> params;
-
-    // Optional hooks for the few non-pure modules (CROSS MOD, STRING, WAVETABLE, displays):
-    std::function<bool()>          enabledWhen;   // derived lit/dim state (reads APVTS only)
-    std::function<void()>          onReset;       // extra non-param reset (e.g. a display's time-base)
-    std::vector<rack::BodyElement> extraBody;     // appended AFTER the param-derived body (actions, displays)
 
     // Optional DISPLAY order (16.2): when non-empty, the body is built from THESE param ids, in
     // THIS order — decoupling what the user sees from the params vector, whose order is the
@@ -64,18 +60,16 @@ struct ModuleSpec
 
 // Build the rack UI descriptor from a spec: the enable Bool becomes the header toggle; every other
 // param becomes a body element (Choice=>Combo, Bool=>Toggle, Float/Int=>Knob + optional ring /
-// FREQ-transform); extraBody is appended last.
+// FREQ-transform). What data cannot say - predicates, providers, actions, displays - is the bind's.
 inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
 {
     rack::ModuleDescriptor d;
     d.sizeClass = m.size; d.type = m.type; d.defaultZone = m.zone;
     d.defaultVisible = m.defaultVisible; d.id = m.id; d.helpId = m.helpId; d.title = m.title;
     d.enableParam = m.enableParamId;
-    d.alignRight = m.alignRight;
+    d.alignRight = m.alignRight; d.lockedWhenHosted = m.lockedWhenHosted;
     d.visualOnly = m.visualOnly; d.pinnedOnReset = m.pinnedOnReset;
     d.collapseTitle = m.collapseTitle; d.collapsedSize = m.collapsedSize; d.startCollapsed = m.startCollapsed;
-    d.enabledWhen = m.enabledWhen;
-    d.onReset = m.onReset;
 
     auto emit = [&d, &m] (const ParamSpec& p)
     {
@@ -124,7 +118,5 @@ inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
                 if (p.id == id) { emit (p); break; }
         }
     }
-    for (const auto& e : m.extraBody)
-        d.body.push_back (e);
     return d;
 }

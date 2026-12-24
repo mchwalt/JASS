@@ -72,10 +72,10 @@ Pull requests from outside get a mechanical check (`.github/pr-guard/`, check
   hook, or asks for through a **port** it declares itself. Every frame reaches
   the rack through `Modules::buildModuleDescriptor`. Key, MIDI and timer
   routing is instrument behaviour; it reaches a module through that module's
-  port, never by the module's id. There is no exception to this rule:
-  `Modules::notYetFromSpec()` lists the modules that have not moved yet, the
-  selftest holds the list against what the editor really builds, and it only
-  ever shrinks.
+  port, never by the module's id. There is no exception to this rule: the
+  rack is walked by `Modules::buildRack`, the selftest builds every module
+  without the editor and holds it against what the rack gets, and the PR
+  guard rejects a spec or bind header included outside `Source/Modules/`.
 - **P-MOD-5** A module that shows, reads or writes a parameter of another
   module **declares** it (`foreign`, with the direction). Undeclared reach
   into another module is a breach of P-MOD-1.

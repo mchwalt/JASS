@@ -30,6 +30,7 @@ namespace rack
           << " size=" << size (d.sizeClass) << " visible=" << set (d.defaultVisible) << " enable='" << d.enableParam << "'\n"
           << "  pinned=" << set (d.pinnedOnReset) << " alignRight=" << set (d.alignRight) << " visualOnly=" << set (d.visualOnly)
           << " collapse='" << d.collapseTitle << "' collapsed=" << size (d.collapsedSize) << " startCollapsed=" << set (d.startCollapsed)
+          << (d.lockedWhenHosted ? " lockedWhenHosted=y" : "")   // printed only when set (Story 2.6)
           << " altRow='" << d.altRowTitle << "' lenMarker='" << d.lenMarkerStepPrefix << "'/'" << d.lenMarkerLengthParam << "'\n"
           << "  fn: enabledWhen=" << set (d.enabledWhen != nullptr) << (d.enabledWhen ? (d.enabledWhen() ? "(1)" : "(0)") : "")
           << " onReset=" << set (d.onReset != nullptr) << " onPresetReset=" << set (d.onPresetReset != nullptr)
@@ -74,6 +75,7 @@ namespace rack
                     for (int x : c->itemValues()) v.add (juce::String (x));
                     s << " values=" << list (v);
                 }
+                if (c->providerVersion) s << " version=y";   // printed only when set (Story 2.6)
             }
             else if (auto* t = std::get_if<Toggle> (&el))
                 s << "Toggle '" << t->paramId << "' label='" << t->label << "'";

@@ -142,7 +142,14 @@ namespace rack
         // opens before it hands the project state over would switch the restored modules off, and
         // every such write reaches the host as an edit it queues and re-applies. "On => visible"
         // (revealEnabledModules) still runs; what it never hides, enforceHiddenDisabled never silences.
-        void setHosted (bool h) { hosted = h; }
+        // A module whose descriptor says lockedWhenHosted (MASTER, AD-13) is locked here.
+        void setHosted (bool h)
+        {
+            hosted = h;
+            if (h)
+                for (auto* f : frames)
+                    if (f->lockedWhenHosted()) f->lockForHost();
+        }
 
         static constexpr const char* kLayoutStateProp = "rackLayout";
 

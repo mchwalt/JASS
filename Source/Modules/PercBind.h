@@ -109,6 +109,7 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
         return values;
     };
     kit.indexIsValue = true;   // ... with itemValues supplying the value per position
+    kit.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // kits arrive in the background (12.6)
     kit.onUserSelect = [apvts] (int)
     {
         auto& h = PresetIO::hooks (*apvts);

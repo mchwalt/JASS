@@ -65,6 +65,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
     rack::Combo set { setId, "SET", std::function<juce::StringArray()> ([] { return SampleBankStore::instance().getNames(); }) };
     set.indexIsValue = true;
     set.onUserSelect = pickRule;
+    set.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // sets arrive in the background (12.6)
 
     auto importSource = [apvts, setId, pickRule] (juce::File f)
     {

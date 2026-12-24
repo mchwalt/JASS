@@ -24,15 +24,15 @@ system *generates*:
    `Modules::createParameterLayout()`, one parameter *group* per module (the
    VST3 wrapper exports a group as a unit, so a DAW that honours units shows
    the rack's modules as folders);
-2. the **rack UI descriptor** — `makeModuleDescriptor(spec)` builds the
-   module's body from its parameters;
+2. the **rack UI descriptor** — `Modules::buildModuleDescriptor(spec, host)`
+   builds the module's body from its parameters and lets the module's own
+   `bind` hook add what data cannot say ([§6](#6-host-bind-and-ports));
 3. the **nested [`.jass`](Glossary.md#jass-format) persistence** — `Modules::writeState/readState` walk
    the specs, one JSON object per module.
 
 **Hand-written remains** (deliberately): the [DSP](Glossary.md#dsp) `process()` of each module
-(`Source/DSP/`), the param → DSP wiring in `Parameters::applyToVoice`, and the
-UI bodies of the modules that have not moved to the generic path yet
-(see [§6](#6-host-bind-and-ports)).
+(`Source/DSP/`) and the param → DSP wiring in `Parameters::applyToVoice`. No
+module's UI body is hand-written in the editor ([§6](#6-host-bind-and-ports)).
 
 The core compatibility contract everywhere in this system is
 **[append-only](Glossary.md#append-only)**:
@@ -257,12 +257,15 @@ ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
   `ModuleBuild.cpp` includes - the audio side never compiles bind code. A bind
   addresses a control by its **parameter id** (`BindTools.h`: `knob`, `combo`,
   `replace`), never by its position.
-- **Order** is `Modules::rackOrder()`; the selftest checks that the frames reach
-  the rack in it, layer A and layer B.
-- **The selftest** (`genericPathChecks`) builds every moved module with the
-  headless host and compares it field for field with what the editor hands the
-  rack; it also asserts that the frames built outside the path are exactly
-  `Modules::notYetFromSpec()`.
+- **The walk** is `Modules::buildRack (hostA, hostB, sink)`: layer A's modules in
+  `Modules::rackOrder()`, then layer B's patch modules. The editor's
+  `buildRack()` creates the rack and the two hosts and hands on what the walk
+  built - it assembles nothing and includes no spec or bind header (the PR
+  guard checks that, P-MOD-4). The selftest checks the order, A and B.
+- **The selftest** (`genericPathChecks`) builds every module with the headless
+  host (`HeadlessRack`) and compares it field for field with what the editor
+  hands the rack; every frame must carry the path's stamp. The older checks
+  (spec ids, greying rules, PERC's body) ask the same bound descriptors.
 
 - **Ports** are small structs a module declares in its own `<Name>Port.h`. The
   instrument fills its side and offers it with `host.serve (&port)`; the module
@@ -270,16 +273,24 @@ ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
   asks for the pluck), `LayersPort` and `PresetBankPort` (the module registers
   its component so the keys 1 / 2 and F1-F12 reach it), `CapturePort` (the
   output capture for OSCILLOSCOPE and SPECTRUM), `KeyboardPort` (the on-screen
-  keys and wheels - the only components a host provides - and HOLD).
+  keys and wheels - the only components a host provides - and HOLD),
+  `StepSeqPort` and `PercPort`. The instrument's side of all of them is filled
+  in one place, `SynthyEditor::serveModulePorts()`.
+- **View state belongs to the module.** STEP SEQ's write cursor, pages and step
+  preview and PERC's writing ring live in `StepSeqView` / `PercView`, members
+  of their ports. The editor routes keys (`view.enter()`, `view.key()`), MIDI
+  notes (`noteParked()`) and its timer (`tick()`) to them and knows none of
+  the state; a view reports `writingStarted` so the instrument can end the
+  other module's writing (one writing surface in the rack).
+- **What the rack does for a module is asked in the descriptor**, not by an
+  outside reach for the module's id: `lockedWhenHosted` (MASTER in a DAW),
+  `Combo::providerVersion` (a list that follows a store: SAMPLER SET, PERC
+  KIT - the frame polls the number and re-lists on a change).
 - **Foreign parameters (P-MOD-5):** `ModuleSpec::foreign` lists what a module
   shows, reads or writes of another module (KEYBOARD shows the bend range of
   both layers, GRAIN reads the SAMPLER's set, the SAMPLER's pick rule writes
   `adsrOn` and `outputMode`, OSC and WAVETABLE read CROSS MOD's routing). The
   selftest rejects a control on a parameter the module neither owns nor declares.
-
-**Not moved yet:** STEP SEQ and PERC (`Modules::notYetFromSpec()`, Story 2.6).
-Their bodies, pagers, header actions and the PERC grid are still assembled in
-`SynthyEditor::buildRack()`. Every other module is complete in its files.
 
 **Gotchas here:**
 
@@ -452,8 +463,7 @@ Rules:
    data cannot say (a greying rule, a list provider, an action, a display of
    its own) goes into `<Name>Bind.h` (declared in the Specs header, included in
    `ModuleBuild.cpp`), an instrument service into a `<Name>Port.h` - see §6.
-   Editor: one line, `addSpec(Modules::<name>())`, until Story 2.6 lets the
-   order list drive the walk. Never a descriptor assembled in the editor.
+   The editor is not touched: `Modules::buildRack` walks the order list.
 6. Help texts `Resources/EN/<id>.md` + `Resources/DE/<id>.md` (CMake
    re-globs; build the help targets with `/t:Rebuild /nodeReuse:false`).
    A help page that belongs to no module (like `controller`, opened by the header's "?" via
@@ -483,12 +493,9 @@ Rules:
 
 ## 11. Known limitations / current quirks
 
-- `ModuleSpec::enabledWhen` / `onReset` / `extraBody` are declared but unused
-  by every spec - what they were meant for is done by `bind` (§6). Remove them
-  with Story 2.6.
 - `ModuleDescriptor::resetParams` is dead; reset derives from the body.
-- STEP SEQ and PERC are not on the generic path yet ([§6](#6-host-bind-and-ports), Story 2.6);
-  the editor still reaches a few modules by id (Space -> PLUCK, MASTER's host lock, the SET / KIT refresh).
+- The editor's timer still reads `percLane` itself, to tell the controller which lane PERC's
+  lane knobs show (`controllerPercLane`) - a parameter read, not a reach into the frame.
 - `_bmad-output/project-context.md` predates the AppData rebrand and the
   format evolution (it still says `%AppData%\Synthy` and `kFormatVersion = 1`)
   — where it conflicts with this document, this document wins.

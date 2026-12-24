@@ -106,8 +106,8 @@ The rules that keep this true:
 | Generated from module specs | Hand-written |
 |---|---|
 | APVTS parameter layout (`createLayout()` is one call: `Modules::createParameterLayout`, one parameter group per module) | DSP `process()` of every module (`Source/DSP/`) |
-| Rack UI descriptors (`makeModuleDescriptor`) | Param → DSP wiring (`Parameters::applyToVoice`) |
-| Nested `.jass` persistence (`Modules::writeState/readState`) | the modules not yet moved to the generic path (`Modules::notYetFromSpec()`) (see MODULE_SYSTEM.md §6) |
+| Rack UI descriptors (`Modules::buildModuleDescriptor`: spec + the module's `bind` hook, every module - MODULE_SYSTEM.md §6) | Param → DSP wiring (`Parameters::applyToVoice`) |
+| Nested `.jass` persistence (`Modules::writeState/readState`) | the instrument's side of the module ports (`SynthyEditor::serveModulePorts`) |
 
 ---
 

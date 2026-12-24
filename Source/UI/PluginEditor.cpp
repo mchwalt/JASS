@@ -5,8 +5,7 @@
 #include "../Audio/SeqMidiIO.h"    // MIDI ⇄ STEP SEQ through the LOAD/SAVE dialogs (15.8)
 #include "../Audio/Parameters.h"   // Parameters::ID for the rack
 #include "../Version.h"            // JASS::versionString() (CalVer)
-#include "../Modules/AllModules.h"  // spec-driven module descriptors (makeModuleDescriptor + Modules::*)
-#include "../Modules/ModuleBuild.h" // Story 2.5: the one generic path spec -> bind -> descriptor
+#include "../Modules/ModuleBuild.h" // the one path from the modules' own files to the rack (Stories 2.5, 2.6); no spec or bind header here (P-MOD-4)
 #include "rack/ActiveRules.h"       // the layer / operand dependent activeWhen rules (selftested)
 #include <map>
 #include <memory>
@@ -864,9 +863,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         // + dimmed; its stored params stay as they are for the standalone.
         if (processor.isHostedByDaw())
         {
-            if (auto* master = rackBody->moduleById ("master"))
-                master->lockForHost();
-            rackBody->setHosted (true);   // no enable writes from the editor in a DAW (see Rack::setHosted)
+            rackBody->setHosted (true);   // locks what the host owns (MASTER says so itself); no enable writes from the editor in a DAW
         }
         // Tell the rack which enable params ship "on" in the Init patch despite a declared
         // default of 0 (mirrors SynthyProcessor::resetToDefault): OSC 1..3. A zone RESET then
@@ -1286,7 +1283,7 @@ void SynthyEditor::timerCallback()
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
         // (KEYBOARD switched off ends HOLD in the processor.)
         if (processor.isHoldOn() || processor.isHoldLeftOn())   // 22.18: both sides
-            if (auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr; f != nullptr && ! f->isVisible())
+            if (auto* frame = keyboard->getParentComponent(); frame != nullptr && ! frame->isVisible())   // the keys sit in their module's frame
                 processor.endHold();
 
         // Safety sweep for the computer-key notes: a key released while JASS is NOT the foreground
@@ -1317,28 +1314,6 @@ void SynthyEditor::timerCallback()
             && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
             keyboard->grabKeyboardFocus();
         modalWasOpen = modalOpen;
-    }
-
-    // Story 12.6: the sample sets are preloaded on a background thread, so the SET combo has to
-    // pick up entries as they land. Edge-triggered on the set COUNT — a plain int compare per
-    // tick, and the re-list only happens while sets are still arriving (a few times at startup).
-    if (const int sets = SampleBankStore::instance().getNumSets(); sets != shownSampleSets)
-    {
-        shownSampleSets = sets;
-        if (rackBody)
-        {
-            if (auto* f = rackBody->moduleById("sampler"))
-                f->refreshCombo(Parameters::ID::samplerSet);
-            if (auto* f = rackBody->moduleById(juce::String(Modules::kLayerBPrefix) + "sampler"))   // layer B's (review)
-                f->refreshCombo(juce::String(Modules::kLayerBPrefix) + Parameters::ID::samplerSet);
-            // ...and PERC's KIT, for exactly the same reason. Without this its list stayed as it was
-            // built — at startup that is EMPTY apart from "(no kit)" — so the combo could not show
-            // the kit the patch was actually playing: the parameter pointed at a real set, the
-            // resync skipped an item index the list did not have yet, and the box kept reading
-            // "(no kit)" while the drums ran (maintainer 2026-08-11).
-            if (auto* f = rackBody->moduleById("perc"))
-                f->refreshCombo(Parameters::ID::percKit);
-        }
     }
 
     // The live feed drives the rack (AD-8): ONE timer, rack fans out to its frames.
@@ -2074,7 +2049,7 @@ void SynthyEditor::applyTransportRequests()
         // keyboard's layer's, and the lane that layer (STEP SEQ, another module or none marked);
         // PERC only while it is that mark's ACTIVE module (a hidden PERC never records). Never both.
         const auto sel = processor.getControllerSelection (layer);
-        if (toggle && sel.valid && sel.active && sel.entryId == "perc")
+        if (toggle && sel.valid && sel.active && sel.entryId == percPort.moduleId)
         {
             percPort.view.setRecording (! processor.isPercRecording());
             continue;
@@ -2273,7 +2248,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
         && ! processor.isHostedByDaw())
     {
-        auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr;
+        auto* f = keyboard != nullptr ? keyboard->getParentComponent() : nullptr;   // the keys' module frame
         const bool kbOn = processor.getAPVTS().getRawParameterValue (Parameters::ID::keyboardOn)->load() > 0.5f;
         if (f != nullptr && f->isVisible() && kbOn)
         {
@@ -2358,7 +2333,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // visibly presses too (its onClick calls pluckString); fall back to the direct call.
     if (key == juce::KeyPress::spaceKey)
     {
-        if (auto* f = rackBody ? rackBody->moduleById("stringkarplus") : nullptr)
+        if (auto* f = rackBody ? rackBody->moduleById (karplusPort.moduleId) : nullptr)   // the id the module registered
             f->clickFirstAction();
         else
             processor.pluckString();
@@ -2862,23 +2837,11 @@ namespace
     };
 }
 
-void SynthyEditor::buildRack()
+// The instrument's side of the ports the modules declare in their own files (KarplusPort.h,
+// StepSeqPort.h, ...): what only the editor or the processor can do. A module asks its host for its
+// port; the host knows no module, and no module is assembled or reached by its id here.
+void SynthyEditor::serveModulePorts()
 {
-    using namespace rack;
-    auto& apvts = processor.getAPVTS();
-    // MASTER BUS is the top row (first zone), then the three main zones below it.
-    rackBody = std::make_unique<Rack>(apvts, Rack::kDefaultCols,
-        std::vector<Rack::Zone>{ Rack::Zone::MasterBus, Rack::Zone::Generators,
-                                 Rack::Zone::Modulation, Rack::Zone::Processing,
-                                 Rack::Zone::Visualization, Rack::Zone::Input });
-
-    // Every module is complete in its own files (spec + bind, P-MOD-4) and reaches the rack down
-    // one path, Modules::buildRack; the editor provides the hosts and the instrument's side of the
-    // ports, and assembles nothing.
-    moduleHostA = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String());
-    moduleHostB = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String (Modules::kLayerBPrefix));
-    // The instrument's side of the ports the modules declare (KarplusPort.h, ...): what only the
-    // editor or the processor can do. A module asks its host for its port; the host knows no module.
     karplusPort.pluck         = [this] { processor.pluckString(); };
     presetBankPort.loadSlot   = [this] (int i) { triggerPresetSlot (i); };
     presetBankPort.assignSlot = [this] (int i) { assignPresetSlot (i); };
@@ -2890,7 +2853,7 @@ void SynthyEditor::buildRack()
     keyboardPort.isHoldOn     = [this] { return processor.isHoldOn(); };
     // STEP SEQ and PERC own their view state (cursor, ring, pages - StepSeqPort.h, PercPort.h); this is
     // what they ask the instrument for. The dialogs stay here: one file chooser, the help language.
-    stepSeqPort.apvts           = &apvts;
+    stepSeqPort.apvts           = &processor.getAPVTS();
     stepSeqPort.pattern         = [this] (int lane) -> StepPattern& { return processor.getPatterns().steps[(size_t) lane]; };
     stepSeqPort.playingStep     = [this] (int lane) { return processor.getSeqStep (lane); };
     stepSeqPort.stepSeconds     = [this] (int lane) { return processor.getSeqStepSeconds (lane); };
@@ -2906,7 +2869,7 @@ void SynthyEditor::buildRack()
     stepSeqPort.saveMidi        = [this] (int lane) { chooseMidiExport (lane); };
     // One writing surface in the rack: a cursor ends PERC's recording (22.10) and its ring (16.6) ...
     stepSeqPort.writingStarted  = [this] { processor.setPercRecording (false); percPort.view.stopRing(); };
-    percPort.apvts              = &apvts;
+    percPort.apvts              = &processor.getAPVTS();
     percPort.pattern            = &processor.getPatterns().perc;
     percPort.playingStep        = [this] { return processor.getPercStep(); };
     percPort.auditionLane       = [this] (int lane, int velocity) { processor.auditionPercLane (lane, velocity); };
@@ -2924,14 +2887,12 @@ void SynthyEditor::buildRack()
         h->serve (&karplusPort); h->serve (&layersPort); h->serve (&presetBankPort);
         h->serve (&capturePort); h->serve (&keyboardPort);
     }
-    // Layer A's frames in Modules::rackOrder() - the seed layout for a module a layout file does not
-    // know - then layer B's patch modules: placed by A's layout entry, shown while B is focused.
-    Modules::buildRack (*moduleHostA, *moduleHostB, [this] (rack::ModuleDescriptor d, const ModuleSpec& spec, bool layerB)
-    {
-        if (layerB) rackBody->addLayerBModule (spec.id, std::move (d));
-        else        rackBody->addModule (std::move (d));
-    });
+}
 
+// PRESETS' F1..F12 assignments are a file of the installation, not of the module: read after the
+// rack is built, with the handles the modules registered in their ports.
+void SynthyEditor::loadPresetBank()
+{
     // What the modules registered in their ports: the typed handles the key routing uses.
     layerSelector = layersPort.selector;      // keys 1 / 2 press its buttons
     presetBank    = presetBankPort.panel;     // F1..F12
@@ -2947,6 +2908,33 @@ void SynthyEditor::buildRack()
                 { presetSlots[(size_t) b].clear(); deduped = true; }
     if (deduped) PresetIO::savePresetBanks(presetSlots);
     if (presetBank != nullptr) presetBank->setAllAssignments(presetSlots);
+}
+
+void SynthyEditor::buildRack()
+{
+    using namespace rack;
+    auto& apvts = processor.getAPVTS();
+    // MASTER BUS is the top row (first zone), then the three main zones below it.
+    rackBody = std::make_unique<Rack>(apvts, Rack::kDefaultCols,
+        std::vector<Rack::Zone>{ Rack::Zone::MasterBus, Rack::Zone::Generators,
+                                 Rack::Zone::Modulation, Rack::Zone::Processing,
+                                 Rack::Zone::Visualization, Rack::Zone::Input });
+
+    // Every module is complete in its own files (spec + bind, P-MOD-4) and reaches the rack down
+    // one path, Modules::buildRack. Nothing of a module is assembled here: this function creates the
+    // rack, gives it the two layer hosts and hands on what the modules built.
+    moduleHostA = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String());
+    moduleHostB = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String (Modules::kLayerBPrefix));
+    serveModulePorts();
+    // Layer A's frames in Modules::rackOrder() - the seed layout for a module a layout file does not
+    // know - then layer B's patch modules: placed by A's layout entry, shown while B is focused.
+    Modules::buildRack (*moduleHostA, *moduleHostB, [this] (rack::ModuleDescriptor d, const ModuleSpec& spec, bool layerB)
+    {
+        if (layerB) rackBody->addLayerBModule (spec.id, std::move (d));
+        else        rackBody->addModule (std::move (d));
+    });
+
+    loadPresetBank();
 
     // Added LAST so the opaque rack covers the legacy body; the header chrome stays live.
     addAndMakeVisible(*rackBody);

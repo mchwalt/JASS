@@ -40,6 +40,10 @@ ATTRIBUTION_RES = [
     re.compile(r"Generated with \[?(Claude|Copilot|ChatGPT|Cursor|Gemini)", re.IGNORECASE),
 ]
 POPUP_RE = re.compile(r"\bjuce::PopupMenu\b|showMenuAsync|isPopupMenu\s*\(|isRightButtonDown\s*\(")
+# P-MOD-4: a module descriptor is assembled in the module's own files and nowhere else.
+MODULE_ASSEMBLY_RE = re.compile(
+    r'#\s*include\s*"[^"]*\b(AllModules|\w+Specs|\w+Bind)\.h"|\bmakeModuleDescriptor\b')
+MODULE_HOMES = ("Source/Modules/", "Source/UI/rack/", "Source/Tools/")
 FORMAT_BUMP_RE = re.compile(r"kFormatVersion\s*=")
 FORMAT_GATE_RE = re.compile(r"\b(fileVersion|ver)\s*<")
 # P-PROC-2 escape hatch: a line that is exactly the statement - not the phrase anywhere (the PR
@@ -326,6 +330,16 @@ def run_checks(base, head, title, body):
                 add(VIOLATION, "P-UI-1", f"{p}:{n}",
                     "adds a popup / right-click menu - use a visible control")
 
+    # P-MOD-4: no module descriptor assembled outside the module files (added lines only).
+    for p, lines in sorted(added.items()):
+        if not p.startswith("Source/") or p.startswith(MODULE_HOMES):
+            continue
+        for n, t in lines:
+            if not is_comment(t) and MODULE_ASSEMBLY_RE.search(t):
+                add(VIOLATION, "P-MOD-4", f"{p}:{n}",
+                    "includes a module spec / bind header or builds a module descriptor outside "
+                    "Source/Modules - a module is complete in its own files")
+
     # P-STATE-4: format-version bump needs a version-gated migration.
     pio = added.get(PRESET_IO, [])
     bumps = [n for n, t in pio if not is_comment(t) and FORMAT_BUMP_RE.search(t)]
@@ -566,6 +580,17 @@ def fixture_check():
         commit("feat(ui): popup")
         expect("juce::PopupMenu -> P-UI-1 at line 2", "popup",
                [(VIOLATION, "P-UI-1", "Source/Engine.cpp:2")])
+
+        branch("assembly")
+        write("Source/Engine.cpp", '#include "Modules/FilterSpecs.h"\nauto d = makeModuleDescriptor (m);\n'
+                                   '#include "Modules/ModuleBuild.h"\n// makeModuleDescriptor\n', "a")
+        write("Source/Modules/NewBind.h", '#include "NewSpecs.h"\n')
+        write("Source/Tools/Check.cpp", "auto d = makeModuleDescriptor (m);\n")
+        changelog_unreleased()
+        commit("feat(ui): assemble a module in the engine")
+        expect("spec include / makeModuleDescriptor outside Source/Modules -> P-MOD-4, twice", "assembly",
+               [(VIOLATION, "P-MOD-4", "Source/Engine.cpp:2"), (VIOLATION, "P-MOD-4", "Source/Engine.cpp:3"),
+                (VIOLATION, "P-MOD-4", "Source/Modules/NewBind.h")])
 
         branch("help")
         write("Resources/EN/new.md", "# New\n")

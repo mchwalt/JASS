@@ -220,6 +220,11 @@ namespace rack
         // disabled and dimmed while the module stays live. MOD MATRIX QUANT uses it — the mask
         // only acts on FREQ routings, so on any other target the combo reads as "not in play".
         std::function<bool()> activeWhen;
+        // A provider list that follows something outside the rack says so (Story 2.6): a number
+        // that changes when the list did - the sample store's set count for SAMPLER SET and PERC
+        // KIT, whose sets arrive from a background thread (12.6). The frame polls it and re-lists
+        // on a change, before it re-syncs the shown item; nobody outside has to know the combo.
+        std::function<int()> providerVersion;
     };
 
     struct Toggle
@@ -328,13 +333,15 @@ namespace rack
         // belongs to. `id` is "b<layer A id>", `helpId` the layer-A module's help.
         bool layerB = false;
         // Story 2.5: set by Modules::buildModuleDescriptor - the frame came down the one generic path
-        // (spec -> bind -> generic rules). The selftest asserts that exactly the modules on the list
-        // of not yet migrated ids lack it.
+        // (spec -> bind -> generic rules). The selftest asserts that every frame of the rack carries it.
         bool fromSpec = false;
         // Shown after every reset — header RESET, MODULES layout reset, zone reset — and in the
         // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
         // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.
         bool pinnedOnReset = false;
+        // AD-13 (Story 18.1): in a DAW the host owns what this module sets (MASTER: mute, level,
+        // tempo) - the rack locks its frame when it is told it is hosted (Rack::setHosted).
+        bool lockedWhenHosted = false;
 
         // Horizontal alignment WITHIN the zone row. false (default) => the module packs flush
         // left; true => it is shifted (as a block with the other right-aligned modules) to hug

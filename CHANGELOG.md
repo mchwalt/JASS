@@ -45,7 +45,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   everything itself (controls, order, rings, size, its greying rules, its own display), asks a generic
   host for what a declaration cannot hold, and every frame reaches the rack down one path. The
   selftest builds each module without the editor and compares it field for field with what the rack
-  gets. STEP SEQ and PERC are the last two still assembled in the editor; they follow.
+  gets.
+- **STEP SEQ and PERC follow - the editor assembles no module any more (Story 2.6).** Nothing a
+  player sees or hears is meant to change. The two sequencers were the last modules built by hand,
+  and the hardest: the write cursor, the writing ring, the pages and the step preview lived in the
+  editor, so the modules could not be built or tested without it. That state now belongs to the
+  modules (`StepSeqPort.h`, `PercPort.h`); the editor only routes keys, notes and its timer to
+  them. The last reaches for a module by its name are gone as well: MASTER says itself that a DAW
+  locks it, the SET and KIT lists say themselves that they follow the sample store, Space presses
+  the PLUCK button the module registered. The selftest now checks the real STEP SEQ and PERC
+  bodies, and the PR guard rejects a module assembled outside `Source/Modules/`.
 
 ## [2026.12.5] – 2026-12-23
 

@@ -2711,17 +2711,109 @@ namespace
         }
     }
 
-    // ---- The editor's greying rules (rack/ActiveRules.h): 21.10 / 21.11 / 21.2 / 21.15 / 21.16 ---------
-    // The editor injects exactly these functions; a greyed control is also not moved by a controller knob.
+    // ---- The modules without an editor (Stories 2.5, 2.6) -------------------------------------------------
+    // The host a module's bind hook gets when there is no editor: the same interface, nothing behind it
+    // but the parameters. What it builds must equal what the editor hands the rack, field for field.
+    struct HeadlessModuleHost final : ModuleHost
+    {
+        HeadlessModuleHost (SynthyProcessor& p, juce::String layer) : processor (p), pre (std::move (layer)) {}
+        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
+        juce::String layerPrefix() const override            { return pre; }
+        bool hostedByDaw() const override                    { return true; }
+        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
+        SynthyProcessor& processor;
+        juce::String pre;
+        juce::OwnedArray<juce::Component> owned;
+    };
+
+    // Both layer hosts with the instrument's side of every port, without an instrument: recorders and
+    // the two components a host provides (the keys and the wheels need the processor; a Rig has one).
+    // The checks below build the REAL descriptors with it - spec, bind, shared rules - not a copy.
+    // Member order: the hosts last, so they go first - a host owns the components the modules built
+    // (PERC's grid runs a timer on its port).
+    struct HeadlessRack
+    {
+        explicit HeadlessRack (SynthyProcessor& p)
+            : keys (p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard), wheels (p),
+              hostA (p, {}), hostB (p, juce::String (Modules::kLayerBPrefix))
+        {
+            karplus.pluck = [this] { ++plucks; };
+            bank.loadSlot = [] (int) {}; bank.assignSlot = [] (int) {}; bank.resetBank = [] {};
+            capture.capture = &p.getWaveformCapture();
+            keyboard.keyboard = &keys; keyboard.wheels = &wheels;
+            keyboard.setHold = [] (bool) {}; keyboard.isHoldOn = [] { return false; };
+            seq.apvts = &p.getAPVTS();
+            seq.pattern         = [&p] (int l) -> StepPattern& { return p.getPatterns().steps[(size_t) l]; };
+            seq.playingStep     = [] (int) { return -1; };
+            seq.stepSeconds     = [] (int) { return 0.2; };
+            seq.isLatched       = [] (int) { return false; };
+            seq.latchRoot       = [] (int) { return -1; };
+            seq.setRecordArmed  = [] (int, bool) {};
+            seq.noteOn          = [] (int, int, float) {};
+            seq.noteOff         = [] (int, int) {};
+            seq.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
+            seq.baseOctave      = [] { return 4; };   // the editor's start octave: the note boxes read the same
+            perc.apvts = &p.getAPVTS();
+            perc.pattern      = &p.getPatterns().perc;
+            perc.playingStep  = [] { return -1; };
+            perc.auditionLane = [] (int, int) {};
+            perc.isRecording  = [] { return false; };
+            perc.setRecording = [] (bool) { return false; };
+            perc.hold         = [] (bool) {};
+            perc.isHeld       = [] { return false; };
+            for (auto* h : { &hostA, &hostB })
+            {
+                h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture);
+                h->serve (&keyboard); h->serve (&seq); h->serve (&perc);
+            }
+        }
+        ModuleHost& host (bool layerB) { return layerB ? static_cast<ModuleHost&> (hostB) : hostA; }
+        // The descriptor of a module by its id, as the rack gets it.
+        rack::ModuleDescriptor build (const juce::String& moduleId, bool layerB = false)
+        {
+            for (const auto& m : Modules::all())
+                if (m.id == moduleId) return Modules::buildModuleDescriptor (m, host (layerB));
+            jassertfalse;
+            return {};
+        }
+        // The relevance predicate of the control bound to `paramId` (knob or combo), or none.
+        static std::function<bool()> activeOf (const rack::ModuleDescriptor& d, const juce::String& paramId)
+        {
+            for (const auto& el : d.body)
+            {
+                if (auto* k = std::get_if<rack::Knob> (&el);  k != nullptr && k->paramId == paramId) return k->activeWhen;
+                if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId) return c->activeWhen;
+            }
+            return {};
+        }
+
+        int plucks = 0;
+        Modules::KarplusPort karplus;
+        Modules::LayersPort layers;
+        Modules::PresetBankPort bank;
+        Modules::CapturePort capture;
+        Modules::KeyboardPort keyboard;
+        Modules::StepSeqPort seq;
+        Modules::PercPort perc;
+        FillWidthKeyboard keys;
+        PitchModWheels wheels;
+        HeadlessModuleHost hostA, hostB;
+    };
+
+    // ---- The greying rules (rack/ActiveRules.h): 21.10 / 21.11 / 21.2 / 21.15 / 21.16 ------------------
+    // Asked on the descriptors the modules build (OscBind.h, WavetableBind.h, CrossModBind.h) - the rack's
+    // own controls, not a copy of the rules. A greyed control is also not moved by a controller knob.
     void activeRuleChecks()
     {
         using namespace Parameters;
         namespace AR = rack::activeRules;
-        std::cout << "Greying rules of OSC 1-3, WAVETABLE FREQ and CROSS MOD RATIO (rack/ActiveRules.h)" << std::endl;
+        std::cout << "Greying rules of OSC 1-3, WAVETABLE FREQ and CROSS MOD RATIO, on the modules' own descriptors" << std::endl;
         const juce::String bp (Modules::kLayerBPrefix);
         Rig r;
-        auto& apvts = r.p->getAPVTS();
-        bool pan = true;
+        HeadlessRack heads (*r.p);
+        // WIDTH follows the generator PAN rule, which reads STEREO's output mode: Stereo-Pan = PAN is live.
+        auto setPan = [&r] (bool live) { setParam (*r.p, ID::outputMode, (float) (int) (live ? OutputMode::StereoPan : OutputMode::Mono)); };
+        setPan (true);
 
         struct Layer
         {
@@ -2732,13 +2824,11 @@ namespace
         auto build = [&] (const juce::String& pre)
         {
             Layer l; l.pre = pre;
+            const bool b = pre.isNotEmpty();
             for (int i = 1; i <= 3; ++i)
-            {
-                l.osc[(size_t) i - 1] = makeModuleDescriptor (AR::layerSpec (pre, Modules::osc (i)));
-                AR::injectOsc (l.osc[(size_t) i - 1], apvts, pre, i, [&pan] { return pan; });
-            }
-            l.wtFreq = AR::wavetableFreqActive (apvts, pre);
-            l.ratio  = AR::mixRatioActive (apvts, pre);
+                l.osc[(size_t) i - 1] = heads.build ("osc" + juce::String (i), b);
+            l.wtFreq = HeadlessRack::activeOf (heads.build ("wavetable", b), AR::layerParamId (pre, ID::wavetableFreq));
+            l.ratio  = HeadlessRack::activeOf (heads.build ("mixmode", b),   AR::layerParamId (pre, ID::mixRatio));
             return l;
         };
         Layer layers[2] = { build ({}), build (bp) };
@@ -2758,8 +2848,9 @@ namespace
                 for (int i = 1; i <= 3; ++i)
                     for (const auto& id : { ID::oscUniVoices (i), ID::oscSsMix (i), ID::oscRound (i), ID::oscWidth (i), ID::oscFreq (i) })
                         ok = ok && rule (l, i, id) != nullptr;
+            for (const auto& l : layers) ok = ok && l.wtFreq != nullptr && l.ratio != nullptr;
             expect (ok && AR::layerParamId (bp, ID::oscFreq (1)) == bp + ID::oscFreq (1) && AR::layerParamId (bp, ID::outputMode) == juce::String (ID::outputMode),
-                    "OSC 1-3 on A and B: VOICES, MIX, ROUND, WIDTH and FREQ each carry a rule; a B id is prefixed, an instrument id is not");
+                    "OSC 1-3 on A and B: VOICES, MIX, ROUND, WIDTH and FREQ each carry a rule, WAVETABLE FREQ and CROSS MOD RATIO too; a B id is prefixed, an instrument id is not");
         }
 
         for (int li = 0; li < 2; ++li)
@@ -2783,9 +2874,9 @@ namespace
             set (l, ID::oscWave (2), (float) (int) WaveformType::Sawtooth);
             expect (saw && super && sine, ("layer " + name + ": SuperSaw greys VOICES and lights MIX, sine greys ROUND - on OSC 2 alone, the other layer untouched").toRawUTF8());
 
-            pan = false;
+            setPan (false);
             const bool widthOff = ! rule (l, 1, ID::oscWidth (1))() && ! rule (l, 3, ID::oscWidth (3))();
-            pan = true;
+            setPan (true);
             expect (widthOff && rule (l, 1, ID::oscWidth (1))(), ("layer " + name + ": WIDTH follows the generator PAN rule").toRawUTF8());
 
             // CROSS MOD RATIO: the SRC's FREQ is greyed, nobody else's
@@ -2830,8 +2921,9 @@ namespace
     void moduleSpecChecks()
     {
         namespace AR = rack::activeRules;
-        std::cout << "Module specs against the parameter list (all modules, A and B)" << std::endl;
+        std::cout << "Module specs and the descriptors they are bound to, against the parameter list (all modules, A and B)" << std::endl;
         Rig r;
+        HeadlessRack heads (*r.p);
         auto& apvts = r.p->getAPVTS();
         const juce::String bp (Modules::kLayerBPrefix);
         const auto specs = Modules::all();
@@ -2912,7 +3004,7 @@ namespace
                 }
 
                 // 4. the descriptor the rack gets: every id a control binds to is a parameter
-                const auto d = makeModuleDescriptor (m);
+                const auto d = Modules::buildModuleDescriptor (base, heads.host (pre.isNotEmpty()));   // spec + bind + shared rules
                 if (d.enableParam.isNotEmpty() && ! exists (d.enableParam)) badBody.add (tag + "enable " + d.enableParam);
                 std::vector<LFOTarget> rings;
                 for (const auto& el : d.body)
@@ -2986,20 +3078,6 @@ namespace
     }
 
     // ---- Story 2.5: one path from a module's files to the rack ------------------------------------------
-    // The host a module's bind hook gets when there is no editor: the same interface, nothing behind it
-    // but the parameters. What it builds must equal what the editor hands the rack, field for field.
-    struct HeadlessModuleHost final : ModuleHost
-    {
-        HeadlessModuleHost (SynthyProcessor& p, juce::String layer) : processor (p), pre (std::move (layer)) {}
-        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
-        juce::String layerPrefix() const override            { return pre; }
-        bool hostedByDaw() const override                    { return true; }
-        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
-        SynthyProcessor& processor;
-        juce::String pre;
-        juce::OwnedArray<juce::Component> owned;
-    };
-
     void genericPathChecks()
     {
         std::cout << "Every module down one path: order, every frame from its own files, headless == editor (Stories 2.5, 2.6)" << std::endl;
@@ -3037,43 +3115,10 @@ namespace
                 ("every frame of the rack was built by the generic path (" + juce::String ((int) seen.size()) + " frames)"
                  + (unstamped.isEmpty() ? juce::String() : " - built elsewhere: " + unstamped.joinIntoString (" "))).toRawUTF8());
 
-        // The module files alone, no editor: the same descriptor. The ports are declared before the
-        // hosts: a host owns the components the modules built (PERC's grid runs a timer on its port).
-        Modules::StepSeqPort seq;
-        seq.apvts = &r.p->getAPVTS();
-        seq.pattern         = [&r] (int l) -> StepPattern& { return r.p->getPatterns().steps[(size_t) l]; };
-        seq.playingStep     = [] (int) { return -1; };
-        seq.stepSeconds     = [] (int) { return 0.2; };
-        seq.isLatched       = [] (int) { return false; };
-        seq.latchRoot       = [] (int) { return -1; };
-        seq.setRecordArmed  = [] (int, bool) {};
-        seq.noteOn          = [] (int, int, float) {};
-        seq.noteOff         = [] (int, int) {};
-        seq.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
-        seq.baseOctave      = [] { return 4; };   // the editor's start octave: the note boxes read the same
-        Modules::PercPort perc;
-        perc.apvts = &r.p->getAPVTS();
-        perc.pattern      = &r.p->getPatterns().perc;
-        perc.playingStep  = [] { return -1; };
-        perc.auditionLane = [] (int, int) {};
-        perc.isRecording  = [] { return false; };
-        perc.setRecording = [] (bool) { return false; };
-        perc.hold         = [] (bool) {};
-        perc.isHeld       = [] { return false; };
-        HeadlessModuleHost hostA (*r.p, {}), hostB (*r.p, bp);
-        // The instrument's side of the ports, without an instrument: recorders and the two components
-        // a host provides (the keys and the wheels need the processor; the Rig has one).
-        int plucks = 0;
-        Modules::KarplusPort karplus;       karplus.pluck = [&plucks] { ++plucks; };
-        Modules::LayersPort layers;
-        Modules::PresetBankPort bank;       bank.loadSlot = [] (int) {}; bank.assignSlot = [] (int) {}; bank.resetBank = [] {};
-        Modules::CapturePort capture;       capture.capture = &r.p->getWaveformCapture();
-        FillWidthKeyboard keys (r.p->getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard);
-        PitchModWheels wheels (*r.p);
-        Modules::KeyboardPort keyboard;     keyboard.keyboard = &keys; keyboard.wheels = &wheels;
-        keyboard.setHold = [] (bool) {}; keyboard.isHoldOn = [] { return false; };
-        for (auto* h : { &hostA, &hostB })
-        { h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture); h->serve (&keyboard); h->serve (&seq); h->serve (&perc); }
+        // The module files alone, no editor: the same descriptor.
+        HeadlessRack heads (*r.p);
+        auto& hostA = heads.hostA; auto& hostB = heads.hostB;
+        auto& layers = heads.layers; auto& bank = heads.bank; auto& perc = heads.perc; int& plucks = heads.plucks;
         juce::StringArray differs;
         int compared = 0;
         for (const auto& m : specs)
@@ -3105,6 +3150,112 @@ namespace
         expect (pluckWired && layers.selector != nullptr && bank.panel != nullptr,
                 "ports: PLUCK reaches the host's KarplusPort; LAYERS and PRESETS registered their components");
         expect (perc.moduleId == "perc" && perc.view.grid != nullptr, "ports: PERC told its id and registered its step field");
+
+        // PERC's and STEP SEQ's bodies as the rack gets them (deferred since 16.4 / 22.9: they were
+        // assembled in the editor, out of the selftest's reach). The order is the controller's knob order.
+        {
+            using namespace Parameters;
+            const auto d = heads.build ("perc");
+            juce::StringArray ids, labels;
+            int spacers = 0, lenCoarse = 0;
+            for (const auto& el : d.body)
+            {
+                if (auto* k = std::get_if<rack::Knob> (&el))       { ids.add (k->paramId); labels.add (k->label); if (k->paramId == ID::percLength) lenCoarse = k->coarseStep; }
+                else if (auto* c = std::get_if<rack::Combo> (&el)) { ids.add (c->paramId); labels.add (c->label); }
+                else if (auto* t = std::get_if<rack::Toggle> (&el)) { ids.add (t->paramId); labels.add (t->label); }
+                else if (std::holds_alternative<rack::Caption> (el)) ++spacers;
+            }
+            const auto* grid = d.body.empty() ? nullptr : std::get_if<rack::Display> (&d.body.front());
+            expect (grid != nullptr && grid->slots == 19 && dynamic_cast<PercGrid*> (grid->component) != nullptr
+                    && ids.joinIntoString (" ") == "percKit percLane percNote1 percLevel1 percPan1 percSync percRate percLength percAmp percVel"
+                    && labels.joinIntoString (" ") == "KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL" && spacers == 7 && lenCoarse == 8,
+                    ("PERC's body: the grid over nineteen slots, then KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL and the spacers; LEN in eights - got "
+                     + ids.joinIntoString (" ") + " / " + juce::String (spacers) + " spacers").toRawUTF8());
+            setParam (*r.p, ID::percLane, 6.0f);
+            const auto reach = rack::countableParamIds (d).joinIntoString (" ");
+            setParam (*r.p, ID::percLane, 1.0f);
+            expect (d.laneKnobs.count == PercSequencer::kLanes && d.laneKnobs.lane != nullptr
+                    && reach.contains ("percNote6") && reach.contains ("percLevel6") && reach.contains ("percPan6") && ! reach.contains ("percNote1"),
+                    ("PERC with LANE 6: the controller reaches lane 6's NOTE, AMP and PAN - got " + reach).toRawUTF8());
+
+            for (const bool b : { false, true })
+            {
+                const auto sd = heads.build ("stepseq", b);
+                int cells = 0, wired = 0, lenStep = 0;
+                for (const auto& el : sd.body)
+                    if (auto* k = std::get_if<rack::Knob> (&el))
+                    {
+                        if (k->patternStep >= 0) { ++cells; if (k->audition && k->highlightWhen && k->playingWhen && k->textFromValue && k->altAudition) ++wired; }
+                        else if (k->paramId == (b ? bp : juce::String()) + ID::seqLength) lenStep = k->coarseStep;
+                    }
+                expect (cells == StepSequencer::kPageSteps && wired == cells && lenStep == 8 && sd.stepPattern == &r.p->getPatterns().steps[b ? 1 : 0]
+                        && sd.lenMarkerLengthParam == (b ? bp : juce::String()) + ID::seqLength && sd.altRowTitle == "GATE",
+                        (juce::String ("STEP SEQ ") + (b ? "B" : "A") + ": 48 step cells, each wired to its layer's figure and the view; LEN in eights; the GATE row").toRawUTF8());
+            }
+
+            // Reset arms writing at step 1 only while the module is on (maintainer 2026-10-19).
+            auto sd = heads.build ("stepseq");
+            auto& view = heads.seq.view;
+            setParam (*r.p, ID::seqOn, 0.0f); view.setCursor (0, 5);
+            sd.onReset();
+            const bool offEnds = view.cursor() < 0;
+            setParam (*r.p, ID::seqOn, 1.0f);
+            sd.onReset();
+            const bool onArms = view.cursor() == 0 && view.cursorLane() == 0;
+            view.stopCursor(); setParam (*r.p, ID::seqOn, 0.0f);
+            expect (offEnds && onArms, "STEP SEQ's reset arms writing at step 1 while the module is on, and only ends it while off");
+
+            // PERC's reset and preset reset end the ring.
+            auto pd = heads.build ("perc");
+            heads.perc.view.setRing (3); pd.onReset();
+            const bool resetEnds = heads.perc.view.ring() < 0;
+            heads.perc.view.setRing (3); pd.onPresetReset();
+            expect (resetEnds && heads.perc.view.ring() < 0, "PERC's reset and preset reset end the writing ring");
+        }
+
+        // What the rack does for a module because its descriptor asks (Story 2.6) - no reach by id.
+        {
+            using namespace Parameters;
+            // A provider list with a version: the frame re-lists on a change, on its own tick, and the
+            // parameter that already pointed at the new entry finds its item in that same tick.
+            juce::StringArray names { "(no kit)" };
+            juce::Array<int> values { 0 };
+            int version = 1, listed = 0;
+            rack::ModuleDescriptor d;
+            d.id = "versiontest"; d.title = "KIT"; d.sizeClass = rack::SizeClass::W8H1;
+            rack::Combo kit { ID::percKit, "KIT", std::function<juce::StringArray()> ([&] { ++listed; return names; }) };
+            kit.indexIsValue = true;
+            kit.itemValues = [&] { return values; };
+            kit.providerVersion = [&] { return version; };
+            d.body = { kit };
+            setParam (*r.p, ID::percKit, 7.0f);   // the patch plays set 7, which has not arrived yet
+            rack::ModuleFrame frame (r.p->getAPVTS(), d);
+            juce::ComboBox* box = nullptr;
+            for (auto* c : frame.getChildren()) if (auto* b = dynamic_cast<juce::ComboBox*> (c)) box = b;
+            auto tick = [&frame] { frame.pollNow(); };
+            if (box == nullptr) { expect (false, "version-combo frame builds its box"); return; }
+            tick();
+            const int afterFirst = listed;
+            tick(); tick();
+            const bool quiet = listed == afterFirst && box->getNumItems() == 1;
+            names.add ("Kit Seven"); values.add (7); ++version;   // the background preload delivered it
+            tick();
+            expect (quiet && listed == afterFirst + 1 && box->getNumItems() == 2 && box->getText() == "Kit Seven",
+                    ("a provider list with a version: no re-list while the number stands, one on a change, and the box shows the set the parameter meant - got '"
+                     + box->getText() + "', " + juce::String (listed - afterFirst) + " re-list(s)").toRawUTF8());
+            setParam (*r.p, ID::percKit, 0.0f);
+
+            // lockedWhenHosted: the rack locks that frame when it is told it is hosted, and no other.
+            rack::Rack hostedRack (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::MasterBus, rack::Rack::Zone::Generators });
+            hostedRack.addModule (heads.build ("master"));
+            hostedRack.addModule (heads.build ("osc1"));
+            auto* master = hostedRack.moduleById ("master");
+            auto* osc    = hostedRack.moduleById ("osc1");
+            const bool before = master != nullptr && osc != nullptr && ! master->isHostLocked();
+            hostedRack.setHosted (true);
+            expect (before && master->isHostLocked() && ! osc->isHostLocked(),
+                    "a hosted rack locks MASTER - the module says lockedWhenHosted itself - and no other frame");
+        }
 
         // P-MOD-5: a control on a parameter the module does not own is declared; every declared id exists.
         juce::StringArray undeclared, unknown;
