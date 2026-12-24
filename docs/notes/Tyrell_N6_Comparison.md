@@ -1,6 +1,6 @@
 # u-he Tyrell N6 against JASS — what it has that JASS has not
 
-Written 2026-12-24. A feature comparison, not a plan: it feeds
+Written 2026-12-24, corrected the same day after a Fable story review (§6). A feature comparison, not a plan: it feeds
 [`Feature_Ideas.md`](Feature_Ideas.md) and is meant to be handed to a story reviewer together
 with the Tyrell user guide.
 
@@ -29,7 +29,7 @@ does not guess.
 | DETUNE | Fine-tunes the preset ±50 cents; with VOICES ≥ 2 it detunes the unison voices instead. | No master tune. Unison detune is per oscillator (DETUNE on OSC 1-3, WAVETABLE). |
 | TRANSPOSE | ±24 semitones for the whole preset. | None. Each generator has its own FREQ; KEYBOARD shifts octaves for the on-screen keys only. |
 | VCA: ADSR1 / Gate | Gate makes the level an organ-style on / off and frees ENV 1 for other targets. | Switching ENVELOPE off gives the flat level, but then there is no envelope left to route. |
-| MODE: poly / mono / legato / duo | mono retriggers, legato does not; duo gives OSC 1 the lowest and OSC 2 the highest held note. | GLIDE's MODE Mono / Poly: Mono is last-note priority with retrigger, and only while GLIDE is on. No legato without retrigger, no duo. |
+| MODE: poly / mono / legato / duo | mono retriggers, legato does not; duo gives OSC 1 the lowest and OSC 2 the highest held note. | GLIDE's MODE Mono / Poly: Mono is last-note priority with retrigger; it needs the GLIDE module on, but TIME 0 makes it a plain mono mode without a slide. No legato from the keys (STEP SEQ TIE / SLIDE has it), no duo. |
 | VOICES | Unison count for the whole voice; polyphony is fixed at 8, so 2 voices leave 4 notes. | Unison per oscillator (VOICES 1-7), which does not cost polyphony. |
 | DRIFT | Slow wavering of the oscillator tuning. | Declined (Story 14.1, P-SCOPE-2). Listed for completeness only. |
 
@@ -39,8 +39,8 @@ does not guess.
 |---|---|---|
 | VIBR | Vibrato depth, hardwired to LFO 1, for both oscillators and the sub. | A MOD MATRIX row LFO → Alle OSC · FREQ. Same result, one row used. |
 | PW + PWSRC | Pulse width of both oscillators, 50 % down to almost 100 %, with a selectable modulation source (PWM). | None: Square is fixed at 50 %. The WAVETABLE has a PWM bank. Already an open idea. |
-| PITCHB. (two values) | Bend range up and down set separately, 0-24 each. | BEND A / BEND B: one value per layer, up and down alike. |
-| SOFTSYNC | A knob: at maximum it is hard sync, below it the reset is partial ("unstable" sounds). | CROSS MOD MODE SYNC is hard sync, on or off. |
+| PITCHB. (two values) | Two selectors on the panel, one for up and one for down, 0-24 each (the guide's wording alone is ambiguous). | BEND A / BEND B: one value per layer, up and down alike. |
+| SOFTSYNC | A knob: at maximum it is hard sync; lower values give "unstable" sounds. The guide does not say how. | CROSS MOD MODE SYNC is hard sync, on or off. |
 | GLIDE / GLIDE OFST | Constant-time glide; the offset makes OSC 2 glide faster or slower than OSC 1. | GLIDE TIME for all generators alike. |
 | SHAPE 1 | A continuous blend sine → triangle → saw → pulse. | Fixed WAVE choices plus ROUND; a blend exists only on the WAVETABLE (POS). |
 | SHAPE 2 | Blend saw ↔ pulse. | As above. |
@@ -52,8 +52,8 @@ does not guess.
 | Tyrell N6 | What it does | JASS |
 |---|---|---|
 | OSC1 / OSC2 / SUB / NOISE levels | Scale is −100…+25 dB; from about 8 on the scale the mixer overdrives the filter. | AMP per generator, clean; the saturation is a separate knob, FILTER DRIVE. |
-| RING | Level of the ring modulator as a third signal beside the two oscillators. | CROSS MOD RingMod replaces DEST with the product; SRC is still heard at its own AMP. |
-| FEEDB. | Feeds the filter's output back into the mixer. | None. FB on the oscillators is self-FM, FB in COMB is the comb's own loop. |
+| RING | Level of the ring modulator as a third signal beside the two oscillators. | CROSS MOD RingMod emits only the product (and the third oscillator): neither operand is heard dry. Tyrell has the ring beside both dry oscillators. |
+| FEEDB. | Feeds the filter's output back into the mixer ("yet more distortion" is all the guide says). | None. FB on the oscillators is self-FM, FB in COMB is the comb's own loop. |
 
 ### FILTER (p. 11-12)
 
@@ -78,10 +78,10 @@ does not guess.
 | Tyrell N6 | What it does | JASS |
 |---|---|---|
 | Waveform | sine, triangle, saw up, saw down, square hi-lo, square lo-hi, rand hold, **rand glide**. | Sine, Triangle, Square, Sawtooth, S&H, One-Shot. No smooth random, one saw direction (AMT's sign gives the other). |
-| SYNC + RATE | A base (0.1 s, 1 s, 10 s or a note division) and a ±5 shift on it. | SYNC division or free RATE. Equivalent. |
+| SYNC + RATE | A base (0.1 s, 1 s, 10 s or a note division) and a ±5 shift on it. | SYNC division or free RATE up to 20 Hz. The guide gives no unit for the shift, so the ranges were not compared. |
 | DELAY | Fades the LFO in, up to about 2 s. | None. |
 | PHASE | Start position 0-360° at note-on. | None. |
-| RESTART | sync (all voices on the host's phase), single (one LFO for all, restarts after all keys are up), gate (per voice at PHASE), random (per voice at a random phase). | GLOBAL off = per note, GLOBAL on = one free-running LFO. No random phase, no restart of the shared LFO. |
+| RESTART | sync (all voices on the host's phase), single (one LFO for all, restarts after all keys are up), gate (per voice at PHASE), random (per voice at a random phase). | GLOBAL off = per note from phase 0, GLOBAL on = one free-running LFO; with SYNC in a DAW it is pinned to the song position (Tyrell's sync). No random phase, no restart of the shared LFO. |
 | RATE MOD + SOURCE | A source changes the LFO's speed. | LFO parameters are not matrix targets (`ModTargets.h` has none). |
 | DEPTH MOD + SOURCE | A source scales the LFO's output — the usual "mod wheel brings in the vibrato". | None; see VIA below. |
 
@@ -91,17 +91,17 @@ does not guess.
 |---|---|---|
 | XS-MOD OSC 1 → Osc2 FM | Audio-rate FM. | CROSS MOD FM. |
 | XS-MOD OSC 1 → Osc2 PWM | Audio-rate pulse-width modulation. | None (no pulse width). |
-| XS-MOD OSC 1 → FilterFM | OSC 1 modulates the cutoff at audio rate. | None. The matrix runs at block rate. |
-| VIA | A second source that scales a routing's depth, on the XS-MOD and on both matrix slots. | Rows are SRC · MOD · PARAM · AMT. No VIA. |
+| XS-MOD OSC 1 → FilterFM | OSC 1 modulates the cutoff at audio rate. | None: no audio signal is a matrix source. (The per-voice matrix itself runs per sample; only the master-bus targets are block-rate.) |
+| VIA | A second source that scales a routing's depth, on the XS-MOD and on both matrix slots. | Rows are SRC · MOD · PARAM · QUANT · AMT. No VIA: stacked rows add, they never multiply. For FM alone the depth is the SRC's AMP, which is a target. |
 | 2 slots | — | 8 rows. |
-| Targets | Almost every knob, including the envelopes' and LFOs' own parameters (Attack, Decay, Rate, Phase, Delay…) and the chorus. | Every continuous knob of generators and effects (74 targets), but no envelope, LFO or GLIDE parameter. |
+| Targets | Almost every knob, including the envelopes' and LFOs' own parameters (Attack, Decay, Rate, Phase, Delay…) and the chorus. | 73 targets: most continuous knobs of generators and effects (not SAMPLER START / END / SPEED / REL, GRAIN SPRAY / DENS, FILTER TRACK, SuperSaw MIX, CHAOS RATE), and no envelope, LFO or GLIDE parameter. |
 
 ### Envelopes (p. 16-17)
 
 | Tyrell N6 | What it does | JASS |
 |---|---|---|
-| ENV 1 - VCA and **ENV 2** | Two ADSRs; ENV 1 is the level, ENV 2 is free. | One ENVELOPE. The matrix source "Envelope" is that same contour, so a filter sweep cannot differ from the level. PITCH ENV is fixed to pitch. |
-| VELO | Velocity scales the envelope's output. | Velocity is a matrix source of its own. |
+| ENV 1 - VCA and **ENV 2** | Two ADSRs; ENV 1 is the level, ENV 2 is free. | One ENVELOPE. The matrix source "Envelope" is that same contour, and it is 0 while ENVELOPE is off. A One-Shot LFO on FILTER · CUTOFF is a decay-only filter envelope that ends at the CUTOFF knob; an attack, a move in the release and a curve are missing. PITCH ENV is fixed to pitch. |
+| VELO | Velocity scales the envelope's output. | Velocity is a matrix source, but by default it does not change the level at all, and Velocity → Alle OSC · AMP spans only about 6 dB. A full velocity-to-level response is not reachable. |
 | KEYTRK | Meant to scale the times by key; since 2.0 it scales them by velocity (the guide calls it an unreported bug left as it is). | None. |
 | FALL RISE | The sustain stage falls to zero or rises to maximum while the key is held; the amount sets the speed. | SUS is flat. |
 | Trigger: Gate | Normal; with MODE mono and overlapping notes the new envelope starts where the last one stood. | Normal per note. |
@@ -119,7 +119,7 @@ does not guess.
 | Control A / B | Two freely chosen CCs as sources (defaults CC 2 and CC 11). | Mod Wheel (CC 1) is the only controller source; other CCs reach knobs through controller profiles, as fixed assignments. |
 | KeyFollow, KeyFollow 2 | The key (plus glide) as a source for anything. | Only FILTER TRACK. |
 | Alternate | Flips between the extremes with each note. | None. |
-| Random | A new random value for each note. | None. S&H steps per LFO cycle, not per note. |
+| Random | A new random value for each note. | No source of that name, but reachable: an S&H LFO draws a new level at every note-on, so at the slowest RATE (200 s cycle), GLOBAL off, it is one random value per note. Costs an LFO. |
 | StackVoice | The index of the unison voice — spreads a modulation over the stack (the guide uses it for stereo spread). | None. DUAL + WIDTH spreads two copies. |
 | Gate | An on / off envelope as a source. | None. |
 
@@ -129,7 +129,7 @@ does not guess.
 |---|---|---|
 | Lock | A parameter keeps its value when the preset changes. | None. LOAD B keeps beat, tempo and MASTER, as a fixed rule. |
 | MidiLearn | Assign a hardware control to a knob. | Open idea (Story 22.4, deferred). |
-| MIDI Control Slew | Smooths bend, mod wheel, Control A/B and pressure in three strengths; the slow one skips big jumps. | Not checked for this note. |
+| MIDI Control Slew | Smooths bend, mod wheel, Control A/B and pressure in three strengths; the slow one skips big jumps. | A fixed 20 ms ramp for bend and mod wheel; no setting. |
 
 Tyrell reaches Lock and MidiLearn through a right-click menu. JASS has no context menus by the
 maintainer's rule, so neither would be taken over in that form.
@@ -138,14 +138,16 @@ maintainer's rule, so neither would be taken over in that form.
 
 ## 2. The gaps, sorted by what they would change
 
-**A. One envelope for everything.** The largest gap. A classic filter sweep — bright attack that
-closes while the note holds at full level — needs a contour the level does not follow. Today the
-nearest thing is a One-Shot LFO on FILTER · CUTOFF (a falling ramp with one time, no sustain).
-A second envelope with Loop and LFO triggering would also be a shapeable, note-synced LFO.
+**A. One envelope for everything.** Still the largest gap, but smaller than first written. The
+classic sweep — bright attack that closes while the note holds at full level — is reachable: a
+One-Shot LFO on FILTER · CUTOFF falls in a straight line (in octaves) and then rests at the CUTOFF
+knob; layer B's Init bass does exactly that. What a second envelope adds: an attack stage, a move
+in the release, a curve, a source that works while ENVELOPE is off, and no LFO spent on it. With
+Loop and LFO triggering it would also be a shapeable, note-synced LFO.
 
 **B. Modulation that depends on how you play.** Nothing in JASS scales a routing by a second
-source. Vibrato that the mod wheel brings in, an LFO that fades in on held notes (DELAY), a
-random value per note, aftertouch: these are the Tyrell features a player notices at the keys.
+source. Vibrato that the mod wheel brings in, an LFO that fades in on held notes (DELAY),
+a level that follows the velocity fully, aftertouch: these are the Tyrell features a player notices at the keys.
 VIA and DEPTH MOD are two ways to the same end; one is enough.
 
 **C. Oscillator colour.** Pulse width and PWM (already on the ideas list), a soft-sync amount,
@@ -155,20 +157,22 @@ audio-rate modulation of the cutoff.
 the filter, LP / HP blend, band-pass. JASS has DRIVE and a separate DISTORTION; what it has no
 equivalent for is the feedback loop and the band-pass.
 
-**E. Voice handling.** Legato without retrigger, duo, a mono mode that does not depend on GLIDE
-being on, separate bend ranges, a glide offset between oscillators, master tune and transpose.
+**E. Voice handling.** Legato from the keys (the voice can already be retuned without retrigger —
+STEP SEQ TIE / SLIDE uses it), duo, a mono switch that is not hidden in GLIDE, separate bend ranges, a glide offset between oscillators, master tune and transpose.
 
 **F. Small things.** Smooth random LFO wave, LFO start phase and random phase, chorus types,
 continuous noise colour, parameter lock.
 
 ## 3. What speaks against taking things over one to one
 
-- **DRIFT is declined** and stays so. The per-note Random source is a different thing — a value
-  the player routes, to timbre or level if wanted — but it must not come back as pitch drift
-  through the back door.
-- **Audio-rate formant FM was declined** after a listening test (2026-12-20). FilterFM is the same
-  kind of engine surgery — a path past the block-rate matrix — on a different module. It needs
-  an offline listening test before it is a story.
+- **DRIFT is declined** and stays so — and the decline of 2026-12-20 names the timbre / level
+  variant too. A per-note Random source routed to timbre or level is that variant in generic
+  form, and the S&H patch above already gives it. Under P-SCOPE-2 it needs new facts, not a story.
+- **Audio-rate formant FM was declined** after a listening test (2026-12-20). FilterFM has the same
+  listening history against it, but not the same cost: the cutoff is already applied per sample,
+  so an oscillator's last sample as a source is a small prototype. Open risks are the 12 dB
+  biquad recomputing its coefficients every sample, and aliasing. An offline listening test
+  comes before any story.
 - **Tyrell is one fixed voice; JASS is a rack.** Tyrell wires sources locally (PWSRC, SOURCE 1,
   MOD 1) because its matrix has two slots. JASS has eight rows and one rule: every routing lives
   in the MOD MATRIX. Local source selectors on modules would break that rule; the JASS form of
@@ -182,16 +186,73 @@ continuous noise colour, parameter lock.
 
 GLIDE has a **MODE** combo (Mono / Poly) that neither help file mentioned; fixed in the same
 pass (`Resources/EN/glide.md`, `Resources/DE/glide.md`). Mono is the default and applies only
-while GLIDE is on, so "JASS has a mono mode" is true only with a glide time.
+while the GLIDE module is on; with TIME at 0 it is a mono mode without a slide.
 
 ## 5. Questions for the reviewer
 
+Asked before the review; its answers are in §6.
+
 1. Second envelope: a second ENVELOPE module (ENV 2 as a new matrix source), or one ENVELOPE
    module with a second contour? What does layer B get, and how does a preset without it load?
-2. VIA: a fifth column in every matrix row, or LFO DEPTH as a matrix target? The second is the
+2. VIA: a sixth control in every matrix row, or LFO DEPTH as a matrix target? The second is the
    smaller change but covers LFOs only.
 3. Per-note Random and Alternate: are they worth a source each, given that renders must stay
    repeatable (seeded)?
 4. Which of the gaps in §2 can a patch already reach — and was that tried by ear? Nothing here
    was.
 5. Is anything in §2 a duplicate of an idea already declined or deferred that this note missed?
+## 6. Story review, 2026-12-24
+
+A Fable reviewer checked this note and the idea rows against the guide's text and the code
+(read-only; it heard nothing either, and saw neither the PDF's figures nor the screenshot). Its
+corrections are worked into the tables above; the main ones were spot-checked in the code before
+they went in. What it added beyond corrections:
+
+**Reachable today — recipes, none of them heard**
+
+- Closing filter sweep: One-Shot LFO → FILTER · CUTOFF, AMT positive.
+- One random value per note: LFO on S&H, RATE at minimum, GLOBAL off.
+- Mono without a slide: GLIDE on, MODE Mono, TIME 0.
+- PWM: WAVETABLE bank PWM with POS modulated.
+- FM depth from the wheel or the envelope: source → the SRC oscillator's AMP.
+- Decay to silence on a held note: SUS 0 with a long DEC.
+
+**Not reachable by any patch:** scaling a routing by a second source, an LFO fade-in, the key as
+a source, band-pass, feedback around the filter, soft sync, Alternate, an attack on the filter
+sweep, a full velocity-to-level response.
+
+**Answers to §5**
+
+1. Second envelope: a second module, built like the LFOs from an indexed spec, hidden by default,
+   with a new source appended. Layer B gets its copy from the layered spec; an older preset has
+   no such object, so it loads with the module off and sounds as before. A second contour inside
+   ENVELOPE would give one enable switch two meanings. To settle in the story: a voice ends when
+   the level envelope is done, which cuts the second envelope's release. Before the story: the
+   maintainer hears the One-Shot patch and says what is missing.
+2. VIA rather than LFO DEPTH as a target: one multiply in the matrix, for every source and
+   target. Its price is a sixth control in a row that is already at its width limit — a mock for
+   the maintainer's eye comes first. LFO DEPTH as a target is the fallback, and less small than
+   it looks (GLOBAL LFOs reach the voice already scaled by their depth).
+3. Random: no story (reachable, and the declined variant). Alternate: sound, but its main use,
+   PAN, does nothing in the default Pseudo-Stereo output — park it.
+4. See the recipes above.
+5. Missed overlaps: Random against the declined humanize; two free controllers against the
+   deferred macro knobs and MIDI learn (22.4); filter feedback against the open filter-character
+   and gain-staging ideas; the unison index against 'Unison spread around the head'; LFO DELAY
+   against VIA (VIA with a rising source covers it).
+
+**The reviewer's shortlist** — a recommendation; the maintainer has not decided
+
+1. Second envelope as a module.
+2. VIA, with the velocity-to-level finding discussed in the same story.
+3. Pulse width / PWM — the only idea with evidence from JASS's own work (the 19.5a blueprint met
+   a patch of two pulses with PWM). The reviewer puts its effort at ★★, not ★.
+
+Next: legato from the keys, then FALL RISE and the smooth random wave as small riders.
+Listening items only: filter FM, soft sync, filter feedback, chorus ensemble, band-pass.
+Drop or park: per-note Random, unison index, parameter lock, duo, two free controllers (fold into
+22.4), LFO DELAY as its own knob, the 'single' LFO restart, glide offset.
+
+**Found on the way, outside this note:** the Declined entry for audio-rate formant FM in
+`Feature_Ideas.md` gives 'the matrix runs at block rate' as its reason. The verdict rested on a
+listening test and stands; the reason was wrong and is corrected there.
