@@ -7,6 +7,8 @@
 #include "../Modules/PresetBankPort.h"
 #include "../Modules/CapturePort.h"
 #include "../Modules/KeyboardPort.h"
+#include "../Modules/StepSeqPort.h"
+#include "../Modules/PercPort.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "WaveformDisplay.h"
@@ -362,10 +364,7 @@ public:
             processor.setControllerFrames ({});
         }
         processor.getKeyboardState().removeListener (this);
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)
-            processor.setSeqRecordArmed (l, false);   // a closed window must never leave a sequencer
-                                                      // rootless — it would look enabled and stay silent
-        stopAudition();   // the timer is gone — close a running STEP SEQ preview by hand
+        stepSeqPort.view.shutdown();   // no STEP SEQ stays armed (it would look enabled and stay silent), no preview keeps sounding
         // Dismiss the MODULES call-out NOW (before rackBody is destroyed): its RackCustomizePanel
         // holds a reference to *rackBody, so a callout left open when the editor closes would dangle.
         if (auto* co = modulesCallout.getComponent())
@@ -425,7 +424,6 @@ private:
     juce::String savePresetFile(const juce::File& f);   // shared SAVE path (SAVE dialog + control channel); "" or the error
     void updateStandaloneTitle();                // "JUCE" + the control channel's tag (19.1)
     void resetAll();                             // the header's RESET (also the control channel's app.reset)
-    void doublePercPattern();                    // PERC header x2: pattern doubles behind itself
     // STEP SEQ header LOAD MIDI / SAVE MIDI (15.8) — of the layer whose module was clicked (21.8).
     void chooseMidiImport(int lane);
     void chooseMidiExport(int lane);
@@ -482,83 +480,21 @@ private:
     juce::TooltipWindow tooltipWindow { this, 400 };
     int kbBaseOctave = 4;   // computer-keyboard octave (Up / Down arrows shift it)
 
-    // Preview of a STEP SEQ step while it is edited (Story 15.3). The step's value is an offset in
-    // semitones, so it needs a reference — seqPitchReference(): the LATCHED root while a figure is
-    // running (what you click is what the loop plays), otherwise the computer keyboard's current C.
-    // Story 21.8: every STEP SEQ function takes the LANE (= the layer whose module it is: 0 = A,
-    // 1 = B); the preview plays on that layer's audition channel, so B's steps sound in B.
-    void auditionStep (int lane, int semitones, bool sounding, bool accented = false);
-    void stopAudition();              // close a running preview, whichever lane it belongs to
-    // GATE preview: sound the step for gate% of the current step length (TIE / SLIDE = one full
-    // step), re-triggering on every call so a scrubbed gate is heard length by length.
-    void auditionStepGated (int lane, int semitones, bool accented, int gate);
-    int  seqPitchReference (int lane) const;   // the root a step offset actually sounds against (15.6)
-    std::array<int, SynthyProcessor::kNumLanes> seqRefShown { -1, -1 };   // last reference the note boxes were texted with
-    int auditionNote  = -1;   // MIDI note currently previewing, or -1
-    int auditionChannel = SynthyProcessor::kAuditionChannel;   // ...and the channel it sounds on
-    bool auditionAccented = false;   // 15.2: preview velocity of the sounding audition note
-    int auditionTicks = 0;    // 30 Hz timer ticks until the safety release (a wheel or a typed
-                              // value has no drag end that could close the note)
-
-    // --- Writing a figure by playing it (Story 15.4) ------------------------------------------
-    // The write cursor is the ONE step the next played note goes into: 0-based, -1 = not recording.
-    // Pure UI state — nothing about it belongs in a preset (AC9). Reset (↺) arms it at step 0, a
-    // click on any step knob moves it there; past LEN it wraps to step 0 (16.6 maintainer test), and
-    // ESC or STEP SEQ going off clears it.
-    // One cursor for the whole rack (21.8): it sits in ONE lane's figure at a time.
-    int  seqCursor = -1;
-    int  seqCursorLane = 0;
-    void seqSetCursor (int lane, int step);  // -1 stops; also drives that lane's record flag
-    void seqStopCursor() { seqSetCursor (seqCursorLane, -1); }
-    // Story 16.6: PERC's writing ring - one cell the keys edit. Its lane is the selected lane
-    // (percLane), so only the STEP is stored: 0-based, -1 = no ring. UI state, never persisted.
-    // One ring in the rack: setting it ends STEP SEQ's cursor, and seqSetCursor (step >= 0) ends it.
-    int  percRing = -1;
-    bool percOnLast = false;                 // edge: PERC switched off or on (ends the ring)
-    void percSetRing (int step);             // -1 ends; >= 0 ends STEP SEQ's cursor, shows the ring's page
-    void percStopRing() { percSetRing (-1); }
-    int  percRingLane() const;               // the selected lane, 0-based
-    void percRingReveal();                   // bring the ring's half and page into view
-    void percRingWrite (int velocity);       // ENTER (127) / Shift+ENTER (64) / SPACE (0): write, move on
-    bool percRingKey (const juce::KeyPress& key);   // the ring's keys other than ENTER; true = taken
+    // STEP SEQ's write cursor, pages and preview and PERC's writing ring and pages are the modules'
+    // own view state (Story 2.6): stepSeqPort.view / percPort.view, declared with the ports below.
     // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
     int  transportRecordSeen[2] { -1, -1 }, transportStopSeen = -1;   // 22.23: Record per mark layer
     void applyTransportRequests();
-    void setPercRecording (bool on);         // 22.10: PERC live recording (ends a STEP SEQ cursor)
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
     // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).
     std::array<int, ControllerProfiles::kPadTargets> padRequestSeen { -1, -1, -1 };
     void stepFunctionPad (ControllerProfiles::PadTarget target);
 
-    // --- Step pages (16.3) ---------------------------------------------------------------------
-    // View state for the two paged sequencer grids: which 48-step page is shown, and whether the
-    // display follows the playhead (the catch convention: a MANUAL page pick pauses FOLLOW so the
-    // page cannot flip away under an editing cursor; re-latching jumps to the playing page). The
-    // ModuleFrames poll these through their descriptor's paging hooks and rebuild/repaint on a
-    // change; the timer below does the auto-flip. Pure UI state — never in a preset.
-    std::array<int,  SynthyProcessor::kNumLanes> seqShownPage { 0, 0 };   // per STEP SEQ (21.8)
-    std::array<bool, SynthyProcessor::kNumLanes> seqFollow    { true, true };
-    int  percShownPage = 0;
-    bool percFollow    = true;
     int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed
     int controllerFocusPushed = -1;          // 22.13: layer focus when the controller frames were last pushed (frame titles)
-    PercGrid* percGrid = nullptr;            // typed pointer (rackOwned owns it): page offset pushes
-    int  seqPlayingPage (int lane) const;   // page under that lane's playhead, -1 when not running
-    int  percPlayingPage() const;
-    void setSeqPage  (int lane, int page, bool manual);   // manual = a page-button pick (pauses FOLLOW)
-    void setPercPage (int page, bool manual);
-    void seqWriteNote (int midiNote);        // write the cursor's step from a played note, advance
-    void seqAdvanceCursor();                 // next step, past LEN back to step 0
-    void seqSkipStep();                      // SPACE: switch this step OFF (a rest) and move on
-    void seqKeepStep (bool accent);          // ENTER / Shift+ENTER: switch this step ON (plain / accented) and move on (15.9)
     // handleNoteOn runs on the AUDIO thread for hardware MIDI (MidiKeyboardState is pumped in
-    // processBlock), so it only parks the note here; the 30 Hz timer picks it up on the message
-    // thread and does the parameter write. -1 = nothing pending.
-    std::atomic<int> seqPendingNote { -1 };
-    static constexpr int kSeqPendingFromB = 256;   // 22.20: the parked note came from a keyboard pinned to B (B's figure only)
-    static constexpr int kSeqPendingFromA = 512;   // ...pinned to A (A's figure only)
-    std::array<bool, SynthyProcessor::kNumLanes> seqOnLast { false, false };   // edge: "STEP SEQ was switched off" (ends a recording)
+    // processBlock), so it only parks the note in STEP SEQ's view; the 30 Hz timer's tick writes it.
     void handleNoteOn  (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     bool keyboardPlayable = true;   // mirrors keyboardOn: false => dimmed AND input-blocked
@@ -597,6 +533,8 @@ private:
     Modules::PresetBankPort presetBankPort;
     Modules::CapturePort capturePort;
     Modules::KeyboardPort keyboardPort;
+    Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
+    Modules::PercPort percPort;
     int shownSampleSets = -1;   // set count the SET combo was last listed with (12.6 background preload)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<rack::Rack> rackBody;

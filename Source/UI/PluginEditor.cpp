@@ -687,8 +687,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             if (self == nullptr) return;
             self->setPresetName(self->processor.getCurrentPresetName());
             if (self->rackBody) self->rackBody->reloadLayoutFromState();
-            self->seqStopCursor();
-            self->percStopRing();   // 16.6
+            self->stepSeqPort.view.stopCursor();
+            self->percPort.view.stopRing();   // 16.6
             if (self->rackBody) self->rackBody->clearLayerPicks();
             self->processor.clearControllerSelection();
             self->syncControllerMark();
@@ -1298,79 +1298,15 @@ void SynthyEditor::timerCallback()
         else
             releaseComputerKeys();
 
-        // Same idea for the STEP SEQ preview (15.3): a knob moved by the wheel or the value box
-        // never reports a drag end, so the note is closed on a timeout instead.
-        if (auditionTicks > 0 && --auditionTicks == 0)
-            stopAudition();
-
         // Show the running pattern on the keyboard (maintainer 2026-08-11): the sequencer's notes
         // bypass the keyboard state on purpose, so the display is fed from the processor's atomic.
         if (keyboard != nullptr)
             keyboard->setPatternNotes (processor.getSeqNote (0), processor.getSeqNote (1));   // 21.8: one per layer
 
-        // Step pages (16.3), the FOLLOW auto-flip: while a pattern runs and FOLLOW is latched,
-        // the shown page tracks the playhead's page. Editing wins — while the write cursor is
-        // armed the display stays with the cursor (seqSetCursor moves it), so the flip is skipped.
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)   // 21.8: each STEP SEQ its own pager
-            if (seqFollow[(size_t) l] && ! (seqCursor >= 0 && seqCursorLane == l))
-                if (const int p = seqPlayingPage (l); p >= 0 && p != seqShownPage[(size_t) l])
-                    setSeqPage (l, p, false);
-        // 16.6: so is PERC's - while its writing ring is set the page stays with the ring.
-        if (percFollow && percRing < 0)
-            if (const int p = percPlayingPage(); p >= 0 && p != percShownPage)
-                setPercPage (p, false);
-
-        // The STEP SEQ note boxes resolve their names over the root that actually sounds (15.6) —
-        // re-text them whenever that reference moves: a new latch, a stopped one, an octave shift.
-        {
-            bool moved = false;
-            for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)
-                if (const int ref = seqPitchReference (l); ref != seqRefShown[(size_t) l])
-                {
-                    seqRefShown[(size_t) l] = ref;
-                    moved = true;
-                }
-            if (moved && rackBody != nullptr)
-                rackBody->refreshNamedReadouts();
-        }
-
-        // Recording a figure (15.4): parameters are written HERE, on the message thread, from the
-        // note handleNoteOn parked — that callback runs on the audio thread for hardware MIDI.
-        // Switching STEP SEQ off ends the recording, so an armed cursor can never outlive its module.
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)   // 21.8: the cursor's own STEP SEQ
-        {
-            const juce::String pre = l == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-            const bool seqOnNow = *apvts.getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
-            if (seqCursor >= 0 && seqCursorLane == l)
-            {
-                // AC6 ends the recording when the module is SWITCHED — off AND on (maintainer
-                // 2026-11-23: off and on again must leave entry for sure; a step clicked to listen
-                // while the module was off had re-armed the ring, and switching on kept it, so the
-                // next key landed on that step). Being off is no reason on its own: writing a figure
-                // into a silent sequencer is a sane way to work (and the only quiet one).
-                if (seqOnLast[(size_t) l] != seqOnNow)
-                    seqStopCursor();
-                else if (const int pending = seqPendingNote.exchange (-1); pending >= 0)
-                {
-                    // 22.20: a pinned keyboard's key writes into its own layer's figure only.
-                    if (((pending & kSeqPendingFromB) == 0 || seqCursorLane == 1) && ((pending & kSeqPendingFromA) == 0 || seqCursorLane == 0))
-                        seqWriteNote (pending & 127);
-                }
-            }
-            seqOnLast[(size_t) l] = seqOnNow;
-        }
-        // 16.6: PERC's writing ring ends when PERC is switched (off or on - the STEP SEQ rule;
-        // arming it while off is allowed) and when LEN falls to or below its step.
-        {
-            const bool percOnNow = *apvts.getRawParameterValue (Parameters::ID::percOn) >= 0.5f;
-            // ...and when PERC is hidden (MODULES) or its grid is gone: an unseen ring must not
-            // keep taking the arrows, ENTER and SPACE.
-            if (percRing >= 0
-                && (percGrid == nullptr || ! percGrid->isShowing() || percOnNow != percOnLast
-                    || percRing >= (int) *apvts.getRawParameterValue (Parameters::ID::percLength)))
-                percStopRing();
-            percOnLast = percOnNow;
-        }
+        // STEP SEQ and PERC keep their own view state (StepSeqPort.h, PercPort.h): the preview's
+        // timeout, FOLLOW, the note boxes, the parked note, the end of the cursor and the ring.
+        stepSeqPort.view.tick();
+        percPort.view.tick();
 
         // A modal popup (MODULES call-out, a combo dropdown, …) grabs the keyboard focus, so
         // computer-key playing pauses while it's open. When it closes, hand focus back to the
@@ -1653,8 +1589,8 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     // A loaded preset must never sit in figure-writing mode: the cursor is state about the PREVIOUS
     // patch (armed by touching a step knob, 15.4 AC7), and the freshly loaded figure is exactly what
     // the next played key would overwrite.
-    seqStopCursor();
-    percStopRing();   // 16.6: PERC's writing ring, likewise
+    stepSeqPort.view.stopCursor();
+    percPort.view.stopRing();   // 16.6: PERC's writing ring, likewise
     // ...and PERC's STOP latch is a hand on the PREVIOUS patch's transport, like the cursor: a
     // loaded preset plays its pattern (maintainer 2026-11-29: "beim Laden eines Presets wird ein
     // gesetztes Stopp nicht zurückgesetzt"). Releasing it starts PERC on step 1.
@@ -1731,26 +1667,6 @@ void SynthyEditor::chooseMidiExport(int lane)
     });
 }
 
-// PERC's x2 (maintainer 2026-08-30): append the pattern behind itself and double LEN — the
-// classic drum-machine "same bar again, then vary the copy". Capped at kMaxSteps; short of the
-// cap it copies what still fits (a partial doubling beats a dead button), at the cap it does
-// nothing. Cells go to the PatternStore (AD-14), LEN is still a parameter.
-void SynthyEditor::doublePercPattern()
-{
-    namespace P = Parameters::ID;
-    auto& a = processor.getAPVTS();
-    auto& grid = processor.getPatterns().perc;
-    const int len    = (int) *a.getRawParameterValue(P::percLength);
-    const int newLen = juce::jmin(2 * len, (int) PercSequencer::kMaxSteps);
-    if (newLen <= len)
-        return;
-    for (int l = 0; l < PercSequencer::kLanes; ++l)
-        for (int s = 0; s + len < newLen; ++s)
-            grid.setVelocity(l, s + len, grid.velocity(l, s));   // 22.10: a recorded hit keeps its strength
-    if (auto* lp = a.getParameter(P::percLength))
-        lp->setValueNotifyingHost(lp->convertTo0to1((float) newLen));
-}
-
 // The import itself (story 15.8): the transcription becomes the running figure. Errors are as
 // LOUD as the preset path's — a file that silently does nothing teaches the user the feature
 // does not exist. Success is silent: the imported figure latches to its root and PLAYS.
@@ -1791,7 +1707,7 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
         return;
     }
     // Same hygiene as a preset load: an armed write cursor belongs to the figure that is gone.
-    seqStopCursor();
+    stepSeqPort.view.stopCursor();
 }
 
 // PERC's LOAD MIDI / SAVE MIDI (story 16.5): the same gesture as STEP SEQ's, the file a plain drum
@@ -1897,7 +1813,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
         return;
     }
     processor.setPercRecording(false);   // a take must not overdub into the loaded beat
-    percStopRing();                      // 16.6: the ring belongs to the beat that is gone
+    percPort.view.stopRing();                      // 16.6: the ring belongs to the beat that is gone
     SeqMidiIO::applyPerc(params, res);   // grid, LEN, SYNC, PERC on
     processor.holdPerc(false);           // a set STOP is released: the loaded beat plays
 
@@ -2113,103 +2029,6 @@ void SynthyEditor::retuneSoundingComputerKeys()
     }
 }
 
-// The root a step's semitone offset resolves against — for the preview, for writing by playing,
-// and for the note names in the boxes, so all three always agree with the figure itself (15.6).
-// While a figure is LATCHED that is the latched root: clicking a step then sounds exactly what the
-// running loop plays there (before, the preview stayed in the keyboard's key while the pattern ran
-// transposed — no way to build a melody by ear, maintainer 2026-08-23). Without a latch it is the
-// computer keyboard's current C, moving with the Up/Down octave keys as before.
-int SynthyEditor::seqPitchReference(int lane) const
-{
-    return processor.isSeqLatched(lane) ? processor.getSeqLatchRoot(lane) : 12 * kbBaseOctave;
-}
-
-// Sound the step that is being edited (Story 15.3). A step's value is a number of SEMITONES, so it
-// needs a reference pitch: seqPitchReference() — the root the figure actually sounds at.
-//
-// It rides its own MIDI channel. Channel 1 would be swallowed: while STEP SEQ (or the ARP) runs the
-// processor drops every channel-1 note so that only the pattern sounds — precisely the moment a
-// preview is wanted. Velocity is the 100 the sequencer itself emits, or the preview would be louder
-// than the step it previews.
-void SynthyEditor::stopAudition()
-{
-    if (auditionNote >= 0)
-        processor.getKeyboardState().noteOff(auditionChannel, auditionNote, 0.0f);
-    auditionNote  = -1;
-    auditionTicks = 0;
-}
-
-void SynthyEditor::auditionStep(int lane, int semitones, bool sounding, bool accented)
-{
-    auto& state = processor.getKeyboardState();
-    // 21.8: each layer's preview channel — the router sends it to that layer, so a step of B's
-    // STEP SEQ sounds through B, whatever the selection.
-    const int ch = SynthyProcessor::auditionChannelOf(lane);
-    if (! sounding)
-    {
-        stopAudition();
-        return;
-    }
-    const int note = juce::jlimit(0, 127, seqPitchReference(lane) + semitones);
-    if (note != auditionNote || accented != auditionAccented || ch != auditionChannel)   // accent change re-triggers too (15.2)
-    {
-        if (auditionNote >= 0)
-            state.noteOff(auditionChannel, auditionNote, 0.0f);   // re-trigger: a drag scrubs the scale
-        // 100 is what the sequencer emits for a plain step; an ACCENTED one plays hot (127),
-        // so the preview sounds exactly like the figure will (15.2).
-        state.noteOn(ch, note, accented ? 1.0f : 100.0f / 127.0f);
-        auditionNote = note;
-        auditionChannel = ch;
-        auditionAccented = accented;
-    }
-    auditionTicks = 24;   // ~0.8 s at the editor's 30 Hz — the wheel and the value box have no
-                          // drag end, and a hanging note is worse than a short one
-}
-
-// The GATE row's preview (maintainer 2026-10-10: turning a gate knob sounded a note of always the
-// same length, so the value could not be judged by ear). The step's pitch is played for gate% of
-// the step length the processor last resolved (SYNC against the tempo, or RATE) — the length the
-// figure itself will give the note. TIE and SLIDE have no second step to run into here, so they
-// sound as one full step. Always a fresh attack: hearing the length means hearing it end.
-void SynthyEditor::auditionStepGated(int lane, int semitones, bool accented, int gate)
-{
-    stopAudition();   // re-trigger: a note still sounding would just be extended
-    auditionStep(lane, semitones, true, accented);
-    const double frac  = gate >= StepPattern::kGateTie ? 1.0 : juce::jlimit(5, 100, gate) / 100.0;
-    const double hold  = frac * juce::jmax(0.02, processor.getSeqStepSeconds(lane));
-    auditionTicks = juce::jmax(1, juce::roundToInt(hold * 30.0));   // the timer runs at 30 Hz
-}
-
-// --- Writing a figure by playing it (Story 15.4) -------------------------------------------------
-// The cursor is the step the next played note lands in. It is UI state only: no parameter, nothing
-// persisted (AC9). Setting it also arms the processor, which then stops looking for a root note —
-// otherwise every key entered would restart and transpose the figure while it is being written.
-void SynthyEditor::seqSetCursor(int lane, int step)
-{
-    if (step == seqCursor && lane == seqCursorLane)
-        return;
-    if (lane != seqCursorLane)   // 21.8: one cursor — taking it into another STEP SEQ ends the old one
-    {
-        processor.setSeqRecordArmed(seqCursorLane, false);
-        seqPendingNote.store(-1);   // a note parked for the old figure must not land in the new one (review)
-    }
-    seqCursorLane = lane;
-    seqCursor = step;
-    processor.setSeqRecordArmed(lane, seqCursor >= 0);
-    if (seqCursor < 0)
-        seqPendingNote.store(-1);   // drop anything parked between the last note and the stop
-    else
-    {
-        processor.setPercRecording(false);   // 22.10: one recording at a time
-        percRing = -1;                       // 16.6: one writing ring at a time
-    }
-    // Step pages (16.3): editing wins over the playhead — the shown page follows the cursor
-    // across a 48-step boundary (a write running past page A continues visibly on page B).
-    // Not a manual page pick: FOLLOW stays latched and resumes once the cursor stops.
-    if (seqCursor >= 0)
-        setSeqPage(lane, seqCursor / StepSequencer::kPageSteps, false);
-}
-
 // Story 22.6: the controller's Record toggles step recording in the focused layer's STEP SEQ (A+B:
 // A) — the cursor on step 1, or away; its Stop takes the cursor away too. The processor only counts
 // the presses (the cursor is editor state); two Record presses inside one tick cancel out.
@@ -2240,8 +2059,8 @@ void SynthyEditor::applyTransportRequests()
     if (stops != transportStopSeen)
     {
         transportStopSeen = stops;
-        if (seqCursor >= 0)
-            seqStopCursor();
+        if (stepSeqPort.view.cursor() >= 0)
+            stepSeqPort.view.stopCursor();
     }
     // 22.23: one counter per mark layer, A first (one cursor: B's press then acts on what A's left).
     for (int layer = 0; layer < 2; ++layer)
@@ -2257,16 +2076,15 @@ void SynthyEditor::applyTransportRequests()
         const auto sel = processor.getControllerSelection (layer);
         if (toggle && sel.valid && sel.active && sel.entryId == "perc")
         {
-            setPercRecording(! processor.isPercRecording());
+            percPort.view.setRecording (! processor.isPercRecording());
             continue;
         }
         if (toggle)
         {
             const int lane = layer;
-            const juce::String pre = lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-            const bool seqOn = *processor.getAPVTS().getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
-            if (seqCursor >= 0 && seqCursorLane == lane)
-                seqStopCursor();
+            const bool seqOn = stepSeqPort.view.isOn (lane);
+            if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == lane)
+                stepSeqPort.view.stopCursor();
             else if (seqOn)
             {
                 // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
@@ -2274,19 +2092,10 @@ void SynthyEditor::applyTransportRequests()
                 // roots are remembered, so Play restarts the figure that was just written.
                 processor.stopSeqLatch();
                 processor.holdPerc (true);
-                seqSetCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
+                stepSeqPort.view.setCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
             }
         }
     }
-}
-
-// Story 22.10: PERC live recording on / off (REC latch, or Record with PERC marked). Starting it
-// takes STEP SEQ's write cursor away - one recording at a time. The processor refuses while PERC is
-// off (the latch then stays dark and the cursor stays).
-void SynthyEditor::setPercRecording(bool on)
-{
-    if (processor.setPercRecording(on) && on && seqCursor >= 0)
-        seqStopCursor();
 }
 
 // Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
@@ -2301,8 +2110,8 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
         return;
     if (target == CP::PadTarget::Perc)
     {
-        if      (action == CP::PadAction::Record) setPercRecording(true);    // the pattern runs (22.10)
-        else if (action == CP::PadAction::Play)   setPercRecording(false);   // recording ends, PERC runs on
+        if      (action == CP::PadAction::Record) percPort.view.setRecording (true);    // the pattern runs (22.10)
+        else if (action == CP::PadAction::Play)   percPort.view.setRecording (false);   // recording ends, PERC runs on
         else                                      processor.holdPerc(true);  // the STOP latch
         return;
     }
@@ -2310,15 +2119,15 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
     if (action == CP::PadAction::Record)
     {
         processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
-        seqSetCursor(lane, 0);          // step recording from step 1
+        stepSeqPort.view.setCursor (lane, 0);          // step recording from step 1
     }
     else if (action == CP::PadAction::Play)
     {
         // The root it runs on, else the one it stopped on, else the one the keys were written
         // against - so it plays what was entered.
         const int root = CP::seqPlayRoot(processor.getSeqLatchRoot(lane), processor.getSeqResumeRoot(lane),
-                                         seqPitchReference(lane));
-        seqSetCursor(lane, -1);
+                                         stepSeqPort.view.pitchReference (lane));
+        stepSeqPort.view.setCursor (lane, -1);
         if (! processor.isSeqLatched(lane))
             processor.startSeqLatch(lane, root);
     }
@@ -2326,217 +2135,19 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
         processor.stopSeqLatch(lane);   // root remembered for Play
 }
 
-// --- Step pages (16.3) ---------------------------------------------------------------------------
-// The shown page is view state the ModuleFrames poll (they rebuild their step cells against the
-// new page's params); PERC's grid gets its window pushed directly. A MANUAL pick — a page button —
-// pauses FOLLOW (the Logic/Cubase catch convention): the display must never flip away under an
-// editing cursor. Re-latching FOLLOW (setFollow true) jumps to the playing page and resumes.
-int SynthyEditor::seqPlayingPage(int lane) const
-{
-    const int s = processor.getSeqStep(lane);
-    return s >= 0 ? s / StepSequencer::kPageSteps : -1;
-}
-
-int SynthyEditor::percPlayingPage() const
-{
-    const int s = processor.getPercStep();
-    return s >= 0 ? s / PercSequencer::kPageSteps : -1;
-}
-
-void SynthyEditor::setSeqPage(int lane, int page, bool manual)
-{
-    seqShownPage[(size_t) lane] = juce::jlimit(0, StepSequencer::kMaxSteps / StepSequencer::kPageSteps - 1, page);
-    if (manual)
-        seqFollow[(size_t) lane] = false;
-}
-
-void SynthyEditor::setPercPage(int page, bool manual)
-{
-    percShownPage = juce::jlimit(0, PercSequencer::kMaxSteps / PercSequencer::kPageSteps - 1, page);
-    if (manual)
-        percFollow = false;
-    if (percGrid != nullptr)
-        percGrid->setPageOffset(percShownPage * PercSequencer::kPageSteps);
-}
-
-// Write the played note into the cursor's step and move on. The value is the offset from
-// seqPitchReference() — the SAME reference auditionStep previews with (15.3), so what a knob
-// sounds and what a key writes agree. With a latch running that means WYSIWYG: the keys played
-// into the figure are exactly the notes the figure then plays (15.6).
-void SynthyEditor::seqWriteNote(int midiNote)
-{
-    if (seqCursor < 0 || seqCursor >= StepSequencer::kMaxSteps)
-        return;
-    auto& fig       = processor.getPatterns().steps[(size_t) seqCursorLane];   // the figure is content (AD-14)
-    const int semis = juce::jlimit(-24, 24, midiNote - seqPitchReference(seqCursorLane));
-
-    fig.setPitch(seqCursor, semis);
-    // A written step is not a rest (AC3) — a figure entered by playing must sound without a
-    // second pass over 32 switches.
-    fig.setOn(seqCursor, true);
-
-    auditionStep(seqCursorLane, semis, true);   // hear what was just written, through 15.3's one preview path
-    seqAdvanceCursor();
-}
-
-// SPACE: this step stays silent. Skipping has to SWITCH THE STEP OFF, not merely step over it —
-// after ↺ every step is on at offset 0, so a step passed by without a word would play the root
-// rather than rest (maintainer 2026-08-11). The pitch is left alone, so switching the step back on
-// restores whatever was written there before.
-void SynthyEditor::seqSkipStep()
-{
-    if (seqCursor < 0)
-        return;
-    processor.getPatterns().steps[(size_t) seqCursorLane].setOn(seqCursor, false);
-    seqAdvanceCursor();
-}
-
-// ENTER / Shift+ENTER (15.9): SPACE's counterpart - this step plays, with the note it keeps, and
-// the cursor moves on. ENTER makes it plain (an accented step loses its accent - no other key
-// removes one), Shift+ENTER accented. Pitch and GATE stay as they are. The accent is written
-// before the switch, as the corner switch does, so the audio thread never plays a stale accent.
-// The preview is the gated one: a fresh attack at the step's own length, so two neighbouring
-// steps on the same pitch sound as two notes, not one long one.
-void SynthyEditor::seqKeepStep(bool accent)
-{
-    if (seqCursor < 0 || seqCursor >= StepSequencer::kMaxSteps)
-        return;
-    auto& fig = processor.getPatterns().steps[(size_t) seqCursorLane];
-    fig.setAccent(seqCursor, accent);
-    fig.setOn(seqCursor, true);
-    auditionStepGated(seqCursorLane, fig.pitch(seqCursor), accent, fig.gate(seqCursor));
-    seqAdvanceCursor();
-}
-
-// Next step — past LEN back to step 1 (maintainer test 2026-12-14: a figure is a loop, the second
-// pass writes on; ESC ends the writing). Before, it stopped after LEN (15.4 AC6).
-void SynthyEditor::seqAdvanceCursor()
-{
-    if (seqCursor < 0)
-        return;
-    const juce::String pre = seqCursorLane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-    const int len  = (int) *processor.getAPVTS().getRawParameterValue(pre + Parameters::ID::seqLength);
-    const int next = seqCursor + 1;
-    seqSetCursor(seqCursorLane, (next >= len || next >= StepSequencer::kMaxSteps) ? 0 : next);
-}
-
-// --- PERC's writing ring (Story 16.6) -------------------------------------------------------------
-// One cell the keys edit: its lane is the selected lane (percLane - the knobs below edit it too),
-// its step lives here. Set by Shift + click on a cell; ENTER / Shift + ENTER / SPACE write and move
-// on, BACKSPACE takes back, the arrows move it, ESC ends it. One ring in the rack: setting this one
-// ends STEP SEQ's cursor (and seqSetCursor ends this one). REC is left alone - both write the same
-// lock-free cells.
-void SynthyEditor::percSetRing(int step)
-{
-    percRing = step < 0 ? -1 : juce::jlimit(0, PercSequencer::kMaxSteps - 1, step);
-    if (percRing < 0)
-        return;
-    if (seqCursor >= 0)
-        seqStopCursor();
-    percRingReveal();
-}
-
-int SynthyEditor::percRingLane() const
-{
-    return juce::jlimit(0, PercSequencer::kLanes - 1,
-                        juce::roundToInt(processor.getAPVTS().getRawParameterValue(Parameters::ID::percLane)->load()) - 1);
-}
-
-// The page follows the ring (not a manual pick: FOLLOW stays latched and resumes when the ring
-// ends), and so does the shown half - also after a half arrow or a page button looked elsewhere.
-void SynthyEditor::percRingReveal()
-{
-    if (percRing < 0)
-        return;
-    setPercPage(percRing / PercSequencer::kPageSteps, false);
-    if (percGrid != nullptr)
-    {
-        percGrid->showHalfOf(percRingLane());
-        percGrid->repaint();
-    }
-}
-
-// ENTER (127), Shift + ENTER (64) or SPACE (0): the ring's cell gets that strength and the ring moves
-// one step on; past LEN back to step 1 (STEP SEQ's rule; ESC ends it). A hit set is heard as it will
-// play - the soft one softer only while VEL plays strengths; a rest is silent.
-void SynthyEditor::percRingWrite(int velocity)
-{
-    if (percRing < 0)
-        return;
-    const int lane = percRingLane();
-    processor.getPatterns().perc.setVelocity(lane, percRing, velocity);
-    if (velocity > 0)
-    {
-        const bool velOn = processor.getAPVTS().getRawParameterValue(Parameters::ID::percVel)->load() > 0.5f;
-        processor.auditionPercLane(lane, velOn ? velocity : 127);
-    }
-    const int len  = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
-    const int next = percRing + 1;
-    percSetRing((next >= len || next >= PercSequencer::kMaxSteps) ? 0 : next);
-    if (percGrid != nullptr)
-        percGrid->repaint();
-}
-
-// The ring's keys besides ENTER (which keyPressed takes before HOLD). Called only while the ring is
-// set. ↑ / ↓ are the one exception to the octave rule (maintainer 2026-12-14): they move the ring
-// between the lanes - selecting the lane as a click on its name does, without its sound - and are
-// always taken here, also on lane 1 / 8 where they go nowhere.
-bool SynthyEditor::percRingKey(const juce::KeyPress& key)
-{
-    if (key == juce::KeyPress::escapeKey)
-    {
-        percStopRing();
-        if (percGrid != nullptr) percGrid->repaint();
-        return true;
-    }
-    if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
-    {
-        const int lane = percRingLane();
-        const int to   = lane + (key == juce::KeyPress::upKey ? -1 : 1);
-        if (to >= 0 && to < PercSequencer::kLanes && percGrid != nullptr)
-            percGrid->selectLane(to);
-        percRingReveal();
-        return true;
-    }
-    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
-    {
-        const int len = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
-        const int last = juce::jlimit(0, PercSequencer::kMaxSteps - 1, len - 1);
-        percSetRing(juce::jlimit(0, last, percRing + (key == juce::KeyPress::rightKey ? 1 : -1)));
-        return true;
-    }
-    if (key == juce::KeyPress::backspaceKey)
-    {
-        if (percRing > 0)
-        {
-            percSetRing(percRing - 1);
-            processor.getPatterns().perc.setVelocity(percRingLane(), percRing, 0);
-        }
-        percRingReveal();
-        return true;
-    }
-    if (key == juce::KeyPress::spaceKey)
-    {
-        spaceKeyDown = true;   // a SPACE held on after the ring ends must not stop a latch or pluck
-        percRingWrite(0);
-        return true;
-    }
-    return false;
-}
-
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from
 // processBlock), so nothing is written here — the note is parked and the 30 Hz timer picks it up on
 // the message thread. Our own preview channel and the HOLD drone are not played notes.
 void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float)
 {
-    if (seqCursor < 0)
+    if (! stepSeqPort.view.isArmed())
         return;
     if (midiChannel == SynthyProcessor::kAuditionChannel || midiChannel == SynthyProcessor::kAuditionChannelB
         || midiChannel == SynthyProcessor::kDroneChannel)
         return;
     // 22.20: a pinned keyboard's key is marked - the timer writes it into its own layer's figure only.
     const int pin = processor.pinOfChannel (midiChannel);
-    seqPendingNote.store((midiNote & 127) | (pin == SynthyProcessor::kPinB ? kSeqPendingFromB : pin == SynthyProcessor::kPinA ? kSeqPendingFromA : 0));
+    stepSeqPort.view.noteParked (midiNote, pin == SynthyProcessor::kPinB ? 1 : pin == SynthyProcessor::kPinA ? 0 : -1);
 }
 
 void SynthyEditor::handleNoteOff(juce::MidiKeyboardState*, int, int, float) {}
@@ -2639,20 +2250,18 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // the writing, and the next auto-repeat must not then toggle HOLD.
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
-        && seqCursor >= 0)
+        && stepSeqPort.view.enter (mods.isShiftDown()))
     {
         holdKeyDown = true;
-        seqKeepStep(mods.isShiftDown());
         return true;
     }
     // 16.6: PERC's writing ring takes ENTER the same way - a hit at full strength (Shift: a soft
     // one, 64) and on to the next step; holdKeyDown for the same auto-repeat reason.
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
-        && percRing >= 0)
+        && percPort.view.enter (mods.isShiftDown()))
     {
         holdKeyDown = true;
-        percRingWrite(mods.isShiftDown() ? 64 : 127);
         return true;
     }
     // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
@@ -2686,42 +2295,20 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         helpPanel->setVisible(false);
         return true;
     }
-    // ESC ends figure-writing (15.4). Entry is cheap by design — every touch of a step knob moves
-    // the cursor there (AC7) — but until now the only exits were writing past the pattern's end or
-    // switching the module off. Tuning a step by ear left the sequencer armed indefinitely, with
-    // every played key overwriting the figure. ESC is the universal "stop editing" key.
-    if (key == juce::KeyPress::escapeKey && seqCursor >= 0)
+    // While a figure is being written (15.4) the cursor's keys belong to STEP SEQ: ESC ends the
+    // writing, LEFT / RIGHT move the cursor, BACKSPACE takes back, SPACE is a rest (StepSeqPort.h).
+    // After the help panel's ESC above; a SPACE taken is remembered (16.6, see below).
+    if (stepSeqPort.view.key (key))
     {
-        seqStopCursor();
+        if (key == juce::KeyPress::spaceKey) spaceKeyDown = true;
         return true;
     }
-    // 16.6: PERC's writing ring - ESC, the four arrows, BACKSPACE, SPACE. Before the octave keys
-    // (↑ / ↓ move the ring between the lanes while it is set) and before every other SPACE meaning.
-    if (percRing >= 0 && percRingKey(key))
-        return true;
-    // ← / → move the write cursor without touching the figure (15.6): step back to fix a slip,
-    // step forward to leave steps as they are. Like SPACE, the keys are only claimed while a
-    // figure is being written — outside of that they keep whatever meaning they have elsewhere.
-    if ((key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey) && seqCursor >= 0)
+    // 16.6: PERC's writing ring - ESC, the four arrows, BACKSPACE, SPACE (PercPort.h). Before the
+    // octave keys (UP / DOWN move the ring between the lanes while it is set) and before every
+    // other SPACE meaning. Cursor and ring exclude each other, so the order of the two is free.
+    if (percPort.view.key (key))
     {
-        const juce::String pre = seqCursorLane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-        const int len  = (int) *processor.getAPVTS().getRawParameterValue(pre + Parameters::ID::seqLength);
-        const int last = juce::jmin(len, (int) StepSequencer::kMaxSteps) - 1;
-        const int dir  = (key == juce::KeyPress::rightKey) ? 1 : -1;
-        seqSetCursor(seqCursorLane, juce::jlimit(0, last, seqCursor + dir));
-        return true;
-    }
-    // Backspace takes back the last entry: cursor back one step AND that step switched off. The
-    // pitch survives (the SPACE rule), so re-writing or re-enabling the step restores it. On the
-    // first step there is nothing to take back — the key is consumed, nothing changes.
-    if (key == juce::KeyPress::backspaceKey && seqCursor >= 0)
-    {
-        if (seqCursor > 0)
-        {
-            const int prev = seqCursor - 1;
-            seqSetCursor(seqCursorLane, prev);
-            processor.getPatterns().steps[(size_t) seqCursorLane].setOn(prev, false);
-        }
+        if (key == juce::KeyPress::spaceKey) spaceKeyDown = true;   // a SPACE held on after the ring ends must not stop a latch or pluck
         return true;
     }
     // Up / Down arrows shift the computer-keyboard octave. (Moved off z/x — those are now note keys,
@@ -2746,15 +2333,6 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         // so nothing else would).
         if (rackBody != nullptr)
             rackBody->refreshNamedReadouts();
-        return true;
-    }
-    // While a figure is being recorded (15.4) SPACE means "leave this step empty and move on".
-    // It takes precedence over the Karplus pluck below: during recording the whole keyboard is a
-    // writing surface, and a rest is the one thing no note key can express.
-    if (key == juce::KeyPress::spaceKey && seqCursor >= 0)
-    {
-        spaceKeyDown = true;   // 16.6: see below
-        seqSkipStep();
         return true;
     }
     // 16.6: a SPACE still held after its ring ended (ESC, a STEP SEQ knob touch ...) - its
@@ -3361,8 +2939,39 @@ void SynthyEditor::buildRack()
     keyboardPort.wheels       = wheels.get();
     keyboardPort.setHold      = [this] (bool on) { processor.setHold (on); };
     keyboardPort.isHoldOn     = [this] { return processor.isHoldOn(); };
+    // STEP SEQ and PERC own their view state (cursor, ring, pages - StepSeqPort.h, PercPort.h); this is
+    // what they ask the instrument for. The dialogs stay here: one file chooser, the help language.
+    stepSeqPort.apvts           = &apvts;
+    stepSeqPort.pattern         = [this] (int lane) -> StepPattern& { return processor.getPatterns().steps[(size_t) lane]; };
+    stepSeqPort.playingStep     = [this] (int lane) { return processor.getSeqStep (lane); };
+    stepSeqPort.stepSeconds     = [this] (int lane) { return processor.getSeqStepSeconds (lane); };
+    stepSeqPort.isLatched       = [this] (int lane) { return processor.isSeqLatched (lane); };
+    stepSeqPort.latchRoot       = [this] (int lane) { return processor.getSeqLatchRoot (lane); };
+    stepSeqPort.setRecordArmed  = [this] (int lane, bool on) { processor.setSeqRecordArmed (lane, on); };
+    stepSeqPort.noteOn          = [this] (int ch, int note, float vel) { processor.getKeyboardState().noteOn (ch, note, vel); };
+    stepSeqPort.noteOff         = [this] (int ch, int note) { processor.getKeyboardState().noteOff (ch, note, 0.0f); };
+    stepSeqPort.auditionChannel = [] (int lane) { return SynthyProcessor::auditionChannelOf (lane); };
+    stepSeqPort.baseOctave      = [this] { return kbBaseOctave; };
+    stepSeqPort.refreshReadouts = [this] { if (rackBody != nullptr) rackBody->refreshNamedReadouts(); };
+    stepSeqPort.loadMidi        = [this] (int lane) { chooseMidiImport (lane); };
+    stepSeqPort.saveMidi        = [this] (int lane) { chooseMidiExport (lane); };
+    // One writing surface in the rack: a cursor ends PERC's recording (22.10) and its ring (16.6) ...
+    stepSeqPort.writingStarted  = [this] { processor.setPercRecording (false); percPort.view.stopRing(); };
+    percPort.apvts              = &apvts;
+    percPort.pattern            = &processor.getPatterns().perc;
+    percPort.playingStep        = [this] { return processor.getPercStep(); };
+    percPort.auditionLane       = [this] (int lane, int velocity) { processor.auditionPercLane (lane, velocity); };
+    percPort.isRecording        = [this] { return processor.isPercRecording(); };
+    percPort.setRecording       = [this] (bool on) { return processor.setPercRecording (on); };
+    percPort.hold               = [this] (bool on) { processor.holdPerc (on); };
+    percPort.isHeld             = [this] { return processor.isPercHeld(); };
+    percPort.loadMidi           = [this] { choosePercMidiImport(); };
+    percPort.saveMidi           = [this] { choosePercMidiExport(); };
+    // ... and a ring or an accepted recording ends STEP SEQ's cursor.
+    percPort.writingStarted     = [this] { if (stepSeqPort.view.cursor() >= 0) stepSeqPort.view.stopCursor(); };
     for (auto* h : { moduleHostA.get(), moduleHostB.get() })
     {
+        h->serve (&stepSeqPort); h->serve (&percPort);
         h->serve (&karplusPort); h->serve (&layersPort); h->serve (&presetBankPort);
         h->serve (&capturePort); h->serve (&keyboardPort);
     }
@@ -3498,33 +3107,33 @@ void SynthyEditor::buildRack()
                     // rebinds its params per page, and these editor hooks translate themselves
                     // through the same shared page state, so cell 7 on page C selects, marks and
                     // previews step 103. (Read seqShownPage at CALL time, never captured.)
-                    auto absStep = [this, step, lane] { return step + seqShownPage[(size_t) lane] * StepSequencer::kPageSteps; };
+                    auto absStep = [this, step, lane] { return step + stepSeqPort.view.shownPage (lane) * StepSequencer::kPageSteps; };
                     k->audition = [this, absStep, lane](int semis, bool sounding)
                     {
-                        if (sounding) seqSetCursor(lane, absStep() - 1);   // a click selects, exactly as 15.3 sounds
+                        if (sounding) stepSeqPort.view.setCursor (lane, absStep() - 1);   // a click selects, exactly as 15.3 sounds
                         // An accented step previews HOT (15.2) — the same velocity the figure plays.
                         const bool acc = processor.getPatterns().steps[(size_t) lane].accent(absStep() - 1);
-                        auditionStep(lane, semis, sounding, acc);
+                        stepSeqPort.view.audition (lane, semis, sounding, acc);
                     };
-                    k->highlightWhen = [this, absStep, lane] { return seqCursor == absStep() - 1 && seqCursorLane == lane; };
+                    k->highlightWhen = [this, absStep, lane] { return stepSeqPort.view.cursor() == absStep() - 1 && stepSeqPort.view.cursorLane() == lane; };
                     // …and mark the step the pattern is ON, the way PERC's grid marks its column
                     // (maintainer 2026-08-11). Ring = where writing goes, dot = what is sounding.
                     k->playingWhen = [this, absStep, lane] { return processor.getSeqStep(lane) == absStep() - 1; };
                     // …and read out the NOTE, not the raw semitone count (maintainer 2026-08-18):
                     // the value stays an offset, the display resolves it through the SAME reference
-                    // audition sounds it with — seqPitchReference(), so box, preview and the RUNNING
+                    // audition sounds it with — stepSeqPort.view.pitchReference (), so box, preview and the RUNNING
                     // figure always agree, latched or not (15.6). The timer re-texts the boxes when
                     // that reference moves (a new latch, the octave keys). 60 = C4, as everywhere.
                     k->textFromValue = [this, lane](double v)
                     {
-                        const int note = juce::jlimit(0, 127, seqPitchReference(lane) + juce::roundToInt(v));
+                        const int note = juce::jlimit(0, 127, stepSeqPort.view.pitchReference (lane) + juce::roundToInt(v));
                         return juce::MidiMessage::getMidiNoteName(note, true, true, 4);
                     };
                     // Hover adds the MIDI number the box has no room for ("E1 · 40") — for
                     // transcribing from templates that count in numbers (maintainer 2026-08-18).
                     k->tooltipFromValue = [this, lane](double v)
                     {
-                        const int note = juce::jlimit(0, 127, seqPitchReference(lane) + juce::roundToInt(v));
+                        const int note = juce::jlimit(0, 127, stepSeqPort.view.pitchReference (lane) + juce::roundToInt(v));
                         return juce::MidiMessage::getMidiNoteName(note, true, true, 4)
                              + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(note);   // "·" as UTF-8 escape
                     };
@@ -3537,9 +3146,9 @@ void SynthyEditor::buildRack()
                     k->altAudition = [this, absStep, lane](int gate, int semis, bool sounding)
                     {
                         if (! sounding) return;
-                        seqSetCursor(lane, absStep() - 1);   // a touch selects, as on the pitch row
+                        stepSeqPort.view.setCursor (lane, absStep() - 1);   // a touch selects, as on the pitch row
                         const bool acc = processor.getPatterns().steps[(size_t) lane].accent(absStep() - 1);
-                        auditionStepGated(lane, semis, acc, gate);
+                        stepSeqPort.view.auditionGated (lane, semis, acc, gate);
                     };
                     k->altTextFromValue = [](double v)
                     {
@@ -3569,8 +3178,8 @@ void SynthyEditor::buildRack()
         d.onReset = [this, lane, onId = lid(pre, P::seqOn)]
         {
             const bool on = *processor.getAPVTS().getRawParameterValue (onId) >= 0.5f;
-            if (on)                      seqSetCursor (lane, 0);
-            else if (seqCursorLane == lane) seqStopCursor();
+            if (on)                      stepSeqPort.view.setCursor (lane, 0);
+            else if (stepSeqPort.view.cursorLane() == lane) stepSeqPort.view.stopCursor();
         };
         d.altRowTitle = "GATE";   // 15.7: the header latch that flips the knobs to the gate row
         // 16.2: the red line after step LEN — "where does the figure end", at a glance. The
@@ -3580,16 +3189,11 @@ void SynthyEditor::buildRack()
         // header. State lives HERE (the cursor, the timer's auto-flip and these hooks share it).
         d.paging.pageCount     = StepSequencer::kMaxSteps / StepSequencer::kPageSteps;
         d.paging.stepsPerPage  = StepSequencer::kPageSteps;   // pattern cells page by index (AD-14)
-        d.paging.getPage       = [this, lane] { return seqShownPage[(size_t) lane]; };
-        d.paging.setPage       = [this, lane](int p) { setSeqPage(lane, p, true); };
-        d.paging.playingPage   = [this, lane] { return seqPlayingPage(lane); };
-        d.paging.getFollow     = [this, lane] { return (bool) seqFollow[(size_t) lane]; };
-        d.paging.setFollow     = [this, lane](bool f)
-        {
-            seqFollow[(size_t) lane] = f;
-            if (f)   // re-latching jumps to the playing page and resumes following
-                if (const int p = seqPlayingPage(lane); p >= 0) setSeqPage(lane, p, false);
-        };
+        d.paging.getPage       = [this, lane] { return stepSeqPort.view.shownPage (lane); };
+        d.paging.setPage       = [this, lane](int p) { stepSeqPort.view.setPage (lane, p, true); };
+        d.paging.playingPage   = [this, lane] { return stepSeqPort.view.playingPage (lane); };
+        d.paging.getFollow     = [this, lane] { return stepSeqPort.view.follow (lane); };
+        d.paging.setFollow     = [this, lane](bool f) { stepSeqPort.view.setFollow (lane, f); };
         // Laufindex (maintainer 2026-09-02): live "step/LEN" beside the pager — at 768 steps
         // the playing-page dot alone no longer says where in the figure the playhead is.
         d.headerReadout = [this, lane, lenId = lid(pre, P::seqLength)]
@@ -3619,40 +3223,35 @@ void SynthyEditor::buildRack()
                                   [this] { return processor.getPercStep(); },
                                   [this](int lane) { processor.auditionPercLane(lane); },
                                   [this] { return processor.isPercRecording(); },    // 22.10: REC shown on the grid
-                                  [this] { return percRing; },                        // 16.6: the writing ring
+                                  [this] { return percPort.view.ring(); },                        // 16.6: the writing ring
                                   [this](int lane, int step)                          // 16.6: Shift + click sets it
                                   {
-                                      if (percGrid != nullptr && lane != percRingLane())
-                                          percGrid->selectLane(lane);
-                                      percSetRing(step);
+                                      if (percPort.view.grid != nullptr && lane != percPort.view.ringLane())
+                                          percPort.view.grid->selectLane(lane);
+                                      percPort.view.setRing (step);
                                   });
         // Module ↺ clears the grid too (AD-14): the cells are no parameters, so the frame's
         // parameter reset cannot reach them — and a reset that keeps the beat is no reset.
-        d.onReset = [this] { processor.getPatterns().perc.clear(); percStopRing(); };   // 16.6: and the ring ends
+        d.onReset = [this] { processor.getPatterns().perc.clear(); percPort.view.stopRing(); };   // 16.6: and the ring ends
         // 7.6: a plain ↺ brings the grid back as loaded (no snapshot ⇒ cleared, like factory).
         d.onPresetReset = [this]
         {
             auto& grid = processor.getPatterns().perc;
             if (! grid.restoreBaseline())
                 grid.clear();
-            percStopRing();   // 16.6
+            percPort.view.stopRing();   // 16.6
         };
         rackOwned.add(grid);   // typed pointer kept: the COPY latch below talks to PercGrid itself
-        percGrid = grid;       // 16.3: page flips push their window offset into the grid
+        percPort.view.grid = grid;       // 16.3: page flips push their window offset into the grid
         // Step pages (16.3): same A/B/C/D + FOLLOW as STEP SEQ. No paged body cells here — the
         // grid windows itself via setPageOffset — so a flip costs a repaint, not a rebuild.
         d.paging.pageCount    = PercSequencer::kMaxSteps / PercSequencer::kPageSteps;
         d.paging.stepsPerPage = PercSequencer::kPageSteps;
-        d.paging.getPage      = [this] { return percShownPage; };
-        d.paging.setPage      = [this](int p) { setPercPage(p, true); };
-        d.paging.playingPage  = [this] { return percPlayingPage(); };
-        d.paging.getFollow    = [this] { return percFollow; };
-        d.paging.setFollow    = [this](bool f)
-        {
-            percFollow = f;
-            if (f)
-                if (const int p = percPlayingPage(); p >= 0) setPercPage(p, false);
-        };
+        d.paging.getPage      = [this] { return percPort.view.shownPage(); };
+        d.paging.setPage      = [this](int p) { percPort.view.setPage (p, true); };
+        d.paging.playingPage  = [this] { return percPort.view.playingPage(); };
+        d.paging.getFollow    = [this] { return percPort.view.follow(); };
+        d.paging.setFollow    = [this](bool f) { percPort.view.setFollow (f); };
         // Step duplication (maintainer 2026-08-30, "3. bitte" = both): COPY latches a
         // column-stamp mode on the grid; x2 appends the pattern behind itself. Visible header
         // buttons, no context menu — the house rule.
@@ -3669,14 +3268,14 @@ void SynthyEditor::buildRack()
         if (! processor.isHostedByDaw())
             d.headerActions.push_back({ "REC",
                                         "Record the pads live: the pattern runs, every hit lands on its nearest step (overdub); STOP or REC again ends it",
-                                        {}, [this](bool on) { setPercRecording(on); },
+                                        {}, [this](bool on) { percPort.view.setRecording (on); },
                                         [this] { return processor.isPercRecording(); } });
         d.headerActions.push_back({ "COPY",
                                     "Copy a step column: click the source, then every target (right-click re-picks)",
                                     {}, [grid](bool on) { grid->setCopyMode(on); } });
         d.headerActions.push_back({ "x2",
                                     "Double the pattern: steps 1..LEN repeat behind themselves, LEN doubles",
-                                    [this] { doublePercPattern(); }, {} });
+                                    [this] { percPort.view.doublePattern(); }, {} });
         // MIDI ⇄ beat (16.5): STEP SEQ's two buttons, for the drums. The grid only - the kit stays.
         d.headerActions.push_back({ "LOAD MIDI",
                                     "Load a drum .mid as the beat (notes go to the lanes with that NOTE; the kit stays)",

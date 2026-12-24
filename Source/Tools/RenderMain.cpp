@@ -3114,6 +3114,282 @@ namespace
         editor.reset();
     }
 
+    // ---- Story 2.6: STEP SEQ's and PERC's view state, in the modules' files ----------------------------
+    // The write cursor, the writing ring, the pages and the preview were editor privates until 2.6 and
+    // had no check but the maintainer's hands. The views need no editor: a port of recorders is enough.
+    // Each rule below is a dated decision recorded in StepSeqPort.h / PercPort.h.
+    void sequencerViewChecks()
+    {
+        using namespace Parameters;
+        std::cout << "STEP SEQ and PERC view state without an editor: cursor, ring, pages, preview (Story 2.6)" << std::endl;
+        Rig r;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto& apvts = r.p->getAPVTS();
+        auto& store = r.p->getPatterns();
+        for (auto& f : store.steps) f.clear();
+        store.perc.clear();
+
+        struct Note { bool on; int ch, note; float vel; };
+        std::vector<Note> notes;
+        std::array<bool, 2> armedLane { false, false };
+        std::array<int, 2> playing { -1, -1 }, latch { -1, -1 };
+        int octave = 4, refreshes = 0, seqStarted = 0, percStarted = 0, percPlaying = -1;
+        double stepSec = 0.2;
+        bool percRec = false, percAccepts = true, percShown = true;
+        std::vector<std::pair<int, int>> percHits;
+
+        Modules::StepSeqPort sp;
+        Modules::PercPort pp;
+        sp.apvts           = &apvts;
+        sp.pattern         = [&store] (int l) -> StepPattern& { return store.steps[(size_t) l]; };
+        sp.playingStep     = [&playing] (int l) { return playing[(size_t) l]; };
+        sp.stepSeconds     = [&stepSec] (int) { return stepSec; };
+        sp.isLatched       = [&latch] (int l) { return latch[(size_t) l] >= 0; };
+        sp.latchRoot       = [&latch] (int l) { return latch[(size_t) l]; };
+        sp.setRecordArmed  = [&armedLane] (int l, bool on) { armedLane[(size_t) l] = on; };
+        sp.noteOn          = [&notes] (int ch, int n, float v) { notes.push_back ({ true, ch, n, v }); };
+        sp.noteOff         = [&notes] (int ch, int n) { notes.push_back ({ false, ch, n, 0.0f }); };
+        sp.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
+        sp.baseOctave      = [&octave] { return octave; };
+        sp.refreshReadouts = [&refreshes] { ++refreshes; };
+        sp.writingStarted  = [&] { ++seqStarted; percRec = false; pp.view.stopRing(); };   // as the editor wires it
+        pp.apvts           = &apvts;
+        pp.pattern         = &store.perc;
+        pp.playingStep     = [&percPlaying] { return percPlaying; };
+        pp.auditionLane    = [&percHits] (int l, int v) { percHits.push_back ({ l, v }); };
+        pp.isRecording     = [&percRec] { return percRec; };
+        pp.setRecording    = [&] (bool on) { if (on && ! percAccepts) return false; percRec = on; return true; };
+        pp.writingStarted  = [&] { ++percStarted; if (sp.view.cursor() >= 0) sp.view.stopCursor(); };
+        pp.view.shown      = [&percShown] { return percShown; };
+        auto& sv = sp.view;
+        auto& pv = pp.view;
+        auto K = [] (int code) { return juce::KeyPress (code); };
+        auto setB = [&] (const char* id, float v) { setParam (*r.p, bp + id, v); };
+
+        r.set (ID::seqOn, 1.0f); r.set (ID::seqLength, 4.0f);
+        setB (ID::seqOn, 1.0f);  setB (ID::seqLength, 16.0f);
+        sv.tick();   // the first tick takes the switches as they stand
+
+        // --- the cursor arms its lane; one cursor in the rack
+        sv.setCursor (0, 0);
+        expect (sv.cursor() == 0 && sv.cursorLane() == 0 && sv.isArmed() && armedLane[0] && ! armedLane[1] && seqStarted == 1,
+                "STEP SEQ: a cursor arms its lane and announces a writing surface");
+        sv.noteParked (60, -1); sv.tick();
+        auto& figA = store.steps[0];
+        auto& figB = store.steps[1];
+        expect (figA.pitch (0) == 12 && figA.on (0) && sv.cursor() == 1,
+                "STEP SEQ: a played note writes its offset from the octave's C (note 60 at octave 4 = +12), switches the step on, moves on");
+        expect (! notes.empty() && notes.back().on && notes.back().ch == SynthyProcessor::kAuditionChannel && notes.back().note == 60
+                && std::abs (notes.back().vel - 100.0f / 127.0f) < 1.0e-6f,
+                "STEP SEQ: the written note is heard on layer A's preview channel at the sequencer's 100");
+        latch[0] = 50; sv.noteParked (99, -1); sv.tick();
+        expect (figA.pitch (1) == 24, "STEP SEQ: with a latch the reference is the latched root; the offset is clamped to +24");
+        latch[0] = -1;
+        sv.noteParked (48, -1); sv.tick(); sv.noteParked (48, -1); sv.tick();
+        expect (sv.cursor() == 0 && figA.on (3), "STEP SEQ: past LEN the cursor is back on step 1 (2026-12-14)");
+
+        // --- a note played before the cursor was set is not written
+        sv.stopCursor();
+        expect (! sv.isArmed() && ! armedLane[0], "STEP SEQ: stopping disarms the lane");
+        figA.clear();
+        sv.noteParked (72, -1);
+        sv.setCursor (0, 0); sv.tick();
+        expect (! figA.on (0) && sv.cursor() == 0, "STEP SEQ: a note played before the cursor was set does not land in step 1");
+
+        // --- ENTER, Shift+ENTER, SPACE, BACKSPACE, the arrows, ESC
+        figA.setPitch (0, 7); figA.setAccent (0, true); figA.setGate (0, 50);
+        notes.clear(); stepSec = 0.2;
+        expect (sv.enter (false) && figA.on (0) && ! figA.accent (0) && figA.pitch (0) == 7 && sv.cursor() == 1,
+                "STEP SEQ: ENTER switches the step on, plain - an accent goes, the pitch stays (15.9)");
+        expect (sv.enter (true) && figA.on (1) && figA.accent (1) && ! notes.empty() && notes.back().vel == 1.0f,
+                "STEP SEQ: Shift+ENTER switches it on accented, previewed hot");
+        figA.setPitch (2, 5); figA.setOn (2, true);
+        expect (sv.key (K (juce::KeyPress::spaceKey)) && ! figA.on (2) && figA.pitch (2) == 5 && sv.cursor() == 3,
+                "STEP SEQ: SPACE switches the step off (a rest), keeps its pitch, moves on (2026-08-11)");
+        figA.setPitch (2, 5); figA.setOn (2, true);
+        expect (sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 2 && ! figA.on (2) && figA.pitch (2) == 5,
+                "STEP SEQ: BACKSPACE steps back and switches that step off, the pitch survives");
+        sv.setCursor (0, 0);
+        const bool on0 = figA.on (0);
+        expect (sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 0 && figA.on (0) == on0,
+                "STEP SEQ: BACKSPACE on step 1 is taken and changes nothing");
+        expect (sv.key (K (juce::KeyPress::leftKey)) && sv.cursor() == 0, "STEP SEQ: LEFT stops at step 1");
+        sv.setCursor (0, 3);
+        expect (sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 3, "STEP SEQ: RIGHT stops at LEN");
+        expect (! sv.key (K (juce::KeyPress::upKey)) && ! sv.key (K (juce::KeyPress::downKey)),
+                "STEP SEQ: UP / DOWN are not the cursor's - the octave keys keep them");
+        expect (sv.key (K (juce::KeyPress::escapeKey)) && sv.cursor() < 0, "STEP SEQ: ESC ends the writing");
+        expect (! sv.enter (false) && ! sv.key (K (juce::KeyPress::spaceKey)) && ! sv.key (K (juce::KeyPress::escapeKey)),
+                "STEP SEQ: without a cursor no key is taken");
+
+        // --- the gate preview (2026-10-10): gate % of the step, TIE / SLIDE one step
+        auto ticksUntilOff = [&]
+        {
+            notes.clear();
+            int n = 0;
+            for (; n < 400; ++n)
+            {
+                sv.tick();
+                if (! notes.empty() && ! notes.back().on) return n + 1;
+            }
+            return -1;
+        };
+        stepSec = 1.0;
+        sv.auditionGated (0, 0, false, 50);
+        const int half = ticksUntilOff();
+        sv.auditionGated (0, 0, false, StepPattern::kGateSlide);
+        const int full = ticksUntilOff();
+        expect (half == 15 && full == 30, ("STEP SEQ: the gate preview lasts gate % of the step (50 % of 1 s = 15 ticks, SLIDE = 30) - got "
+                                           + juce::String (half) + " / " + juce::String (full)).toRawUTF8());
+        sv.audition (1, 0, true, false);
+        expect (! notes.empty() && notes.back().ch == SynthyProcessor::kAuditionChannelB, "STEP SEQ: layer B's step previews on B's channel (21.8)");
+        sv.stopAudition();
+
+        // --- the other lane takes the cursor; a pinned keyboard writes into its own layer only (22.20)
+        sv.setCursor (0, 0);
+        sv.noteParked (60, -1);
+        sv.setCursor (1, 2);
+        expect (! armedLane[0] && armedLane[1] && sv.cursorLane() == 1, "STEP SEQ: taking the cursor into B's figure disarms A");
+        sv.tick();
+        expect (! figB.on (2) && sv.cursor() == 2, "STEP SEQ: a note parked for A's figure does not land in B's");
+        sv.noteParked (60, 0); sv.tick();
+        expect (! figB.on (2), "STEP SEQ: a key of a keyboard pinned to A does not write into B's figure");
+        sv.noteParked (60, 1); sv.tick();
+        expect (figB.on (2) && sv.cursor() == 3, "STEP SEQ: a key of a keyboard pinned to B does");
+
+        // --- the switch edge ends the writing, off AND on; being off alone does not (2026-11-23)
+        setB (ID::seqOn, 0.0f); sv.tick();
+        expect (sv.cursor() < 0, "STEP SEQ: switching the module off ends the writing");
+        sv.setCursor (1, 0); sv.tick(); sv.noteParked (50, -1); sv.tick();
+        expect (sv.cursor() == 1 && figB.on (0), "STEP SEQ: writing into a module that is off is allowed");
+        setB (ID::seqOn, 1.0f); sv.tick();
+        expect (sv.cursor() < 0, "STEP SEQ: switching it on ends the writing too");
+
+        // --- pages (16.3)
+        r.set (ID::seqLength, 200.0f);
+        sv.setCursor (0, 100);
+        expect (sv.shownPage (0) == 2 && sv.follow (0), "STEP SEQ: the shown page follows the cursor; FOLLOW stays latched");
+        playing[0] = 10; sv.tick();
+        expect (sv.shownPage (0) == 2, "STEP SEQ: FOLLOW does not flip the page away under the cursor");
+        sv.stopCursor(); sv.tick();
+        expect (sv.shownPage (0) == 0, "STEP SEQ: without a cursor FOLLOW shows the playing page");
+        sv.setPage (0, 3, true); sv.tick();
+        expect (sv.shownPage (0) == 3 && ! sv.follow (0), "STEP SEQ: a page button pauses FOLLOW");
+        sv.setFollow (0, true);
+        expect (sv.shownPage (0) == 0 && sv.follow (0), "STEP SEQ: re-latching FOLLOW jumps to the playing page");
+        playing[0] = -1;
+
+        // --- the note boxes are re-texted when the reference moves
+        sv.tick();
+        const int before = refreshes;
+        sv.tick();
+        const bool quiet = refreshes == before;
+        octave = 5; sv.tick();
+        const bool onOctave = refreshes == before + 1;
+        latch[1] = 40; sv.tick();
+        expect (quiet && onOctave && refreshes == before + 2 && sv.pitchReference (0) == 60 && sv.pitchReference (1) == 40,
+                "STEP SEQ: the note boxes are re-texted when the octave or a latch moves the reference, not otherwise");
+        latch[1] = -1; octave = 4;
+
+        // --- shutdown
+        sv.setCursor (0, 0); sv.audition (0, 0, true);
+        notes.clear(); sv.shutdown();
+        expect (! armedLane[0] && ! armedLane[1] && notes.size() == 1 && ! notes[0].on, "STEP SEQ: a closing window leaves no lane armed and no preview sounding");
+        sv.stopCursor();
+
+        // ================= PERC =================
+        auto& beat = store.perc;
+        r.set (ID::percOn, 1.0f); r.set (ID::percLength, 4.0f); r.set (ID::percLane, 2.0f); r.set (ID::percVel, 0.0f);
+        pv.tick();
+        sv.setCursor (0, 1);
+        const int startedBefore = percStarted;
+        pv.setRing (1);
+        expect (pv.ring() == 1 && sv.cursor() < 0 && percStarted == startedBefore + 1, "PERC: setting the ring ends STEP SEQ's cursor - one writing surface");
+        sv.setCursor (0, 0);
+        expect (pv.ring() < 0, "PERC: a STEP SEQ cursor ends the ring");
+        sv.stopCursor();
+
+        pv.setRing (0);
+        percHits.clear();
+        expect (pv.enter (false) && beat.velocity (1, 0) == 127 && pv.ring() == 1 && percHits.size() == 1 && percHits[0] == std::make_pair (1, 127),
+                "PERC: ENTER writes a full hit into the selected lane's cell, sounds it, moves on");
+        expect (pv.enter (true) && beat.velocity (1, 1) == 64 && percHits.back().second == 127,
+                "PERC: Shift+ENTER writes a soft hit; with VEL off it is heard at full strength");
+        r.set (ID::percVel, 1.0f);
+        pv.setRing (1); pv.enter (true);
+        expect (percHits.back().second == 64, "PERC: with VEL on the soft hit is heard soft");
+        const auto hitsBefore = percHits.size();
+        expect (pv.key (K (juce::KeyPress::spaceKey)) && beat.velocity (1, 2) == 0 && percHits.size() == hitsBefore && pv.ring() == 3,
+                "PERC: SPACE writes a rest, silently");
+        pv.enter (false);
+        expect (pv.ring() == 0, "PERC: past LEN the ring is back on step 1");
+        pv.setRing (2);
+        expect (pv.key (K (juce::KeyPress::backspaceKey)) && pv.ring() == 1 && beat.velocity (1, 1) == 0, "PERC: BACKSPACE steps back and clears that cell");
+        expect (pv.key (K (juce::KeyPress::rightKey)) && pv.key (K (juce::KeyPress::rightKey)) && pv.key (K (juce::KeyPress::rightKey)) && pv.ring() == 3,
+                "PERC: RIGHT stops at LEN");
+        r.set (ID::percLane, 1.0f);
+        expect (pv.key (K (juce::KeyPress::upKey)) && pv.ring() == 3, "PERC: UP on lane 1 is taken and goes nowhere (2026-12-14)");
+        r.set (ID::percLane, 8.0f);
+        expect (pv.key (K (juce::KeyPress::downKey)) && pv.ring() == 3, "PERC: DOWN on lane 8 likewise");
+        expect (pv.key (K (juce::KeyPress::escapeKey)) && pv.ring() < 0 && ! pv.key (K (juce::KeyPress::escapeKey)) && ! pv.enter (false),
+                "PERC: ESC ends the ring; without a ring no key is taken");
+
+        // --- the ring ends: switched, LEN below it, hidden
+        r.set (ID::percOn, 0.0f); pv.tick();
+        pv.setRing (1); pv.tick();
+        expect (pv.ring() == 1, "PERC: the ring may be set while PERC is off");
+        r.set (ID::percOn, 1.0f); pv.tick();
+        expect (pv.ring() < 0, "PERC: switching PERC ends the ring");
+        pv.setRing (3); r.set (ID::percLength, 3.0f); pv.tick();
+        expect (pv.ring() < 0, "PERC: LEN falling to the ring's step ends it");
+        pv.setRing (1); percShown = false; pv.tick();
+        expect (pv.ring() < 0, "PERC: a hidden PERC ends the ring - an unseen ring takes no keys");
+        percShown = true;
+
+        // --- pages
+        r.set (ID::percLength, 200.0f);
+        pv.setRing (100);
+        percPlaying = 10; pv.tick();
+        expect (pv.shownPage() == 2 && pv.follow(), "PERC: the page follows the ring and stays with it while the pattern plays elsewhere");
+        pv.stopRing(); pv.tick();
+        expect (pv.shownPage() == 0, "PERC: without a ring FOLLOW shows the playing page");
+        pv.setPage (3, true); pv.tick();
+        const bool paused = pv.shownPage() == 3 && ! pv.follow();
+        pv.setFollow (true);
+        expect (paused && pv.shownPage() == 0, "PERC: a page button pauses FOLLOW; re-latching jumps to the playing page");
+        percPlaying = -1;
+
+        // --- live recording: one place, and only an accepted start is a writing surface (22.10)
+        sv.setCursor (0, 0);
+        percAccepts = false; pv.setRecording (true);
+        expect (sv.cursor() == 0 && ! percRec, "PERC: a refused recording leaves STEP SEQ's cursor");
+        percAccepts = true; pv.setRecording (true);
+        expect (sv.cursor() < 0 && percRec, "PERC: an accepted recording ends it");
+        sv.setCursor (0, 0);
+        expect (! percRec, "PERC: a STEP SEQ cursor ends the recording");
+        pv.setRecording (true); const int s0 = percStarted; pv.setRecording (false);
+        expect (! percRec && percStarted == s0, "PERC: ending a recording is no writing surface");
+        sv.stopCursor();
+
+        // --- x2 (2026-08-30): the pattern behind itself, strengths kept (22.10), partial at the cap
+        beat.clear();
+        r.set (ID::percLength, 4.0f);
+        beat.setVelocity (0, 0, 127); beat.setVelocity (3, 2, 64);
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == 8 && beat.velocity (0, 4) == 127 && beat.velocity (3, 6) == 64 && beat.velocity (0, 5) == 0,
+                "PERC: x2 repeats the pattern behind itself, strengths kept, LEN doubled");
+        beat.clear();
+        r.set (ID::percLength, 500.0f);
+        beat.setVelocity (0, 0, 127); beat.setVelocity (0, 300, 127);
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == PercSequencer::kMaxSteps && beat.velocity (0, 500) == 127 && beat.velocity (0, 767) == 0,
+                "PERC: x2 short of the cap copies what still fits");
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == PercSequencer::kMaxSteps, "PERC: x2 at the cap does nothing");
+        beat.clear();
+        for (auto& f : store.steps) f.clear();
+    }
+
     // ---- Two module rules that live in editor closures today (Story 2.5, Stage 0) ----------------------
     // Written BEFORE the bodies move out of the editor, against the descriptors the editor builds: the
     // SAMPLER's pick rule (a mapped set is an instrument) and the WAVETABLE's reset rule. They touch only
@@ -10500,6 +10776,7 @@ int main (int argc, char* argv[])
         mpkDisplayChecks();
         controlChecks();
         genericPathChecks();
+        sequencerViewChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
