@@ -76,7 +76,6 @@ namespace Modules
         std::function<bool (bool on)> setRecording;                  // false = refused (PERC is off)
         std::function<void (bool)> hold;                             // the STOP latch
         std::function<bool()> isHeld;
-        std::function<void()> cancelPendingKit;                      // a hand pick of KIT ends a preset's pending kit restore
         std::function<void()> loadMidi, saveMidi;                    // the file dialogs and their messages (16.5)
         std::function<void()> writingStarted;                        // a ring was set / a recording began: one writing surface in the rack
 

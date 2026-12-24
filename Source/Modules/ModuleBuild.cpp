@@ -20,6 +20,8 @@
 #include "LayersBind.h"
 #include "PresetBankBind.h"
 #include "DisplayBind.h"
+#include "StepSeqBind.h"
+#include "PercBind.h"
 
 namespace Modules
 {
@@ -69,9 +71,13 @@ namespace Modules
         return order;
     }
 
-    const juce::StringArray& notYetFromSpec()
+    void buildRack (ModuleHost& layerA, ModuleHost& layerB, const RackSink& sink)
     {
-        static const juce::StringArray ids { "stepseq", "perc" };   // Story 2.6
-        return ids;
+        const auto specs = all();
+        for (const bool b : { false, true })
+            for (const auto& id : rackOrder())
+                for (const auto& spec : specs)
+                    if (spec.id == id && (! b || spec.layered))
+                        sink (buildModuleDescriptor (spec, b ? layerB : layerA), spec, b);
     }
 }

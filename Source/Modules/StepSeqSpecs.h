@@ -30,6 +30,8 @@
 // (legato), which is how the measured reference is played and why it is the default.
 namespace Modules
 {
+    void bindStepSeq (rack::ModuleDescriptor&, ModuleHost&);   // StepSeqBind.h
+
     inline ModuleSpec stepSeq()
     {
         ModuleSpec m;
@@ -90,6 +92,7 @@ namespace Modules
         m.bodyOrder.insert (m.bodyOrder.end(), { "seqSync", "seqRate", "" });   // spacer (TARGET until 21.8)
         for (int s = 25; s <= StepSequencer::kPageSteps; ++s) m.bodyOrder.push_back ("step:" + juce::String (s));
         m.bodyOrder.insert (m.bodyOrder.end(), { "seqLength", "seqGate", "seqAccent", "" });
+        m.bind = &bindStepSeq;
         return m;
     }
 }

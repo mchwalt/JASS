@@ -3002,7 +3002,7 @@ namespace
 
     void genericPathChecks()
     {
-        std::cout << "Every module down one path: order, the list of modules not moved yet, headless == editor (Story 2.5)" << std::endl;
+        std::cout << "Every module down one path: order, every frame from its own files, headless == editor (Stories 2.5, 2.6)" << std::endl;
         const juce::String bp (Modules::kLayerBPrefix);
         Rig r;
         struct Seen { juce::String id; bool layerB, fromSpec; juce::String dump; };
@@ -3016,32 +3016,50 @@ namespace
 
         const auto specs = Modules::all();
         const auto& order = Modules::rackOrder();
-        const auto& pending = Modules::notYetFromSpec();
 
-        juce::StringArray allIds, layeredOrder, seenA, seenB, unstampedA, unstampedB, pendingB;
+        juce::StringArray allIds, layeredOrder, seenA, seenB, unstamped;
         for (const auto& m : specs) allIds.add (m.id);
         for (const auto& id : order)
             for (const auto& m : specs)
-                if (m.id == id && m.layered) { layeredOrder.add (id); if (pending.contains (id)) pendingB.add (id); }
+                if (m.id == id && m.layered) layeredOrder.add (id);
         for (const auto& s : seen)
         {
             const juce::String id = s.layerB ? s.id.substring (bp.length()) : s.id;
             (s.layerB ? seenB : seenA).add (id);
-            if (! s.fromSpec) (s.layerB ? unstampedB : unstampedA).add (id);
+            if (! s.fromSpec) unstamped.add (s.id);
         }
         auto sameSet = [] (juce::StringArray a, juce::StringArray b) { a.sort (false); b.sort (false); return a == b; };
 
         expect (sameSet (order, allIds) && order.size() == allIds.size() && order[0] == "presets", "rackOrder() names every module of all() once, PRESETS first");
         expect (seenA == order,        "layer A's frames reach the rack in rackOrder()");
         expect (seenB == layeredOrder, "layer B's frames: the patch modules, in the same order");
-        expect (sameSet (unstampedA, pending) && sameSet (unstampedB, pendingB),
-                ("built outside the generic path: exactly notYetFromSpec() (" + juce::String (pending.size()) + " modules) - the editor: "
-                 + unstampedA.joinIntoString (" ")).toRawUTF8());
-        bool pendingKnown = true;
-        for (const auto& id : pending) pendingKnown = pendingKnown && allIds.contains (id);
-        expect (pendingKnown, "notYetFromSpec() names real modules only");
+        expect (unstamped.isEmpty() && seen.size() == (size_t) (order.size() + layeredOrder.size()),
+                ("every frame of the rack was built by the generic path (" + juce::String ((int) seen.size()) + " frames)"
+                 + (unstamped.isEmpty() ? juce::String() : " - built elsewhere: " + unstamped.joinIntoString (" "))).toRawUTF8());
 
-        // The module files alone, no editor: the same descriptor.
+        // The module files alone, no editor: the same descriptor. The ports are declared before the
+        // hosts: a host owns the components the modules built (PERC's grid runs a timer on its port).
+        Modules::StepSeqPort seq;
+        seq.apvts = &r.p->getAPVTS();
+        seq.pattern         = [&r] (int l) -> StepPattern& { return r.p->getPatterns().steps[(size_t) l]; };
+        seq.playingStep     = [] (int) { return -1; };
+        seq.stepSeconds     = [] (int) { return 0.2; };
+        seq.isLatched       = [] (int) { return false; };
+        seq.latchRoot       = [] (int) { return -1; };
+        seq.setRecordArmed  = [] (int, bool) {};
+        seq.noteOn          = [] (int, int, float) {};
+        seq.noteOff         = [] (int, int) {};
+        seq.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
+        seq.baseOctave      = [] { return 4; };   // the editor's start octave: the note boxes read the same
+        Modules::PercPort perc;
+        perc.apvts = &r.p->getAPVTS();
+        perc.pattern      = &r.p->getPatterns().perc;
+        perc.playingStep  = [] { return -1; };
+        perc.auditionLane = [] (int, int) {};
+        perc.isRecording  = [] { return false; };
+        perc.setRecording = [] (bool) { return false; };
+        perc.hold         = [] (bool) {};
+        perc.isHeld       = [] { return false; };
         HeadlessModuleHost hostA (*r.p, {}), hostB (*r.p, bp);
         // The instrument's side of the ports, without an instrument: recorders and the two components
         // a host provides (the keys and the wheels need the processor; the Rig has one).
@@ -3055,12 +3073,11 @@ namespace
         Modules::KeyboardPort keyboard;     keyboard.keyboard = &keys; keyboard.wheels = &wheels;
         keyboard.setHold = [] (bool) {}; keyboard.isHoldOn = [] { return false; };
         for (auto* h : { &hostA, &hostB })
-        { h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture); h->serve (&keyboard); }
+        { h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture); h->serve (&keyboard); h->serve (&seq); h->serve (&perc); }
         juce::StringArray differs;
         int compared = 0;
         for (const auto& m : specs)
         {
-            if (pending.contains (m.id)) continue;
             for (int li = 0; li < (m.layered ? 2 : 1); ++li)
             {
                 auto d = Modules::buildModuleDescriptor (m, li == 0 ? hostA : hostB);
@@ -3073,7 +3090,7 @@ namespace
                 ++compared;
             }
         }
-        expect (differs.isEmpty() && compared > 0,
+        expect (differs.isEmpty() && compared == (int) seen.size(),
                 (juce::String (compared) + " descriptors built without an editor equal the editor's, field for field" + (differs.isEmpty() ? juce::String() : " - differ: " + differs.joinIntoString (" "))).toRawUTF8());
 
         // A port is the module's: what it registers and what it asks for arrives.
@@ -3087,6 +3104,7 @@ namespace
             }
         expect (pluckWired && layers.selector != nullptr && bank.panel != nullptr,
                 "ports: PLUCK reaches the host's KarplusPort; LAYERS and PRESETS registered their components");
+        expect (perc.moduleId == "perc" && perc.view.grid != nullptr, "ports: PERC told its id and registered its step field");
 
         // P-MOD-5: a control on a parameter the module does not own is declared; every declared id exists.
         juce::StringArray undeclared, unknown;
@@ -3094,7 +3112,6 @@ namespace
         {
             for (const auto& f : m.foreign)
                 if (r.p->getAPVTS().getParameter (f.paramId) == nullptr) unknown.add (m.id + ":" + f.paramId);
-            if (pending.contains (m.id)) continue;
             auto d = Modules::buildModuleDescriptor (m, hostA);
             for (const auto& el : d.body)
             {

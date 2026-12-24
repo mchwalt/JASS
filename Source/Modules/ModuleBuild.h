@@ -21,7 +21,9 @@ namespace Modules
     // not know. Layer A's pass takes all of it, layer B's pass the patch modules in the same order.
     const juce::StringArray& rackOrder();
 
-    // Module ids the editor still builds by hand. The rule has no exception - this is the visible,
-    // shrinking remainder of the move (Story 2.5 ends with "stepseq" and "perc", Story 2.6 with none).
-    const juce::StringArray& notYetFromSpec();
+    // The whole rack: every module of rackOrder() for layer A, then the patch modules in the same
+    // order for layer B (AD-16: B's frames are placed by A's layout entry). The sink gets each
+    // descriptor with its spec; `layerB` says which pass it came from.
+    using RackSink = std::function<void (rack::ModuleDescriptor, const ModuleSpec&, bool layerB)>;
+    void buildRack (ModuleHost& layerA, ModuleHost& layerB, const RackSink& sink);
 }
