@@ -7,6 +7,8 @@
 // Defaults are the pre-AD-16 instrument: Single on A, A at unity.
 namespace Modules
 {
+    void bindLayers (rack::ModuleDescriptor&, ModuleHost&);   // LayersBind.h
+
     inline ModuleSpec layers()
     {
         ModuleSpec m;
@@ -35,6 +37,7 @@ namespace Modules
         m.params[0].showInBody = false;    // layerMode: the keyboard's SPLIT button writes it
         m.params[2].showInBody = false;    // layerFocus: the A / B selector (a display) writes it
         m.bodyOrder = { "splitNote", "layerALevel", "layerAPan", "layerBLevel", "layerBPan" };
+        m.bind = &bindLayers;
         return m;
     }
 }

@@ -264,32 +264,38 @@ ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
   rack; it also asserts that the frames built outside the path are exactly
   `Modules::notYetFromSpec()`.
 
-**Not moved yet** (Story 2.5 in progress; the list is `notYetFromSpec()`, the
-code is still in `SynthyEditor::buildRack()`): PRESETS, LAYERS, OSC 1-3,
-STRING - KARPLUS, WAVETABLE, SAMPLER, ENVELOPE - ADSR, OSCILLOSCOPE, SPECTRUM,
-KEYBOARD, STEP SEQ, PERC. For these the notes below still apply. Moved: every
-other module - among them STEREO, LFO 1-4, ARP, DELAY, CROSS MOD, GRAIN and MOD
-MATRIX, whose rules now live in their `*Bind.h`.
+- **Ports** are small structs a module declares in its own `<Name>Port.h`. The
+  instrument fills its side and offers it with `host.serve (&port)`; the module
+  asks with `host.port<T>()`. A port goes both ways: `KarplusPort` (the module
+  asks for the pluck), `LayersPort` and `PresetBankPort` (the module registers
+  its component so the keys 1 / 2 and F1-F12 reach it), `CapturePort` (the
+  output capture for OSCILLOSCOPE and SPECTRUM), `KeyboardPort` (the on-screen
+  keys and wheels - the only components a host provides - and HOLD).
+- **Foreign parameters (P-MOD-5):** `ModuleSpec::foreign` lists what a module
+  shows, reads or writes of another module (KEYBOARD shows the bend range of
+  both layers, GRAIN reads the SAMPLER's set, the SAMPLER's pick rule writes
+  `adsrOn` and `outputMode`, OSC and WAVETABLE read CROSS MOD's routing). The
+  selftest rejects a control on a parameter the module neither owns nor declares.
+
+**Not moved yet:** STEP SEQ and PERC (`Modules::notYetFromSpec()`, Story 2.6).
+Their bodies, pagers, header actions and the PERC grid are still assembled in
+`SynthyEditor::buildRack()`. Every other module is complete in its files.
 
 **Gotchas here:**
 
-- For hand-built modules the spec's `size`/`zone`/`helpId` are **ignored** —
-  the editor's `add()` helper re-derives the ID from the title
-  (lower-cased, alphanumerics only: `"STRING - KARPLUS"` → `"stringkarplus"`)
-  and sets the size itself (e.g. WAVETABLE spec says `W14H1`, editor uses
-  `W10H1`). Change size/body of these modules **in the editor**, not the spec.
-- The editor also registers factory-enable overrides:
-  `setFactoryEnableDefault(oscOn(i), 1.0)` for OSC 1–3 (their spec default is
+- A module's id is `ModuleSpec::id` - the `RackLayout.json` key. Its body order
+  is the controller knob numbering (22.5): change `bodyOrder` knowingly.
+- The editor registers factory-enable overrides:
+  `setFactoryEnableDefault(oscOn(i), 1.0)` for OSC 1-3 (their spec default is
   0 for preset compatibility, but the Init patch ships with them on).
-- A central hook in `addRackModule` installs the PAN-knob relevance predicate
-  on every knob whose `paramId` ends in `"Pan"` (inactive in Mono /
-  Pseudo-Stereo), unless the knob already has an explicit `activeWhen`.
-- The rules that depend on a layer prefix or an operand index (OSC 1–3:
+- `Modules::applySharedRules` greys every knob whose `paramId` ends in `"Pan"`
+  in Mono / Pseudo-Stereo, unless the module's bind already gave it an
+  `activeWhen` (LAYERS' balances, which are no generator PAN).
+- The rules that depend on a layer prefix or an operand index (OSC 1-3:
   SuperSaw VOICES / MIX, sine ROUND, WIDTH, CROSS MOD RATIO's FREQ; WAVETABLE
-  FREQ; RATIO in SYNC) are free functions in `Source/UI/rack/ActiveRules.h`.
-  The editor only calls them; `JASS_Render --selftest` (`activeRuleChecks`)
-  builds the same descriptors for A and B and asks the same predicates. Put a
-  new rule of that kind there, not in a lambda in `buildRack`.
+  FREQ; RATIO in SYNC) are free functions in `Source/UI/rack/ActiveRules.h`,
+  called by the binds and asked by `activeRuleChecks`.
+- A new `*Bind.h` is included in `ModuleBuild.cpp` - and nowhere else.
 
 ---
 
@@ -442,8 +448,12 @@ Rules:
    `setSampleRate(double)` + per-sample `process()`), embedded in
    `SynthVoice`, prepared in `prepareToPlay`. A new **`.cpp`** must be added
    to `target_sources` in `CMakeLists.txt`.
-5. Editor: `addRackModule(makeModuleDescriptor(Modules::<name>()))` — or a
-   hand-built descriptor if it needs displays/actions/dynamic combos.
+5. `ModuleBuild.cpp`: add the id to `Modules::rackOrder()` at its place. What
+   data cannot say (a greying rule, a list provider, an action, a display of
+   its own) goes into `<Name>Bind.h` (declared in the Specs header, included in
+   `ModuleBuild.cpp`), an instrument service into a `<Name>Port.h` - see §6.
+   Editor: one line, `addSpec(Modules::<name>())`, until Story 2.6 lets the
+   order list drive the walk. Never a descriptor assembled in the editor.
 6. Help texts `Resources/EN/<id>.md` + `Resources/DE/<id>.md` (CMake
    re-globs; build the help targets with `/t:Rebuild /nodeReuse:false`).
    A help page that belongs to no module (like `controller`, opened by the header's "?" via
@@ -474,10 +484,11 @@ Rules:
 ## 11. Known limitations / current quirks
 
 - `ModuleSpec::enabledWhen` / `onReset` / `extraBody` are declared but unused
-  by every spec — all non-pure UI lives in `buildRack()` (a spec cannot
-  capture `apvts`/`processor`).
+  by every spec - what they were meant for is done by `bind` (§6). Remove them
+  with Story 2.6.
 - `ModuleDescriptor::resetParams` is dead; reset derives from the body.
-- Spec `zone`/`helpId` are still ignored for the modules not moved yet (their `size` is true since Story 2.5) ([§6](#6-host-bind-and-ports)).
+- STEP SEQ and PERC are not on the generic path yet ([§6](#6-host-bind-and-ports), Story 2.6);
+  the editor still reaches a few modules by id (Space -> PLUCK, MASTER's host lock, the SET / KIT refresh).
 - `_bmad-output/project-context.md` predates the AppData rebrand and the
   format evolution (it still says `%AppData%\Synthy` and `kFormatVersion = 1`)
   — where it conflicts with this document, this document wins.

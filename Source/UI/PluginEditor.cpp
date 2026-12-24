@@ -3350,6 +3350,22 @@ void SynthyEditor::buildRack()
     // lists against what really reaches the rack.
     moduleHostA = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String());
     moduleHostB = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String (Modules::kLayerBPrefix));
+    // The instrument's side of the ports the modules declare (KarplusPort.h, ...): what only the
+    // editor or the processor can do. A module asks its host for its port; the host knows no module.
+    karplusPort.pluck         = [this] { processor.pluckString(); };
+    presetBankPort.loadSlot   = [this] (int i) { triggerPresetSlot (i); };
+    presetBankPort.assignSlot = [this] (int i) { assignPresetSlot (i); };
+    presetBankPort.resetBank  = [this] { resetPresetBank(); };
+    capturePort.capture       = &processor.getWaveformCapture();
+    keyboardPort.keyboard     = keyboard.get();
+    keyboardPort.wheels       = wheels.get();
+    keyboardPort.setHold      = [this] (bool on) { processor.setHold (on); };
+    keyboardPort.isHoldOn     = [this] { return processor.isHoldOn(); };
+    for (auto* h : { moduleHostA.get(), moduleHostB.get() })
+    {
+        h->serve (&karplusPort); h->serve (&layersPort); h->serve (&presetBankPort);
+        h->serve (&capturePort); h->serve (&keyboardPort);
+    }
     auto addSpec = [this, &pre] (const ModuleSpec& spec)
     {
         auto d = Modules::buildModuleDescriptor (spec, pre.isEmpty() ? *moduleHostA : *moduleHostB);
@@ -3357,15 +3373,6 @@ void SynthyEditor::buildRack()
         else               rackBody->addLayerBModule (spec.id, std::move (d));
     };
 
-    // small builders to keep the descriptor list readable
-    auto K = [](juce::String id, juce::String lbl) { return Knob{ std::move(id), std::move(lbl) }; };
-    auto C = [](juce::String id, juce::String lbl, juce::StringArray items)
-             { return Combo{ std::move(id), std::move(lbl), std::move(items) }; };
-    // Story 1.4 (verification wiring; folded into the real descriptors in 1.5/2.2):
-    // a knob tagged as an LFO ring target …
-    auto Kmod = [](juce::String id, juce::String lbl, ModTarget mt)
-             { Knob k{ std::move(id), std::move(lbl) }; k.modTarget = mt; return k; };
-    // (Kfreq — the FREQ display-transform helper — is now in OscSpecs.h via freqDisplay.)
 
     // A free-running knob is meaningless while its module is tempo-synced: SYNC other than "Free"
     // means the division decides and the DSP ignores the knob entirely. Grey it out instead of
@@ -3382,23 +3389,6 @@ void SynthyEditor::buildRack()
                     k->activeWhen = [sync] { return sync != nullptr && (int) sync->load() == 0; };
     };
 
-    auto add = [&](Rack::Zone zone, SizeClass sc, ModuleType type, juce::String title,
-                   juce::String enableParam, std::vector<BodyElement> body,
-                   std::function<void()> onReset = {}, bool visualOnly = false,
-                   bool defaultVisible = true)
-    {
-        ModuleDescriptor d;
-        d.sizeClass = sc; d.type = type; d.visualOnly = visualOnly;
-        d.defaultVisible = defaultVisible;   // false = hidden until switched on (stock rack = Init set)
-        // Stable slug from the title (e.g. "OSC 1" -> "osc1") — the RackLayout key for
-        // show/hide + drag-drop (AD-10). Derived once here so every module gets one.
-        d.id = title.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
-        d.title = std::move(title);
-        d.defaultZone = zone;   // AD-10: zone declared on the descriptor
-        d.enableParam = std::move(enableParam); d.body = std::move(body);
-        d.onReset = std::move(onReset);   // extra non-param reset (e.g. scope time-base)
-        addRackModule(std::move(d));
-    };
 
 
     // ---- MASTER BUS (top row; PROTOTYPE: decisions A+B) ----
@@ -3411,28 +3401,7 @@ void SynthyEditor::buildRack()
     // injected as a Display. The 12 slot assignments are a GLOBAL app setting (PresetIO), not
     // per-preset; they are loaded here and re-persisted whenever a slot is (re)assigned. Added
     // FIRST so it is the left-most MASTER BUS module (it is left-aligned; the others hug the right).
-    {
-        auto* panel = new PresetBankPanel();
-        presetBank = panel;
-        rackOwned.add(panel);
-        presetSlots = PresetIO::loadPresetBanks();
-        // Defensive: enforce uniqueness in case the file ever holds duplicates (hand-edited / older).
-        // Keep the first occurrence, clear later ones; self-heal the file if anything changed.
-        bool deduped = false;
-        for (int a = 0; a < (int) presetSlots.size(); ++a)
-            if (presetSlots[(size_t) a].isNotEmpty())
-                for (int b = a + 1; b < (int) presetSlots.size(); ++b)
-                    if (presetSlots[(size_t) b] == presetSlots[(size_t) a])
-                    { presetSlots[(size_t) b].clear(); deduped = true; }
-        if (deduped) PresetIO::savePresetBanks(presetSlots);
-        panel->setAllAssignments(presetSlots);
-        panel->onLoadSlot   = [this](int i) { triggerPresetSlot(i); };
-        panel->onAssignSlot = [this](int i) { assignPresetSlot(i); };
-        // The module's ↺ restores the factory F-key bank — the bank is this module's content,
-        // and the header RESET reaches it through the sum of all module resets.
-        add(Rack::Zone::MasterBus, SizeClass::W8H1, ModuleType::Processor, "PRESETS",
-            P::presetBankOn, { Display{ panel, 8 } }, [this] { resetPresetBank(); });
-    }
+    addSpec(Modules::presetBank());   // the panel: PresetBankBind.h; its assignments are read below, after the rack is built
 
     addSpec(Modules::compressor());
     addSpec(Modules::stereo());   // its greying rules: StereoBind.h
@@ -3444,56 +3413,13 @@ void SynthyEditor::buildRack()
     // layer's level and balance. Loading a preset into a layer is the header's LOAD, which follows
     // the A/B selection (maintainer 2026-11-16) — no extra load/copy buttons here. No module
     // enable: A's level and the selection matter with B off too, so nothing here may dim.
-    {
-        ModuleDescriptor d;
-        d.id = "layers"; d.title = "LAYERS";
-        d.pinnedOnReset = true;   // back on screen after every reset (maintainer 2026-11-16)
-        d.sizeClass = SizeClass::W10H1; d.type = ModuleType::Processor;
-        d.defaultZone = Rack::Zone::MasterBus;
-        auto* selector = new LayerSelector (apvts);
-        selector->getProperties().set ("noControllerTouch", true);   // 22.23: switching the view marks nothing
-        rackOwned.add (selector);
-        layerSelector = selector;   // keys 1 / 2 press its buttons
-        Knob split = K (P::splitNote, "SPLIT");
-        split.alwaysFine = true;   // a key is aimed at, one semitone at a time (maintainer 2026-11-16)
-        split.textFromValue = [] (double v) { return juce::MidiMessage::getMidiNoteName (juce::roundToInt (v), true, true, 4); };
-        split.tooltipFromValue = [] (double v)
-        {
-            const int n = juce::roundToInt (v);
-            return juce::MidiMessage::getMidiNoteName (n, true, true, 4) + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (n)
-                 + " - keys below go to B";
-        };
-        Knob aPan = K (P::layerAPan, "A PAN"), bPan = K (P::layerBPan, "B PAN");
-        aPan.activeWhen = [] { return true; };   // a layer balance is not a generator PAN: never gated by the output mode
-        bPan.activeWhen = [] { return true; };
-        d.body = {
-            Display { selector, 2 },
-            split,   // MODE is gone (maintainer 2026-11-23): A / B / A+B say what plays, SPLIT on the keyboard splits
-            K (P::layerALevel, "A LVL"), aPan,
-            K (P::layerBLevel, "B LVL"), bPan,
-        };
-        addRackModule (std::move (d));
-    }
+    addSpec(Modules::layers());   // the A / B selector, SPLIT, the balances: LayersBind.h
 
     // ---- GENERATORS ----
     // OSC 1-3 — spec-driven (OscSpecs.h). FREQ display-transform + AMP ring come from the spec.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
     for (int i = 1; i <= 3; ++i)
-    {
-        // The greying rules (SuperSaw VOICES / MIX, sine ROUND, WIDTH, CROSS MOD RATIO's FREQ) live in
-        // rack/ActiveRules.h, where the selftest asks them too.
-        auto d = makeModuleDescriptor(LS(Modules::osc(i)));
-        activeRules::injectOsc(d, apvts, pre, i, panKnobsActive);
-        // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
-        // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
-        // 12 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 10 knobs
-        // since 21.2), so the picture gets a row of its own. The capacity count (elementSlots) sees 11 + 12 = 23.
-        d.body.push_back(Display{ rackOwned.add(new OscWaveDisplay(apvts, juce::Colour(0xff22d3ee), i, pre)), 12 });
-        d.collapseTitle = "WAVE";
-        d.collapsedSize = SizeClass::W10H1;
-        d.startCollapsed = true;
-        addRackModule(std::move(d));
-    }
+        addSpec(Modules::osc(i));   // greying rules and the wave view: OscBind.h
     });
     // CROSS MOD now lives in the MODULATION zone (it shapes the oscillators, it is not a source).
     // Added below with the other modulators so its default within-zone position is natural.
@@ -3503,219 +3429,17 @@ void SynthyEditor::buildRack()
     addSpec(Modules::noise());
     });
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    add(Rack::Zone::Generators, SizeClass::W8H1, ModuleType::Generator, "STRING - KARPLUS", lid(pre, P::karplusOn),   // W8: PLUCK + 5 knobs incl. PAN
-        { Action{ "PLUCK", [this, pre] { processor.pluckString(); }, {} },
-          K(lid(pre, P::karplusFreq), "FREQ"),
-          // The rings (Story 2.5): the matrix has routed DAMP, STR and AMP all along - now the knobs show it.
-          Kmod(lid(pre, P::karplusDamping), "DAMP", ModTarget::KarplusDamping), Kmod(lid(pre, P::karplusStretch), "STR", ModTarget::KarplusStretch),
-          Kmod(lid(pre, P::karplusAmp), "AMP", ModTarget::KarplusAmp),   // AMP·PAN grouped last as the output stage (rack-wide convention)
-          Kmod(lid(pre, P::karplusPan), "PAN", ModTarget::KarplusPan) },   // Epic 10: stereo placement + auto-pan target
-        {}, /*visualOnly*/ false, /*defaultVisible*/ false);     // hidden until switched on (2026-10-03)
+    addSpec(Modules::string());   // PLUCK: KarplusBind.h
     });
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    Knob wtFreq = Kmod(lid(pre, P::wavetableFreq), "FREQ", ModTarget::WavetableFreq);
-    wtFreq.activeWhen = activeRules::wavetableFreqActive(apvts, pre);   // 21.15: greyed while a CROSS MOD RATIO drives the WAVETABLE
-    // BANK: item index == store index == param value, so the combo must bypass the
-    // ComboBoxAttachment (indexIsValue). With the attachment, 6 items were spread over the
-    // full 0..63 range: "Digital" wrote 13, "Vocal" 38 … and getBank() clamped every one of
-    // them to the LAST bank — all built-ins except Basic played Spectral (user-heard 2026-08-18).
-    Combo bankCombo{ lid(pre, P::wavetableBank), "BANK",
-                     std::function<juce::StringArray()>([] { return WavetableBankStore::instance().getNames(); }) };
-    bankCombo.indexIsValue = true;
-    // 22.9: reachable from a controller knob — the banks are in memory, a step loads nothing.
-    add(Rack::Zone::Generators, SizeClass::W10H1, ModuleType::Generator, "WAVETABLE", lid(pre, P::wavetableOn),   // W10: BANK+LOAD+7 knobs incl. FB+PAN (9 slots of 10)
-        { bankCombo,
-          FileAction{ "LOAD WAV",
-                      [this, bankId = lid(pre, P::wavetableBank)] (juce::File f)
-                      {
-                          int idx = WavetableBankStore::instance().loadWav(f);
-                          if (idx >= 0)
-                              if (auto* pr = processor.getAPVTS().getParameter(bankId))
-                                  pr->setValueNotifyingHost(pr->convertTo0to1((float) idx));
-                      },
-                      { juce::String(lid(pre, P::wavetableBank)) },   // refresh the BANK combo after load
-                      PresetIO::wavetablesFolder(), "*.wav",   // first run: the shipped examples folder
-                      /*pickDirectory*/ false, "wavetable" },  // then: wherever LOAD WAV last picked
-          Kmod(lid(pre, P::wavetablePosition), "POS", ModTarget::WavetablePosition), wtFreq,
-          Kmod(lid(pre, P::wavetableUniVoices), "VOICES", ModTarget::WavetableVoices), Kmod(lid(pre, P::wavetableUniDetune), "DETUNE", ModTarget::WavetableDetune),
-          Kmod(lid(pre, P::wavetableFeedback), "FB", ModTarget::WavetableFeedback),   // Self-FM depth (body order matches OSC: … DETUNE, FB, AMP, PAN)
-          Kmod(lid(pre, P::wavetableAmp), "AMP", ModTarget::WavetableAmp),   // AMP·PAN grouped last as the output stage (rack-wide convention)
-          Kmod(lid(pre, P::wavetablePan), "PAN", ModTarget::WavetablePan) },   // Epic 10: stereo placement + auto-pan target
-        [this, pre]   // ↺ (Shift) drops user-loaded banks → back to the standard list —
-        {             // unless the OTHER layer plays one of them (21.6 review)
-            const juce::String other = pre.isEmpty() ? juce::String (Modules::kLayerBPrefix) : juce::String();
-            auto& store = WavetableBankStore::instance();
-            if ((int) processor.getAPVTS().getRawParameterValue (other + P::wavetableBank)->load() < store.getBuiltInCount())
-                store.resetToBuiltIns();
-        },
-        /*visualOnly*/ false, /*defaultVisible*/ false);             // hidden until switched on (2026-10-03)
+    addSpec(Modules::wavetable());   // BANK, LOAD WAV, FREQ's greying, the reset rule: WavetableBind.h
     });
     // SAMPLER (Story 12.1) — recordings as a generator: dynamic SET combo over the session's
     // SampleBankStore + LOAD (which COPIES the file into %AppData%\JASS\Samples so presets can
     // re-resolve it by name). Hand-built body like WAVETABLE; default-HIDDEN like COMPRESSOR
     // (show via MODULES) so the GENERATORS zone stays compact.
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W12H1; d.type = ModuleType::Generator;
-        d.id = "sampler"; d.title = "SAMPLER";
-        d.defaultZone = Rack::Zone::Generators;
-        d.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set
-                                    // (maintainer 2026-10-03; visible from the start before)
-        d.enableParam = lid(pre, P::samplerOn);
-        // SET selects a STORE INDEX: bind by item index (indexIsValue), NOT via ComboBoxAttachment —
-        // that maps item positions across the whole 0..31 range and lands on the wrong sample
-        // (the classic combo-index bug class; found by ear: "Brass" played CH_01).
-        Combo setCombo{ lid(pre, P::samplerSet), "SET",
-                        std::function<juce::StringArray()>([] { return SampleBankStore::instance().getNames(); }) };
-        setCombo.indexIsValue = true;
-        // 22.9: reachable from a controller knob — the sets are in memory, a step loads nothing;
-        // a controller pick runs onUserSelect below like a mouse pick.
-        // Standard width (2 slots), NOT the 3 it used to claim for long set names like
-        // "SalamanderPiano" (user 2026-08-09: "beim SAMPLER ist die Combo noch zu breit").
-        // Since every combo is now capped at one width, a wider one just stands out. The
-        // full name still shows in the drop-down list; only the closed box may clip it.
-        // Side benefit: one content slot back makes the SAMPLER cells - and its knobs -
-        // a little larger (52 -> 56 px; still under the standard 62, accepted by the user).
-        // A mapped (multisample) set is a chromatic INSTRUMENT — Loop mode starts its notes at
-        // the shared loop phase, i.e. mid-sample, which no piano survives; and STRETCH buys
-        // nothing when every zone transposes at most a couple of semitones, while costing CPU,
-        // 60 ms engine lead and phase-vocoder character. When the USER picks a mapped set,
-        // MODE follows to One-Shot and STRETCH switches off (requests 2026-08-04); preset loads
-        // stay untouched (programmatic combo updates don't fire onUserSelect), and picking a
-        // single-sample set never flips anything back — loops keep their setting.
-        auto oneShotForMappedSet = [this, pre] (int setIdx)
-        {
-            // Picking a set by hand ends any pending restore (12.6): the user's choice is the
-            // one that must be saved, not the set a preset was still waiting for.
-            PresetIO::hooks(processor.getAPVTS()).pendingFor (lid(pre, P::samplerSet)).clear();
-            const auto* s = SampleBankStore::instance().getSet (setIdx);
-            if (s != nullptr && s->isMapped())
-            {
-                if (auto* pm = processor.getAPVTS().getParameter (lid(pre, P::samplerMode)))
-                    pm->setValueNotifyingHost (pm->convertTo0to1 (0.0f));   // One-Shot
-                if (auto* ps = processor.getAPVTS().getParameter (lid(pre, P::samplerStretch)))
-                    ps->setValueNotifyingHost (0.0f);                        // STRETCH off
-                // An instrument wants a note-off fade everywhere: lift REL off 0 so zones the
-                // .sfz left without ampeg_release (Splendid's mid range) fade too. Only from 0 —
-                // a deliberately set knob value survives the set switch; zones with own values
-                // ignore REL either way. (user request 2026-08-04)
-                if (auto* pr = processor.getAPVTS().getParameter (lid(pre, P::samplerRelease)))
-                    if (pr->getValue() <= 0.0f)
-                        pr->setValueNotifyingHost (pr->convertTo0to1 (2.16f));   // user's pick (by ear)
-                // ...and its tail must not be cut by the global ADSR: switch the ENVELOPE module
-                // off, but ONLY when the sampler is the sole active generator — in a hybrid
-                // preset the envelope belongs to the other generators too, and yanking it would
-                // gut the whole voice. Cross-module, but through APVTS only (AD-9); precedent:
-                // the mod matrix auto-enables source+target modules. (user request 2026-08-04)
-                auto isOn = [this, pre] (const juce::String& id)
-                { return *processor.getAPVTS().getRawParameterValue (id) > 0.5f; };
-                const bool otherGenOn = isOn (lid(pre, P::oscOn (1))) || isOn (lid(pre, P::oscOn (2))) || isOn (lid(pre, P::oscOn (3)))
-                                     || isOn (lid(pre, P::subOn)) || isOn (lid(pre, P::noiseOn))
-                                     || isOn (lid(pre, P::karplusOn)) || isOn (lid(pre, P::wavetableOn));
-                // The OUTPUT MODE is the instrument's: only when the other layer sounds nothing
-                // either (review 2026-11-18 — a B pick must not re-spatialise A's oscillators).
-                const juce::String other = pre.isEmpty() ? juce::String (Modules::kLayerBPrefix) : juce::String();
-                const bool otherLayerOn = isOn (other + P::oscOn (1)) || isOn (other + P::oscOn (2)) || isOn (other + P::oscOn (3))
-                                       || isOn (other + P::subOn) || isOn (other + P::noiseOn) || isOn (other + P::karplusOn)
-                                       || isOn (other + P::wavetableOn) || isOn (other + P::samplerOn);
-                if (! otherGenOn)
-                {
-                    if (auto* pa = processor.getAPVTS().getParameter (lid(pre, P::adsrOn)))
-                        pa->setValueNotifyingHost (0.0f);   // sampler governs its own tail (12.4)
-                    // ...and the output stage must not colour it: Stereo-Pan is the one mode
-                    // that renders a stereo recording untouched (hard L/R). Kunstkopf/Binaural
-                    // re-spatialise through HRIR/ITD — audibly wrong on a piano (user 2026-08-04);
-                    // Mono/Pseudo-Stereo sum the mic channels (comb). Same guard: sole generator.
-                    if (! otherLayerOn)
-                        if (auto* po = processor.getAPVTS().getParameter (lid(pre, P::outputMode)))
-                            po->setValueNotifyingHost (po->convertTo0to1 ((float) (int) OutputMode::StereoPan));
-                }
-            }
-        };
-        setCombo.onUserSelect = oneShotForMappedSet;
-        // Shared by LOAD (file or .sfz) and FOLDER (12.2): import via PresetIO (copies into
-        // %AppData%\JASS\Samples for preset portability), select on success, explain on failure.
-        auto importSource = [this, pre, oneShotForMappedSet] (juce::File f)
-        {
-            juce::String err;
-            const int idx = PresetIO::importSamplerSource(f, &err);
-            if (idx >= 0)
-            {
-                if (auto* pr = processor.getAPVTS().getParameter(lid(pre, P::samplerSet)))
-                    pr->setValueNotifyingHost(pr->convertTo0to1((float) idx));
-                oneShotForMappedSet(idx);   // importing an instrument is a user gesture too
-            }
-            else   // name the culprit — a generic limits lecture forces the user to guess
-                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                    "SAMPLER", "Could not load \"" + f.getFileName() + "\": " + err);
-        };
-        // ROOT applies only to single samples — a mapped (multisample) set carries its own root
-        // per zone, so the knob dims (per-knob relevance, like STEREO's WIDTH/TIME).
-        // 12.4: the sampler's own note-off fade — the fallback for zones whose .sfz brought no
-        // ampeg_release (those always win). When the loaded set carries one on EVERY zone, the
-        // knob cannot change anything: it then dims like ROOT does for mapped sets, and — user
-        // request 2026-08-08 — displays the release the instrument actually plays instead of its
-        // own inert value. Decoupled display (toDisplay/fromDisplay), so the shown number follows
-        // the SET; fromDisplay is identity because a dimmed knob cannot be dragged anyway.
-        Knob relKnob = K(lid(pre, P::samplerRelease), "REL");
-        auto currentSampleSet = [this, pre]
-        {
-            return SampleBankStore::instance().getSet(
-                static_cast<int>(*processor.getAPVTS().getRawParameterValue(lid(pre, P::samplerSet))));
-        };
-        relKnob.activeWhen = [currentSampleSet]
-        {
-            const auto* s = currentSampleSet();
-            return s == nullptr || ! s->ownsRelease();
-        };
-        relKnob.toDisplay = [currentSampleSet](double base, double)
-        {
-            const auto* s = currentSampleSet();
-            return (s != nullptr && s->ownsRelease()) ? (double) s->typicalRelease() : base;
-        };
-        relKnob.fromDisplay = [](double shown, double) { return shown; };
-
-        Knob rootKnob = K(lid(pre, P::samplerRoot), "ROOT");
-        rootKnob.activeWhen = [this, pre]
-        {
-            const auto* s = SampleBankStore::instance().getSet(
-                static_cast<int>(*processor.getAPVTS().getRawParameterValue(lid(pre, P::samplerSet))));
-            return s == nullptr || ! s->isMapped();
-        };
-        // ROOT is a key, so it reads as one: the box says "C4", the hover adds the MIDI number
-        // ("C4 · 60") — same convention as STEP SEQ and PERC NOTE (maintainer 2026-08-18).
-        // The stored value stays the note number; typing a number into the box still works.
-        rootKnob.textFromValue = [](double v)
-        { return juce::MidiMessage::getMidiNoteName(juce::roundToInt(v), true, true, 4); };
-        rootKnob.tooltipFromValue = [](double v)
-        {
-            const int note = juce::roundToInt(v);
-            return juce::MidiMessage::getMidiNoteName(note, true, true, 4)
-                 + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(note);   // "·" as UTF-8 escape (BOM-less file + MSVC = mojibake)
-        };
-        d.body = {
-            setCombo,
-            FileAction{ "LOAD", importSource,
-                        { juce::String(lid(pre, P::samplerSet)) },   // refresh the SET combo after load
-                        PresetIO::samplesFolder(), juce::String(SampleMapping::kAudioWildcard) + ";*.sfz",
-                        /*pickDirectory*/ false, "sampler" },   // reopens where LOAD/FOLDER last picked
-            // 12.2: import a whole folder as ONE multisample set (mapping derived from filenames
-            // "Name_C3.wav" — or from an .sfz found inside the folder).
-            FileAction{ "FOLDER", importSource,
-                        { juce::String(lid(pre, P::samplerSet)) },
-                        PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler" },
-            Combo{ lid(pre, P::samplerMode), "MODE", juce::StringArray{ "One-Shot", "Loop", "Reverse", "Rev-Loop" } },
-            // 12.3: pitch/time decoupling — grouped right beside MODE (both choose the playback
-            // regime); renders caption-above like the knobs (review feedback 2026-08-04).
-            Toggle{ lid(pre, P::samplerStretch), "STRETCH" },
-            rootKnob, K(lid(pre, P::samplerStart), "START"), K(lid(pre, P::samplerEnd), "END"),
-            K(lid(pre, P::samplerSpeed), "SPEED"),
-            relKnob,
-            Kmod(lid(pre, P::samplerLevel), "AMP", ModTarget::SamplerLevel),   // renamed from LEVEL (generator standard)
-            Kmod(lid(pre, P::samplerPan),   "PAN",   ModTarget::SamplerPan) };
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::sampler());   // SET, LOAD, FOLDER, the pick rule, REL and ROOT: SamplerBind.h
     });
     // GRAIN (Story 17.1), right after the SAMPLER whose SET it plays (rules and header read-out: GrainBind.h).
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
@@ -3730,20 +3454,7 @@ void SynthyEditor::buildRack()
     // It starts FOLDED — since the sequencers took the width, ADSR lives among the flat
     // modulators, and the curve is a look-up, not a thing to stare at (maintainer's call).
     patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W4U7; d.type = ModuleType::Modulator;
-        d.title = "ENVELOPE - ADSR";
-        d.id = d.title.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
-        d.defaultZone = Rack::Zone::Modulation;
-        d.enableParam = lid(pre, P::adsrOn);
-        d.body = { K(lid(pre, P::attack), "ATK"), K(lid(pre, P::decay), "DEC"), K(lid(pre, P::sustain), "SUS"), K(lid(pre, P::release), "REL"),
-                   Display{ rackOwned.add(new EnvelopeDisplay(apvts, juce::Colour(0xff22d3ee), pre)), 4 } };
-        d.collapseTitle = "CURVE";
-        d.collapsedSize = SizeClass::W4H1;
-        d.startCollapsed = true;
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::adsr());   // the curve: AdsrBind.h
     });
     // LFOs (indexed), ARP, GLIDE, PITCH ENV, MOD MATRIX — spec-driven. LFO 1 visible (id "lfo");
     // further LFOs hidden by default. MOD MATRIX builds its 4 SRC·DEST·AMT rows from the spec.
@@ -4103,29 +3814,8 @@ void SynthyEditor::buildRack()
     // one-parent rule). setShowTitle(false): the module header already shows the title.
     // Sharing the one WaveformCapture across instances is safe (updateSnapshot is idempotent
     // per frame). Sample rate reaches them via the capture (set in prepareToPlay).
-    auto* scope = new WaveformDisplay(processor.getWaveformCapture());
-    scope->setShowTitle(false);
-    scope->setEnableSource(apvts.getRawParameterValue(P::scopeOn));   // scopeOn off => freeze+blank
-    rackOwned.add(scope);
-    // visualOnly: the two VISUALIZATION modules are the only ones in the rack that nothing can be
-    // heard from, so hiding them frees their height for good (see ModuleDescriptor::visualOnly).
-    // Together they are one row of 2 units plus the zone header — measured at 286 px (1732 → 1446
-    // of a 1929 px budget), which is what makes room for another module of that size without
-    // touching the readability floor.
-    add(Rack::Zone::Visualization, SizeClass::W12H2, ModuleType::Processor, "OSCILLOSCOPE", P::scopeOn,
-        { Display{ scope, 12 } },
-        [scope] { scope->resetTimeRange(); },   // ↺ restores the 10 ms default time-base
-        /*visualOnly*/ true);
-    auto* spec = new SpectrumDisplay(processor.getWaveformCapture());
-    spec->setShowTitle(false);
-    spec->setEnableSource(apvts.getRawParameterValue(P::spectrumOn));   // spectrumOn off => freeze+blank
-    rackOwned.add(spec);
-    // SPECTRUM has no adjustable state yet — its ↺ is a uniform-anatomy placeholder (a no-op
-    // for now) so every module carries the same header controls; wire real params here later.
-    add(Rack::Zone::Visualization, SizeClass::W12H2, ModuleType::Processor, "SPECTRUM", P::spectrumOn,
-        { Display{ spec, 12 } },
-        [] { },
-        /*visualOnly*/ true);
+    addSpec(Modules::oscilloscope());   // the displays are built by the modules (DisplayBind.h) from CapturePort
+    addSpec(Modules::spectrum());
 
     // The on-screen keyboard is itself a module (INPUT zone) so it can be hidden like any
     // other — e.g. when playing via an external MIDI keyboard. It wraps the existing keyboard
@@ -4140,30 +3830,29 @@ void SynthyEditor::buildRack()
     // sound) while it is on. It replaced the drone that started by itself. UI state in the
     // processor, polled by the frame: a played key, PLUCK or a started figure moves it too.
     // Standalone only — in a DAW the drone never sounds, so the switch is not shown.
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W30H1; d.type = ModuleType::Generator;
-        d.id = "keyboard"; d.title = "KEYBOARD";
-        d.defaultZone = Rack::Zone::Input;
-        d.enableParam = P::keyboardOn;
-        d.body = { Display{ wheels.get(), 2 },
-                   K(P::bendRange, "BEND A"),
-                   K(juce::String(Modules::kLayerBPrefix) + P::bendRange, "BEND B"),
-                   Display{ keyboard.get(), 24 } };
-        d.onReset = [] { };
-        if (! processor.isHostedByDaw())
-            d.headerActions.push_back({ "HOLD",
-                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it (Enter). With SPLIT this is HOLD A, the right side's on layer A (Shift+Enter)",
-                                        {}, [this](bool on) { processor.setHold(on); },
-                                        [this] { return processor.isHoldOn(); } });
-        addRackModule(std::move(d));
-    }
+    addSpec(Modules::keyboard());   // wheels, BEND A / B, keys, HOLD: DisplayBind.h (the components come through KeyboardPort)
 
     // AD-16 (21.6): layer B's frames — every patch builder once more, with B's ids.
     pre = Modules::kLayerBPrefix;
     for (auto& build : patchBuilders)
         build();
     pre.clear();
+
+    // What the modules registered in their ports: the typed handles the key routing uses.
+    layerSelector = layersPort.selector;      // keys 1 / 2 press its buttons
+    presetBank    = presetBankPort.panel;     // F1..F12
+    // PRESETS: the 12 assignments are a file of the installation, not of the module. Self-heal a
+    // pre-existing bank where one preset sits on several keys (possible before the uniqueness rule):
+    // keep the first, clear the rest.
+    presetSlots = PresetIO::loadPresetBanks();
+    bool deduped = false;
+    for (int a = 0; a < (int) presetSlots.size(); ++a)
+        if (presetSlots[(size_t) a].isNotEmpty())
+            for (int b = a + 1; b < (int) presetSlots.size(); ++b)
+                if (presetSlots[(size_t) b] == presetSlots[(size_t) a])
+                { presetSlots[(size_t) b].clear(); deduped = true; }
+    if (deduped) PresetIO::savePresetBanks(presetSlots);
+    if (presetBank != nullptr) presetBank->setAllAssignments(presetSlots);
 
     // Added LAST so the opaque rack covers the legacy body; the header chrome stays live.
     addAndMakeVisible(*rackBody);

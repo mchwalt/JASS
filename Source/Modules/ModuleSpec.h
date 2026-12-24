@@ -53,6 +53,13 @@ struct ModuleSpec
     // the spec (<Name>Specs.h), defined in <Name>Bind.h, which only ModuleBuild.cpp compiles. Runs
     // after the body was built from the params, with this layer's ids already in place.
     std::function<void (rack::ModuleDescriptor&, ModuleHost&)> bind;
+
+    // P-MOD-5: parameters of OTHER modules this module shows, reads or writes - layer A's ids (a
+    // layered parameter is meant on the module's own layer unless the id carries the "b" itself).
+    // The selftest checks that every id is a parameter and that a control bound to a parameter the
+    // module does not own is declared Shows.
+    struct Foreign { juce::String paramId; enum class Use { Shows, Reads, Writes } use; };
+    std::vector<Foreign> foreign;
 };
 
 // Build the rack UI descriptor from a spec: the enable Bool becomes the header toggle; every other

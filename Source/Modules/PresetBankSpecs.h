@@ -8,12 +8,15 @@
 // see PresetIO), NOT in the preset — so there are no per-slot APVTS params here. Enable default TRUE.
 namespace Modules
 {
+    void bindPresetBank (rack::ModuleDescriptor&, ModuleHost&);   // PresetBankBind.h
+
     inline ModuleSpec presetBank()
     {
         ModuleSpec m;
         m.id = "presets"; m.title = "PRESETS"; m.persistObject = "PresetBank"; m.enableParamId = "presetBankOn";
         m.type = rack::ModuleType::Processor; m.zone = rack::Zone::MasterBus; m.size = rack::SizeClass::W8H1;
         m.params = { { "presetBankOn", "Enabled", "", ParamSpec::Kind::Bool, {}, 1.0f } };
+        m.bind = &bindPresetBank;
         return m;
     }
 }

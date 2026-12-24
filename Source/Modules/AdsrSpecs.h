@@ -5,6 +5,8 @@
 // owns) after the 4 knobs. adsrOn default TRUE. Time range/skew verbatim from Parameters.h.
 namespace Modules
 {
+    void bindAdsr (rack::ModuleDescriptor&, ModuleHost&);   // AdsrBind.h
+
     inline ModuleSpec adsr()
     {
         const juce::NormalisableRange<float> timeRange (0.001f, 5.0f, 0.001f, 0.4f);
@@ -22,6 +24,7 @@ namespace Modules
             { "release",  "Release", "REL", ParamSpec::Kind::Float, timeRange, 0.25f },
         };
         m.collapseTitle = "CURVE"; m.collapsedSize = rack::SizeClass::W4H1; m.startCollapsed = true;   // the curve behind the CURVE latch
+        m.bind = &bindAdsr;
         return m;
     }
 }

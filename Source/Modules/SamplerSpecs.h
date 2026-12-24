@@ -7,6 +7,8 @@
 // ("Sampler.File") so presets restore across sessions from %AppData%\JASS\Samples.
 namespace Modules
 {
+    void bindSampler (rack::ModuleDescriptor&, ModuleHost&);   // SamplerBind.h
+
     inline ModuleSpec sampler()
     {
         ModuleSpec m;
@@ -43,6 +45,10 @@ namespace Modules
         m.params[6].legacyPersistKey = "Level";   // pre-2026-08 presets store Sampler.Level; still read
         m.bodyOrder = { "samplerMode", "samplerStretch", "samplerRoot", "samplerStart", "samplerEnd", "samplerSpeed",
                         "samplerRelease", "samplerLevel", "samplerPan" };   // SET, LOAD, FOLDER stand in front (the editor adds them)
+        m.bind = &bindSampler;
+        // The pick rule (SamplerBind.h): a mapped set switches the ENVELOPE off and the output to Stereo-Pan
+        // when nothing else sounds.
+        m.foreign = { { "adsrOn", ModuleSpec::Foreign::Use::Writes }, { "outputMode", ModuleSpec::Foreign::Use::Writes }, { "osc1On", ModuleSpec::Foreign::Use::Reads }, { "osc2On", ModuleSpec::Foreign::Use::Reads }, { "osc3On", ModuleSpec::Foreign::Use::Reads }, { "subOn", ModuleSpec::Foreign::Use::Reads }, { "noiseOn", ModuleSpec::Foreign::Use::Reads }, { "karplusOn", ModuleSpec::Foreign::Use::Reads }, { "wavetableOn", ModuleSpec::Foreign::Use::Reads } };
         return m;
     }
 }

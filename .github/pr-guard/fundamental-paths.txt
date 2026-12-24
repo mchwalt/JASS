@@ -28,6 +28,7 @@ Source/Modules/ModuleHost.h	P-MOD-4
 Source/Modules/ModuleBuild.*	P-MOD-4
 Source/Modules/BindTools.h	P-MOD-4
 Source/Modules/*Bind.h	P-MOD-4
+Source/Modules/*Port.h	P-MOD-4
 Source/Audio/Parameters.h	P-STATE-2
 
 # State

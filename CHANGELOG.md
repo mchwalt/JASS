@@ -34,6 +34,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   and nothing on the knob. Found while checking every module against its own description: the
   description had the rings, the rack did not draw them. Nothing sounds different.
 
+### Changed
+- **Every module is built from its own files - one rule, no exceptions (Story 2.5).** Nothing a
+  player sees or hears changes. Until now twelve modules had their controls assembled by hand in the
+  editor, where the rules of the module system did not reach them: a spec could say one size and the
+  rack show another, and the selftest could not see those controls at all. Now a module declares
+  everything itself (controls, order, rings, size, its greying rules, its own display), asks a generic
+  host for what a declaration cannot hold, and every frame reaches the rack down one path. The
+  selftest builds each module without the editor and compares it field for field with what the rack
+  gets. STEP SEQ and PERC are the last two still assembled in the editor; they follow.
+
 ## [2026.12.5] – 2026-12-23
 
 ### Added

@@ -36,6 +36,7 @@ namespace Modules
         };
         m.params.back().automatable = false;
         m.bind = &bindCrossMod;
+        m.foreign = { { "osc1On", ModuleSpec::Foreign::Use::Reads }, { "osc2On", ModuleSpec::Foreign::Use::Reads }, { "osc3On", ModuleSpec::Foreign::Use::Reads }, { "wavetableOn", ModuleSpec::Foreign::Use::Reads } };   // lit only when both operands are on
         return m;
     }
 }

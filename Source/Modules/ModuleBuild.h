@@ -15,6 +15,8 @@ namespace Modules
     // declared foreign read of every module with a PAN (P-MOD-5).
     void applySharedRules (rack::ModuleDescriptor& d, juce::AudioProcessorValueTreeState& apvts);
 
+    std::function<bool()> panKnobsActive (juce::AudioProcessorValueTreeState& apvts);   // the rule's predicate (OSC WIDTH shares it)
+
     // The order in which the frames reach the rack: the seed layout for a module a layout file does
     // not know. Layer A's pass takes all of it, layer B's pass the patch modules in the same order.
     const juce::StringArray& rackOrder();

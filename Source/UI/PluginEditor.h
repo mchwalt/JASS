@@ -2,6 +2,11 @@
 #include <JuceHeader.h>
 #include "../PluginProcessor.h"
 #include "../Modules/ModuleHost.h"   // the generic module host (Story 2.5)
+#include "../Modules/KarplusPort.h"
+#include "../Modules/LayersPort.h"
+#include "../Modules/PresetBankPort.h"
+#include "../Modules/CapturePort.h"
+#include "../Modules/KeyboardPort.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "WaveformDisplay.h"
@@ -12,6 +17,9 @@
 #include "HelpPanel.h"                // movable per-module help panel (Story 6.1)
 #include "PercGrid.h"                 // PERC step field + instrument names (Story 16.1)
 #include "PitchModWheels.h"           // KEYBOARD's pitch + mod wheels (Story 22.2 addendum)
+#include "LayerSelector.h"            // LAYERS' A / B buttons (own header since Story 2.5)
+#include "EnvelopeDisplay.h"          // ENVELOPE's curve
+#include "OscWaveDisplay.h"           // OSC 1-3 wave view
 #include "../DSP/OscWaveView.h"       // OSC wave view: renderWavePeriod + OscMod (Story 21.12)
 
 // On-screen keyboard that always spreads its full note range across its own width, so
@@ -239,200 +247,8 @@ private:
     int splitNote = -1;
 };
 
-// LAYERS (AD-16, Story 21.6): which layer the rack edits — two buttons, A and B, each on its own
-// or both together (A+B: both play, the rack shows every module either layer uses, a knob on an A
-// frame moves B too, on/off stays per layer — see Rack::viewFrameIsB). One of
-// them is always lit: clicking the only lit button does nothing; see toggle(). Writes `layerFocus`
-// (0 = A, 1 = B, 2 = A+B); polls it, so a preset load or RESET shows up here.
-class LayerSelector : public juce::Component, private juce::Timer
-{
-public:
-    explicit LayerSelector (juce::AudioProcessorValueTreeState& s) : apvts (s)
-    {
-        for (auto* b : { &btnA, &btnB })
-        {
-            addAndMakeVisible (*b);
-            b->setClickingTogglesState (false);
-            b->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff334155));
-            b->setColour (juce::TextButton::textColourOffId,  juce::Colours::white.withAlpha (0.55f));
-            b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
-        }
-        btnA.setColour (juce::TextButton::buttonOnColourId, rack::kLayerAColour.darker (0.35f));
-        btnB.setColour (juce::TextButton::buttonOnColourId, rack::kLayerBColour);
-        btnA.setTooltip ("Layer A (key 1) - click: add A (both play, edits go to both); double-click: A only");
-        btnB.setTooltip ("Layer B (key 2) - click: add B (both play, edits go to both); double-click: B only");
-        btnA.onClick = [this] { toggle (true); };
-        btnB.onClick = [this] { toggle (false); };
-        sync();
-        startTimerHz (10);
-    }
 
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (2);
-        const int h = juce::jmin (r.getHeight(), 34);
-        r = r.withSizeKeepingCentre (r.getWidth(), h);
-        btnA.setBounds (r.removeFromLeft (r.getWidth() / 2).reduced (2, 0));
-        btnB.setBounds (r.reduced (2, 0));
-    }
 
-private:
-    void timerCallback() override { sync(); }
-
-    int focus() const
-    {
-        const auto* f = apvts.getRawParameterValue (Parameters::ID::layerFocus);
-        return f != nullptr ? juce::roundToInt (f->load()) : 0;
-    }
-
-    void sync()
-    {
-        const int f = focus();
-        btnA.setToggleState (f != 1, juce::dontSendNotification);
-        btnB.setToggleState (f != 0, juce::dontSendNotification);
-    }
-
-public:
-    // Keys 1 / 2 (21.6): exactly a click on A / B.
-    void press (bool isA) { toggle (isA); }
-
-private:
-    // Maintainer 2026-11-23: a single press on an unlit layer adds it (A+B); a single press on a lit
-    // one does nothing; a quick double press (or double-click, within the system's double-click
-    // time) keeps only the pressed layer. So B, B quickly goes from A to B and A, A back - pressed
-    // slowly, the second press changes nothing. No press ever drops the layer you pressed.
-    void toggle (bool isA)
-    {
-        sync();   // the buttons may be up to one timer tick behind the parameter (review)
-        const auto now = juce::Time::getMillisecondCounter();
-        const bool quick = lastPress != 0 && lastWasA == isA
-                        && (int) (now - lastPress) <= juce::MouseEvent::getDoubleClickTimeout();
-        lastPress = quick ? 0u : now;   // a third quick press starts a new pair
-        lastWasA  = isA;
-        const int own = isA ? 0 : 1;
-        const int cur = focus();
-        const int f = quick ? own : (cur == 1 - own ? 2 : cur);
-        if (f == cur) return;
-        if (auto* p = apvts.getParameter (Parameters::ID::layerFocus))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) f));
-            p->endChangeGesture();
-        }
-        sync();
-    }
-
-    juce::AudioProcessorValueTreeState& apvts;
-    juce::TextButton btnA { "A" }, btnB { "B" };
-    juce::uint32 lastPress = 0;   // ms counter of the last single press (0 = none pending)
-    bool lastWasA = true;
-};
-
-// A compact ADSR curve preview: attack ramp → decay to the sustain level →
-// sustain hold → release tail. The A/D/R segment widths are drawn proportional
-// to their durations (always filling the strip), the sustain segment is a fixed
-// hold, and the sustain knob sets the hold height. Self-contained: it polls the
-// four envelope params and only repaints when one of them moves.
-class EnvelopeDisplay : public juce::Component, private juce::Timer
-{
-public:
-    // `layerPrefix` (AD-16, 21.6): "" = layer A's envelope, "b" = layer B's.
-    EnvelopeDisplay(juce::AudioProcessorValueTreeState& apvts, juce::Colour colour,
-                    const juce::String& layerPrefix = {})
-        : col(colour)
-    {
-        pA = apvts.getRawParameterValue(layerPrefix + Parameters::ID::attack);
-        pD = apvts.getRawParameterValue(layerPrefix + Parameters::ID::decay);
-        pS = apvts.getRawParameterValue(layerPrefix + Parameters::ID::sustain);
-        pR = apvts.getRawParameterValue(layerPrefix + Parameters::ID::release);
-        startTimerHz(20);
-    }
-    ~EnvelopeDisplay() override { stopTimer(); }
-
-    void paint(juce::Graphics&) override;
-
-private:
-    void timerCallback() override
-    {
-        if (pA == nullptr || pD == nullptr || pS == nullptr || pR == nullptr) return;   // paint() guards too
-        const float a = pA->load(), d = pD->load(), s = pS->load(), r = pR->load();
-        if (a != lA || d != lD || s != lS || r != lR)
-        {
-            lA = a; lD = d; lS = s; lR = r;
-            repaint();
-        }
-    }
-
-    std::atomic<float> *pA = nullptr, *pD = nullptr, *pS = nullptr, *pR = nullptr;
-    float lA = -1, lD = -1, lS = -1, lR = -1;
-    juce::Colour col;
-};
-
-// OSC wave view (Story 21.12): two periods of the oscillator's wave, rendered offline through the
-// real Oscillator code (renderWavePeriod, DSP/OscWaveView.h) from the module's WAVE, ROUND, FB,
-// VOICES, DETUNE and MIX plus the live modulation the frame feeds it (the same idle feed that
-// lights the knob rings: LFOs, CHAOS, mod wheel - not envelope / velocity). Normalised: shape, not
-// level. A 20 Hz change check; the render itself happens only in paint, i.e. only while the view
-// is showing (folded behind the WAVE latch = hidden = nothing rendered) and the values moved.
-class OscWaveDisplay : public juce::Component, public rack::LiveFeedReceiver, private juce::Timer
-{
-public:
-    // `oscIndex` 1..3; `layerPrefix` "" = layer A, "b" = layer B (OSC params are layered).
-    OscWaveDisplay(juce::AudioProcessorValueTreeState& apvts, juce::Colour colour, int oscIndex,
-                   const juce::String& layerPrefix = {})
-        : col(colour), osc(juce::jlimit(1, 3, oscIndex) - 1)
-    {
-        namespace P = Parameters::ID;
-        const int i = osc + 1;
-        pWave   = apvts.getRawParameterValue(layerPrefix + P::oscWave(i));
-        pRound  = apvts.getRawParameterValue(layerPrefix + P::oscRound(i));
-        pFb     = apvts.getRawParameterValue(layerPrefix + P::oscFeedback(i));
-        pVoices = apvts.getRawParameterValue(layerPrefix + P::oscUniVoices(i));
-        pDetune = apvts.getRawParameterValue(layerPrefix + P::oscUniDetune(i));
-        pMix    = apvts.getRawParameterValue(layerPrefix + P::oscSsMix(i));
-        setInterceptsMouseClicks(false, false);
-        startTimerHz(20);
-    }
-    ~OscWaveDisplay() override { stopTimer(); }
-
-    void paint(juce::Graphics&) override;
-
-    // rack::LiveFeedReceiver: this OSC's own offsets plus the "Alle OSC" ones.
-    void setLiveFeed(const rack::LiveModFeed& feed) override
-    {
-        auto pick = [&feed, this] (LFOTarget t)
-        {
-            return Offset { feed.byTarget[(size_t) t], feed.osc[osc][ModDest::oscParamSlot(t)] };
-        };
-        mRound  = pick(LFOTarget::OscRound);
-        mFb     = pick(LFOTarget::OscFeedback);
-        mDetune = pick(LFOTarget::OscDetune);
-        mVoices = pick(LFOTarget::OscVoices);
-        check();
-    }
-
-    // The values the picture is drawn with: the knobs plus the fed modulation, scaled and clamped
-    // as the voice does (OscMod).
-    OscViewParams currentParams() const;
-
-private:
-    struct Offset { float global = 0.0f, own = 0.0f; };
-
-    void timerCallback() override { check(); }
-    void check()
-    {
-        if (! isShowing()) return;   // folded or hidden: no work at all
-        if (currentParams() != drawn) repaint();
-    }
-
-    std::atomic<float> *pWave = nullptr, *pRound = nullptr, *pFb = nullptr,
-                       *pVoices = nullptr, *pDetune = nullptr, *pMix = nullptr;
-    Offset mRound, mFb, mDetune, mVoices;
-    OscViewParams drawn;           // what `wave` was rendered from
-    std::vector<float> wave;       // two periods, normalised (empty = not rendered yet)
-    juce::Colour col;
-    int osc = 0;                   // 0..2
-};
 
 // A slowly Y-rotating, extruded 3D rendering of the "J A S S" wordmark — the old-school
 // 3D-text-screensaver look, drawn with layered affine glyph fills (no OpenGL): the flat glyph
@@ -776,6 +592,11 @@ private:
     // Story 2.5: the module hosts (layer A, layer B). Bind closures hold raw pointers into them and
     // their components land in rackOwned - declared BEFORE both, so they are destroyed last.
     std::unique_ptr<ModuleHost> moduleHostA, moduleHostB;
+    Modules::KarplusPort karplusPort;         // the instrument's side of the ports the modules declare
+    Modules::LayersPort layersPort;
+    Modules::PresetBankPort presetBankPort;
+    Modules::CapturePort capturePort;
+    Modules::KeyboardPort keyboardPort;
     int shownSampleSets = -1;   // set count the SET combo was last listed with (12.6 background preload)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<rack::Rack> rackBody;

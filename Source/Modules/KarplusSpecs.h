@@ -5,6 +5,8 @@
 // the FRONT of the body (it captures the processor). The eye gets FREQ, DAMP, STR, AMP, PAN (bodyOrder).
 namespace Modules
 {
+    void bindKarplus (rack::ModuleDescriptor&, ModuleHost&);   // KarplusBind.h
+
     inline ModuleSpec string()
     {
         ModuleSpec m;
@@ -21,6 +23,7 @@ namespace Modules
             { "karplusPan",     "Pan",       "PAN",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, {}, {}, LFOTarget::KarplusPan },   // Epic 10: stereo placement + auto-pan target
         };
         m.bodyOrder = { "karplusFreq", "karplusDamping", "karplusStretch", "karplusAmp", "karplusPan" };   // AMP, PAN last: the output stage
+        m.bind = &bindKarplus;
         return m;
     }
 }

@@ -12,21 +12,34 @@
 #include "CrossModBind.h"
 #include "GrainBind.h"
 #include "ModMatrixBind.h"
+#include "OscBind.h"
+#include "AdsrBind.h"
+#include "KarplusBind.h"
+#include "WavetableBind.h"
+#include "SamplerBind.h"
+#include "LayersBind.h"
+#include "PresetBankBind.h"
+#include "DisplayBind.h"
 
 namespace Modules
 {
-    void applySharedRules (rack::ModuleDescriptor& d, juce::AudioProcessorValueTreeState& apvts)
+    std::function<bool()> panKnobsActive (juce::AudioProcessorValueTreeState& apvts)
     {
         auto* outMode = apvts.getRawParameterValue (Parameters::ID::outputMode);
-        auto panKnobsActive = [outMode]
+        return [outMode]
         {
             const int m = (int) outMode->load();
             return m != (int) OutputMode::Mono && m != (int) OutputMode::PseudoStereo;
         };
+    }
+
+    void applySharedRules (rack::ModuleDescriptor& d, juce::AudioProcessorValueTreeState& apvts)
+    {
+        const auto active = panKnobsActive (apvts);
         for (auto& el : d.body)
             if (auto* k = std::get_if<rack::Knob> (&el))
                 if (k->activeWhen == nullptr && k->paramId.endsWith ("Pan"))   // a rule of the module's own is never overwritten
-                    k->activeWhen = panKnobsActive;
+                    k->activeWhen = active;
     }
 
     rack::ModuleDescriptor buildModuleDescriptor (const ModuleSpec& spec, ModuleHost& host)
@@ -58,9 +71,7 @@ namespace Modules
 
     const juce::StringArray& notYetFromSpec()
     {
-        static const juce::StringArray ids {
-            "presets", "layers", "osc1", "osc2", "osc3", "stringkarplus", "wavetable", "sampler",
-            "envelopeadsr", "stepseq", "perc", "oscilloscope", "spectrum", "keyboard" };
+        static const juce::StringArray ids { "stepseq", "perc" };   // Story 2.6
         return ids;
     }
 }

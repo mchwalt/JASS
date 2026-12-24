@@ -6,6 +6,8 @@
 // it - those two the editor still builds (Story 2.5 moves them here); size, order and rings are true.
 namespace Modules
 {
+    void bindWavetable (rack::ModuleDescriptor&, ModuleHost&);   // WavetableBind.h
+
     inline ModuleSpec wavetable()
     {
         ModuleSpec m;
@@ -26,6 +28,8 @@ namespace Modules
         };
         m.bodyOrder = { "wavetableBank", "wavetablePosition", "wavetableFreq", "wavetableUniVoices", "wavetableUniDetune",
                         "wavetableFeedback", "wavetableAmp", "wavetablePan" };   // like OSC: ... DETUNE, FB, AMP, PAN
+        m.bind = &bindWavetable;
+        m.foreign = { { "mixModeOn", ModuleSpec::Foreign::Use::Reads }, { "mixSrcA", ModuleSpec::Foreign::Use::Reads }, { "mixSrcB", ModuleSpec::Foreign::Use::Reads }, { "mixRatio", ModuleSpec::Foreign::Use::Reads }, { "mixMode", ModuleSpec::Foreign::Use::Reads } };   // FREQ under a CROSS MOD RATIO
         return m;
     }
 }

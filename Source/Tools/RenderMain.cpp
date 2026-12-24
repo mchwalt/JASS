@@ -39,6 +39,11 @@
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
 #include "../Modules/ModuleBuild.h"        // Story 2.5: the generic path, asked without an editor
+#include "../Modules/KarplusPort.h"
+#include "../Modules/LayersPort.h"
+#include "../Modules/PresetBankPort.h"
+#include "../Modules/CapturePort.h"
+#include "../Modules/KeyboardPort.h"
 #include "../UI/rack/DescriptorDump.h"     // Story 2.5: --dump-rack
 #include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
@@ -3038,6 +3043,19 @@ namespace
 
         // The module files alone, no editor: the same descriptor.
         HeadlessModuleHost hostA (*r.p, {}), hostB (*r.p, bp);
+        // The instrument's side of the ports, without an instrument: recorders and the two components
+        // a host provides (the keys and the wheels need the processor; the Rig has one).
+        int plucks = 0;
+        Modules::KarplusPort karplus;       karplus.pluck = [&plucks] { ++plucks; };
+        Modules::LayersPort layers;
+        Modules::PresetBankPort bank;       bank.loadSlot = [] (int) {}; bank.assignSlot = [] (int) {}; bank.resetBank = [] {};
+        Modules::CapturePort capture;       capture.capture = &r.p->getWaveformCapture();
+        FillWidthKeyboard keys (r.p->getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard);
+        PitchModWheels wheels (*r.p);
+        Modules::KeyboardPort keyboard;     keyboard.keyboard = &keys; keyboard.wheels = &wheels;
+        keyboard.setHold = [] (bool) {}; keyboard.isHoldOn = [] { return false; };
+        for (auto* h : { &hostA, &hostB })
+        { h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture); h->serve (&keyboard); }
         juce::StringArray differs;
         int compared = 0;
         for (const auto& m : specs)
@@ -3057,6 +3075,42 @@ namespace
         }
         expect (differs.isEmpty() && compared > 0,
                 (juce::String (compared) + " descriptors built without an editor equal the editor's, field for field" + (differs.isEmpty() ? juce::String() : " - differ: " + differs.joinIntoString (" "))).toRawUTF8());
+
+        // A port is the module's: what it registers and what it asks for arrives.
+        bool pluckWired = false;
+        for (const auto& m : specs)
+            if (m.id == "stringkarplus")
+            {
+                auto d = Modules::buildModuleDescriptor (m, hostA);
+                if (auto* a = d.body.empty() ? nullptr : std::get_if<rack::Action> (&d.body.front()); a != nullptr && a->onClick)
+                { const int before = plucks; a->onClick(); pluckWired = plucks == before + 1; }
+            }
+        expect (pluckWired && layers.selector != nullptr && bank.panel != nullptr,
+                "ports: PLUCK reaches the host's KarplusPort; LAYERS and PRESETS registered their components");
+
+        // P-MOD-5: a control on a parameter the module does not own is declared; every declared id exists.
+        juce::StringArray undeclared, unknown;
+        for (const auto& m : specs)
+        {
+            for (const auto& f : m.foreign)
+                if (r.p->getAPVTS().getParameter (f.paramId) == nullptr) unknown.add (m.id + ":" + f.paramId);
+            if (pending.contains (m.id)) continue;
+            auto d = Modules::buildModuleDescriptor (m, hostA);
+            for (const auto& el : d.body)
+            {
+                juce::String id;
+                std::visit ([&id] (const auto& e) { if constexpr (requires { e.paramId; }) id = e.paramId; }, el);
+                if (id.isEmpty()) continue;
+                bool own = false, shown = false;
+                for (const auto& ps : m.params) own = own || ps.id == id;
+                for (const auto& f : m.foreign) shown = shown || (f.paramId == id && f.use == ModuleSpec::Foreign::Use::Shows);
+                if (! own && ! shown) undeclared.add (m.id + ":" + id);
+            }
+        }
+        expect (undeclared.isEmpty() && unknown.isEmpty(),
+                ("foreign parameters: every control on another module's parameter is declared, every declared id exists"
+                 + (undeclared.isEmpty() ? juce::String() : " - undeclared: " + undeclared.joinIntoString (" "))
+                 + (unknown.isEmpty() ? juce::String() : " - unknown: " + unknown.joinIntoString (" "))).toRawUTF8());
         editor.reset();
     }
 

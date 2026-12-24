@@ -50,6 +50,7 @@ namespace Modules
         m.bodyOrder = { "grainQuant", "grainKey", "grainPos", "grainSpray", "grainSize", "grainDensity",
                         "grainPitch", "grainAmp", "grainPan" };
         m.bind = &bindGrain;
+        m.foreign = { { "samplerSet", ModuleSpec::Foreign::Use::Reads } };   // the cloud plays the SAMPLER's set; the header names it
         return m;
     }
 }

@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <memory>
 #include <typeindex>
+#include <map>
 #include "ModuleRegistry.h"   // isLayeredParamId
 
 // What a module gets from whoever builds it (Story 2.5, P-MOD-4). A static spec cannot hold the
@@ -37,8 +38,17 @@ struct ModuleHost
     // A module's own service interface, or nullptr when this host does not serve it.
     template <class Port> Port* port() { return static_cast<Port*> (findPort (typeid (Port))); }
 
+    // Whoever builds the host offers a port: the instrument's side of a module's service interface.
+    // The host itself stays generic - it only keeps the pointer under the port's type.
+    template <class Port> void serve (Port* p) { ports[typeid (Port)] = p; }
+
 protected:
-    virtual void* findPort (std::type_index) { return nullptr; }
+    virtual void* findPort (std::type_index t)
+    {
+        const auto it = ports.find (t);
+        return it != ports.end() ? it->second : nullptr;
+    }
+    std::map<std::type_index, void*> ports;
 
 private:
     static juce::String idOn (const juce::String& pre, const juce::String& paramId)
