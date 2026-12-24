@@ -29,6 +29,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ### Fixed
+- **GLIDE's help explains MODE.** The Mono / Poly switch has been on the module all along, but neither help
+  file named it - and Mono is the default, so a chord played with GLIDE on collapsed to its last note
+  without a word of explanation. Found while comparing JASS against another synth's manual.
 - **STRING - KARPLUS: DAMP, STR and AMP show their modulation ring (Story 2.5).** The MOD MATRIX has
   routed all three for a long time, but only PAN showed a ring, so a modulated DAMP moved the sound
   and nothing on the knob. Found while checking every module against its own description: the
