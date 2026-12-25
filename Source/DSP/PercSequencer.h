@@ -76,6 +76,7 @@ public:
     static constexpr int kRollOff = 10;
     static constexpr int kMaxPadEvents = 128;   // per block; more are dropped (no allocation)
     enum class PadEvent : std::uint8_t { Hit, Pressure, Release };
+    bool kitPending = false;   // the kit is being fetched (no source yet): silent, but the clock runs
     bool padsLive = false;
 
     // Queue one pad event for the next processBlock, `offset` samples into the block (events must
@@ -262,6 +263,32 @@ public:
         }
     }
 
+    // The clock of processBlock without its sound: the start delay, the step count, the playhead.
+    // A skip pending for a step that passes (22.10) is spent, as a fired step spends it.
+    void advanceSilently (int numSamples)
+    {
+        const int steps    = juce::jlimit (1, kMaxSteps, length);
+        const int interval = stepInterval();
+        for (int i = 0; i < numSamples; ++i)
+        {
+            if (startDelay > 0)
+            {
+                --startDelay;
+                continue;
+            }
+            if (enabled && sampleCounter == 0)
+            {
+                const int s = stepIndex % steps;
+                litStep = s;
+                for (auto& sup : suppress)
+                    if (sup == s) sup = -1;
+                stepIndex = (stepIndex + 1) % steps;
+            }
+            if (++sampleCounter >= interval)
+                sampleCounter = 0;
+        }
+    }
+
     void processBlock (juce::AudioBuffer<float>& buffer, int numSamples)
     {
         // 22.3: the module off (or no kit) ends every roll; this block's pad events are dropped.
@@ -272,7 +299,17 @@ public:
         recCount = 0;   // 22.10: the queue holds this block's recorded hits (the processor drained the last)
 
         if (! haveSet)
-            return;   // no kit: nothing to render, and nothing to preview either
+        {
+            // No kit: nothing to render, and nothing to preview either. While one is being FETCHED
+            // the clock runs on in silence: a figure that entered on this clock (a state restored
+            // at the start of the app, its kit still on the way from the disk) is then on the
+            // beat when the drums come in. Standing still, the clock said "the pattern starts
+            // now" for as long as the fetch took, the figure started at once, and the drums began
+            // their bar whenever the kit landed (found 2026-12-25: a step apart after every start).
+            if (kitPending)
+                advanceSilently (numSamples);
+            return;
+        }
 
         const int steps    = juce::jlimit (1, kMaxSteps, length);
         const int interval = stepInterval();

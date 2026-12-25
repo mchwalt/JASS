@@ -2439,6 +2439,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         perc.setSource(percKitForTest != nullptr ? percKitForTest
                        : percKitPending.load()   ? nullptr
                                                  : SampleBankStore::instance().getSet(kitIdx));
+        perc.kitPending = percKitForTest == nullptr && percKitPending.load();   // silent, but in time
         // 22.3: the pads play while the module is on - also under its STOP latch or a host's STOP.
         perc.padsLive = *apvts.getRawParameterValue(ID::percOn) > 0.5f;
         // 22.10: live recording ends with the module (nothing to record into a switched-off PERC);

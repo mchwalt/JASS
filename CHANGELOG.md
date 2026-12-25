@@ -36,6 +36,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   it wrote the file one last time. The save now comes first. The same hole made that last save write
   an untouched layer B in full, as if it were in use; a single-layer sound stays a single-layer state
   again. Presets were never affected, only the state the standalone keeps between two starts.
+- **After a start, the figure is on the drums' beat.** A state with a running figure and a beat came back
+  with the two a step apart - measured on the playheads, four starts of four, mostly one step, once half
+  a one. While PERC's kit is still being read from the disk, PERC is silent, and its clock stood still:
+  it said 'the bar starts now' for as long as the fetch took, the figure started at once, and the drums
+  began their bar whenever the kit landed. The clock now runs on in silence while a kit is being
+  fetched, so the figure enters on a bar that is really there. Loading the preset in the running app
+  was never off - its kit is already in memory. This start came into use again with the fix above: a
+  state without its latch root had no figure to start. Depending on where the bar is when the state
+  is reloaded, the figure may wait up to one bar for the drums' downbeat, as after a preset load.
 - **STEP SEQ's write ring ends when nobody sees it** (Story 15.10). With the ring in layer B's figure, a
   change of the view to layer A left it armed: SPACE, ENTER, the arrows and every played key kept going
   into a figure that was not on screen - SPACE switched a step off instead of plucking or stopping the

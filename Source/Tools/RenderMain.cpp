@@ -7128,6 +7128,28 @@ namespace
             expect (PercSequencer::kLanes == 8 && probe.note[4] == 39 && probe.note[5] == 37 && probe.note[6] == 45 && probe.note[7] == 49,
                     "eight lanes; lanes 5-8 default to clap, side stick, low tom, crash");
         }
+        {
+            // The clock while there is no kit: it stands without one, and runs on in silence while
+            // one is being fetched - so what entered on it is on the beat when the kit lands.
+            auto seq = std::make_unique<PercSequencer>();
+            seq->prepare (kSampleRate);
+            seq->enabled = true; seq->length = 16; seq->stepSeconds = 0.1;
+            const int interval = (int) (kSampleRate * 0.1);
+            juce::AudioBuffer<float> buf (2, 512);
+            buf.clear();
+            seq->processBlock (buf, 512);
+            expect (seq->samplesToPatternStart() == 0 && seq->playingStep() < 0, "PERC without a kit: the clock stands");
+            seq->kitPending = true;
+            seq->processBlock (buf, 512);
+            expect (seq->samplesToPatternStart() == 16 * interval - 512 && seq->playingStep() == 0,
+                    "PERC while its kit is fetched: the clock runs (the pattern start is one bar less 512 samples away)");
+            seq->kitPending = false;
+            seq->setSource (&kit);
+            for (int done = 512; done < interval + 512; done += 512)
+                seq->processBlock (buf, 512);
+            expect (seq->playingStep() == 1,
+                    "PERC when the kit lands: the pattern goes on from where the silent clock is");
+        }
         bool allFire = true;
         for (int l = 0; l < PercSequencer::kLanes; ++l)
         {
