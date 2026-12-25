@@ -402,7 +402,7 @@ public:
     bool setPercRecording (bool on)
     {
         if (! on) { percRecording.store (false); return true; }
-        if (isHostedByDaw() || *apvts.getRawParameterValue (Parameters::ID::percOn) < 0.5f)
+        if ((isHostedByDaw() && ! percRecordingForTestOn) || *apvts.getRawParameterValue (Parameters::ID::percOn) < 0.5f)
             return false;
         holdPerc (false);
         percRecording.store (true);
@@ -418,6 +418,9 @@ public:
     }
     // JASS_Render --selftest only: the Rig is the DAW path, where setPercRecording refuses.
     void setPercRecordingForTest (bool on) { holdPerc (false); percRecording.store (on); }
+    // ...and for the paths that must go through setPercRecording itself (Record on a marked PERC,
+    // PERC's function pad - the editor's routing): the hosted gate alone is lifted, PERC off still refuses.
+    void allowPercRecordingForTest() noexcept { percRecordingForTestOn = true; }
 
     // Story 22.6 — the controller's transport (message thread; standalone, like every controller
     // path). Stop = SPACE (stopSeqLatch) plus PERC's STOP latch; Play = the latch released (PERC
@@ -1050,6 +1053,7 @@ private:
     { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
     bool standaloneClockForTestOn = false;       // standaloneClockForTest: the selftest's standalone clock
+    bool percRecordingForTestOn = false;         // allowPercRecordingForTest: the selftest's live recording on the DAW path
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base

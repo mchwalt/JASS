@@ -3247,6 +3247,44 @@ namespace
                 expect (ok, "PERC's view on its step field: UP / DOWN select the lane, the ring shows its half, a page pick moves the window, an unseen ring ends");
             }
 
+            // COPY on PERC's step field (16.x, 22.10): the header latch arms it, the first click picks
+            // the source column, every further click stamps it - all eight lanes, with their strengths.
+            {
+                const auto pd = heads.build ("perc");
+                auto* g = heads.perc.view.grid.getComponent();
+                std::function<void (bool)> copy;
+                for (const auto& a : pd.headerActions) if (a.title == "COPY") copy = a.onToggle;
+                auto& pat = r.p->getPatterns().perc;
+                bool ok = g != nullptr && copy != nullptr;
+                if (ok)
+                {
+                    g->setSize (960, 200);
+                    g->setPageOffset (0); g->showHalfOf (0);
+                    pat.clear();
+                    pat.setVelocity (0, 2, 127); pat.setVelocity (5, 2, 64);   // lane 6 sits on the half that is not shown
+                    pat.setVelocity (1, 7, 100);                               // a hit the stamp must clear
+                    auto click = [g] (int step)   // a left click on lane 1's cell of that step (the grid's own geometry: PercGrid::geometry)
+                    {
+                        const auto full = g->getLocalBounds().reduced (2).toFloat();
+                        const float lw = (float) g->labelWidth();
+                        const float cw = (full.getWidth() - lw) / (float) PercSequencer::kPageSteps, ch = full.getHeight() / 5.0f;   // four lanes + the number strip
+                        const juce::Point<float> at (full.getX() + lw + ((float) step + 0.5f) * cw, full.getY() + 1.5f * ch);
+                        g->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                        juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                                        juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                                                        g, g, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+                    };
+                    copy (true);
+                    click (2); click (7); click (9);
+                    copy (false);
+                    ok = pat.velocity (0, 7) == 127 && pat.velocity (5, 7) == 64 && pat.velocity (1, 7) == 0
+                         && pat.velocity (0, 9) == 127 && pat.velocity (5, 9) == 64
+                         && pat.velocity (0, 2) == 127 && pat.velocity (5, 2) == 64 && pat.velocity (0, 3) == 0;
+                    pat.clear();
+                }
+                expect (ok, "PERC's COPY: the first click picks the column, the next ones stamp all eight lanes with their strengths, the source stays");
+            }
+
             // HOLD's end on a hidden KEYBOARD asks the keys' parent: that is the module's frame, and it
             // goes invisible with the module.
             {
@@ -3445,8 +3483,7 @@ namespace
     // editor's tick turns them into a cursor, a latch, a STOP. Deferred as "JASS_Render has no editor"
     // until the off-screen editor (2.5) and the views (2.6) made the state readable from outside. The
     // Rig is the DAW path: the tick skips this routing there (hence the editor's ForTest entry), and
-    // PERC's live recording is refused, so Record on a marked PERC is not in reach - that stays with
-    // the maintainer's controller.
+    // PERC's live recording is refused (hence allowPercRecordingForTest for the PERC half below).
     void editorRoutingChecks()
     {
         using namespace Parameters;
@@ -3523,6 +3560,47 @@ namespace
             expect (recB && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording,
                     "one write cursor: STEP SEQ A's pad takes it over from STEP SEQ B");
             pad (44); pad (44);   // playing, stopped: nothing left armed or latched
+
+            // PERC. Live recording is the standalone's; the seam lifts the hosted gate, nothing else.
+            const bool refusedHosted = ! r.p->setPercRecording (true) && ! r.p->isPercRecording();
+            r.p->allowPercRecordingForTest();
+            r.p->holdPerc (false);
+
+            // Record acts on the MARKED module (22.10): with PERC marked it toggles live recording and
+            // leaves STEP SEQ alone - and a recording that starts ends a write cursor (one writing surface).
+            SynthyProcessor::ControllerFrame seqFrame, percFrame;
+            seqFrame.entryId  = "stepseq"; seqFrame.controls  = { CP::ModuleControl { ID::seqLength, CP::ControlKind::Knob, 0 } };
+            percFrame.entryId = "perc";    percFrame.controls = { CP::ModuleControl { ID::percAmp,   CP::ControlKind::Knob, 0 } };
+            r.p->setControllerFrames ({ seqFrame, percFrame });
+            pad (44);   // a cursor in STEP SEQ A
+            const bool cursorBefore = state (CP::PadTarget::SeqA) == PS::Recording;
+            const bool marked = r.p->selectControllerModule ("perc", false) && r.p->getControllerSelection (0).active;
+            cc (108);
+            const bool recOnPerc = r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
+            cc (108);
+            const bool recOffPerc = ! r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
+            expect (refusedHosted && cursorBefore && marked && recOnPerc && recOffPerc,
+                    (juce::String ("Record with PERC marked: live recording starts") + (recOnPerc ? "" : " (FAILED)") + " and ends the write cursor, a second press ends the recording"
+                     + (recOffPerc ? "" : " (FAILED)") + "; STEP SEQ gets no cursor" + (marked ? "" : " (PERC not marked)")).toRawUTF8());
+
+            // With STEP SEQ marked instead, Record is step recording again.
+            const bool markedSeq = r.p->selectControllerModule ("stepseq", false);
+            cc (108);
+            const bool backToSeq = markedSeq && state (CP::PadTarget::SeqA) == PS::Recording && ! r.p->isPercRecording();
+            cc (108);
+            expect (backToSeq && state (CP::PadTarget::SeqA) != PS::Recording, "Record with STEP SEQ marked: the write cursor, no PERC recording");
+
+            // PERC's function pad (46): playing -> stopped -> recording -> playing; recording ends a cursor.
+            r.p->holdPerc (false);
+            const bool fromPlaying = state (CP::PadTarget::Perc) == PS::Playing;
+            pad (46); const bool percStop = state (CP::PadTarget::Perc) == PS::Stopped && r.p->isPercHeld();
+            pad (45); const bool cursorB  = state (CP::PadTarget::SeqB) == PS::Recording;
+            pad (46); const bool percRec  = state (CP::PadTarget::Perc) == PS::Recording && r.p->isPercRecording() && state (CP::PadTarget::SeqB) != PS::Recording;
+            pad (46); const bool percPlay = state (CP::PadTarget::Perc) == PS::Playing && ! r.p->isPercRecording();
+            expect (fromPlaying && percStop && cursorB && percRec && percPlay,
+                    (juce::String ("function pad on PERC: playing -> stopped") + (percStop ? "" : " (FAILED)") + " -> recording, which ends STEP SEQ B's cursor"
+                     + (percRec ? "" : " (FAILED)") + " -> playing" + (percPlay ? "" : " (FAILED)")).toRawUTF8());
+            r.p->setControllerFrames ({});
             editor.reset();
         }
         PresetIO::writesSuspended() = wasSuspended;
