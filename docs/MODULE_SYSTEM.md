@@ -122,13 +122,16 @@ Notes:
 | `defaultVisible` | Factory visibility — only the SEED for `%AppData%\JASS\RackLayout.json`, written on first run; from then on that file is the default layout (2026-10-03). The seed is the Init set: only the modules the header RESET switches on (OSC 1–3, ENVELOPE, the displays, MASTER BUS, KEYBOARD) ship visible. |
 | `alignRight` | Pack right within the zone row (MASTER BUS modules). |
 | `params` | The `ParamSpec` list. |
-| `enabledWhen` / `onReset` / `extraBody` | Hooks for derived enable state, extra reset work, and appended body elements. **Currently unused by every spec** — modules needing them are hand-built in the editor instead, because a static spec cannot capture `apvts`/`processor`. |
+| `lockedWhenHosted` | The host owns this module in a DAW (MASTER, AD-13): the rack locks its frame when it is told it is hosted. |
 
 `makeModuleDescriptor(spec)` copies the identity fields and builds the body:
 the enable param becomes the header toggle (never a body cell), `showInBody ==
 false` params are skipped, `Choice` → `Combo`, `Bool` → `Toggle`, everything
 else → `Knob` (with mod ring and, when `freqDisplay`, the guarded
-display-transform pair). `extraBody` is appended last.
+display-transform pair). What data cannot say — a derived enable, extra reset
+work, further body elements — is the module's bind hook (section 6); a spec has
+no hooks of its own (`enabledWhen` / `onReset` / `extraBody` were removed with
+Story 2.6, unused by every spec).
 
 **The display order is also the hardware knob order (Story 22.5).** A
 controller's knobs 1–7 take the selected module's knobs, combos and toggles in

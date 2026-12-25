@@ -50,8 +50,9 @@ namespace Modules
         void setFollow (bool f);             // re-latching jumps to the playing page
 
         // The module's step field (the bind sets it; the last one built). A ring nobody sees must not
-        // keep taking keys: `shown` answers for it - by default the grid on screen.
-        PercGrid* grid = nullptr;
+        // keep taking keys: `shown` answers for it - by default the grid on screen. The host owns the
+        // grid; the pointer follows its life, whatever the order the two are destroyed in.
+        juce::Component::SafePointer<PercGrid> grid;
         std::function<bool()> shown;
 
     private:

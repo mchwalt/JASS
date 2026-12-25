@@ -221,9 +221,10 @@ namespace rack
         // only acts on FREQ routings, so on any other target the combo reads as "not in play".
         std::function<bool()> activeWhen;
         // A provider list that follows something outside the rack says so (Story 2.6): a number
-        // that changes when the list did - the sample store's set count for SAMPLER SET and PERC
-        // KIT, whose sets arrive from a background thread (12.6). The frame polls it and re-lists
-        // on a change, before it re-syncs the shown item; nobody outside has to know the combo.
+        // the frame polls; it re-lists when the number changes, before it re-syncs the shown item -
+        // nobody outside has to know the combo. SAMPLER SET and PERC KIT give the sample store's
+        // set count, whose sets arrive from a background thread (12.6): a list that grows is
+        // followed, a set replaced in place at the same count is not (as before 2.6).
         std::function<int()> providerVersion;
     };
 

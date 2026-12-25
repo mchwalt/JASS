@@ -40,9 +40,13 @@ ATTRIBUTION_RES = [
     re.compile(r"Generated with \[?(Claude|Copilot|ChatGPT|Cursor|Gemini)", re.IGNORECASE),
 ]
 POPUP_RE = re.compile(r"\bjuce::PopupMenu\b|showMenuAsync|isPopupMenu\s*\(|isRightButtonDown\s*\(")
-# P-MOD-4: a module descriptor is assembled in the module's own files and nowhere else.
+# P-MOD-4: a module descriptor is assembled in the module's own files and nowhere else ...
 MODULE_ASSEMBLY_RE = re.compile(
     r'#\s*include\s*"[^"]*\b(AllModules|\w+Specs|\w+Bind)\.h"|\bmakeModuleDescriptor\b')
+# ... and nobody outside reaches a module by an id it spells itself: an id is data (a help id, a
+# controller entry, an id the module registered in its port), never a literal.
+MODULE_REACH_RE = re.compile(r'\bmoduleById\s*\(\s*"')
+TRAILING_COMMENT_RE = re.compile(r'\s//.*$')   # a name in a trailing comment is no code (an include path has no " //")
 MODULE_HOMES = ("Source/Modules/", "Source/UI/rack/", "Source/Tools/")
 FORMAT_BUMP_RE = re.compile(r"kFormatVersion\s*=")
 FORMAT_GATE_RE = re.compile(r"\b(fileVersion|ver)\s*<")
@@ -335,10 +339,17 @@ def run_checks(base, head, title, body):
         if not p.startswith("Source/") or p.startswith(MODULE_HOMES):
             continue
         for n, t in lines:
-            if not is_comment(t) and MODULE_ASSEMBLY_RE.search(t):
+            if is_comment(t):
+                continue
+            code = TRAILING_COMMENT_RE.sub("", t)
+            if MODULE_ASSEMBLY_RE.search(code):
                 add(VIOLATION, "P-MOD-4", f"{p}:{n}",
                     "includes a module spec / bind header or builds a module descriptor outside "
                     "Source/Modules - a module is complete in its own files")
+            elif MODULE_REACH_RE.search(code):
+                add(VIOLATION, "P-MOD-4", f"{p}:{n}",
+                    "reaches a module by a literal id - what the instrument needs from a module "
+                    "goes through the module's port")
 
     # P-STATE-4: format-version bump needs a version-gated migration.
     pio = added.get(PRESET_IO, [])
@@ -583,14 +594,24 @@ def fixture_check():
 
         branch("assembly")
         write("Source/Engine.cpp", '#include "Modules/FilterSpecs.h"\nauto d = makeModuleDescriptor (m);\n'
-                                   '#include "Modules/ModuleBuild.h"\n// makeModuleDescriptor\n', "a")
+                                   '#include "Modules/ModuleBuild.h"\n// makeModuleDescriptor\n'
+                                   '#include "../Modules/AllModules.h"\n#include "Modules/PercBind.h"\n'
+                                   'int x = 0;   // not makeModuleDescriptor, not moduleById ("perc")\n'
+                                   'rack->moduleById ("perc")->refresh();\nrack->moduleById (port.moduleId);\n', "a")
         write("Source/Modules/NewBind.h", '#include "NewSpecs.h"\n')
         write("Source/Tools/Check.cpp", "auto d = makeModuleDescriptor (m);\n")
+        write("Source/UI/rack/Check.h", 'auto* f = moduleById ("master");\n')
         changelog_unreleased()
         commit("feat(ui): assemble a module in the engine")
-        expect("spec include / makeModuleDescriptor outside Source/Modules -> P-MOD-4, twice", "assembly",
+        # Lines 4, 5, 8 and 10 of Engine.cpp stay clean: the build header, a comment line, a trailing
+        # comment, an id that is data. The module homes are exempt; NewBind.h is the fundamental-paths
+        # rule's entry (a new file in Source/Modules), not this check's - as is rack/Check.h's.
+        expect("spec / bind / AllModules include, makeModuleDescriptor, a literal moduleById outside the module homes -> P-MOD-4, five times",
+               "assembly",
                [(VIOLATION, "P-MOD-4", "Source/Engine.cpp:2"), (VIOLATION, "P-MOD-4", "Source/Engine.cpp:3"),
-                (VIOLATION, "P-MOD-4", "Source/Modules/NewBind.h")])
+                (VIOLATION, "P-MOD-4", "Source/Engine.cpp:6"), (VIOLATION, "P-MOD-4", "Source/Engine.cpp:7"),
+                (VIOLATION, "P-MOD-4", "Source/Engine.cpp:9"), (VIOLATION, "P-MOD-4", "Source/Modules/NewBind.h"),
+                (VIOLATION, "P-RACK-1..3", "Source/UI/rack/Check.h")])
 
         branch("help")
         write("Resources/EN/new.md", "# New\n")

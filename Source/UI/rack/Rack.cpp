@@ -300,6 +300,7 @@ namespace rack
         if (auto& tap = descriptorTap()) tap (desc);
         if (desc.pinnedOnReset) pinnedIds.push_back (id);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
+        if (hosted && f->lockedWhenHosted()) f->lockForHost();   // added to a rack that already is hosted (see setHosted)
         addAndMakeVisible (*f);
         // Forward this frame's help-icon click up to the editor (Story 6.1).
         f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };

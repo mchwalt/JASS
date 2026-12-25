@@ -384,6 +384,9 @@ public:
     bool keyStateChanged(bool isKeyDown) override;   // F1..F12 preset-bank triggers (event-driven)
     void mouseDown(const juce::MouseEvent& e) override;   // right-click title => 3D-anim toggle menu
     void timerCallback() override;
+    // JASS_Render --selftest only: the tick runs the controller's Record / Stop / function-pad routing
+    // in the standalone alone, and the selftest's processor is the DAW path.
+    void applyTransportRequestsForTest() { applyTransportRequests(); }
 
 private:
     SynthyProcessor& processor;

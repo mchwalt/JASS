@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include <limits>
 #include "ModuleDescriptor.h"
 #include "IconButton.h"
 

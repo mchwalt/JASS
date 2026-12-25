@@ -46,7 +46,7 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
                                                      view->setRing (step);
                                                  });
     auto* grid = static_cast<PercGrid*> (host.own (std::move (gridOwned)));
-    view->grid = grid;   // page flips push their window into the grid; the ring reveals its half
+    view->grid = grid;   // page flips push their window into the grid; the ring reveals its half (null again when the host drops it)
 
     d.onReset = [port, view] { port->pattern->clear(); view->stopRing(); };
     d.onPresetReset = [port, view]
@@ -123,7 +123,9 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
     d.laneKnobs.prefixes = { "percNote", "percLevel", "percPan" };
     d.laneKnobs.count    = PercSequencer::kLanes;
     d.laneKnobs.lane     = [laneRaw] { return juce::roundToInt (laneRaw->load()); };
-    if (const int at = bindTools::indexOf (d, P::percLane); at >= 0)
+    const int at = bindTools::indexOf (d, P::percLane);
+    jassert (at >= 0);   // the lane knobs stand right after LANE: without it there is no place for them
+    if (at >= 0)
         d.body.insert (d.body.begin() + at + 1, { rack::BodyElement { rack::Knob { P::percNote (1),  "NOTE" } },
                                                   rack::BodyElement { rack::Knob { P::percLevel (1), "AMP" } },
                                                   rack::BodyElement { rack::Knob { P::percPan (1),   "PAN" } } });

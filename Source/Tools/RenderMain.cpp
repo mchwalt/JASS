@@ -2716,13 +2716,14 @@ namespace
     // but the parameters. What it builds must equal what the editor hands the rack, field for field.
     struct HeadlessModuleHost final : ModuleHost
     {
-        HeadlessModuleHost (SynthyProcessor& p, juce::String layer) : processor (p), pre (std::move (layer)) {}
+        HeadlessModuleHost (SynthyProcessor& p, juce::String layer, bool inDaw = true) : processor (p), pre (std::move (layer)), hosted (inDaw) {}
         juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
         juce::String layerPrefix() const override            { return pre; }
-        bool hostedByDaw() const override                    { return true; }
+        bool hostedByDaw() const override                    { return hosted; }   // false: the standalone's set (REC, HOLD)
         juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
         SynthyProcessor& processor;
         juce::String pre;
+        bool hosted;
         juce::OwnedArray<juce::Component> owned;
     };
 
@@ -2733,9 +2734,9 @@ namespace
     // (PERC's grid runs a timer on its port).
     struct HeadlessRack
     {
-        explicit HeadlessRack (SynthyProcessor& p)
+        explicit HeadlessRack (SynthyProcessor& p, bool inDaw = true)
             : keys (p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard), wheels (p),
-              hostA (p, {}), hostB (p, juce::String (Modules::kLayerBPrefix))
+              hostA (p, {}, inDaw), hostB (p, juce::String (Modules::kLayerBPrefix), inDaw)
         {
             karplus.pluck = [this] { ++plucks; };
             bank.loadSlot = [] (int) {}; bank.assignSlot = [] (int) {}; bank.resetBank = [] {};
@@ -3087,7 +3088,12 @@ namespace
         std::vector<Seen> seen;
         const bool wasSuspended = PresetIO::writesSuspended();
         PresetIO::writesSuspended() = true;
-        rack::descriptorTap() = [&seen] (const rack::ModuleDescriptor& d) { seen.push_back ({ d.id, d.layerB, d.fromSpec, rack::dumpDescriptor (d) }); };
+        std::vector<rack::ModuleDescriptor> editorsOwn;   // copies of the editor's STEP SEQ (A) and PERC: their closures reach the editor's ports while it lives
+        rack::descriptorTap() = [&seen, &editorsOwn] (const rack::ModuleDescriptor& d)
+        {
+            seen.push_back ({ d.id, d.layerB, d.fromSpec, rack::dumpDescriptor (d) });
+            if (d.id == "stepseq" || d.id == "perc") editorsOwn.push_back (d);
+        };
         auto editor = std::make_unique<SynthyEditor> (*r.p);
         rack::descriptorTap() = nullptr;
         PresetIO::writesSuspended() = wasSuspended;
@@ -3150,6 +3156,158 @@ namespace
         expect (pluckWired && layers.selector != nullptr && bank.panel != nullptr,
                 "ports: PLUCK reaches the host's KarplusPort; LAYERS and PRESETS registered their components");
         expect (perc.moduleId == "perc" && perc.view.grid != nullptr, "ports: PERC told its id and registered its step field");
+        // Both layers' KARPLUS were bound above, A then B, on this one port: Space presses A's PLUCK.
+        expect (heads.karplus.moduleId == "stringkarplus",
+                ("ports: KARPLUS registered its frame's id for Space, layer A's after both layers were bound - got '" + heads.karplus.moduleId + "'").toRawUTF8());
+
+        // The seams of Story 2.6 (code review 2026-12-25): each of these was one line a change could
+        // drop without a failing check.
+        {
+            using namespace Parameters;
+            // SET (A, B) and KIT follow the sample store: the real combos say so.
+            auto followsStore = [&heads] (const char* moduleId, bool layerB, const juce::String& paramId)
+            {
+                const auto d = heads.build (moduleId, layerB);
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
+                        return c->providerVersion != nullptr && c->providerVersion() == SampleBankStore::instance().getNumSets();
+                return false;
+            };
+            expect (followsStore ("sampler", false, ID::samplerSet) && followsStore ("sampler", true, bp + ID::samplerSet) && followsStore ("perc", false, ID::percKit),
+                    "SAMPLER SET (A and B) and PERC KIT carry a providerVersion: the sample store's set count");
+
+            // WAVETABLE's BANK (A and B): a list from the bank store, item index == value (22.9's deferral).
+            auto bankFollowsStore = [&heads] (bool layerB, const juce::String& paramId)
+            {
+                const auto d = heads.build ("wavetable", layerB);
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
+                        if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items); provider != nullptr && *provider)
+                            return c->label == "BANK" && c->indexIsValue
+                                   && (*provider)() == WavetableBankStore::instance().getNames() && (*provider)().size() > 0;
+                return false;
+            };
+            expect (bankFollowsStore (false, ID::wavetableBank) && bankFollowsStore (true, bp + ID::wavetableBank),
+                    "WAVETABLE BANK (A and B): the bank store's names, item index == parameter value");
+
+            // VOL is the knob's caption; a DAW project knows the parameter as PERC AMP.
+            auto* amp = r.p->getAPVTS().getParameter (ID::percAmp);
+            expect (amp != nullptr && amp->getName (200) == "PERC AMP",
+                    ("percAmp is named PERC AMP for the host - got '" + (amp != nullptr ? amp->getName (200) : juce::String()) + "'").toRawUTF8());
+
+            // The standalone's set: PERC has REC, and REC goes through the view (an accepted start is a
+            // writing surface); KEYBOARD has HOLD. A hosted editor builds neither.
+            {
+                HeadlessRack alone (*r.p, false);
+                int started = 0; bool asked = false;
+                alone.perc.setRecording   = [&asked] (bool on) { asked = on; return true; };
+                alone.perc.writingStarted = [&started] { ++started; };
+                auto titles = [] (const rack::ModuleDescriptor& d)
+                {
+                    juce::StringArray t;
+                    for (const auto& a : d.headerActions) t.add (a.title);
+                    return t.joinIntoString (" ");
+                };
+                const auto sd = alone.build ("perc");
+                const auto hd = heads.build ("perc");
+                for (const auto& a : sd.headerActions)
+                    if (a.title == "REC" && a.onToggle) a.onToggle (true);
+                expect (titles (sd) == "STOP REC COPY x2 LOAD MIDI SAVE MIDI" && titles (hd) == "STOP COPY x2 LOAD MIDI SAVE MIDI" && asked && started == 1,
+                        ("PERC's header: REC in the standalone only, and REC starts a recording through the view - got '" + titles (sd) + "' / '" + titles (hd) + "'").toRawUTF8());
+                expect (titles (alone.build ("keyboard")).contains ("HOLD") && ! titles (heads.build ("keyboard")).contains ("HOLD"),
+                        "KEYBOARD's header: HOLD in the standalone only");
+            }
+
+            // PERC's view on its real step field: UP / DOWN move the selected lane, the ring shows its
+            // half, a page pick moves the grid's window, and a ring on a field nobody sees ends.
+            {
+                const auto pd = heads.build ("perc");
+                auto& pv = heads.perc.view;
+                auto* g = pv.grid.getComponent();
+                auto lane = [&r] { return juce::roundToInt (r.p->getAPVTS().getRawParameterValue (ID::percLane)->load()); };
+                bool ok = g != nullptr;
+                if (ok)
+                {
+                    setParam (*r.p, ID::percLane, 2.0f);
+                    pv.setRing (0);
+                    pv.key (juce::KeyPress (juce::KeyPress::upKey));
+                    const bool up = lane() == 1;
+                    pv.key (juce::KeyPress (juce::KeyPress::downKey)); pv.key (juce::KeyPress (juce::KeyPress::downKey));
+                    const bool down = lane() == 3 && g->laneOffset() == 0;
+                    g->selectLane (5); pv.ringReveal();
+                    const bool half = g->laneOffset() == 4;
+                    pv.setPage (2, true);
+                    const bool window = g->pageOffsetShown() == 2 * PercSequencer::kPageSteps;
+                    const bool still = pv.ring() == 0;
+                    pv.tick();   // the headless grid is on no screen
+                    ok = up && down && half && window && still && pv.ring() < 0;
+                    pv.setPage (0, false); pv.setFollow (true);
+                    setParam (*r.p, ID::percLane, 1.0f);
+                }
+                expect (ok, "PERC's view on its step field: UP / DOWN select the lane, the ring shows its half, a page pick moves the window, an unseen ring ends");
+            }
+
+            // HOLD's end on a hidden KEYBOARD asks the keys' parent: that is the module's frame, and it
+            // goes invisible with the module.
+            {
+                const bool wasSuspendedHere = PresetIO::writesSuspended();
+                PresetIO::writesSuspended() = true;
+                rack::Rack kbRack (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::Input });
+                kbRack.addModule (heads.build ("keyboard"));
+                auto* kf = kbRack.moduleById ("keyboard");
+                const bool inFrame = kf != nullptr && heads.keys.getParentComponent() == kf && kf->isVisible();
+                kbRack.setModuleVisible ("keyboard", false);
+                expect (inFrame && heads.keys.getParentComponent() == kf && ! kf->isVisible(),
+                        "the keys sit directly in KEYBOARD's frame, and hiding the module makes that parent invisible (HOLD's end rule)");
+                setParam (*r.p, ID::keyboardOn, 1.0f);
+                PresetIO::writesSuspended() = wasSuspendedHere;
+            }
+
+            // One writing surface in the rack, on the EDITOR's own ports (serveModulePorts): a cursor
+            // ends PERC's recording, a ring ends the cursor. Driven through the editor's descriptors.
+            {
+                const rack::ModuleDescriptor* edSeq = nullptr; const rack::ModuleDescriptor* edPerc = nullptr;
+                for (const auto& d : editorsOwn) { if (d.id == "stepseq") edSeq = &d; if (d.id == "perc") edPerc = &d; }
+                auto* edGrid = edPerc != nullptr && ! edPerc->body.empty() && std::holds_alternative<rack::Display> (edPerc->body.front())
+                                   ? dynamic_cast<PercGrid*> (std::get<rack::Display> (edPerc->body.front()).component) : nullptr;
+                bool cursorEndsRecording = false, ringEndsCursor = false;
+                if (edSeq != nullptr && edGrid != nullptr && edSeq->onReset && edPerc->onReset)
+                {
+                    auto cursorSet = [edSeq]
+                    {
+                        for (const auto& el : edSeq->body)
+                            if (auto* k = std::get_if<rack::Knob> (&el); k != nullptr && k->patternStep >= 0 && k->highlightWhen && k->highlightWhen())
+                                return true;
+                        return false;
+                    };
+                    setParam (*r.p, ID::percOn, 1.0f); setParam (*r.p, ID::seqOn, 1.0f);
+                    r.p->setPercRecordingForTest (true);
+                    edSeq->onReset();   // reset arms the cursor at step 1 while STEP SEQ is on
+                    const bool armedCursor = cursorSet();
+                    cursorEndsRecording = armedCursor && ! r.p->isPercRecording();
+
+                    // Shift + click on a cell of the editor's grid sets the ring. The grid's geometry is
+                    // its own: sweep one row until a cell takes the click.
+                    edGrid->setSize (960, 200);
+                    const auto shift = juce::ModifierKeys (juce::ModifierKeys::shiftModifier | juce::ModifierKeys::leftButtonModifier);
+                    for (float x = 2.0f; x < 958.0f && cursorSet(); x += 4.0f)
+                    {
+                        const juce::Point<float> at (x, 100.0f);
+                        edGrid->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, shift,
+                                                             juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                                             juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                                                             edGrid, edGrid, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+                    }
+                    ringEndsCursor = armedCursor && ! cursorSet();
+                    edPerc->onReset();   // ends the ring
+                    setParam (*r.p, ID::percLane, 1.0f);
+                    setParam (*r.p, ID::percOn, 0.0f); setParam (*r.p, ID::seqOn, 0.0f);
+                }
+                expect (cursorEndsRecording && ringEndsCursor,
+                        (juce::String ("one writing surface, as the editor wires its ports: a cursor ends PERC's recording")
+                         + (cursorEndsRecording ? "" : " (FAILED)") + ", a ring ends the cursor" + (ringEndsCursor ? "" : " (FAILED)")).toRawUTF8());
+            }
+        }
 
         // PERC's and STEP SEQ's bodies as the rack gets them (deferred since 16.4 / 22.9: they were
         // assembled in the editor, out of the selftest's reach). The order is the controller's knob order.
@@ -3280,6 +3438,94 @@ namespace
                  + (undeclared.isEmpty() ? juce::String() : " - undeclared: " + undeclared.joinIntoString (" "))
                  + (unknown.isEmpty() ? juce::String() : " - unknown: " + unknown.joinIntoString (" "))).toRawUTF8());
         editor.reset();
+    }
+
+    // ---- The editor's transport and function-pad routing (22.7, 22.10) ----------------------------------
+    // applyTransportRequests / stepFunctionPad are editor code: the processor counts the presses, the
+    // editor's tick turns them into a cursor, a latch, a STOP. Deferred as "JASS_Render has no editor"
+    // until the off-screen editor (2.5) and the views (2.6) made the state readable from outside. The
+    // Rig is the DAW path: the tick skips this routing there (hence the editor's ForTest entry), and
+    // PERC's live recording is refused, so Record on a marked PERC is not in reach - that stays with
+    // the maintainer's controller.
+    void editorRoutingChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using PS = CP::PadState;
+        std::cout << "The editor's routing of Record, Stop and the function pads (22.7, 22.10)" << std::endl;
+        std::vector<CP::Profile> shipped;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile p;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", nullptr, p))
+                shipped.push_back (p);
+        }
+        const CP::Profile* minilabP = nullptr;
+        for (const auto& p : shipped) if (p.name == "MiniLab 3") minilabP = &p;
+        if (minilabP == nullptr) { expect (false, "editor routing: the MiniLab 3 profile is shipped"); return; }
+        const auto minilab = *minilabP;
+
+        Rig r;
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;   // an editor and its ticks must not touch the player's settings files
+        {
+            auto editor = std::make_unique<SynthyEditor> (*r.p);
+            const juce::String bp (Modules::kLayerBPrefix);
+            auto tick  = [&] { editor->applyTransportRequestsForTest(); };   // what the standalone's 30 Hz tick does with the counters
+            auto state = [&] (CP::PadTarget t) { return r.p->getFunctionPadState (t); };
+            auto cc = [&] (int num)   // a transport button: press and release
+            {
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::controllerEvent (1, num, 127), 0);
+                m.addEvent (juce::MidiMessage::controllerEvent (1, num, 0), 1);
+                r.p->runControllersForTest ({ minilab }, m);
+                tick();
+            };
+            setParam (*r.p, ID::seqOn, 1.0f); setParam (*r.p, bp + ID::seqOn, 1.0f); setParam (*r.p, ID::percOn, 1.0f);
+            r.p->holdPerc (false);
+            r.p->runControllersForTest ({ minilab }, {});
+            tick();   // the first tick only notes where the counters stand
+
+            // Record (CC 108) with no PERC marked: step recording in STEP SEQ A from step 1, the transport stands.
+            cc (108);
+            const bool recordArms = state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording && r.p->isPercHeld();
+            cc (108);
+            const bool recordAgainEnds = state (CP::PadTarget::SeqA) == PS::Stopped;
+            cc (108);
+            const bool armedAgain = state (CP::PadTarget::SeqA) == PS::Recording;
+            cc (106);   // Stop
+            expect (recordArms && recordAgainEnds && armedAgain && state (CP::PadTarget::SeqA) == PS::Stopped,
+                    (juce::String ("Record: the write cursor in STEP SEQ A at a standing transport") + (recordArms ? "" : " (FAILED)")
+                     + ", a second press ends it" + (recordAgainEnds ? "" : " (FAILED)") + ", Stop ends it too").toRawUTF8());
+
+            // The function pads (bank B: 44 = STEP SEQ A, 45 = STEP SEQ B): stopped -> recording -> playing -> stopped.
+            r.device = 0;
+            r.run (0.05);
+            auto pad = [&] (int note)
+            {
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, note, (juce::uint8) 127) } });
+                r.block ({ { 0, juce::MidiMessage::noteOff (10, note) } });
+                r.p->runControllersForTest ({ minilab }, {});
+                tick();
+            };
+            tick();
+            const bool from = state (CP::PadTarget::SeqA) == PS::Stopped;
+            pad (44); const bool rec  = state (CP::PadTarget::SeqA) == PS::Recording;
+            pad (44); const bool play = state (CP::PadTarget::SeqA) == PS::Playing && r.p->isSeqLatched (0);
+            pad (44); const bool stop = state (CP::PadTarget::SeqA) == PS::Stopped && ! r.p->isSeqLatched (0);
+            expect (from && rec && play && stop,
+                    (juce::String ("function pad on STEP SEQ A: stopped -> recording") + (rec ? "" : " (FAILED)") + " -> playing" + (play ? "" : " (FAILED)")
+                     + " -> stopped" + (stop ? "" : " (FAILED)")).toRawUTF8());
+            pad (45); const bool recB = state (CP::PadTarget::SeqB) == PS::Recording;
+            pad (44);
+            expect (recB && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording,
+                    "one write cursor: STEP SEQ A's pad takes it over from STEP SEQ B");
+            pad (44); pad (44);   // playing, stopped: nothing left armed or latched
+            editor.reset();
+        }
+        PresetIO::writesSuspended() = wasSuspended;
     }
 
     // ---- Story 2.6: STEP SEQ's and PERC's view state, in the modules' files ----------------------------
@@ -10903,7 +11149,7 @@ int main (int argc, char* argv[])
         }
         const juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2]));
         // ...and beside it what the specs alone would build (layer A): the difference between the two
-        // files is the list of what each module still gets from the editor.
+        // files is the list of what each module's bind hook adds to its spec.
         juce::String specs;
         for (const auto& m : Modules::all())
             specs << rack::dumpDescriptor (makeModuleDescriptor (m)) << "\n";
@@ -10945,6 +11191,7 @@ int main (int argc, char* argv[])
         controlChecks();
         genericPathChecks();
         sequencerViewChecks();
+        editorRoutingChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;

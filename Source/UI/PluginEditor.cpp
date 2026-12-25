@@ -1283,7 +1283,7 @@ void SynthyEditor::timerCallback()
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
         // (KEYBOARD switched off ends HOLD in the processor.)
         if (processor.isHoldOn() || processor.isHoldLeftOn())   // 22.18: both sides
-            if (auto* frame = keyboard->getParentComponent(); frame != nullptr && ! frame->isVisible())   // the keys sit in their module's frame
+            if (auto* frame = keyboard != nullptr ? keyboard->getParentComponent() : nullptr; frame != nullptr && ! frame->isVisible())   // the keys sit in their module's frame
                 processor.endHold();
 
         // Safety sweep for the computer-key notes: a key released while JASS is NOT the foreground
@@ -2067,7 +2067,7 @@ void SynthyEditor::applyTransportRequests()
                 // roots are remembered, so Play restarts the figure that was just written.
                 processor.stopSeqLatch();
                 processor.holdPerc (true);
-                stepSeqPort.view.setCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
+                stepSeqPort.view.setCursor (lane, 0);   // a cursor in the other layer is handed over (StepSeqView::setCursor)
             }
         }
     }
@@ -2076,7 +2076,7 @@ void SynthyEditor::applyTransportRequests()
 // Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
 // or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
 // nothing. STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
-// at a time stays (seqSetCursor / setPercRecording end the other).
+// at a time stays (the ports' writingStarted, see serveModulePorts, ends the other).
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;

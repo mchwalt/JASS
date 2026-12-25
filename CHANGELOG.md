@@ -55,6 +55,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   locks it, the SET and KIT lists say themselves that they follow the sample store, Space presses
   the PLUCK button the module registered. The selftest now checks the real STEP SEQ and PERC
   bodies, and the PR guard rejects a module assembled outside `Source/Modules/`.
+  A code review of the move found no change in behaviour but eight seams no check held - each one
+  line a later change could drop unnoticed (the SET / KIT lists following the store, the standalone's
+  REC and HOLD, the rule that only one thing in the rack takes written notes, the DAW name `PERC
+  AMP`). Each has its selftest now, seven of them proven by breaking the line once; Record, Stop and the function
+  pads are checked on an editor without a window, and the guard also rejects a module reached by a
+  literal id.
 
 ## [2026.12.5] – 2026-12-23
 
