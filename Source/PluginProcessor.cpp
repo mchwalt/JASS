@@ -362,6 +362,13 @@ SynthyProcessor::~SynthyProcessor()
         controlChannel.reset();
     }
 
+    // The closing save comes BEFORE the hooks go: the writer reads the PERC grid, the STEP SEQ
+    // figures and their latch roots through them, and without them it writes empty patterns - the
+    // LiveState of a regular quit then came back silent (found 2026-12-25).
+    // Quit during an agent session: the LiveState stays as it was before the session (19.1).
+    if (wrapperType == wrapperType_Standalone && ! controlSession)
+        saveLiveState();
+
     // Stop the loader before anything else goes away, and drop the hook first so a late preset
     // load cannot queue work into a dying thread. The abort is polled per zone, so this returns
     // in milliseconds even mid-piano.
@@ -389,9 +396,6 @@ SynthyProcessor::~SynthyProcessor()
         closeMpk();       // 22.22: the MPK shows its own screen again (it stays in DAW mode)
         stopTimer();
         apvts.state.removeListener(this);
-        // Quit during an agent session: the LiveState stays as it was before the session (19.1).
-        if (! controlSession)
-            saveLiveState();
     }
 }
 

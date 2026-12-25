@@ -29,6 +29,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ### Fixed
+- **PERC's beat and STEP SEQ's figures survive quitting the standalone.** After a regular quit the next
+  start named the same preset and brought back every knob, but PERC and STEP SEQ were silent: the grid
+  was empty, every step off, the latch root gone. The patterns are no parameters - the writer of the
+  state file reaches them through the instance's hooks, and the destructor dropped those hooks before
+  it wrote the file one last time. The save now comes first. The same hole made that last save write
+  an untouched layer B in full, as if it were in use; a single-layer sound stays a single-layer state
+  again. Presets were never affected, only the state the standalone keeps between two starts.
 - **STEP SEQ's write ring ends when nobody sees it** (Story 15.10). With the ring in layer B's figure, a
   change of the view to layer A left it armed: SPACE, ENTER, the arrows and every played key kept going
   into a figure that was not on screen - SPACE switched a step off instead of plucking or stopping the
