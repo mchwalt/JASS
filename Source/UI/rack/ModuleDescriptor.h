@@ -343,6 +343,10 @@ namespace rack
         // AD-13 (Story 18.1): in a DAW the host owns what this module sets (MASTER: mute, level,
         // tempo) - the rack locks its frame when it is told it is hosted (Rack::setHosted).
         bool lockedWhenHosted = false;
+        // Story 15.10: the frame tells the module whether it is on screen - its OWN visibility (the
+        // rack's layout pass: MODULES, the layer view), once when the frame is built (not shown yet)
+        // and on every change. A minimised window or a hidden parent is not reported. Optional.
+        std::function<void (bool shown)> onShownChanged;
 
         // Horizontal alignment WITHIN the zone row. false (default) => the module packs flush
         // left; true => it is shifted (as a block with the other right-aligned modules) to hug

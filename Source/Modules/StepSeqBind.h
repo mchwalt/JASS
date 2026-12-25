@@ -83,6 +83,7 @@ void Modules::bindStepSeq (rack::ModuleDescriptor& d, ModuleHost& host)
                 k->coarseStep = 8;
         }
 
+    d.onShownChanged = [view, lane] (bool shown) { view->setSeen (lane, shown); };   // 15.10: no cursor out of sight
     d.onReset = [view, lane, on = host.raw (P::seqOn)]
     {
         if (on != nullptr && on->load() >= 0.5f) view->setCursor (lane, 0);

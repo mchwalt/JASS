@@ -387,6 +387,9 @@ public:
     // JASS_Render --selftest only: the tick runs the controller's Record / Stop / function-pad routing
     // in the standalone alone, and the selftest's processor is the DAW path.
     void applyTransportRequestsForTest() { applyTransportRequests(); }
+    // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
+    // the player's MODULES panel and LAYERS buttons do.
+    rack::Rack* rackForTest() noexcept { return rackBody.get(); }
 
 private:
     SynthyProcessor& processor;

@@ -156,6 +156,14 @@ namespace rack
         };
     }
 
+    // The frame's OWN flag only: JUCE calls this for the component whose setVisible changed, so a
+    // minimised window or a hidden parent never arrives here (15.10; HOLD's rule of 22.14).
+    void ModuleFrame::visibilityChanged()
+    {
+        if (desc.onShownChanged)
+            desc.onShownChanged (isVisible());
+    }
+
     ModuleFrame::ModuleFrame (juce::AudioProcessorValueTreeState& a, ModuleDescriptor d)
         : apvts (a), desc (std::move (d))
     {
@@ -181,6 +189,11 @@ namespace rack
 
         if (desc.enableParam.isNotEmpty())
             enableValue = apvts.getRawParameterValue (desc.enableParam);
+
+        // 15.10: a frame is born invisible, and a layer-B frame is added to the rack that way without
+        // any visibility event - the module hears "not on screen" here, "on screen" from the layout.
+        if (desc.onShownChanged)
+            desc.onShownChanged (isVisible());
 
         // 22.5: a press on the frame or any child, or a wheel turn over a control, is a touch of
         // this module (see touched). Nested, so the controls keep their own mouse handling.

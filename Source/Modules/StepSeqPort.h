@@ -33,6 +33,11 @@ namespace Modules
         int  cursorLane() const  { return lane; }
         void setCursor (int toLane, int step);   // -1 stops; also drives that lane's record flag
         void stopCursor()        { setCursor (lane, -1); }
+        // 15.10: a cursor exists only in a STEP SEQ that is on screen, and only inside the figure. The
+        // module's frame reports (ModuleDescriptor::onShownChanged); a view no frame ever spoke to is
+        // seen. setCursor refuses an unseen lane and a step behind LEN - without any other effect.
+        void setSeen (int l, bool shown);
+        bool canWrite (int l) const { return seen[(size_t) (l & 1)]; }
 
         void writeNote (int midiNote);   // the cursor's step from a played note, then on
         void skipStep();                 // SPACE: this step is a rest, then on
@@ -83,6 +88,7 @@ namespace Modules
         std::array<bool, kLanes> following { true, true };
         std::array<int,  kLanes> refShown { -1, -1 };     // the reference the note boxes were last texted with
         std::array<bool, kLanes> onLast { false, false }; // edge: the module was switched
+        std::array<bool, kLanes> seen { true, true };     // 15.10: the lane's frame is on screen
         int  auditionNote = -1;        // MIDI note previewing, or -1
         int  auditionChannel = 1;      // ...and the channel it sounds on
         bool auditionAccented = false;
@@ -172,10 +178,27 @@ namespace Modules
         auditionTicks = juce::jmax (1, juce::roundToInt (hold * 30.0));   // the tick runs at 30 Hz
     }
 
+    inline void StepSeqView::setSeen (int l, bool shown)
+    {
+        seen[(size_t) (l & 1)] = shown;
+        if (! shown && cursorStep >= 0 && lane == (l & 1))
+            stopCursor();   // as ESC ends it: disarmed, the parked note dropped, FOLLOW resumes
+    }
+
     inline void StepSeqView::setCursor (int toLane, int step)
     {
         if (step == cursorStep && toLane == lane)
             return;
+        // Stopping "the cursor of" a lane that has none is nothing - it must not end the other lane's
+        // (15.10: the pad of the layer not shown starts its figure while the shown one is written).
+        if (step < 0 && toLane != lane)
+            return;
+        // 15.10: no cursor out of sight, none behind the end of the figure (a touch right of LEN
+        // sounds its step and selects nothing). Refused BEFORE anything else happens: the other
+        // lane's cursor stays, nothing is armed, no writingStarted. A missing LEN (0) refuses nothing.
+        if (step >= 0)
+            if (const int len = length (toLane); ! canWrite (toLane) || (len > 0 && step >= len))
+                return;
         if (toLane != lane)   // 21.8: one cursor - taking it into another STEP SEQ ends the old one
         {
             port.setRecordArmed (lane, false);
@@ -360,7 +383,9 @@ namespace Modules
                 // The writing ends when the module is SWITCHED - off AND on (maintainer 2026-11-23: off
                 // and on again must leave entry for sure). Being off is no reason on its own: writing
                 // into a silent sequencer is a sane way to work (and the only quiet one).
-                if (onLast[(size_t) l] != onNow)
+                // 15.10: ...and when LEN is turned below the cursor's step (the ring on step 8 stays
+                // at LEN 8 and ends at LEN 7) - before a parked note can land behind the figure.
+                if (const int len = length (l); onLast[(size_t) l] != onNow || (len > 0 && cursorStep >= len))
                     stopCursor();
                 else if (const int p = pending.exchange (-1); p >= 0)
                 {

@@ -2060,7 +2060,7 @@ void SynthyEditor::applyTransportRequests()
             const bool seqOn = stepSeqPort.view.isOn (lane);
             if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == lane)
                 stepSeqPort.view.stopCursor();
-            else if (seqOn)
+            else if (seqOn && stepSeqPort.view.canWrite (lane))   // 15.10: not into a STEP SEQ that is not on screen - the press does nothing
             {
                 // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
                 // gleichzeitig stoppen"): what a Stop press does, minus its cursor removal - the
@@ -2080,7 +2080,7 @@ void SynthyEditor::applyTransportRequests()
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;
-    const auto action = CP::padAction(processor.getFunctionPadState(target));
+    auto action = CP::padAction(processor.getFunctionPadState(target));
     if (action == CP::PadAction::None)
         return;
     if (target == CP::PadTarget::Perc)
@@ -2091,6 +2091,10 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
         return;
     }
     const int lane = target == CP::PadTarget::SeqB ? 1 : 0;
+    // 15.10: a STEP SEQ that is not on screen takes no cursor. Its pad leaves the recording step out
+    // (stopped -> playing -> stopped), or it could never start the figure of the layer not shown.
+    if (action == CP::PadAction::Record && ! stepSeqPort.view.canWrite (lane))
+        action = CP::PadAction::Play;
     if (action == CP::PadAction::Record)
     {
         processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered

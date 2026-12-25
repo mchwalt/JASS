@@ -282,9 +282,9 @@ message-thread, checked by `JASS_Render --selftest`.
   `transposeSeqLatch` while stopped) and on the audio thread when `seqOn`
   goes off with a root latched; `transportPlay` reads it. `@record` (the
   processor only counts it in `transportRecordRequests`; the editor owns the
-  15.4 write cursor and puts it on step 1 of the focused layer's STEP SEQ,
-  A+B → A, handing it over from the other layer, not when that STEP SEQ is
-  off; a second press in the same lane or `transportStops` takes it away),
+  15.4 write cursor and puts it on step 1 of the pressing keyboard's layer's
+  STEP SEQ, handing it over from the other layer, not when that STEP SEQ is
+  off or not on screen (15.10: the press does nothing then); a second press in the same lane or `transportStops` takes it away),
   and `@tap` (its CCs are published like Shift's in the keyboard's `tapCc`; capture
   stamps each press with the block's clock plus the message's offset into
   the `tapTimes` ring, and the poll averages the last taps through

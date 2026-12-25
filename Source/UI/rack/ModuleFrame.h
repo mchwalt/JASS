@@ -21,6 +21,7 @@ namespace rack
         ~ModuleFrame() override;
 
         void resized() override;
+        void visibilityChanged() override;   // 15.10: the descriptor's onShownChanged
         void paint (juce::Graphics&) override;
         void paintOverChildren (juce::Graphics&) override;
 

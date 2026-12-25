@@ -3301,6 +3301,59 @@ namespace
                 PresetIO::writesSuspended() = wasSuspendedHere;
             }
 
+            // 15.10: the rack tells STEP SEQ whether its frame is on screen (onShownChanged), and the
+            // module keeps no write cursor out of sight. A's and B's frame are never shown together.
+            {
+                const bool wasSuspendedHere = PresetIO::writesSuspended();
+                PresetIO::writesSuspended() = true;
+                auto& sv = heads.seq.view;
+                const juce::String bPre (Modules::kLayerBPrefix);
+                const auto dA = heads.build ("stepseq"), dB = heads.build ("stepseq", true);
+                const bool declared = dA.onShownChanged != nullptr && dB.onShownChanged != nullptr;
+                {
+                    juce::Component window;
+                    rack::Rack sr (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::Modulation });
+                    window.addAndMakeVisible (sr);
+                    sr.addModule (dA);
+                    sr.addLayerBModule ("stepseq", dB);
+                    sr.setModuleVisible ("stepseq", true);
+                    setParam (*r.p, ID::seqOn, 1.0f); setParam (*r.p, bPre + ID::seqOn, 1.0f);
+                    setParam (*r.p, ID::seqLength, 16.0f); setParam (*r.p, bPre + ID::seqLength, 16.0f);
+                    sv.tick();
+                    const bool viewA = sv.canWrite (0) && ! sv.canWrite (1);
+                    sv.setCursor (1, 0);
+                    const bool bRefused = sv.cursor() < 0;
+                    sv.setCursor (0, 3);
+                    sr.setLayerView (1);
+                    const bool aEnded = sv.cursor() < 0 && ! sv.canWrite (0);   // right after the call, no tick
+                    sr.setModuleVisible ("stepseq", true);   // each layer has its own MODULES tick
+                    setParam (*r.p, bPre + ID::seqOn, 1.0f); sv.tick();
+                    const bool bShown = sv.canWrite (1);
+                    sv.setCursor (1, 3);
+                    const bool bWrites = sv.cursor() == 3 && sv.cursorLane() == 1;
+                    window.setVisible (false);   // a stand-in for the minimised window: the frame's own flag stays
+                    const bool minimisedKeeps = sv.cursor() == 3;
+                    window.setVisible (true);
+                    sr.setLayerView (0);
+                    const bool bEnded = sv.cursor() < 0 && sv.canWrite (0);
+                    // MODULES: switched on, the switch edge ended it before this story - the hole was the module that is off.
+                    setParam (*r.p, ID::seqOn, 0.0f); sv.tick();
+                    sv.setCursor (0, 1);
+                    const bool offWrites = sv.cursor() == 1;
+                    sr.setModuleVisible ("stepseq", false);
+                    const bool hiddenEnded = sv.cursor() < 0 && ! sv.canWrite (0);
+                    expect (declared && viewA && bRefused && aEnded && bShown && bWrites && bEnded,
+                            (juce::String ("STEP SEQ on a rack: the layer view decides which figure takes a cursor") + (viewA && bRefused ? "" : " (FAILED)")
+                             + ", changing the view ends the cursor at once, A's" + (aEnded ? "" : " (FAILED)") + " and B's" + (bEnded ? "" : " (FAILED)")).toRawUTF8());
+                    expect (minimisedKeeps && offWrites && hiddenEnded,
+                            (juce::String ("STEP SEQ on a rack: a hidden window keeps the cursor") + (minimisedKeeps ? "" : " (FAILED)")
+                             + ", hiding the module while it is off ends it" + (hiddenEnded ? "" : " (FAILED)")).toRawUTF8());
+                }
+                sv.setSeen (0, true); sv.setSeen (1, true);   // the rack is gone: the frame-less host is seen again
+                setParam (*r.p, ID::seqOn, 0.0f); setParam (*r.p, bPre + ID::seqOn, 0.0f); sv.tick();
+                PresetIO::writesSuspended() = wasSuspendedHere;
+            }
+
             // One writing surface in the rack, on the EDITOR's own ports (serveModulePorts): a cursor
             // ends PERC's recording, a ring ends the cursor. Driven through the editor's descriptors.
             {
@@ -3318,6 +3371,12 @@ namespace
                                 return true;
                         return false;
                     };
+                    {   // 15.10: the cursor needs its STEP SEQ on screen (hidden in the default layout)
+                        const bool ws = PresetIO::writesSuspended();
+                        PresetIO::writesSuspended() = true;
+                        if (auto* er = editor->rackForTest()) { er->setLayerView (0); er->setModuleVisible ("stepseq", true); }
+                        PresetIO::writesSuspended() = ws;
+                    }
                     setParam (*r.p, ID::percOn, 1.0f); setParam (*r.p, ID::seqOn, 1.0f);
                     r.p->setPercRecordingForTest (true);
                     edSeq->onReset();   // reset arms the cursor at step 1 while STEP SEQ is on
@@ -3520,6 +3579,10 @@ namespace
                 r.p->runControllersForTest ({ minilab }, m);
                 tick();
             };
+            auto* edRack = editor->rackForTest();
+            if (edRack == nullptr) { expect (false, "editor routing: the editor has a rack"); PresetIO::writesSuspended() = wasSuspended; return; }
+            edRack->setLayerView (0);
+            edRack->setModuleVisible ("stepseq", true);   // 15.10: a cursor needs its STEP SEQ on screen (hidden in the default layout)
             setParam (*r.p, ID::seqOn, 1.0f); setParam (*r.p, bp + ID::seqOn, 1.0f); setParam (*r.p, ID::percOn, 1.0f);
             r.p->holdPerc (false);
             r.p->runControllersForTest ({ minilab }, {});
@@ -3555,11 +3618,31 @@ namespace
             expect (from && rec && play && stop,
                     (juce::String ("function pad on STEP SEQ A: stopped -> recording") + (rec ? "" : " (FAILED)") + " -> playing" + (play ? "" : " (FAILED)")
                      + " -> stopped" + (stop ? "" : " (FAILED)")).toRawUTF8());
+            // 15.10: the view shows A, so B's STEP SEQ is not on screen - its pad leaves the recording step out.
+            pad (44);   // a cursor in A
+            pad (45); const bool bPlays = state (CP::PadTarget::SeqB) == PS::Playing && r.p->isSeqLatched (1) && state (CP::PadTarget::SeqA) == PS::Recording;
+            pad (45); const bool bStops = state (CP::PadTarget::SeqB) == PS::Stopped && state (CP::PadTarget::SeqA) == PS::Recording;
+            expect (bPlays && bStops, (juce::String ("function pad on the STEP SEQ that is not on screen: stopped -> playing") + (bPlays ? "" : " (FAILED)")
+                                       + " -> stopped, no cursor, and the shown layer's cursor stays" + (bStops ? "" : " (FAILED)")).toRawUTF8());
+            // ...and with the view on B the same pads swap their parts: one cursor, handed over by the view.
+            edRack->setLayerView (1);
+            edRack->setModuleVisible ("stepseq", true);   // each layer has its own MODULES tick
+            setParam (*r.p, bp + ID::seqOn, 1.0f);
+            const bool viewEndsA = state (CP::PadTarget::SeqA) != PS::Recording;
             pad (45); const bool recB = state (CP::PadTarget::SeqB) == PS::Recording;
-            pad (44);
-            expect (recB && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording,
-                    "one write cursor: STEP SEQ A's pad takes it over from STEP SEQ B");
-            pad (44); pad (44);   // playing, stopped: nothing left armed or latched
+            pad (44); const bool aSkips = state (CP::PadTarget::SeqA) == PS::Playing && state (CP::PadTarget::SeqB) == PS::Recording;
+            pad (44);   // A stopped
+            edRack->setLayerView (0);
+            expect (viewEndsA && recB && aSkips && state (CP::PadTarget::SeqB) != PS::Recording,
+                    (juce::String ("the layer view moves the writing: on B's view B's pad records") + (recB ? "" : " (FAILED)") + ", A's does not" + (aSkips ? "" : " (FAILED)")
+                     + "; changing the view ends the cursor" + (viewEndsA ? "" : " (FAILED)")).toRawUTF8());
+            // Record (CC 108) from a keyboard is the layer of that keyboard - here A. With B on screen it does nothing at all.
+            edRack->setLayerView (1);
+            r.p->holdPerc (false);
+            cc (108);
+            const bool recordRefused = state (CP::PadTarget::SeqA) != PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording && ! r.p->isPercHeld();
+            edRack->setLayerView (0);
+            expect (recordRefused, "Record for the layer whose STEP SEQ is not on screen does nothing: no cursor, PERC runs on");
 
             // PERC. Live recording is the standalone's; the seam lifts the hosted gate, nothing else.
             const bool refusedHosted = ! r.p->setPercRecording (true) && ! r.p->isPercRecording();
@@ -3594,11 +3677,11 @@ namespace
             r.p->holdPerc (false);
             const bool fromPlaying = state (CP::PadTarget::Perc) == PS::Playing;
             pad (46); const bool percStop = state (CP::PadTarget::Perc) == PS::Stopped && r.p->isPercHeld();
-            pad (45); const bool cursorB  = state (CP::PadTarget::SeqB) == PS::Recording;
-            pad (46); const bool percRec  = state (CP::PadTarget::Perc) == PS::Recording && r.p->isPercRecording() && state (CP::PadTarget::SeqB) != PS::Recording;
+            pad (44); const bool cursorB  = state (CP::PadTarget::SeqA) == PS::Recording;
+            pad (46); const bool percRec  = state (CP::PadTarget::Perc) == PS::Recording && r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
             pad (46); const bool percPlay = state (CP::PadTarget::Perc) == PS::Playing && ! r.p->isPercRecording();
             expect (fromPlaying && percStop && cursorB && percRec && percPlay,
-                    (juce::String ("function pad on PERC: playing -> stopped") + (percStop ? "" : " (FAILED)") + " -> recording, which ends STEP SEQ B's cursor"
+                    (juce::String ("function pad on PERC: playing -> stopped") + (percStop ? "" : " (FAILED)") + " -> recording, which ends STEP SEQ A's cursor"
                      + (percRec ? "" : " (FAILED)") + " -> playing" + (percPlay ? "" : " (FAILED)")).toRawUTF8());
             r.p->setControllerFrames ({});
             editor.reset();
@@ -3756,6 +3839,36 @@ namespace
         expect (sv.cursor() == 1 && figB.on (0), "STEP SEQ: writing into a module that is off is allowed");
         setB (ID::seqOn, 1.0f); sv.tick();
         expect (sv.cursor() < 0, "STEP SEQ: switching it on ends the writing too");
+
+        // --- 15.10: a cursor only inside the figure and only in a lane that is on screen
+        r.set (ID::seqOn, 1.0f); r.set (ID::seqLength, 8.0f); sv.tick();
+        const int startedAtLen = seqStarted;
+        sv.setCursor (0, 8);   // step 9 of 8: a touch right of LEN
+        const bool beyondRefused = sv.cursor() < 0 && ! armedLane[0] && seqStarted == startedAtLen;
+        sv.setCursor (0, 7); sv.tick();
+        const bool atLenStays = sv.cursor() == 7;   // the ring on step 8, LEN 8
+        sv.noteParked (62, -1);
+        r.set (ID::seqLength, 7.0f); sv.tick();
+        const bool belowEnds = sv.cursor() < 0 && ! armedLane[0] && ! store.steps[0].on (7);   // ...and the parked note is dropped
+        expect (beyondRefused && atLenStays && belowEnds,
+                (juce::String ("STEP SEQ: no cursor behind LEN - a touch right of LEN sets none") + (beyondRefused ? "" : " (FAILED)")
+                 + ", the ring on step 8 stays at LEN 8" + (atLenStays ? "" : " (FAILED)") + " and ends at LEN 7, with the parked note"
+                 + (belowEnds ? "" : " (FAILED)")).toRawUTF8());
+        setB (ID::seqLength, 16.0f);
+        sv.setCursor (0, 2);
+        sv.setSeen (1, false);
+        const bool otherLaneStays = sv.cursor() == 2 && sv.cursorLane() == 0;
+        const int startedSeen = seqStarted;
+        sv.setCursor (1, 0);   // Record, a pad, a reset on the lane that is not shown
+        const bool unseenRefused = sv.cursor() == 2 && sv.cursorLane() == 0 && armedLane[0] && ! armedLane[1] && seqStarted == startedSeen && ! sv.canWrite (1);
+        sv.setSeen (0, false);
+        const bool hiddenEnds = sv.cursor() < 0 && ! armedLane[0];
+        sv.setSeen (0, true); sv.setSeen (1, true);
+        sv.setCursor (1, 0);
+        expect (otherLaneStays && unseenRefused && hiddenEnds && sv.cursor() == 0 && sv.cursorLane() == 1,
+                (juce::String ("STEP SEQ: no cursor out of sight - an unseen lane refuses one and leaves the other lane's alone") + (unseenRefused ? "" : " (FAILED)")
+                 + ", a lane that goes out of sight ends its own" + (hiddenEnds ? "" : " (FAILED)") + ", seen again it writes").toRawUTF8());
+        sv.stopCursor();
 
         // --- pages (16.3)
         r.set (ID::seqLength, 200.0f);

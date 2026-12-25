@@ -29,6 +29,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ### Fixed
+- **STEP SEQ's write ring ends when nobody sees it** (Story 15.10). With the ring in layer B's figure, a
+  change of the view to layer A left it armed: SPACE, ENTER, the arrows and every played key kept going
+  into a figure that was not on screen - SPACE switched a step off instead of plucking or stopping the
+  pattern. The same after hiding the module while it was switched off, and Record or a pad of a keyboard
+  could start writing in the layer that was not shown at all. PERC's ring has always ended when unseen;
+  STEP SEQ never got the rule. Now a ring exists only in the STEP SEQ on screen: it ends with the view
+  change or MODULES, Record for the other layer does nothing, and that layer's pad goes straight from
+  stopped to playing - leaving the recording step out, or it could never start its figure.
+- **The ring stays inside the figure.** Turning LEN below the ring ends writing (the ring on step 8 stays
+  at LEN 8 and ends at LEN 7); before, the next key landed in a step that does not play and the ring
+  jumped to step 1. A click on a step right of LEN sounds it and no longer moves the ring there - such a
+  click also ended a running PERC recording for a ring that had nowhere to go.
 - **GLIDE's help explains MODE.** The Mono / Poly switch has been on the module all along, but neither help
   file named it - and Mono is the default, so a chord played with GLIDE on collapsed to its last note
   without a word of explanation. Found while comparing JASS against another synth's manual.

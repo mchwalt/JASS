@@ -288,7 +288,10 @@ ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
 - **What the rack does for a module is asked in the descriptor**, not by an
   outside reach for the module's id: `lockedWhenHosted` (MASTER in a DAW),
   `Combo::providerVersion` (a list that follows a store: SAMPLER SET, PERC
-  KIT - the frame polls the number and re-lists on a change).
+  KIT - the frame polls the number and re-lists on a change),
+  `onShownChanged` (the frame's own visibility, told once when it is built
+  and on every change of the layout: STEP SEQ keeps no write cursor in a
+  frame that is not on screen).
 - **Foreign parameters (P-MOD-5):** `ModuleSpec::foreign` lists what a module
   shows, reads or writes of another module (KEYBOARD shows the bend range of
   both layers, GRAIN reads the SAMPLER's set, the SAMPLER's pick rule writes
