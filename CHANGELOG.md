@@ -66,6 +66,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   description had the rings, the rack did not draw them. Nothing sounds different.
 
 ### Changed
+- **F10 on a fresh install is `SuperSawDemo DUAL`.** The DUAL version is the wider and softer of the two
+  SuperSaw demos - its twins drift against each other, where the first one's Pseudo-Stereo is a fixed
+  comb - and the better first impression of the wave. `SuperSawDemo` still ships and loads from the
+  list. An existing installation keeps its own F-key file; only a fresh one and RESET get the new key.
 - **Every module is built from its own files - one rule, no exceptions (Story 2.5).** Nothing a
   player sees or hears changes. Until now twelve modules had their controls assembled by hand in the
   editor, where the rules of the module system did not reach them: a spec could say one size and the

@@ -51,12 +51,12 @@ quick-access bank on **F1–F6** (in the order listed below).
   room. Hold one note; then raise PITCH for a spread around the centre, DENS for a pad, SPRAY 0
   for the stutter, or swap the SET for one of the grand pianos.
 
-- **SuperSawDemo.jass** (F10) — the **SuperSaw** WAVE (Story 21.10, user-authored): OSC 1 and
+- **SuperSawDemo.jass** — the **SuperSaw** WAVE (Story 21.10, user-authored): OSC 1 and
   OSC 2 play a SuperSaw an octave apart, OSC 3 a sine an octave below as the sub, through
   **STEREO · Pseudo-Stereo** for width (the SuperSaw itself is mono). Play chords; turn DETUNE
   (about 0.5 is the classic JP-8000 trance sound) and MIX (centre against sides).
 
-- **SuperSawDemo DUAL.jass** — the same patch made wide by **OSC DUAL** instead (Story 21.2):
+- **SuperSawDemo DUAL.jass** (F10) — the same patch made wide by **OSC DUAL** instead (Story 21.2):
   **STEREO · Stereo-Pan**, OSC 1 DUAL 15 ct / WIDTH 0.8, OSC 2 DUAL 10 ct / WIDTH 0.9 (two beat
   rates, so the pairs do not pump together), the sine sub stays centred; OSC AMP 0.797 instead of
   0.5 matches SuperSawDemo's loudness (Stereo-Pan sets a centred source 3 dB lower than
