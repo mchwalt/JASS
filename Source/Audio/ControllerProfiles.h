@@ -102,7 +102,7 @@
 //
 // Story 22.7: an optional top-level `"pads": [ { "name": ..., "note": 44, "target": "@seqA" } ]`
 // makes pads FUNCTION pads. Story 22.26: each has ONE function - "@seqA" / "@seqB" Record of that
-// layer's STEP SEQ, "@perc" PERC's Record, "@percStop" and "@percPlay" its Stop and Play. What a
+// layer's STEP SEQ, "@perc" PERC's Record, "@percPlayStop" its one STOP/PLAY button. What a
 // press does is read from the module's actual state (padAction); 22.7's cycle is gone.
 // A profile that declares any plays PERC from ONE pad bank (notes 36-43; with "padMap": "note" no
 // note from 44 up plays a lane): the other bank's notes never reach PERC - an undeclared one there
@@ -160,9 +160,9 @@ public:
     };
     // Story 22.7 / 22.26: a function pad - its one function (see padAction). SeqA / SeqB / Perc
     // are Record pads; the order is the order presses of one tick are applied in.
-    enum class PadTarget { SeqA, SeqB, Perc, PercStop, PercPlay };
-    static constexpr int kPadTargets = 5;
-    static bool padIsPerc (PadTarget t) noexcept { return t == PadTarget::Perc || t == PadTarget::PercStop || t == PadTarget::PercPlay; }
+    enum class PadTarget { SeqA, SeqB, Perc, PercPlayStop };
+    static constexpr int kPadTargets = 4;
+    static bool padIsPerc (PadTarget t) noexcept { return t == PadTarget::Perc || t == PadTarget::PercPlayStop; }
     static int  padSeqLane (PadTarget t) noexcept { return t == PadTarget::SeqA ? 0 : t == PadTarget::SeqB ? 1 : -1; }   // -1: not a STEP SEQ pad
     struct Pad
     {
@@ -428,9 +428,9 @@ public:
     //  - A Record pad toggles: recording -> it ends and the module plays (the figure on its root,
     //    PERC runs on); anything else -> record. Off records too: the module is shown and switched
     //    on first (15.12; PERC since 22.26).
-    //  - PERC Stop: playing or recording -> stop. It never switches PERC on.
-    //  - PERC Play: off (switched on), stopped, recording (ends, runs on) -> play; playing: nothing,
-    //    a running pattern is never restarted.
+    //  - PERC STOP/PLAY is one button, as the MPK Mini IV's (maintainer 2026-12-26: two pads for it
+    //    were one too many): the pattern runs - playing or recording - -> stop; it stands -> play;
+    //    PERC off -> switched on, and it plays.
     enum class PadAction { None, Record, Play, Stop };
     static PadAction padAction (PadTarget t, PadState s) noexcept
     {
@@ -439,8 +439,7 @@ public:
             case PadTarget::SeqA:
             case PadTarget::SeqB:
             case PadTarget::Perc:     return s == PadState::Recording ? PadAction::Play : PadAction::Record;
-            case PadTarget::PercStop: return (s == PadState::Recording || s == PadState::Playing) ? PadAction::Stop : PadAction::None;
-            case PadTarget::PercPlay: return s == PadState::Playing ? PadAction::None : PadAction::Play;
+            case PadTarget::PercPlayStop: return (s == PadState::Recording || s == PadState::Playing) ? PadAction::Stop : PadAction::Play;
         }
         return PadAction::None;
     }
@@ -468,9 +467,10 @@ public:
         }
         return {};                                             // dark: off or unassigned
     }
-    // 22.26: a STEP SEQ pad shows what its figure does (the table above). PERC has three pads and
-    // exactly one is lit - the one of its state: Record red while recording, Stop dim white while
-    // PERC is on and stands, Play blue while the pattern runs without recording. PERC off: all dark.
+    // 22.26: a STEP SEQ pad shows what its figure does (the table above). PERC's Record pad is red
+    // while it records and dark otherwise; its STOP/PLAY pad says whether the pattern runs - blue
+    // while it does (also while it records: that pad stops it), dim white while PERC is on and
+    // stands. PERC off: both dark.
     static Rgb padColour (PadTarget t, PadState s) noexcept
     {
         switch (t)
@@ -478,8 +478,7 @@ public:
             case PadTarget::SeqA:
             case PadTarget::SeqB:     return padColour (s);
             case PadTarget::Perc:     return s == PadState::Recording ? padColour (s) : Rgb {};
-            case PadTarget::PercStop: return s == PadState::Stopped   ? padColour (s) : Rgb {};
-            case PadTarget::PercPlay: return s == PadState::Playing   ? padColour (s) : Rgb {};
+            case PadTarget::PercPlayStop: return s == PadState::Recording ? padColour (PadState::Playing) : padColour (s);
         }
         return {};
     }
@@ -833,8 +832,7 @@ public:
                 if      (target == "@seqA") pad.target = PadTarget::SeqA;
                 else if (target == "@seqB") pad.target = PadTarget::SeqB;
                 else if (target == "@perc") pad.target = PadTarget::Perc;
-                else if (target == "@percStop") pad.target = PadTarget::PercStop;
-                else if (target == "@percPlay") pad.target = PadTarget::PercPlay;
+                else if (target == "@percPlayStop") pad.target = PadTarget::PercPlayStop;
                 else { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' unknown target '" << target << "', skipped"); continue; }
                 bool taken = false;
                 for (const auto& q : p.pads) taken = taken || q.note == pad.note;
@@ -1051,7 +1049,8 @@ public:
             0xad3d209615c5ad5dull, // 2ca4b3f 22.6
             0xf1889ff5a0480211ull, // d14fcc2 22.3
             0xdd59444b44b4e74eull, // b4b87c0 22.7
-            0xd2dc5ead957f069aull, // 22.26
+            0xd2dc5ead957f069aull, // 22.26 (B4 Stop, B5 Play - on develop for an hour)
+            0x5ee33be26376f8bcull, // 22.26
         };
         static const juce::uint64 generic[] = {
             0x0eda26fcf85d056dull, // abc042f 22.1
@@ -1061,7 +1060,8 @@ public:
         static const juce::uint64 mpkMini4[] = {
             0xfac160d45e3ef08eull, // 22.21
             0x695a38ccc4b944d8ull, // 22.22
-            0x6dd85383883dd1bcull, // 22.26
+            0x6dd85383883dd1bcull, // 22.26 (B4 Stop, B5 Play - on develop for an hour)
+            0x8adb93e28ce5647eull, // 22.26
         };
         auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
         if (fileName == "MiniLab 3.json")     return in (miniLab);

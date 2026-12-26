@@ -464,7 +464,7 @@ public:
     // Story 22.7 / 22.26 — function pads (standalone; the active profile's "pads"). The state of a
     // pad's module, which its light shows and its press is decided from (message thread): Off =
     // module switched off, Recording = STEP SEQ write cursor in that lane / PERC live recording,
-    // Playing = the figure latched / PERC not held. PERC's three pads answer the same state.
+    // Playing = the figure latched / PERC not held. PERC's two pads answer the same state.
     ControllerProfiles::PadState getFunctionPadState (ControllerProfiles::PadTarget target) const;
     // Presses per target (ControllerProfiles::PadTarget as int), counted on the audio thread and
     // added up by the poll; the editor compares with what it last saw and acts (stepFunctionPad).

@@ -3784,54 +3784,46 @@ namespace
             cc (108);
             expect (backToSeq && state (CP::PadTarget::SeqA) != PS::Recording, "Record with STEP SEQ marked: the write cursor, no PERC recording");
 
-            // 22.26: PERC's three pads - 46 Record, 47 Stop, 48 Play. One function each.
+            // 22.26: PERC's two pads - 46 Record, 47 STOP/PLAY (one button, as the MPK's).
             r.p->holdPerc (false);
             auto perc = [&] { return state (CP::PadTarget::Perc); };
-            const bool oneState = perc() == PS::Playing && state (CP::PadTarget::PercStop) == PS::Playing && state (CP::PadTarget::PercPlay) == PS::Playing;
+            const bool oneState = perc() == PS::Playing && state (CP::PadTarget::PercPlayStop) == PS::Playing;
             pad (47); const bool percStop  = perc() == PS::Stopped && r.p->isPercHeld();
-            pad (47); const bool stopAgain = perc() == PS::Stopped && r.p->isPercHeld();
+            pad (47); const bool percPlay  = perc() == PS::Playing && ! r.p->isPercHeld();
+            pad (47);   // stopped
             pad (44); const bool cursorA   = state (CP::PadTarget::SeqA) == PS::Recording;
             pad (46); const bool percRec   = perc() == PS::Recording && r.p->isPercRecording() && ! r.p->isPercHeld() && state (CP::PadTarget::SeqA) != PS::Recording;
-            pad (47); const bool stopEnds  = perc() == PS::Stopped && ! r.p->isPercRecording();
+            pad (47); const bool stopEnds  = perc() == PS::Stopped && ! r.p->isPercRecording() && r.p->isPercHeld();
             pad (46); const bool recAgain  = perc() == PS::Recording;
-            pad (46); const bool recToggle = perc() == PS::Playing && ! r.p->isPercRecording() && ! r.p->isPercHeld();
-            expect (oneState && percStop && stopAgain,
-                    (juce::String ("PERC Stop pad: playing -> stopped") + (percStop ? "" : " (FAILED)") + ", a second press changes nothing" + (stopAgain ? "" : " (FAILED)")
-                     + (oneState ? "" : "; the three pads do not read the one PERC (FAILED)") + " (22.26)").toRawUTF8());
-            expect (cursorA && percRec && stopEnds && recAgain && recToggle,
-                    (juce::String ("PERC Record pad: from Stop it records, the pattern runs and STEP SEQ A's cursor ends") + (percRec ? "" : " (FAILED)")
-                     + "; Stop ends the recording" + (stopEnds ? "" : " (FAILED)") + "; a second Record press ends it and PERC runs on"
-                     + (recToggle ? "" : " (FAILED)") + " (22.26)").toRawUTF8());
-            // Play: from a recording it runs on, from playing it changes nothing - never a restart; from Stop it plays.
-            pad (46);   // recording
             for (int i = 0; i < 200 && (r.p->getPercStep() < 2 || r.p->getPercStep() > 8); ++i) r.run (0.01);
             const int stepRec = r.p->getPercStep();
-            pad (48); const bool playEndsRec = perc() == PS::Playing && ! r.p->isPercRecording() && r.p->getPercStep() >= stepRec;
-            const int stepPlay = r.p->getPercStep();
-            pad (48); const bool playNothing = perc() == PS::Playing && ! r.p->isPercHeld() && r.p->getPercStep() >= stepPlay;
-            pad (47);
-            pad (48); const bool playFromStop = perc() == PS::Playing && ! r.p->isPercHeld();
-            expect (playEndsRec && playNothing && playFromStop,
-                    (juce::String ("PERC Play pad: a recording ends and the pattern runs on") + (playEndsRec ? "" : " (FAILED)") + "; playing: nothing, no restart"
-                     + (playNothing ? "" : " (FAILED)") + "; from Stop it plays" + (playFromStop ? "" : " (FAILED)") + " (22.26)").toRawUTF8());
+            pad (46); const bool recToggle = perc() == PS::Playing && ! r.p->isPercRecording() && ! r.p->isPercHeld() && r.p->getPercStep() >= stepRec;
+            expect (oneState && percStop && percPlay,
+                    (juce::String ("PERC STOP/PLAY pad: playing -> stopped") + (percStop ? "" : " (FAILED)") + " -> playing" + (percPlay ? "" : " (FAILED)")
+                     + (oneState ? "" : "; the two pads do not read the one PERC (FAILED)") + " (22.26)").toRawUTF8());
+            expect (cursorA && percRec && stopEnds && recAgain && recToggle,
+                    (juce::String ("PERC Record pad: from Stop it records, the pattern runs and STEP SEQ A's cursor ends") + (percRec ? "" : " (FAILED)")
+                     + "; STOP/PLAY stops a recording and ends it" + (stopEnds ? "" : " (FAILED)") + "; a second Record press ends it and PERC runs on, no restart"
+                     + (recToggle ? "" : " (FAILED)") + " (22.26)").toRawUTF8());
             // PERC shown but switched off (the maintainer's case, 2026-12-26): Stop leaves it off, Record
             // switches it on and records - and it stays on when the rack next enforces hidden => off.
             edRack->setModuleVisible ("perc", true);
             setParam (*r.p, ID::percOn, 0.0f); settle();
             const bool shownOff = perc() == PS::Off && edRack->isModuleVisible ("perc");
-            pad (47); const bool stopLeavesOff = perc() == PS::Off && ! paramOn (ID::percOn);
             pad (46); settle();
             const bool recSwitchesOn = paramOn (ID::percOn) && r.p->isPercRecording() && perc() == PS::Recording && edRack->isModuleVisible ("perc");
             edRack->enforceHiddenDisabled(); settle();
             const bool recStays = paramOn (ID::percOn) && r.p->isPercRecording();
-            expect (shownOff && stopLeavesOff && recSwitchesOn && recStays,
-                    (juce::String ("PERC shown but off: the Stop pad leaves it off") + (stopLeavesOff ? "" : " (FAILED)") + ", the Record pad switches it on and records"
-                     + (recSwitchesOn ? "" : " (FAILED)") + ", and it stays" + (recStays ? "" : " (FAILED)") + " (22.26)").toRawUTF8());
-            // PERC hidden (so off): Record and Play bring it on screen and switch it on.
-            pad (47);
+            setParam (*r.p, ID::percOn, 0.0f); settle();
+            pad (47); settle();
+            const bool playSwitchesOn = paramOn (ID::percOn) && perc() == PS::Playing && ! r.p->isPercHeld() && ! r.p->isPercRecording();
+            expect (shownOff && recSwitchesOn && recStays && playSwitchesOn,
+                    (juce::String ("PERC shown but off: the Record pad switches it on and records") + (recSwitchesOn ? "" : " (FAILED)") + ", and it stays"
+                     + (recStays ? "" : " (FAILED)") + "; the STOP/PLAY pad switches it on and it plays" + (playSwitchesOn ? "" : " (FAILED)") + " (22.26)").toRawUTF8());
+            // PERC hidden (so off): Record and STOP/PLAY bring it on screen and switch it on.
             edRack->setModuleVisible ("perc", false); settle();
             const bool hiddenOff = ! edRack->isModuleVisible ("perc") && ! paramOn (ID::percOn) && perc() == PS::Off;
-            pad (48); settle();
+            pad (47); settle();
             const bool playShows = edRack->isModuleVisible ("perc") && paramOn (ID::percOn) && perc() == PS::Playing && ! r.p->isPercHeld();
             edRack->enforceHiddenDisabled(); settle();
             const bool playStays = paramOn (ID::percOn) && perc() == PS::Playing;
@@ -3842,23 +3834,22 @@ namespace
             const bool recShownStays = paramOn (ID::percOn) && r.p->isPercRecording();
             pad (46);
             expect (hiddenOff && playShows && playStays && recShows && recShownStays,
-                    (juce::String ("PERC hidden and off: the Play pad shows it, switches it on and it plays") + (playShows && playStays ? "" : " (FAILED)")
+                    (juce::String ("PERC hidden and off: the STOP/PLAY pad shows it, switches it on and it plays") + (playShows && playStays ? "" : " (FAILED)")
                      + "; the Record pad shows it, switches it on and records" + (recShows && recShownStays ? "" : " (FAILED)")
                      + (hiddenOff ? "" : " (PERC was not hidden and off)") + " (22.26)").toRawUTF8());
-            // The free pads B6-B8 (49-51) press nothing.
+            // The free pads B5-B8 (48-51) press nothing.
             const bool percBefore = perc() == PS::Playing;
             const auto aBefore = state (CP::PadTarget::SeqA), bBefore = state (CP::PadTarget::SeqB);
-            pad (49); pad (50); pad (51);
+            pad (48); pad (49); pad (50); pad (51);
             expect (percBefore && perc() == PS::Playing && state (CP::PadTarget::SeqA) == aBefore && state (CP::PadTarget::SeqB) == bBefore,
-                    "the free pads B6-B8 change nothing (22.26)");
+                    "the free pads B5-B8 change nothing (22.26)");
             r.p->setControllerFrames ({});
             editor.reset();
 
             // An editor created after presses were counted acts on none of them - for every target.
-            // PERC stands: a Play or Record press that got through would start it (a Stop press
-            // alone could not be told from none - and Stop then Play would cancel out on a playing one).
+            // PERC stands: a STOP/PLAY or Record press that got through would start it.
             r.p->holdPerc (true);
-            for (const int note : { 44, 45, 46, 47, 48 })
+            for (const int note : { 44, 45, 46, 47 })
             {
                 r.block ({ { 0, juce::MidiMessage::noteOn (10, note, (juce::uint8) 127) } });
                 r.block ({ { 0, juce::MidiMessage::noteOff (10, note) } });
@@ -8019,23 +8010,23 @@ namespace
 
         // --- profile ---------------------------------------------------------------------------
         const auto& mp = minilab.pads;
-        expect (mp.size() == 5 && mp[0].note == 44 && mp[0].target == CP::PadTarget::SeqA
+        expect (mp.size() == 4 && mp[0].note == 44 && mp[0].target == CP::PadTarget::SeqA
                 && mp[1].note == 45 && mp[1].target == CP::PadTarget::SeqB && mp[2].note == 46 && mp[2].target == CP::PadTarget::Perc
-                && mp[3].note == 47 && mp[3].target == CP::PadTarget::PercStop && mp[4].note == 48 && mp[4].target == CP::PadTarget::PercPlay
+                && mp[3].note == 47 && mp[3].target == CP::PadTarget::PercPlayStop
                 && minilab.minilab3Leds,
-                "MiniLab 3: B1 / B2 = STEP SEQ A / B Record (44, 45), B3 = PERC Record (46), B4 = PERC Stop (47), B5 = PERC Play (48), padLeds minilab3");
+                "MiniLab 3: B1 / B2 = STEP SEQ A / B Record (44, 45), B3 = PERC Record (46), B4 = PERC STOP/PLAY (47), padLeds minilab3");
         {
             CP::Profile p;
             const bool ok = CP::parseText (R"({ "name": "T", "controls": [], "pads": [
-                { "name": "s", "note": 47, "target": "@percStop" }, { "name": "p", "note": 48, "target": "@percPlay" },
-                { "name": "x", "note": 49, "target": "@percstop" } ] })", "T", nullptr, p);
-            expect (ok && p.pads.size() == 2 && p.pads[0].target == CP::PadTarget::PercStop && p.pads[1].target == CP::PadTarget::PercPlay,
-                    "pads: @percStop and @percPlay parse (22.26); a wrong spelling is skipped");
-            expect (CP::kPadTargets == 5 && CP::padSeqLane (CP::PadTarget::SeqA) == 0 && CP::padSeqLane (CP::PadTarget::SeqB) == 1
-                    && CP::padSeqLane (CP::PadTarget::Perc) == -1 && CP::padSeqLane (CP::PadTarget::PercStop) == -1 && CP::padSeqLane (CP::PadTarget::PercPlay) == -1
-                    && CP::padIsPerc (CP::PadTarget::Perc) && CP::padIsPerc (CP::PadTarget::PercStop) && CP::padIsPerc (CP::PadTarget::PercPlay)
+                { "name": "s", "note": 47, "target": "@percPlayStop" }, { "name": "p", "note": 48, "target": "@percPlay" },
+                { "name": "x", "note": 49, "target": "@percplaystop" } ] })", "T", nullptr, p);
+            expect (ok && p.pads.size() == 1 && p.pads[0].note == 47 && p.pads[0].target == CP::PadTarget::PercPlayStop,
+                    "pads: @percPlayStop parses (22.26); a wrong spelling and a target that does not exist are skipped");
+            expect (CP::kPadTargets == 4 && CP::padSeqLane (CP::PadTarget::SeqA) == 0 && CP::padSeqLane (CP::PadTarget::SeqB) == 1
+                    && CP::padSeqLane (CP::PadTarget::Perc) == -1 && CP::padSeqLane (CP::PadTarget::PercPlayStop) == -1
+                    && CP::padIsPerc (CP::PadTarget::Perc) && CP::padIsPerc (CP::PadTarget::PercPlayStop)
                     && ! CP::padIsPerc (CP::PadTarget::SeqA) && ! CP::padIsPerc (CP::PadTarget::SeqB),
-                    "five targets: two STEP SEQ lanes, three PERC pads - no PERC pad is a lane (22.26)");
+                    "four targets: two STEP SEQ lanes, two PERC pads - no PERC pad is a lane (22.26)");
         }
         bool genericBare = false;
         for (const auto& p : shipped)
@@ -8073,22 +8064,19 @@ namespace
                 recordPads = recordPads && CP::padAction (t, PS::Off) == A::Record && CP::padAction (t, PS::Stopped) == A::Record
                           && CP::padAction (t, PS::Playing) == A::Record && CP::padAction (t, PS::Recording) == A::Play;
             expect (recordPads, "Record pads (STEP SEQ A / B, PERC): off, stopped, playing -> record; recording -> it ends and the module plays (22.26)");
-            expect (CP::padAction (T::PercStop, PS::Playing) == A::Stop && CP::padAction (T::PercStop, PS::Recording) == A::Stop
-                    && CP::padAction (T::PercStop, PS::Stopped) == A::None && CP::padAction (T::PercStop, PS::Off) == A::None,
-                    "PERC Stop pad: playing, recording -> stop; stopped -> nothing; off -> nothing, it never switches PERC on (22.26)");
-            expect (CP::padAction (T::PercPlay, PS::Off) == A::Play && CP::padAction (T::PercPlay, PS::Stopped) == A::Play
-                    && CP::padAction (T::PercPlay, PS::Recording) == A::Play && CP::padAction (T::PercPlay, PS::Playing) == A::None,
-                    "PERC Play pad: off, stopped, recording -> play; playing -> nothing, never a restart (22.26)");
+            expect (CP::padAction (T::PercPlayStop, PS::Playing) == A::Stop && CP::padAction (T::PercPlayStop, PS::Recording) == A::Stop
+                    && CP::padAction (T::PercPlayStop, PS::Stopped) == A::Play && CP::padAction (T::PercPlayStop, PS::Off) == A::Play,
+                    "PERC STOP/PLAY pad: playing, recording -> stop; stopped -> play; off -> play, it switches PERC on (22.26)");
             const CP::Rgb dark {}, white { 12, 12, 12 }, red { 127, 0, 0 }, blue { 0, 20, 127 };
             bool seqLights = true;
             for (const auto t : { T::SeqA, T::SeqB })
                 seqLights = seqLights && CP::padColour (t, PS::Off) == dark && CP::padColour (t, PS::Stopped) == white
                          && CP::padColour (t, PS::Recording) == red && CP::padColour (t, PS::Playing) == blue;
-            auto percLights = [&] (PS s, CP::Rgb rec, CP::Rgb stop, CP::Rgb play)
-            { return CP::padColour (T::Perc, s) == rec && CP::padColour (T::PercStop, s) == stop && CP::padColour (T::PercPlay, s) == play; };
-            expect (seqLights && percLights (PS::Off, dark, dark, dark) && percLights (PS::Stopped, dark, white, dark)
-                    && percLights (PS::Recording, red, dark, dark) && percLights (PS::Playing, dark, dark, blue),
-                    "lights: a STEP SEQ pad shows its figure's state; of PERC's three pads exactly one is lit - Record red, Stop dim white, Play blue; PERC off: all dark (22.26)");
+            auto percLights = [&] (PS s, CP::Rgb rec, CP::Rgb playStop)
+            { return CP::padColour (T::Perc, s) == rec && CP::padColour (T::PercPlayStop, s) == playStop; };
+            expect (seqLights && percLights (PS::Off, dark, dark) && percLights (PS::Stopped, dark, white)
+                    && percLights (PS::Recording, red, blue) && percLights (PS::Playing, dark, blue),
+                    "lights: a STEP SEQ pad shows its figure's state; PERC's Record pad is red while it records, its STOP/PLAY pad blue while the pattern runs and dim white while it stands; PERC off: both dark (22.26)");
         }
         expect (CP::seqPlayRoot (50, 48, 60) == 50 && CP::seqPlayRoot (-1, 48, 60) == 48 && CP::seqPlayRoot (-1, -1, 60) == 60,
                 "recording ends: plays on its running root, else the remembered one, else the one it was written against");
@@ -8134,14 +8122,14 @@ namespace
         }
         {
             auto pads = minilab.pads;
-            pads.push_back ({ "unlit", 40, CP::PadTarget::PercPlay });   // bank A: acts, never lit
+            pads.push_back ({ "unlit", 40, CP::PadTarget::PercPlayStop });   // bank A: acts, never lit
             const auto col = CP::ledColours (pads, [] (CP::PadTarget t)
                 { return t == CP::PadTarget::SeqA ? PS::Recording : t == CP::PadTarget::SeqB ? PS::Off : PS::Playing; });
             bool restDark = true;
-            for (size_t i = 5; i < col.size(); ++i) restDark = restDark && col[i] == CP::Rgb {};
-            expect (col[0] == CP::padColour (PS::Recording) && col[1] == CP::Rgb {} && col[2] == CP::Rgb {} && col[3] == CP::Rgb {}
-                    && col[4] == CP::padColour (PS::Playing) && restDark,
-                    "lights: B1 red, B2 (module off) dark, PERC playing: B3 and B4 dark, B5 blue; B6-B8 dark; a pad on bank A paints nothing");
+            for (size_t i = 4; i < col.size(); ++i) restDark = restDark && col[i] == CP::Rgb {};
+            expect (col[0] == CP::padColour (PS::Recording) && col[1] == CP::Rgb {} && col[2] == CP::Rgb {}
+                    && col[3] == CP::padColour (PS::Playing) && restDark,
+                    "lights: B1 red, B2 (module off) dark, PERC playing: B3 dark, B4 blue; B5-B8 dark; a pad on bank A paints nothing");
             std::array<int, CP::kPadsPerBank> shown;
             shown.fill (-1);
             const auto first = CP::ledsToSend (col, shown);
@@ -8177,9 +8165,9 @@ namespace
                 && ! r.p->isPercLaneRollingForTest (0),
                 "B1 (44): no drum, no voice, no roll - one press for STEP SEQ A");
         const int seqB0 = requests (CP::PadTarget::SeqB), perc0 = requests (CP::PadTarget::Perc);
-        const int stop0 = requests (CP::PadTarget::PercStop), play0 = requests (CP::PadTarget::PercPlay);
+        const int playStop0 = requests (CP::PadTarget::PercPlayStop);
         bool freeSilent = true;
-        for (const int freeNote : { 49, 50, 51 })   // 22.26: B4 / B5 are PERC's Stop and Play; B6-B8 stay free
+        for (const int freeNote : { 48, 49, 50, 51 })   // 22.26: B4 is PERC's STOP/PLAY; B5-B8 stay free
         {
             r.block ({ { 0, juce::MidiMessage::noteOn (10, freeNote, (juce::uint8) 127) } });
             freeSilent = freeSilent && peak() < 1.0e-6f && noVoice();
@@ -8188,16 +8176,16 @@ namespace
         r.p->runControllersForTest ({ minilab }, {});
         expect (freeSilent && requests (CP::PadTarget::SeqA) == seqA0 + 1
                 && requests (CP::PadTarget::SeqB) == seqB0 && requests (CP::PadTarget::Perc) == perc0
-                && requests (CP::PadTarget::PercStop) == stop0 && requests (CP::PadTarget::PercPlay) == play0,
-                "Free pads B6-B8 (49-51): nothing at all");
-        r.block ({ { 0, juce::MidiMessage::noteOn (10, 47, (juce::uint8) 127) }, { 64, juce::MidiMessage::noteOn (10, 48, (juce::uint8) 127) } });
-        const float b45 = peak();
-        const bool b45NoVoice = noVoice();
-        r.block ({ { 0, juce::MidiMessage::noteOff (10, 47) }, { 0, juce::MidiMessage::noteOff (10, 48) } });
+                && requests (CP::PadTarget::PercPlayStop) == playStop0,
+                "Free pads B5-B8 (48-51): nothing at all");
+        r.block ({ { 0, juce::MidiMessage::noteOn (10, 47, (juce::uint8) 127) } });
+        const float b4 = peak();
+        const bool b4NoVoice = noVoice();
+        r.block ({ { 0, juce::MidiMessage::noteOff (10, 47) } });
         r.p->runControllersForTest ({ minilab }, {});
-        expect (b45 < 1.0e-6f && b45NoVoice && requests (CP::PadTarget::PercStop) == stop0 + 1 && requests (CP::PadTarget::PercPlay) == play0 + 1
+        expect (b4 < 1.0e-6f && b4NoVoice && requests (CP::PadTarget::PercPlayStop) == playStop0 + 1
                 && requests (CP::PadTarget::Perc) == perc0 && requests (CP::PadTarget::SeqA) == seqA0 + 1,
-                "B4 (47), B5 (48): no drum, no voice - one press each for PERC's Stop and Play, none for another target (22.26)");
+                "B4 (47): no drum, no voice - one press for PERC's STOP/PLAY, none for another target (22.26)");
         r.block ({ { 0, juce::MidiMessage::noteOn (10, 45, (juce::uint8) 127) }, { 64, juce::MidiMessage::noteOn (10, 46, (juce::uint8) 127) },
                    { 128, juce::MidiMessage::noteOn (10, 46, (juce::uint8) 127) } });
         r.block ({ { 0, juce::MidiMessage::noteOff (10, 45) }, { 0, juce::MidiMessage::noteOff (10, 46) } });
@@ -10949,7 +10937,7 @@ namespace
                                   && c.takeover == CP::Takeover::Relative && c.param.isNotEmpty());
             knobs = knobs && found;
         }
-        expect (shippedMpk.controls.size() == 13 && shippedMpk.device == "MPK Mini IV" && shippedMpk.drumChannel == 10 && shippedMpk.pads.size() == 5
+        expect (shippedMpk.controls.size() == 13 && shippedMpk.device == "MPK Mini IV" && shippedMpk.drumChannel == 10 && shippedMpk.pads.size() == 4
                     && ! shippedMpk.minilab3Leds && shippedMpk.mpkDisplay && shippedMpk.displayPort == "DAW Port" && shippedMpk.padPort == "MIDI Port"
                     && knobs && has (CP::Kind::Select, 31, CP::Takeover::Relative, true) && has (CP::Kind::Shift, 17) && has (CP::Kind::PlayStop, 76)
                     && has (CP::Kind::Record, 77) && has (CP::Kind::Power, 78) && has (CP::Kind::Tap, 82),
@@ -10966,10 +10954,10 @@ namespace
         mpk.displayPort.clear();
         mpk.padPort.clear();
         {   // the pads' notes / targets and the knobs' fallbacks (= the MiniLab 3's of the same slot)
-            bool pads = mpk.pads.size() == 5;
+            bool pads = mpk.pads.size() == 4;
             const std::pair<int, CP::PadTarget> want[] = { { 44, CP::PadTarget::SeqA }, { 45, CP::PadTarget::SeqB }, { 46, CP::PadTarget::Perc },
-                                                           { 47, CP::PadTarget::PercStop }, { 48, CP::PadTarget::PercPlay } };   // 22.26
-            for (size_t i = 0; pads && i < 5; ++i)
+                                                           { 47, CP::PadTarget::PercPlayStop } };   // 22.26
+            for (size_t i = 0; pads && i < 4; ++i)
                 pads = mpk.pads[i].note == want[i].first && mpk.pads[i].target == want[i].second;
             bool fallbacks = true;
             for (const auto& m : mpk.controls)

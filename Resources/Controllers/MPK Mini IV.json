@@ -10,8 +10,7 @@
     { "name": "Pad B1 (STEP SEQ A REC)", "note": 44, "target": "@seqA" },
     { "name": "Pad B2 (STEP SEQ B REC)", "note": 45, "target": "@seqB" },
     { "name": "Pad B3 (PERC REC)",       "note": 46, "target": "@perc" },
-    { "name": "Pad B4 (PERC STOP)",      "note": 47, "target": "@percStop" },
-    { "name": "Pad B5 (PERC PLAY)",      "note": 48, "target": "@percPlay" }
+    { "name": "Pad B4 (PERC STOP/PLAY)", "note": 47, "target": "@percPlayStop" }
   ],
   "controls": [
     { "name": "Knob 1", "cc": 24, "channel": 1, "param": "@module:1", "fallback": "filterCutoff", "takeover": "relative" },

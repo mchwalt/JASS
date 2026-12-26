@@ -4861,7 +4861,7 @@ bool SynthyProcessor::transportRunning() const
 ControllerProfiles::PadState SynthyProcessor::getFunctionPadState (ControllerProfiles::PadTarget target) const
 {
     using CP = ControllerProfiles;
-    // 22.26: PERC's three pads read the one PERC; a target is never guessed onto a lane.
+    // 22.26: PERC's two pads read the one PERC; a target is never guessed onto a lane.
     const int lane = CP::padSeqLane (target);
     if (lane < 0)
         return CP::padState (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f, percRecording.load(), ! percHeld.load());

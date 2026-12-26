@@ -184,7 +184,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or a pinned keyboard only: the keys below the split and those of keyboards pinned to B, on B). 22.20: a key of a keyboard pinned to A goes to the main side and sounds on A; the main side's drone is A's then (`holdPinnedA`), its following keys keep the old rule (`holdKeysAreB`). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - `KeySet`s over the 1152 key ids (22.20; a held key's note-off goes out on its kind's channel) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
-| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[5]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
+| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[4]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
 | `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`; 22.22: `ccTwos[2 × 11 × 128]`, `mpkDisplay`, `padsDropped`, `mpkMode`, `mpkResend`, `mpkQuery`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
 
@@ -371,7 +371,7 @@ message-thread, checked by `JASS_Render --selftest`.
   takes A's bend and wheel, bit-exact as before.
 - **Function pads and pad lights (Stories 22.7, 22.26).** A profile's top-level
   `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc` - the
-  three Record pads - and `@percStop`, `@percPlay`; a bad
+  three Record pads - and `@percPlayStop`; a bad
   entry is skipped) makes those drum-channel notes function pads, and a profile
   with any (and a `drumChannel`; without one there are neither function pads nor
   lights) plays PERC from bank A only (`padLane (note, oneBank)`: 44-51 are
@@ -386,24 +386,26 @@ message-thread, checked by `JASS_Render --selftest`.
   could not say in which state a PERC switched on by its pad should wake up).
   A press reads the module's actual state
   (`getFunctionPadState`: off / recording = `recordArmed` or `percRecording` /
-  playing = `PatternLane::sounding()` or PERC not held / stopped; PERC's three
+  playing = `PatternLane::sounding()` or PERC not held / stopped; PERC's two
   pads read the one PERC) and the pure
   `ControllerProfiles::padAction (target, state)` decides. A Record pad
   toggles: recording → it ends and the module plays (STEP SEQ: the lane latched
   on `seqPlayRoot` - its running root, else `resumeRoot`, else the editor's
   pitch reference; PERC: `setPercRecording (false)`, the pattern runs on);
   anything else → record (STEP SEQ: `stopSeqLatch (lane)` and
-  `StepSeqView::record`, 15.12; PERC: `PercView::record`). `@percStop` is
-  `holdPerc (true)` and never switches PERC on; `@percPlay` is
-  `PercView::play` and does nothing to a running pattern. No pad stops a
-  figure. `PercView::switchOn` sets `percOn` and calls the port's
+  `StepSeqView::record`, 15.12; PERC: `PercView::record`). `@percPlayStop` is
+  one STOP/PLAY button, as the MPK Mini IV's (two pads, Stop and Play, were
+  built first and withdrawn the same evening): the pattern runs →
+  `holdPerc (true)`; it stands or PERC is off → `PercView::play`. No pad stops
+  a figure. `PercView::switchOn` sets `percOn` and calls the port's
   `bringOnScreen` (`Rack::revealAfterLayerLoad`) in the same call: a module
   that is on but hidden is switched off by the next `enforceHiddenDisabled`,
   and the engine then ends the recording; `Rack::setModuleVisible` would
   restore the switch's default, which is off. Presses of one tick act in the
   targets' order, not the order pressed. The lights: `padColour (target,
-  state)` - a STEP SEQ pad its figure's state, of PERC's three pads exactly
-  the one of its state. `"padLeds": "minilab3"` opens the one MIDI output
+  state)` - a STEP SEQ pad its figure's state, PERC's Record pad red while it
+  records, its STOP/PLAY pad blue while the pattern runs (also while it
+  records) and dim white while it stands. `"padLeds": "minilab3"` opens the one MIDI output
   JASS has (`padLedOut`, standalone only): on every re-pick
   `updatePadLedPort` looks for the output whose name holds the profile's
   `match` (preferring the one named like an enabled input; which port and why

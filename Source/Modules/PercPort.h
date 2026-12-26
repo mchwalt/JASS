@@ -39,8 +39,9 @@ namespace Modules
         // --- live recording (22.10): one place for the REC latch, Record and the function pad. The
         // instrument refuses while PERC is off; only an accepted start is a writing surface.
         void setRecording (bool on);
-        // --- the function pads (22.26): Record and Play never fail because PERC is off or hidden -
-        // it is switched on and brought on screen first. Stop is the port's hold and switches nothing.
+        // --- the function pads (22.26): Record and Play (the STOP/PLAY pad on a PERC that stands
+        // or is off) never fail because PERC is off or hidden - it is switched on and brought on
+        // screen first. Stop is the port's hold and switches nothing.
         void switchOn();
         void record();   // on, on screen, live recording: the pattern runs
         void play();     // on, on screen, the pattern runs; a recording ends and it runs on
