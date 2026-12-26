@@ -72,6 +72,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   description had the rings, the rack did not draw them. Nothing sounds different.
 
 ### Changed
+- **Record brings its STEP SEQ on screen (Story 15.12).** Since the write ring exists only in a STEP SEQ
+  you can see, Record on a keyboard whose layer was not shown did nothing - correct, and in the way:
+  the player at the keyboard pressed Record and could not see why nothing happened. Now the view
+  follows the press. Record on a keyboard set to Always A or B, and the function pads of bank B,
+  change the layer view to that layer (in the A+B view only STEP SEQ's own A | B) and start the
+  recording; a STEP SEQ that is hidden or switched off is shown and switched on, which switches that
+  layer's ARPEGGIATOR off. The pads have their full cycle again - record, play, stop - and the pad of
+  a STEP SEQ that is off now starts it instead of doing nothing. The rule itself stands: no ring out
+  of sight. Mind that the layer view is also what the computer keys play outside a Split, and that
+  view and switches are saved with the state. Standalone only, as all controller functions.
 - **STEP SEQ: a figure grows while you play it in (Story 15.11).** Until now the write ring jumped back
   to step 1 behind LEN, so a figure longer than LEN had to be planned: set LEN first, then play. Now
   the ring waits one step behind the red line after the last step, and the next note - or SPACE, or

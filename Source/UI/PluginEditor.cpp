@@ -2007,6 +2007,8 @@ void SynthyEditor::retuneSoundingComputerKeys()
 // Story 22.6: the controller's Record toggles step recording in the focused layer's STEP SEQ (A+B:
 // A) — the cursor on step 1, or away; its Stop takes the cursor away too. The processor only counts
 // the presses (the cursor is editor state); two Record presses inside one tick cancel out.
+// 15.12: a keyboard pinned to the layer that is not on screen, and the function pads, bring that
+// layer's STEP SEQ on screen first (StepSeqView::record) - 15.10's refusal is gone.
 void SynthyEditor::applyTransportRequests()
 {
     // 22.7: function pads first, one press at a time - each reads the state the one before left.
@@ -2057,17 +2059,18 @@ void SynthyEditor::applyTransportRequests()
         if (toggle)
         {
             const int lane = layer;
-            const bool seqOn = stepSeqPort.view.isOn (lane);
             if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == lane)
                 stepSeqPort.view.stopCursor();
-            else if (seqOn && stepSeqPort.view.canWrite (lane))   // 15.10: not into a STEP SEQ that is not on screen - the press does nothing
+            else
             {
                 // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
                 // gleichzeitig stoppen"): what a Stop press does, minus its cursor removal - the
                 // roots are remembered, so Play restarts the figure that was just written.
                 processor.stopSeqLatch();
                 processor.holdPerc (true);
-                stepSeqPort.view.setCursor (lane, 0);   // a cursor in the other layer is handed over (StepSeqView::setCursor)
+                // 15.12: a STEP SEQ that is not on screen or switched off is shown and switched on
+                // first; a cursor in the other layer is handed over (StepSeqView::setCursor).
+                stepSeqPort.view.record (lane);
             }
         }
     }
@@ -2080,7 +2083,12 @@ void SynthyEditor::applyTransportRequests()
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;
-    auto action = CP::padAction(processor.getFunctionPadState(target));
+    const auto padState = processor.getFunctionPadState(target);
+    auto action = CP::padAction(padState);
+    // 15.12 (maintainer 2026-12-26): the pad of a STEP SEQ that is switched off records, as Record
+    // does - the module is shown and switched on. PERC's pad stays as it was.
+    if (target != CP::PadTarget::Perc && padState == CP::PadState::Off)
+        action = CP::PadAction::Record;
     if (action == CP::PadAction::None)
         return;
     if (target == CP::PadTarget::Perc)
@@ -2091,14 +2099,10 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
         return;
     }
     const int lane = target == CP::PadTarget::SeqB ? 1 : 0;
-    // 15.10: a STEP SEQ that is not on screen takes no cursor. Its pad leaves the recording step out
-    // (stopped -> playing -> stopped), or it could never start the figure of the layer not shown.
-    if (action == CP::PadAction::Record && ! stepSeqPort.view.canWrite (lane))
-        action = CP::PadAction::Play;
     if (action == CP::PadAction::Record)
     {
         processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
-        stepSeqPort.view.setCursor (lane, 0);          // step recording from step 1
+        stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
     }
     else if (action == CP::PadAction::Play)
     {
@@ -2874,6 +2878,23 @@ void SynthyEditor::serveModulePorts()
     // One writing surface in the rack: a cursor ends PERC's recording (22.10) and its ring (16.6) ...
     stepSeqPort.writingStarted  = [this] { processor.setPercRecording (false); percPort.view.stopRing(); };
     stepSeqPort.growLength      = [this] (int lane) { return processor.growSeqLength (lane); };   // 15.11
+    // 15.12: Record for a STEP SEQ that is not on screen. The layer view follows the recorded layer
+    // (A <-> B - the LAYERS selection, as a press on it); the A+B view stays and switches the module's
+    // A | B. The rack is moved here and now: the tick would only do it after the ring was refused.
+    stepSeqPort.bringOnScreen   = [this] (int lane)
+    {
+        if (rackBody == nullptr) return;
+        if (const int focus = processor.getLayerFocus(); focus != 2 && focus != lane)
+            if (auto* p = processor.getAPVTS().getParameter (Parameters::ID::layerFocus))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) lane));
+                p->endChangeGesture();
+            }
+        rackBody->setLayerView (processor.getLayerFocus());
+        rackBody->revealAfterLayerLoad();   // on means shown, in the layer it is on in
+        rackBody->pickLayer (stepSeqPort.moduleId, lane == 1);
+    };
     percPort.apvts              = &processor.getAPVTS();
     percPort.pattern            = &processor.getPatterns().perc;
     percPort.playingStep        = [this] { return processor.getPercStep(); };

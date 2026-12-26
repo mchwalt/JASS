@@ -468,6 +468,14 @@ namespace rack
         // switch never resizes the window.
     }
 
+    void Rack::pickLayer (const juce::String& id, bool layerB)
+    {
+        if (! viewBoth || ! hasLayerB (id)) return;
+        if (auto it = bothPick.find (id); it != bothPick.end() && it->second == layerB) return;
+        bothPick[id] = layerB;
+        relayout();
+    }
+
     void Rack::clearLayerPicks()
     {
         if (bothPick.empty()) return;

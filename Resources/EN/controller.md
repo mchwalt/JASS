@@ -41,8 +41,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 **Pads, bank B**
 
 - **Function pads** — lit by state: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4–B8 stay dark and do nothing
-- **Each press** — stopped (dim white) → recording (red) → playing (blue) → stopped; a module that is off stays dark, a press does nothing
-- **STEP SEQ pad** — step recording from step 1 in that layer, the rest keeps playing; next press plays the figure on its last root (or the one you wrote against); next press stops that layer
+- **Each press** — stopped (dim white) → recording (red) → playing (blue) → stopped; a module that is off stays dark; a press does nothing on PERC and starts recording on a STEP SEQ
+- **STEP SEQ pad** — step recording from step 1 in that layer, the rest keeps playing; the view changes to that layer, a STEP SEQ that is hidden or off is shown and switched on; next press plays the figure on its last root (or the one you wrote against); next press stops that layer
 - **PERC pad** — live recording, the pattern runs; next press ends it, PERC runs on; next press stops PERC
 - **One recording at a time** — starting a recording elsewhere ends the running one: a STEP SEQ then stands stopped, PERC runs on; a click on a STEP SEQ step also starts step recording, so its pad turns red
 - **Back on bank A** — the MiniLab returns to bank A after a program change (Shift + Pad 3); switch to bank B again (Shift + Pad 2), the colours are back within a second
@@ -54,8 +54,8 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Stop** — Shift + Pad 5: stops STEP SEQ (both layers) and PERC, like SPACE plus PERC's STOP; also ends a step recording and PERC's live recording
 - **Play** — Shift + Pad 6: PERC starts on step 1, each STEP SEQ that is on starts again on its last root; a STEP SEQ that never had one waits for a key
 - **Record, PERC marked (on this keyboard's layer)** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
-- **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); a B recording is not visible in view A
-- **Step recording** — starts on step 1 and stops the playback like Stop; press again or Stop to end it, Play to hear it; nothing happens while that STEP SEQ is off
+- **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); the view changes to that layer
+- **Step recording** — starts on step 1 and stops the playback like Stop; press again or Stop to end it, Play to hear it; a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 

@@ -38,6 +38,11 @@ namespace Modules
         // seen. setCursor refuses an unseen lane and a step behind LEN - without any other effect.
         void setSeen (int l, bool shown);
         bool canWrite (int l) const { return seen[(size_t) (l & 1)]; }
+        // 15.12: Record and the function pads. A STEP SEQ that is not on screen or switched off is
+        // brought there first (StepSeqPort::bringOnScreen) and switched on, then the ring stands on
+        // step 1 - Record never fails for a reason the player at the keyboard cannot see. A port
+        // that cannot bring anything on screen records only where it could before.
+        void record (int l);
 
         void writeNote (int midiNote);   // the cursor's step from a played note, then on
         void skipStep();                 // SPACE: this step is a rest, then on
@@ -126,6 +131,10 @@ namespace Modules
         // 15.11: LEN of that layer's figure plus one - false when it did not rise (at the maximum). The
         // instrument's, because it is not an edit to mirror onto the other layer (the A+B view).
         std::function<bool (int lane)>   growLength;
+        // 15.12: show that layer's STEP SEQ - the layer view, in the A+B view the module's A | B, and
+        // a module that is on but not shown. The rack's and the layer selection's, hence here.
+        std::function<void (int lane)>   bringOnScreen;
+        juce::String moduleId;   // the rack entry both layers' STEP SEQ share; set by the bind
 
         // --- the module's side
         StepSeqView view { *this };
@@ -200,6 +209,29 @@ namespace Modules
     }
 
     inline void StepSeqView::setCursor (int toLane, int step) { moveCursor (toLane, step, false); }
+
+    inline void StepSeqView::record (int l)
+    {
+        l &= 1;
+        if (port.bringOnScreen != nullptr)
+        {
+            if (! canWrite (l) || ! isOn (l))
+                port.bringOnScreen (l);
+            if (! isOn (l) && port.apvts != nullptr)
+                if (auto* on = port.apvts->getParameter (prefix (l) + Parameters::ID::seqOn))
+                {
+                    on->beginChangeGesture();
+                    on->setValueNotifyingHost (1.0f);
+                    on->endChangeGesture();
+                    // The switch-on is this press's own: tick() must not read it as the player
+                    // switching the module, which ends the writing.
+                    onLast[(size_t) l] = true;
+                    port.bringOnScreen (l);   // on means shown: the frame comes with it
+                }
+        }
+        if (isOn (l))
+            setCursor (l, 0);   // refused where the frame did not come (15.10)
+    }
 
     inline bool StepSeqView::canAppend (int len) const
     {

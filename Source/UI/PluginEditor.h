@@ -390,6 +390,10 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    // ...and STEP SEQ's own tick (the end of writing when the module is switched) and whether a
+    // layer's STEP SEQ is the one on screen.
+    void stepSeqTickForTest() { stepSeqPort.view.tick(); }
+    bool stepSeqOnScreenForTest (int lane) const { return stepSeqPort.view.canWrite (lane); }
 
 private:
     SynthyProcessor& processor;

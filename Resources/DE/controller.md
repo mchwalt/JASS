@@ -41,8 +41,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 **Pads, Bank B**
 
 - **Funktions-Pads** — ihre Farbe zeigt den Zustand: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4–B8 bleiben dunkel und tun nichts
-- **Jeder Druck** — gestoppt (schwach weiß) → Aufnahme (rot) → spielt (blau) → gestoppt; ein ausgeschaltetes Modul bleibt dunkel, ein Druck tut nichts
-- **STEP-SEQ-Pad** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; nächster Druck spielt die Figur auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); nächster Druck stoppt diesen Layer
+- **Jeder Druck** — gestoppt (schwach weiß) → Aufnahme (rot) → spielt (blau) → gestoppt; ein ausgeschaltetes Modul bleibt dunkel; ein Druck tut bei PERC nichts und startet bei einem STEP SEQ die Aufnahme
+- **STEP-SEQ-Pad** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; die Ansicht wechselt auf diesen Layer, ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet; nächster Druck spielt die Figur auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); nächster Druck stoppt diesen Layer
 - **PERC-Pad** — Live-Aufnahme, das Muster läuft; nächster Druck beendet sie, PERC läuft weiter; nächster Druck stoppt PERC
 - **Eine Aufnahme zur Zeit** — eine anderswo gestartete Aufnahme beendet die laufende: ein STEP SEQ steht dann gestoppt, PERC läuft weiter; ein Klick auf einen STEP-SEQ-Step startet ebenfalls die Step-Aufnahme, sein Pad wird rot
 - **Zurück auf Bank A** — nach einem Programmwechsel (Shift + Pad 3) steht das MiniLab wieder auf Bank A; erneut Bank B wählen (Shift + Pad 2), die Farben sind binnen einer Sekunde wieder da
@@ -54,8 +54,8 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Stop** — Shift + Pad 5: stoppt STEP SEQ (beide Layer) und PERC, wie SPACE plus PERCs STOP; beendet auch eine Step-Aufnahme und PERCs Live-Aufnahme
 - **Play** — Shift + Pad 6: PERC startet auf Step 1, jeder eingeschaltete STEP SEQ startet wieder auf seinem letzten Grundton; ein STEP SEQ, der noch keinen hatte, wartet auf eine Taste
 - **Record, PERC markiert (im Layer dieses Keyboards)** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
-- **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); eine B-Aufnahme ist in Ansicht A nicht zu sehen
-- **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ist dieser STEP SEQ aus, passiert nichts
+- **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); die Ansicht wechselt auf diesen Layer
+- **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop; noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet (sein ARPEGGIATOR geht aus)
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 

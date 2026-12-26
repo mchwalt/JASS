@@ -29,6 +29,8 @@ void Modules::bindStepSeq (rack::ModuleDescriptor& d, ModuleHost& host)
     if (port == nullptr) return;
     auto* view = &port->view;
     const int lane = host.layerPrefix().isEmpty() ? 0 : 1;
+    if (lane == 0)
+        port->moduleId = d.id;   // 15.12: the entry Record asks the rack to show
 
     d.stepPattern = &port->pattern (lane);
     for (auto& el : d.body)

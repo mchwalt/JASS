@@ -51,6 +51,9 @@ namespace rack
         // Forget the player's A | B picks (A+B view): a preset load calls this, leaving A+B does it
         // by itself (maintainer 2026-11-24) — the view then shows the layer each module is on in.
         void clearLayerPicks();
+        // 15.12: the A+B view shows this layer's frame of a module both layers show - what the
+        // module's A | B does by hand. Nothing in the other views.
+        void pickLayer (const juce::String& id, bool layerB);
         int  layerView() const noexcept { return viewBoth ? 2 : (layerFocusB ? 1 : 0); }
         // After a load into B: what layer B now uses must be visible in B ("on ⇒ visible").
         void revealAfterLayerLoad()

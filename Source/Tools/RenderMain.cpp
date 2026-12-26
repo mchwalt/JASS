@@ -3618,31 +3618,87 @@ namespace
             expect (from && rec && play && stop,
                     (juce::String ("function pad on STEP SEQ A: stopped -> recording") + (rec ? "" : " (FAILED)") + " -> playing" + (play ? "" : " (FAILED)")
                      + " -> stopped" + (stop ? "" : " (FAILED)")).toRawUTF8());
-            // 15.10: the view shows A, so B's STEP SEQ is not on screen - its pad leaves the recording step out.
+            // 15.12: Record and the function pads bring their STEP SEQ on screen. The view is the LAYERS
+            // selection (the parameter); the editor's tick hands it to the rack - here by hand.
+            auto focus = [&] { return r.p->getLayerFocus(); };
+            auto paramOn = [&] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load() > 0.5f; };
+            auto view = [&] (int v) { setParam (*r.p, ID::layerFocus, (float) v); edRack->setLayerView (v); };
+            auto settle = [&] { r.run (0.02); };   // the pad state reads the switch the audio thread last saw
+            // The view shows A; B's STEP SEQ is on but was never shown. Its pad: the view goes to B, the full cycle.
             pad (44);   // a cursor in A
-            pad (45); const bool bPlays = state (CP::PadTarget::SeqB) == PS::Playing && r.p->isSeqLatched (1) && state (CP::PadTarget::SeqA) == PS::Recording;
-            pad (45); const bool bStops = state (CP::PadTarget::SeqB) == PS::Stopped && state (CP::PadTarget::SeqA) == PS::Recording;
-            expect (bPlays && bStops, (juce::String ("function pad on the STEP SEQ that is not on screen: stopped -> playing") + (bPlays ? "" : " (FAILED)")
-                                       + " -> stopped, no cursor, and the shown layer's cursor stays" + (bStops ? "" : " (FAILED)")).toRawUTF8());
-            // ...and with the view on B the same pads swap their parts: one cursor, handed over by the view.
-            edRack->setLayerView (1);
-            edRack->setModuleVisible ("stepseq", true);   // each layer has its own MODULES tick
-            setParam (*r.p, bp + ID::seqOn, 1.0f);
-            const bool viewEndsA = state (CP::PadTarget::SeqA) != PS::Recording;
-            pad (45); const bool recB = state (CP::PadTarget::SeqB) == PS::Recording;
-            pad (44); const bool aSkips = state (CP::PadTarget::SeqA) == PS::Playing && state (CP::PadTarget::SeqB) == PS::Recording;
-            pad (44);   // A stopped
-            edRack->setLayerView (0);
-            expect (viewEndsA && recB && aSkips && state (CP::PadTarget::SeqB) != PS::Recording,
-                    (juce::String ("the layer view moves the writing: on B's view B's pad records") + (recB ? "" : " (FAILED)") + ", A's does not" + (aSkips ? "" : " (FAILED)")
-                     + "; changing the view ends the cursor" + (viewEndsA ? "" : " (FAILED)")).toRawUTF8());
-            // Record (CC 108) from a keyboard is the layer of that keyboard - here A. With B on screen it does nothing at all.
-            edRack->setLayerView (1);
+            pad (45); settle();
+            const bool bJumps = focus() == 1 && edRack->layerView() == 1 && state (CP::PadTarget::SeqB) == PS::Recording
+                             && state (CP::PadTarget::SeqA) != PS::Recording && editor->stepSeqOnScreenForTest (1);
+            pad (45); const bool bPlays = state (CP::PadTarget::SeqB) == PS::Playing && r.p->isSeqLatched (1) && focus() == 1;
+            pad (45); const bool bStops = state (CP::PadTarget::SeqB) == PS::Stopped;
+            expect (bJumps && bPlays && bStops,
+                    (juce::String ("function pad on the STEP SEQ that is not on screen: the view goes to its layer and it records") + (bJumps ? "" : " (FAILED)")
+                     + " -> playing" + (bPlays ? "" : " (FAILED)") + " -> stopped" + (bStops ? "" : " (FAILED)") + " (15.12)").toRawUTF8());
+            // ...and back: A's pad from view B hands the one cursor over.
+            pad (45); settle();   // a cursor in B
+            pad (44); settle();
+            const bool aJumps = focus() == 0 && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording;
+            pad (44); pad (44);   // A played, A stopped
+            expect (aJumps, "the other layer's pad takes the view and the one cursor back (15.12)");
+
+            // Record (CC 108) on a keyboard pinned to B, from view A, with B's STEP SEQ hidden and off and
+            // B's ARP on: shown, switched on, the ARP off, the ring there - and still there after a tick.
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);   // B's own MODULES tick: hidden and off
+            setParam (*r.p, bp + ID::arpOn, 1.0f);
+            view (0);
+            r.p->setDeviceRowForTest (0, nullptr, SynthyProcessor::kPinB);
             r.p->holdPerc (false);
+            settle();
+            const bool wasOff = state (CP::PadTarget::SeqB) == PS::Off && ! paramOn (bp + ID::seqOn);
+            cc (108); settle();
+            const bool recJumps = focus() == 1 && paramOn (bp + ID::seqOn) && ! paramOn (bp + ID::arpOn) && r.p->isPercHeld()
+                               && state (CP::PadTarget::SeqB) == PS::Recording && editor->stepSeqOnScreenForTest (1);
+            editor->stepSeqTickForTest(); editor->stepSeqTickForTest();
+            const bool ringStays = state (CP::PadTarget::SeqB) == PS::Recording;
             cc (108);
-            const bool recordRefused = state (CP::PadTarget::SeqA) != PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording && ! r.p->isPercHeld();
-            edRack->setLayerView (0);
-            expect (recordRefused, "Record for the layer whose STEP SEQ is not on screen does nothing: no cursor, PERC runs on");
+            const bool secondEnds = state (CP::PadTarget::SeqB) != PS::Recording && focus() == 1;
+            expect (wasOff && recJumps && ringStays && secondEnds,
+                    (juce::String ("Record on a keyboard pinned to B, view A, B's STEP SEQ hidden and off: shown, switched on, its ARP off, recording")
+                     + (recJumps ? "" : " (FAILED)") + "; the ring survives the tick" + (ringStays ? "" : " (FAILED)")
+                     + "; the second press ends it and the view stays" + (secondEnds ? "" : " (FAILED)")).toRawUTF8());
+
+            // The A+B view stays: the module's A | B goes to the recorded layer.
+            view (2);
+            const bool showsA = editor->stepSeqOnScreenForTest (0) && ! editor->stepSeqOnScreenForTest (1);
+            cc (108); settle();
+            const bool pickB = focus() == 2 && state (CP::PadTarget::SeqB) == PS::Recording
+                            && editor->stepSeqOnScreenForTest (1) && ! editor->stepSeqOnScreenForTest (0);
+            cc (108);
+            expect (showsA && pickB,
+                    (juce::String ("Record for B in the A+B view: the view stays, STEP SEQ shows B's figure and records there") + (pickB ? "" : " (FAILED)")
+                     + (showsA ? "" : " (the view did not start on A's frame)")).toRawUTF8());
+            // ...also when B's STEP SEQ is not shown at all: B's is switched on, A's switch is untouched.
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);
+            view (2); settle();
+            cc (108); settle();
+            const bool onlyB = focus() == 2 && paramOn (bp + ID::seqOn) && paramOn (ID::seqOn)
+                            && state (CP::PadTarget::SeqB) == PS::Recording && editor->stepSeqOnScreenForTest (1);
+            cc (108);
+            expect (onlyB, "Record for B in the A+B view with STEP SEQ shown in A only: B's is switched on and shown, A's switch stays");
+            // The pad of a STEP SEQ that is switched off starts it, as Record does (maintainer 2026-12-26).
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);
+            view (0); settle();
+            const bool padWasOff = state (CP::PadTarget::SeqB) == PS::Off;
+            pad (45); settle();
+            const bool padStarts = focus() == 1 && paramOn (bp + ID::seqOn) && state (CP::PadTarget::SeqB) == PS::Recording;
+            pad (45); pad (45);   // played, stopped
+            expect (padWasOff && padStarts, "the function pad of a STEP SEQ that is switched off shows it, switches it on and records (15.12)");
+            // A keyboard that follows the view records the layer on screen, as before.
+            r.p->setDeviceRowForTest (0, nullptr, SynthyProcessor::kFollow);
+            view (0); settle();
+            r.p->holdPerc (false);
+            cc (108); settle();
+            const bool followsView = focus() == 0 && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording;
+            cc (108);
+            expect (followsView, "Record on a keyboard that follows the view records the layer on screen");
 
             // PERC. Live recording is the standalone's; the seam lifts the hosted gate, nothing else.
             const bool refusedHosted = ! r.p->setPercRecording (true) && ! r.p->isPercRecording();
