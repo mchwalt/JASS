@@ -11,6 +11,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [Unreleased]
 
 ### Added
+- **Demo preset Marimba.** A struck bar from three sines, one filter and no effects, the result of a
+  listening round on the low-pass-gate idea: the envelope on the filter carries the body, but what
+  made it a marimba was the mallet in front of it - a One-Shot LFO that opens the filter for about
+  60 ms and lets a soft burst of pink noise through. Picked by ear from eight renders; the harder,
+  whiter mallet was 'somewhat overdone'. It also shows what a One-Shot LFO is for beside the
+  envelope: a second, fast contour. Loads from the list, on no F-key.
 - **COMB FILTER: a comb filter tuned to the played note (Story 21.17).** A short feedback delay, one period
   of the note long, so any sound put through it rings at the pitch you play: NOISE becomes a blown
   tone, a sweep of TUNE gives a bass a bite the FILTER cannot make. KARPLUS has the same structure

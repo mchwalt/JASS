@@ -280,3 +280,38 @@ envelope exists for. Read with care - one bare saw, and a sweep that ends on lit
 fundamental - but from this round the second envelope earns no priority. Render 4, brightness
 and level dying together, is the patch the low-pass-gate idea in `Feature_Ideas.md` asks to be
 tried first.
+
+## 8. Low-pass-gate round: bongo and marimba, 2026-12-24 to 2026-12-26
+
+The patch the low-pass-gate idea asks to be tried first, as offline renders of presets built from
+the Init patch - nothing in JASS was changed for it. The marimba: OSC 1 a sine, OSC 2 a sine at
+four times its pitch, ADSR A 0.001 / S 0, FILTER Lowpass 12 at CUTOFF 330, RESO 0.9, TRACK 100,
+Envelope → FILTER · CUTOFF 0.6.
+
+| Render | What changed | The maintainer's ear |
+|---|---|---|
+| Bongo A / B | filter follows the envelope / stays open | no verdict |
+| Marimba A / B | the same pair | 'sounds like a marimba already'; the ring must stay open longer |
+| Marimba C / D | DEC 1.2, REL 1.0; D keeps the filter open longer | 'better - but the woody part is missing completely' |
+| Marimba F | a mallet strike: a fast One-Shot LFO → FILTER · CUTOFF for 60 ms, a third, inharmonic partial at 9.2 times the pitch | - |
+| Marimba G | F plus a soft burst of pink noise (the same LFO → NOISE · AMP) | **'sounds really good'** |
+| Marimba H | a harder mallet: 100 ms, white noise | 'nicely warm, but somewhat overdone' |
+
+What the round says:
+
+- **The low-pass gate is a patch, not a feature.** Envelope → CUTOFF with a short ADSR carries the
+  body of the sound; what made it a marimba was the strike in front of it - a short, bright,
+  noisy onset - not a vactrol's lag.
+- **The strike is a second, fast contour beside the slow one**, and JASS has it today: a One-Shot
+  LFO on CUTOFF and NOISE · AMP. That is the case a second envelope would serve, reached with an
+  LFO spent on it.
+- The soft strike (60 ms, pink) is the one to keep; longer and whiter tips over. Marimba G is the
+  candidate for a demo preset.
+
+**Decision (maintainer, 2026-12-26): no second-envelope story for now.** §7 and this round were
+the listening test the review asked for. In the first the one envelope pleased more than the
+sweeps a second one exists for; in the second the one sound that needs a second, fast contour got
+it from a One-Shot LFO and was found really good. What only a second envelope adds - an attack of
+its own, a move in the release, Loop, no LFO spent - no sound has asked for yet. The idea stays in
+`Feature_Ideas.md` and comes back when a sound fails at exactly such a point. The renders were
+measured, not heard, by the one who made them: the decision rests on the maintainer's ear.

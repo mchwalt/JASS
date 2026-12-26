@@ -85,5 +85,13 @@ quick-access bank on **F1–F6** (in the order listed below).
 - **Comb Slow Ride.jass** — a held saw while LFO 1 (Sine, 0.25 Hz) moves TUNE over three octaves
   and back. Hold A2 for four seconds or longer.
 
+- **Marimba.jass** — a struck bar from three sines and one filter, no effects: OSC 1 the fundamental,
+  OSC 2 two octaves above it, OSC 3 an inharmonic partial at 9.2 times the pitch. The level envelope
+  (DEC 1.2, SUS 0) also closes the FILTER (Envelope → CUTOFF), so brightness and level die away
+  together. The mallet is **LFO 1 as a One-Shot** at RATE 16 - a second, fast contour beside the slow
+  one: it opens the filter for about 60 ms and lets a soft burst of pink NOISE through (LFO 1 →
+  FILTER · CUTOFF and NOISE · AMP). Play single notes around the middle of the keyboard. Raise the
+  NOISE row's AMT or switch NOISE to White for a harder mallet; it tips over quickly.
+
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.
