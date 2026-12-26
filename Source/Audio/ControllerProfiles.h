@@ -101,8 +101,9 @@
 // keyboard's pads play PERC much like the MiniLab's (maintainer 2026-11-28). Default "position".
 //
 // Story 22.7: an optional top-level `"pads": [ { "name": ..., "note": 44, "target": "@seqA" } ]`
-// makes pads FUNCTION pads. Targets: "@seqA" / "@seqB" (that layer's STEP SEQ), "@perc". Each press
-// steps its module on from its actual state: stopped -> recording -> playing -> stopped (padAction).
+// makes pads FUNCTION pads. Story 22.26: each has ONE function - "@seqA" / "@seqB" Record of that
+// layer's STEP SEQ, "@perc" PERC's Record, "@percStop" and "@percPlay" its Stop and Play. What a
+// press does is read from the module's actual state (padAction); 22.7's cycle is gone.
 // A profile that declares any plays PERC from ONE pad bank (notes 36-43; with "padMap": "note" no
 // note from 44 up plays a lane): the other bank's notes never reach PERC - an undeclared one there
 // does nothing. The notes come on "drumChannel"; without one there are no function pads and no
@@ -157,9 +158,12 @@ public:
         int moduleSlot = 0;       // Kind::Module: 1..kBankSize
         Takeover takeover = Takeover::Scale;   // Kind::Param / Module: how the control moves the value; Kind::Select: Jump = steps with end jumps (22.21), Relative = two's-complement steps (22.22)
     };
-    // Story 22.7: a function pad - which module a press steps (see padAction).
-    enum class PadTarget { SeqA, SeqB, Perc };
-    static constexpr int kPadTargets = 3;
+    // Story 22.7 / 22.26: a function pad - its one function (see padAction). SeqA / SeqB / Perc
+    // are Record pads; the order is the order presses of one tick are applied in.
+    enum class PadTarget { SeqA, SeqB, Perc, PercStop, PercPlay };
+    static constexpr int kPadTargets = 5;
+    static bool padIsPerc (PadTarget t) noexcept { return t == PadTarget::Perc || t == PadTarget::PercStop || t == PadTarget::PercPlay; }
+    static int  padSeqLane (PadTarget t) noexcept { return t == PadTarget::SeqA ? 0 : t == PadTarget::SeqB ? 1 : -1; }   // -1: not a STEP SEQ pad
     struct Pad
     {
         juce::String name;
@@ -420,16 +424,23 @@ public:
         if (recording)  return PadState::Recording;
         return playing ? PadState::Playing : PadState::Stopped;
     }
-    // What a press does: stopped -> start recording; recording -> end it, play; playing -> stop.
+    // What a press does (22.26, maintainer 2026-12-26: one function per pad, no cycle).
+    //  - A Record pad toggles: recording -> it ends and the module plays (the figure on its root,
+    //    PERC runs on); anything else -> record. Off records too: the module is shown and switched
+    //    on first (15.12; PERC since 22.26).
+    //  - PERC Stop: playing or recording -> stop. It never switches PERC on.
+    //  - PERC Play: off (switched on), stopped, recording (ends, runs on) -> play; playing: nothing,
+    //    a running pattern is never restarted.
     enum class PadAction { None, Record, Play, Stop };
-    static PadAction padAction (PadState s) noexcept
+    static PadAction padAction (PadTarget t, PadState s) noexcept
     {
-        switch (s)
+        switch (t)
         {
-            case PadState::Stopped:   return PadAction::Record;
-            case PadState::Recording: return PadAction::Play;
-            case PadState::Playing:   return PadAction::Stop;
-            case PadState::Off:       break;
+            case PadTarget::SeqA:
+            case PadTarget::SeqB:
+            case PadTarget::Perc:     return s == PadState::Recording ? PadAction::Play : PadAction::Record;
+            case PadTarget::PercStop: return (s == PadState::Recording || s == PadState::Playing) ? PadAction::Stop : PadAction::None;
+            case PadTarget::PercPlay: return s == PadState::Playing ? PadAction::None : PadAction::Play;
         }
         return PadAction::None;
     }
@@ -456,6 +467,21 @@ public:
             case PadState::Off:       break;
         }
         return {};                                             // dark: off or unassigned
+    }
+    // 22.26: a STEP SEQ pad shows what its figure does (the table above). PERC has three pads and
+    // exactly one is lit - the one of its state: Record red while recording, Stop dim white while
+    // PERC is on and stands, Play blue while the pattern runs without recording. PERC off: all dark.
+    static Rgb padColour (PadTarget t, PadState s) noexcept
+    {
+        switch (t)
+        {
+            case PadTarget::SeqA:
+            case PadTarget::SeqB:     return padColour (s);
+            case PadTarget::Perc:     return s == PadState::Recording ? padColour (s) : Rgb {};
+            case PadTarget::PercStop: return s == PadState::Stopped   ? padColour (s) : Rgb {};
+            case PadTarget::PercPlay: return s == PadState::Playing   ? padColour (s) : Rgb {};
+        }
+        return {};
     }
     // The MiniLab 3's DAW SysEx (Bitwig extension + Ableton script, checked at the device
     // 2026-11-29). Undocumented by Arturia - a firmware may change it.
@@ -694,7 +720,7 @@ public:
         LedColours out {};
         for (const auto& pad : pads)
             if (isLitPadNote (pad.note))
-                out[(size_t) (pad.note - kLedPadFirstNote)] = padColour (stateOf (pad.target));
+                out[(size_t) (pad.note - kLedPadFirstNote)] = padColour (pad.target, stateOf (pad.target));
         return out;
     }
     // Which pads need a message: those whose colour differs from `shown` (packed RGB, -1 =
@@ -807,6 +833,8 @@ public:
                 if      (target == "@seqA") pad.target = PadTarget::SeqA;
                 else if (target == "@seqB") pad.target = PadTarget::SeqB;
                 else if (target == "@perc") pad.target = PadTarget::Perc;
+                else if (target == "@percStop") pad.target = PadTarget::PercStop;
+                else if (target == "@percPlay") pad.target = PadTarget::PercPlay;
                 else { DBG ("Controller profile '" << p.name << "': pad '" << pad.name << "' unknown target '" << target << "', skipped"); continue; }
                 bool taken = false;
                 for (const auto& q : p.pads) taken = taken || q.note == pad.note;
@@ -1023,6 +1051,7 @@ public:
             0xad3d209615c5ad5dull, // 2ca4b3f 22.6
             0xf1889ff5a0480211ull, // d14fcc2 22.3
             0xdd59444b44b4e74eull, // b4b87c0 22.7
+            0xd2dc5ead957f069aull, // 22.26
         };
         static const juce::uint64 generic[] = {
             0x0eda26fcf85d056dull, // abc042f 22.1
@@ -1032,6 +1061,7 @@ public:
         static const juce::uint64 mpkMini4[] = {
             0xfac160d45e3ef08eull, // 22.21
             0x695a38ccc4b944d8ull, // 22.22
+            0x6dd85383883dd1bcull, // 22.26
         };
         auto in = [hash] (const auto& list) { return std::find (std::begin (list), std::end (list), hash) != std::end (list); };
         if (fileName == "MiniLab 3.json")     return in (miniLab);

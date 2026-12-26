@@ -38,7 +38,7 @@ PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der
 
 **In einer DAW** folgt das Muster dem Host: Es läuft mit dem Transport, sein Schritt ist die Songposition, und STOP im Host hält es an. Zwei JASS-Spuren bleiben so zueinander im Takt.
 
-**REC (Titelzeile, Standalone).** Nimmt die Pads live ins laufende Muster auf — am MiniLab auch Shift + Pad 7, wenn PERC markiert ist.
+**REC (Titelzeile, Standalone).** Nimmt die Pads live ins laufende Muster auf — auch Pad B3 (PERC REC), oder am MiniLab Shift + Pad 7, wenn PERC markiert ist.
 
 - **Start** — das Muster läuft (ab Schritt 1, wenn es stand); das Raster ist umrahmt und zeigt REC.
 - **Timing** — jeder Schlag landet auf dem nächstgelegenen Schritt; er klingt beim Schlagen, nicht doppelt.

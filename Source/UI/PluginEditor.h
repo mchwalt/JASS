@@ -500,7 +500,9 @@ private:
     void applyTransportRequests();
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
     // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).
-    std::array<int, ControllerProfiles::kPadTargets> padRequestSeen { -1, -1, -1 };
+    // -1 = not seen yet. Filled, never a brace list: a target added later would start at 0 and the
+    // first tick would act on presses counted before this editor existed (22.26).
+    std::array<int, ControllerProfiles::kPadTargets> padRequestSeen = [] { std::array<int, ControllerProfiles::kPadTargets> a {}; a.fill (-1); return a; }();
     void stepFunctionPad (ControllerProfiles::PadTarget target);
 
     int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed

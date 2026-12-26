@@ -344,7 +344,7 @@ public:
         for (const auto& l : lanes)
             stopSeqLatch (l.index);
     }
-    // 22.7: one lane only (a function pad stops its layer; the other one keeps running).
+    // 22.7: one lane only (a Record pad and a pinned keyboard's Stop stop their layer; the other one keeps running).
     void stopSeqLatch (int lane)
     {
         auto& l = lanes[(size_t) lane];
@@ -461,12 +461,13 @@ public:
     int getLanePlays (int lane) const noexcept          { return transportLanePlays[(size_t) (lane & 1)].load(); }
     int getPinnedRecordRequests (int lane) const noexcept { return transportRecordPinned[(size_t) (lane & 1)].load(); }
 
-    // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
-    // and steps on from (message thread): Off = module switched off, Recording = STEP SEQ write
-    // cursor in that lane / PERC live recording, Playing = the figure latched / PERC not held.
+    // Story 22.7 / 22.26 — function pads (standalone; the active profile's "pads"). The state of a
+    // pad's module, which its light shows and its press is decided from (message thread): Off =
+    // module switched off, Recording = STEP SEQ write cursor in that lane / PERC live recording,
+    // Playing = the figure latched / PERC not held. PERC's three pads answer the same state.
     ControllerProfiles::PadState getFunctionPadState (ControllerProfiles::PadTarget target) const;
     // Presses per target (ControllerProfiles::PadTarget as int), counted on the audio thread and
-    // added up by the poll; the editor compares with what it last saw and steps the cycle.
+    // added up by the poll; the editor compares with what it last saw and acts (stepFunctionPad).
     int getFunctionPadRequests (int target) const noexcept { return fnPadRequests[(size_t) target]; }
 
     // Current LFO oscillation value (-1..+1, already scaled by depth) for the

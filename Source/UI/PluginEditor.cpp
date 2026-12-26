@@ -2012,13 +2012,15 @@ void SynthyEditor::retuneSoundingComputerKeys()
 void SynthyEditor::applyTransportRequests()
 {
     // 22.7: function pads first, one press at a time - each reads the state the one before left.
+    // Pads of one tick act in the targets' order, not in the order they were pressed (22.26: Stop
+    // and Record of PERC inside one tick end stopped).
     for (int t = 0; t < ControllerProfiles::kPadTargets; ++t)
     {
         const int requests = processor.getFunctionPadRequests (t);
         int& seen = padRequestSeen[(size_t) t];
         if (seen >= 0)
-            // At most one full cycle (3 presses) per tick: a burst beyond that is a bounce or a
-            // backlog, and a module must never race through record / play / stop unseen.
+            // At most 3 presses per tick: a burst beyond that is a bounce or a backlog, and a
+            // module must never race through record / play / record unseen.
             for (int n = juce::jmin (requests - seen, 3); n > 0; --n)
                 stepFunctionPad ((ControllerProfiles::PadTarget) t);
         seen = requests;
@@ -2113,39 +2115,36 @@ void SynthyEditor::applyTransportRequests()
     }
 }
 
-// Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
-// or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
-// PERC nothing, a STEP SEQ records (15.12). STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
-// at a time stays (the ports' writingStarted, see serveModulePorts, ends the other).
+// Story 22.7 / 22.26: one function-pad press. Each pad has one function (maintainer 2026-12-26,
+// no cycle any more); what the press does is decided from the module's ACTUAL state - a change by
+// mouse, keys or Shift + pads counts (ControllerProfiles::padAction). A Record pad toggles: a
+// module that is hidden or off is shown and switched on and records (15.12; PERC since 22.26), the
+// second press ends the recording and the module plays. PERC's Stop and Play are its transport -
+// with one keyboard per layer no transport button reaches the drums (22.25). A STEP SEQ pad acts
+// on its own layer only; one recording at a time stays (the ports' writingStarted, see
+// serveModulePorts, ends the other).
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;
-    const auto padState = processor.getFunctionPadState(target);
-    auto action = CP::padAction(padState);
-    // 15.12 (maintainer 2026-12-26): the pad of a STEP SEQ that is switched off records, as Record
-    // does - the module is shown and switched on. PERC's pad stays as it was.
-    if (target != CP::PadTarget::Perc && padState == CP::PadState::Off)
-        action = CP::PadAction::Record;
+    const auto action = CP::padAction(target, processor.getFunctionPadState(target));
     if (action == CP::PadAction::None)
         return;
-    if (target == CP::PadTarget::Perc)
+    const int lane = CP::padSeqLane(target);
+    if (lane < 0)   // PERC's three pads
     {
-        if      (action == CP::PadAction::Record) percPort.view.setRecording (true);    // the pattern runs (22.10)
-        else if (action == CP::PadAction::Play)   percPort.view.setRecording (false);   // recording ends, PERC runs on
-        else                                      processor.holdPerc(true);  // the STOP latch
+        if      (action == CP::PadAction::Record) percPort.view.record();   // on, on screen, the pattern runs (22.10)
+        else if (action == CP::PadAction::Play)   percPort.view.play();     // on, on screen; a recording ends, PERC runs on
+        else                                      processor.holdPerc(true); // the STOP latch
         return;
     }
-    const int lane = target == CP::PadTarget::SeqB ? 1 : 0;
     if (action == CP::PadAction::Record)
     {
-        processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
+        processor.stopSeqLatch(lane);   // the figure stops for its recording; its root stays remembered
         stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
         processor.stopSeqLatch(lane);   // ...and nothing a held key latched while it was switched on (review)
     }
     else if (action == CP::PadAction::Play)
-        playSeqLane (lane);
-    else
-        processor.stopSeqLatch(lane);   // root remembered for Play
+        playSeqLane (lane);             // the recording ends and the figure plays what was written
 }
 
 // The root it runs on, else the one it stopped on, else the one the keys were written against - so
@@ -2946,6 +2945,9 @@ void SynthyEditor::serveModulePorts()
     percPort.setRecording       = [this] (bool on) { return processor.setPercRecording (on); };
     percPort.hold               = [this] (bool on) { processor.holdPerc (on); };
     percPort.isHeld             = [this] { return processor.isPercHeld(); };
+    // 22.26: PERC switched on by its Record or Play pad - on means shown, here and now: a module
+    // that is on but hidden is switched off again by the next enforceHiddenDisabled.
+    percPort.bringOnScreen      = [this] { if (rackBody != nullptr) rackBody->revealAfterLayerLoad(); };
     percPort.loadMidi           = [this] { choosePercMidiImport(); };
     percPort.saveMidi           = [this] { choosePercMidiExport(); };
     // ... and a ring or an accepted recording ends STEP SEQ's cursor.

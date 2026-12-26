@@ -39,6 +39,11 @@ namespace Modules
         // --- live recording (22.10): one place for the REC latch, Record and the function pad. The
         // instrument refuses while PERC is off; only an accepted start is a writing surface.
         void setRecording (bool on);
+        // --- the function pads (22.26): Record and Play never fail because PERC is off or hidden -
+        // it is switched on and brought on screen first. Stop is the port's hold and switches nothing.
+        void switchOn();
+        void record();   // on, on screen, live recording: the pattern runs
+        void play();     // on, on screen, the pattern runs; a recording ends and it runs on
 
         void doublePattern();   // x2: the pattern repeats behind itself, LEN doubles
 
@@ -79,6 +84,7 @@ namespace Modules
         std::function<bool()> isHeld;
         std::function<void()> loadMidi, saveMidi;                    // the file dialogs and their messages (16.5)
         std::function<void()> writingStarted;                        // a ring was set / a recording began: one writing surface in the rack
+        std::function<void()> bringOnScreen;                         // 22.26: PERC is on - show its frame now (on means shown)
 
         // --- the module's side
         juce::String moduleId;   // the id the module's frame carries
@@ -238,6 +244,37 @@ namespace Modules
     {
         if (port.setRecording (on) && on && port.writingStarted)
             port.writingStarted();   // one recording at a time: STEP SEQ's cursor ends
+    }
+
+    // 22.26. The switch comes first: the instrument refuses a recording while PERC is off. The
+    // reveal comes in the same call, also for a PERC that was on already: on but hidden does not
+    // last (the rack switches a hidden module off, and the engine then ends the recording). Not
+    // the rack's show / hide - showing restores the switch's default, which is off. Switching PERC
+    // on ends a step ring, as every switch of it does (tick).
+    inline void PercView::switchOn()
+    {
+        if (port.apvts != nullptr && param (Parameters::ID::percOn) < 0.5f)
+            if (auto* on = port.apvts->getParameter (Parameters::ID::percOn))
+            {
+                on->beginChangeGesture();
+                on->setValueNotifyingHost (1.0f);
+                on->endChangeGesture();
+            }
+        if (port.bringOnScreen)
+            port.bringOnScreen();
+    }
+
+    inline void PercView::record()
+    {
+        switchOn();
+        setRecording (true);   // releases a held STOP itself
+    }
+
+    inline void PercView::play()
+    {
+        switchOn();
+        if (port.setRecording) port.setRecording (false);
+        if (port.hold)         port.hold (false);   // from STOP the pattern starts on step 1; a running one runs on
     }
 
     // x2 (maintainer 2026-08-30): the classic drum-machine "same bar again, then vary the copy". Capped

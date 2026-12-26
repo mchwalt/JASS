@@ -40,10 +40,17 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 **Pads, bank B**
 
-- **Function pads** — lit by state: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4–B8 stay dark and do nothing
-- **Each press** — stopped (dim white) → recording (red) → playing (blue) → stopped; a module that is off stays dark; a press does nothing on PERC and starts recording on a STEP SEQ
-- **STEP SEQ pad** — step recording from step 1 in that layer, the rest keeps playing; the view changes to that layer, a STEP SEQ that is hidden or off is shown and switched on; next press plays the figure on its last root (or the one you wrote against); next press stops that layer
-- **PERC pad** — live recording, the pattern runs; next press ends it, PERC runs on; next press stops PERC
+- **Function pads** — one function each: B1 STEP SEQ A REC, B2 STEP SEQ B REC, B3 PERC REC, B4 PERC STOP, B5 PERC PLAY; B6–B8 stay dark and do nothing
+- **Lights, B1 / B2** — what the figure does: dark = off, dim white = stands, red = recording, blue = plays
+- **Lights, B3–B5** — one is lit, the one PERC is in: B3 red = recording, B4 white = stopped, B5 blue = plays; PERC off: all three dark
+- **STEP SEQ REC (B1 / B2)** — step recording from step 1 in that layer, the rest keeps playing; the view changes to that layer, a STEP SEQ that is hidden or off is shown and switched on
+- **STEP SEQ REC again** — the recording ends and the figure plays on its last root (or the one you wrote against); a press while it plays stops it and records
+- **Stopping a figure** — no pad does: Stop of a keyboard on Always A / B stops its layer's figure; any other Stop, and SPACE, stop both
+- **PERC REC (B3)** — live recording, the pattern runs; a PERC that is hidden or off is shown and switched on; press again: the recording ends, PERC runs on
+- **PERC STOP (B4)** — stops the pattern and ends a recording; a PERC that is off stays off
+- **PERC PLAY (B5)** — the pattern plays from step 1; a PERC that is hidden or off is shown and switched on; a recording ends and PERC runs on; while it plays: nothing
+- **PERC started while a figure runs** — the drums come in on the figure's next step, and the figure starts over there with them
+- **Pad 5 with and without Shift** — bank B's pad 5 is PERC PLAY; Shift + Pad 5 is Stop for everything (below)
 - **One recording at a time** — starting a recording elsewhere ends the running one: a STEP SEQ then stands stopped, PERC runs on; a click on a STEP SEQ step also starts step recording, so its pad turns red
 - **Back on bank A** — the MiniLab returns to bank A after a program change (Shift + Pad 3); switch to bank B again (Shift + Pad 2), the colours are back within a second
 - **Colours** — standalone only; closing JASS gives the pads their own colours back
@@ -54,7 +61,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Stop** — Shift + Pad 5: stops STEP SEQ (both layers) and PERC, like SPACE plus PERC's STOP; also ends a step recording and PERC's live recording
 - **Play** — Shift + Pad 6: PERC starts on step 1, each STEP SEQ that is on starts again on its last root; a STEP SEQ that never had one waits for a key
 - **Stop / Play, keyboard on Always A or B** — only that layer's STEP SEQ: Stop stops its figure and ends its step recording, Play starts it on its last root (a figure that never ran: on the note it was written against); the other layer and PERC run on
-- **Drums with two keyboards on Always A / B** — no transport button reaches PERC then: use pad B3 or PERC's STOP
+- **Drums with two keyboards on Always A / B** — no transport button reaches PERC then: use pads B4 / B5 (PERC STOP / PLAY) or PERC's STOP
 - **Record, PERC marked (on this keyboard's layer)** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
 - **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); the view changes to that layer
 - **Step recording** — starts on step 1 and stops the playback like Stop (keyboard on Always A or B: only that layer's figure, PERC runs on); press again or Stop to end it, Play to hear it (a first figure, keyboard not on Always A / B: play a key); a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
@@ -93,7 +100,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Knobs 1–7** — the marked module, nothing marked: as on the MiniLab; endless, the value moves by as much as you turn
 - **Knob 8** — as on the MiniLab: a short turn right / left marks the next / previous module, it stops at the last / first
 - **Shift + knob 8** — the next / previous bank of the marked module; after the last comes the first
-- **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–3: STEP SEQ A, STEP SEQ B, PERC as on the MiniLab (no colours); the DAW Port's copies of the pads are ignored
+- **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–5: STEP SEQ A REC, STEP SEQ B REC, PERC REC, PERC STOP, PERC PLAY as on the MiniLab (no colours); the DAW Port's copies of the pads are ignored
 - **Buttons** (DAW port) — SHIFT for Shift + knob 8; STOP/PLAY stops whatever runs (PERC switched on counts, also a recording), otherwise plays - with the DAW port's row on Always A or B it stops and plays that layer's STEP SEQ only; RECORD as Record above; TAP TEMPO: tap a few times, TEMPO follows; PLUS switches the marked module on or off
 - **Edited MPK Mini IV.json** — one you edited before this version stays as it is (PLUGIN mode, no display): delete it to get the new one
 
@@ -110,3 +117,4 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Keep your edits and get updates** — save your copy under another file name with another `"name"` inside; the factory file comes back and updates itself
 - **`"takeover"`** — per control in the file: `"encoder"` for an endless knob, `"scale"` for a fader (the default), `"jump"` sets the position at once (on an `@select` entry: steps, the knob's end marks the last / first module - no factory profile uses it), `"relative"` for a knob that sends steps (MPK Mini IV); an edited `MiniLab 3` file from before this version has none, so its knobs behave like faders until you delete it
 - **Pads play the synth, bank B drums, or Shift + Pad does nothing?** — you edited your `MiniLab 3.json` or `Generic (GM).json`, so JASS does not update it: delete it to get the new entries; an edited `MiniLab 3.json` can also leave the pads unlit
+- **Pads B4 / B5 do nothing?** — your edited profile is from before they existed: its three pads are REC pads now (B3 lit only while recording), PERC STOP / PLAY are missing; delete the file, or add `@percStop` / `@percPlay` on notes 47 / 48

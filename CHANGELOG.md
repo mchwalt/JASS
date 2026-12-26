@@ -10,6 +10,27 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Changed
+- **Function pads have one function each (Story 22.26).** Bank B on the MiniLab 3 and the MPK Mini
+  IV: pad 1 / 2 Record for STEP SEQ A / B, pad 3 Record for PERC, pad 4 PERC Stop, pad 5 PERC Play.
+  Until now each of three pads stepped its module through a cycle - stopped, recording, playing,
+  stopped - and a PERC that was off stayed off: its pad did nothing, while the STEP SEQ pads
+  switch their module on since 15.12. Making PERC follow could not be answered inside a cycle: a
+  PERC switched on by its pad would have to wake up stopped, playing or recording, and its recording
+  is live - the pattern runs and every hit is written. With one function per pad the pad that was
+  pressed says it. PERC's Record and Play pads switch a PERC that is off on and bring a hidden one
+  on screen; Stop never switches it on. A Record pad toggles: a second press ends the recording and
+  the module plays - the figure on its root, PERC runs on. PERC's Stop and Play also close a gap:
+  with one keyboard per layer (Always A / B) no transport button reached the drums.
+  The price: no pad stops a figure any more. A keyboard on Always A / B stops its layer's figure
+  with its own Stop; a single keyboard that follows the view stops both figures and the drums with
+  Stop, both figures with SPACE. PERC started while a figure runs comes in on the figure's next
+  step, and the figure starts over there with it (the existing rule of PERC's STOP). Lights on the
+  MiniLab: pads 1 / 2 show their figure's state as before; of pads 3-5 exactly one is lit, the one
+  PERC is in - red recording, white stopped, blue playing, all dark while PERC is off. A profile
+  you edited keeps its three pads as Record pads and has no Stop / Play pad until you add
+  `@percStop` / `@percPlay` or delete the file. Standalone only, as all controller functions.
+
 ## [2026.12.6] – 2026-12-26
 
 ### Added

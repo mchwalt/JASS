@@ -40,10 +40,17 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 
 **Pads, Bank B**
 
-- **Funktions-Pads** — ihre Farbe zeigt den Zustand: B1 STEP SEQ A, B2 STEP SEQ B, B3 PERC; B4–B8 bleiben dunkel und tun nichts
-- **Jeder Druck** — gestoppt (schwach weiß) → Aufnahme (rot) → spielt (blau) → gestoppt; ein ausgeschaltetes Modul bleibt dunkel; ein Druck tut bei PERC nichts und startet bei einem STEP SEQ die Aufnahme
-- **STEP-SEQ-Pad** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; die Ansicht wechselt auf diesen Layer, ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet; nächster Druck spielt die Figur auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); nächster Druck stoppt diesen Layer
-- **PERC-Pad** — Live-Aufnahme, das Muster läuft; nächster Druck beendet sie, PERC läuft weiter; nächster Druck stoppt PERC
+- **Funktions-Pads** — je eine Funktion: B1 STEP SEQ A REC, B2 STEP SEQ B REC, B3 PERC REC, B4 PERC STOP, B5 PERC PLAY; B6–B8 bleiben dunkel und tun nichts
+- **Lichter, B1 / B2** — was die Figur tut: dunkel = aus, schwach weiß = steht, rot = Aufnahme, blau = spielt
+- **Lichter, B3–B5** — eines leuchtet, das von PERCs Zustand: B3 rot = Aufnahme, B4 weiß = gestoppt, B5 blau = spielt; PERC aus: alle drei dunkel
+- **STEP SEQ REC (B1 / B2)** — Step-Aufnahme ab Step 1 in diesem Layer, der Rest spielt weiter; die Ansicht wechselt auf diesen Layer, ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet
+- **STEP SEQ REC nochmal** — die Aufnahme endet und die Figur spielt auf ihrem letzten Grundton (oder dem, gegen den du geschrieben hast); ein Druck, während sie spielt, stoppt sie und nimmt auf
+- **Eine Figur stoppen** — das tut kein Pad: Stop eines Keyboards auf Always A / B stoppt die Figur seines Layers; jedes andere Stop und SPACE stoppen beide
+- **PERC REC (B3)** — Live-Aufnahme, das Muster läuft; ein ausgeblendetes oder ausgeschaltetes PERC wird eingeblendet und eingeschaltet; nochmal drücken: die Aufnahme endet, PERC läuft weiter
+- **PERC STOP (B4)** — stoppt das Muster und beendet eine Aufnahme; ein ausgeschaltetes PERC bleibt aus
+- **PERC PLAY (B5)** — das Muster spielt ab Step 1; ein ausgeblendetes oder ausgeschaltetes PERC wird eingeblendet und eingeschaltet; eine Aufnahme endet und PERC läuft weiter; während es spielt: nichts
+- **PERC gestartet, während eine Figur läuft** — die Drums setzen auf dem nächsten Schritt der Figur ein, und die Figur beginnt dort mit ihnen neu
+- **Pad 5 mit und ohne Shift** — Pad 5 der Bank B ist PERC PLAY; Shift + Pad 5 ist Stop für alles (unten)
 - **Eine Aufnahme zur Zeit** — eine anderswo gestartete Aufnahme beendet die laufende: ein STEP SEQ steht dann gestoppt, PERC läuft weiter; ein Klick auf einen STEP-SEQ-Step startet ebenfalls die Step-Aufnahme, sein Pad wird rot
 - **Zurück auf Bank A** — nach einem Programmwechsel (Shift + Pad 3) steht das MiniLab wieder auf Bank A; erneut Bank B wählen (Shift + Pad 2), die Farben sind binnen einer Sekunde wieder da
 - **Farben** — nur Standalone; beim Schließen von JASS bekommen die Pads ihre eigenen Farben zurück
@@ -54,7 +61,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Stop** — Shift + Pad 5: stoppt STEP SEQ (beide Layer) und PERC, wie SPACE plus PERCs STOP; beendet auch eine Step-Aufnahme und PERCs Live-Aufnahme
 - **Play** — Shift + Pad 6: PERC startet auf Step 1, jeder eingeschaltete STEP SEQ startet wieder auf seinem letzten Grundton; ein STEP SEQ, der noch keinen hatte, wartet auf eine Taste
 - **Stop / Play, Keyboard auf Always A oder B** — nur der STEP SEQ dieses Layers: Stop stoppt seine Figur und beendet seine Step-Aufnahme, Play startet sie auf ihrem letzten Grundton (eine Figur, die noch nie lief: auf dem Ton, gegen den sie geschrieben wurde); der andere Layer und PERC laufen weiter
-- **Drums bei zwei Keyboards auf Always A / B** — dann erreicht keine Transport-Taste PERC: Pad B3 oder PERCs STOP nehmen
+- **Drums bei zwei Keyboards auf Always A / B** — dann erreicht keine Transport-Taste PERC: die Pads B4 / B5 (PERC STOP / PLAY) oder PERCs STOP nehmen
 - **Record, PERC markiert (im Layer dieses Keyboards)** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
 - **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); die Ansicht wechselt auf diesen Layer
 - **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop (Keyboard auf Always A oder B: nur die Figur dieses Layers, PERC läuft weiter); noch einmal drücken oder Stop beendet sie, Play spielt sie ab (eine erste Figur, Keyboard nicht auf Always A / B: eine Taste spielen); ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet (sein ARPEGGIATOR geht aus)
@@ -93,7 +100,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Regler 1–7** — das markierte Modul, ohne Markierung wie beim MiniLab; endlos, der Wert wandert so weit, wie du drehst
 - **Regler 8** — wie beim MiniLab: ein kurzes Stück nach rechts / links markiert das nächste / vorige Modul, beim letzten / ersten bleibt es stehen
 - **Shift + Regler 8** — nächste / vorige Bank des markierten Moduls; nach der letzten kommt die erste
-- **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–3: STEP SEQ A, STEP SEQ B, PERC wie beim MiniLab (ohne Farben); die Pad-Kopien des DAW-Ports werden ignoriert
+- **Pads** — Bank A spielt PERCs Spuren 1–8; Bank B Pads 1–5: STEP SEQ A REC, STEP SEQ B REC, PERC REC, PERC STOP, PERC PLAY wie beim MiniLab (ohne Farben); die Pad-Kopien des DAW-Ports werden ignoriert
 - **Knöpfe** (DAW-Port) — SHIFT für Shift + Regler 8; STOP/PLAY stoppt, was läuft (eingeschaltetes PERC zählt, auch eine Aufnahme), sonst startet es - steht die Zeile des DAW-Ports auf Always A oder B, stoppt und startet es nur den STEP SEQ dieses Layers; RECORD wie Record oben; TAP TEMPO: ein paarmal tippen, TEMPO folgt; PLUS schaltet das markierte Modul an oder aus
 - **Bearbeitete MPK Mini IV.json** — eine vor dieser Version bearbeitete bleibt, wie sie ist (PLUGIN-Modus, kein Display): löschen holt die neue
 
@@ -110,3 +117,4 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Eigene Änderungen behalten und trotzdem Updates** — deine Kopie unter anderem Dateinamen mit anderem `"name"` darin speichern; die Werksdatei kommt zurück und aktualisiert sich selbst
 - **`"takeover"`** — pro Regler in der Datei: `"encoder"` für einen Endlos-Drehregler, `"scale"` für einen Fader (Standard), `"jump"` setzt die Stellung sofort (bei einem `@select`-Eintrag: Schritte, der Anschlag markiert das letzte / erste Modul - kein Werksprofil nutzt es), `"relative"` für einen Regler, der Schritte sendet (MPK Mini IV); eine bearbeitete `MiniLab 3`-Datei von vor dieser Version hat keins, ihre Drehregler verhalten sich wie Fader, bis du sie löschst
 - **Pads spielen den Synth, Bank B trommelt, oder Shift + Pad tut nichts?** — du hast deine `MiniLab 3.json` oder `Generic (GM).json` bearbeitet, darum aktualisiert JASS sie nicht: Datei löschen, dann sind die neuen Einträge da; eine bearbeitete `MiniLab 3.json` kann auch die Pads dunkel lassen
+- **Pads B4 / B5 tun nichts?** — dein bearbeitetes Profil ist älter als sie: seine drei Pads sind jetzt REC-Pads (B3 leuchtet nur bei Aufnahme), PERC STOP / PLAY fehlen; Datei löschen oder `@percStop` / `@percPlay` auf den Noten 47 / 48 ergänzen

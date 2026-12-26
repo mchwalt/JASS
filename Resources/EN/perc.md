@@ -38,7 +38,7 @@ PERC never passes through the filter or the effects — those live in the voices
 
 **In a DAW** the pattern follows the host: it runs with the transport, its step is the song position, and STOP in the host stops it. Two JASS tracks stay in step with each other.
 
-**REC (title bar, standalone).** Records the pads live into the running pattern — also Shift + Pad 7 on the MiniLab with PERC marked.
+**REC (title bar, standalone).** Records the pads live into the running pattern — also pad B3 (PERC REC), or Shift + Pad 7 on the MiniLab with PERC marked.
 
 - **Start** — the pattern runs (from step 1 if it stood); the grid is framed and shows REC.
 - **Timing** — each hit lands on the nearest step; it sounds when you hit it, not twice.
