@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.6] – 2026-12-26
+
 ### Added
 - **Demo preset Marimba.** A struck bar from three sines, one filter and no effects, the result of a
   listening round on the low-pass-gate idea: the envelope on the filter carries the body, but what
