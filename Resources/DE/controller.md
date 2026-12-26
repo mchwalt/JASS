@@ -1,6 +1,6 @@
 Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone-App; in einer DAW Drehregler und Fader dort zuweisen, Noten auf Kanal 10 trommeln weiter PERC. Geschrieben für das Arturia MiniLab 3; das MPK Mini IV und andere Keyboards siehe unten.
 
-- **Zuerst einschalten** — das Keyboard (MiniLab, MPK) vor dem Start von JASS einschalten: die Standalone-App öffnet MIDI-Eingänge nur beim Start
+- **Jederzeit anschließen** — ein Keyboard (MiniLab, MPK) lässt sich bei laufender JASS anschließen: seinen Port in Options > Audio/MIDI Settings anhaken
 
 **Profil**
 

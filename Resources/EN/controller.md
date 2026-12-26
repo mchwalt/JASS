@@ -1,6 +1,6 @@
 Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in a DAW map knobs and faders there, notes on channel 10 still drum PERC. Written for the Arturia MiniLab 3; the MPK Mini IV and other keyboards: see the end.
 
-- **Switch on first** — switch the keyboard (MiniLab, MPK) on before starting JASS: the standalone opens MIDI inputs only at start
+- **Plug in any time** — a keyboard (MiniLab, MPK) can be connected while JASS runs: tick its port in Options > Audio/MIDI Settings
 
 **Profile**
 

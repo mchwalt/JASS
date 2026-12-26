@@ -192,8 +192,8 @@ In the standalone app a MIDI controller does more than play notes:
 - **Transport and tap tempo** from the controller, and on the MiniLab 3 a
   display showing the marked module and the value a knob moves.
 
-Switch the controller on before starting JASS — the standalone opens MIDI inputs
-at start. The in-app help has a controller page (the **?** in the header, left of
+A controller can be plugged in while JASS runs: tick its port in Options > Audio/MIDI
+Settings. The in-app help has a controller page (the **?** in the header, left of
 the help language). In a DAW the host maps knobs and faders; notes on channel 10
 still drum PERC.
 

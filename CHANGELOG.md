@@ -35,6 +35,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ### Fixed
+- **Help and README no longer say a MIDI keyboard must be on before JASS starts.** It can be plugged in
+  at any time: tick its port in Options > Audio/MIDI Settings. The old advice was wrong (maintainer,
+  2026-12-26).
 - **PERC's beat and STEP SEQ's figures survive quitting the standalone.** After a regular quit the next
   start named the same preset and brought back every knob, but PERC and STEP SEQ were silent: the grid
   was empty, every step off, the latch root gone. The patterns are no parameters - the writer of the
