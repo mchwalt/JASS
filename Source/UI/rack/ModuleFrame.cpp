@@ -1663,6 +1663,19 @@ namespace rack
                     g.fillRect (b.getRight() - 1, b.getY(), 3, b.getHeight());
                 }
             }
+            // 15.11: the figure ends exactly at the page before - the line stands at this page's left
+            // edge, so a write ring on the first step here is seen to stand behind the figure.
+            else if (len == 0 && ! markerCells.empty())
+            {
+                const auto& cell = cells[(size_t) markerCells[0]];
+                if (cell.widget != nullptr)
+                {
+                    auto b = cell.widget->getBounds();
+                    if (cell.caption != nullptr) b = b.getUnion (cell.caption->getBounds());
+                    g.setColour (juce::Colour (0xffd64541));
+                    g.fillRect (b.getX() - 2, b.getY(), 3, b.getHeight());
+                }
+            }
         }
 
         // Write cursor (Story 15.4): a ring around the ONE step the keyboard will write next. Drawn

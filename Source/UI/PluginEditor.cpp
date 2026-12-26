@@ -2229,7 +2229,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // the writing, and the next auto-repeat must not then toggle HOLD.
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
-        && stepSeqPort.view.enter (mods.isShiftDown()))
+        && stepSeqPort.view.enter (mods.isShiftDown(), holdKeyDown))   // holdKeyDown: this is the held key's repeat (15.11)
     {
         holdKeyDown = true;
         return true;
@@ -2277,7 +2277,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // While a figure is being written (15.4) the cursor's keys belong to STEP SEQ: ESC ends the
     // writing, LEFT / RIGHT move the cursor, BACKSPACE takes back, SPACE is a rest (StepSeqPort.h).
     // After the help panel's ESC above; a SPACE taken is remembered (16.6, see below).
-    if (stepSeqPort.view.key (key))
+    if (stepSeqPort.view.key (key, key == juce::KeyPress::spaceKey && spaceKeyDown))   // a held SPACE's repeat (15.11)
     {
         if (key == juce::KeyPress::spaceKey) spaceKeyDown = true;
         return true;
@@ -2873,6 +2873,7 @@ void SynthyEditor::serveModulePorts()
     stepSeqPort.saveMidi        = [this] (int lane) { chooseMidiExport (lane); };
     // One writing surface in the rack: a cursor ends PERC's recording (22.10) and its ring (16.6) ...
     stepSeqPort.writingStarted  = [this] { processor.setPercRecording (false); percPort.view.stopRing(); };
+    stepSeqPort.growLength      = [this] (int lane) { return processor.growSeqLength (lane); };   // 15.11
     percPort.apvts              = &processor.getAPVTS();
     percPort.pattern            = &processor.getPatterns().perc;
     percPort.playingStep        = [this] { return processor.getPercStep(); };

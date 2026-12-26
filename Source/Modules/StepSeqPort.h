@@ -42,11 +42,18 @@ namespace Modules
         void writeNote (int midiNote);   // the cursor's step from a played note, then on
         void skipStep();                 // SPACE: this step is a rest, then on
         void keepStep (bool accent);     // ENTER / Shift+ENTER: this step plays (plain / accented), then on (15.9)
-        void advanceCursor();            // next step, past LEN back to step 1
+        void advanceCursor();            // next step; from the last step onto the append place (15.11)
+        // 15.11: after a write on the last step the ring waits ONE step behind LEN - the append place.
+        // The next write lands there and makes the figure one step longer. Only advanceCursor puts the
+        // ring there; it exists only where the instrument can raise LEN (StepSeqPort::growLength) and
+        // below the maximum - otherwise the ring goes back to step 1.
+        bool isAppending() const { return appending; }
 
         // The instrument's key routing. Both answer "taken"; both do nothing without a cursor.
-        bool enter (bool shift);                  // ENTER / Shift+ENTER
-        bool key (const juce::KeyPress& key);     // ESC, LEFT / RIGHT, BACKSPACE, SPACE
+        // repeat: the key is held and this is its auto-repeat - taken, but it does not write on the
+        // append place (a held key would otherwise run LEN up to the maximum).
+        bool enter (bool shift, bool repeat = false);                  // ENTER / Shift+ENTER
+        bool key (const juce::KeyPress& key, bool repeat = false);     // ESC, LEFT / RIGHT, BACKSPACE, SPACE
 
         // A played note, parked for tick(). Called on the AUDIO thread for hardware MIDI: one read of
         // the armed flag, one atomic store. fromLayer: the layer of a pinned keyboard (22.20), -1 = any.
@@ -79,9 +86,13 @@ namespace Modules
         static constexpr int kPendingFromA = 512;   // ...pinned to A (A's figure only)
         juce::String prefix (int l) const { return l == 0 ? juce::String() : juce::String (kLayerBPrefix); }
         float param (int l, const char* id) const;
+        void moveCursor (int toLane, int step, bool append);   // setCursor's body; append: onto the append place
+        bool canAppend (int len) const;
+        bool grown();   // after a write: on the append place LEN goes up by one; false = the ring went to step 1
 
         StepSeqPort& port;
         int cursorStep = -1, lane = 0;
+        bool appending = false;   // 15.11: the ring stands on the append place (cursorStep == LEN)
         std::atomic<bool> armed { false };
         std::atomic<int>  pending { -1 };
         std::array<int,  kLanes> page {};
@@ -112,6 +123,9 @@ namespace Modules
         std::function<void()>            refreshReadouts; // the rack re-texts the note boxes
         std::function<void (int lane)>   loadMidi, saveMidi;   // the file dialogs and their messages (15.8)
         std::function<void()>            writingStarted;  // a cursor was set: one writing surface in the rack
+        // 15.11: LEN of that layer's figure plus one - false when it did not rise (at the maximum). The
+        // instrument's, because it is not an edit to mirror onto the other layer (the A+B view).
+        std::function<bool (int lane)>   growLength;
 
         // --- the module's side
         StepSeqView view { *this };
@@ -185,7 +199,14 @@ namespace Modules
             stopCursor();   // as ESC ends it: disarmed, the parked note dropped, FOLLOW resumes
     }
 
-    inline void StepSeqView::setCursor (int toLane, int step)
+    inline void StepSeqView::setCursor (int toLane, int step) { moveCursor (toLane, step, false); }
+
+    inline bool StepSeqView::canAppend (int len) const
+    {
+        return port.growLength != nullptr && len > 0 && len < StepSequencer::kMaxSteps;
+    }
+
+    inline void StepSeqView::moveCursor (int toLane, int step, bool append)
     {
         if (step == cursorStep && toLane == lane)
             return;
@@ -196,9 +217,11 @@ namespace Modules
         // 15.10: no cursor out of sight, none behind the end of the figure (a touch right of LEN
         // sounds its step and selects nothing). Refused BEFORE anything else happens: the other
         // lane's cursor stays, nothing is armed, no writingStarted. A missing LEN (0) refuses nothing.
+        // 15.11: the one step behind LEN is open to advanceCursor alone (append) - never to a touch.
         if (step >= 0)
-            if (const int len = length (toLane); ! canWrite (toLane) || (len > 0 && step >= len))
+            if (const int len = length (toLane); ! canWrite (toLane) || (len > 0 && step >= len && ! (append && step == len)))
                 return;
+        appending = append && step >= 0;
         if (toLane != lane)   // 21.8: one cursor - taking it into another STEP SEQ ends the old one
         {
             port.setRecordArmed (lane, false);
@@ -252,18 +275,18 @@ namespace Modules
         fig.setPitch (cursorStep, semis);
         fig.setOn (cursorStep, true);   // a written step is not a rest (AC3)
         audition (lane, semis, true);   // hear what was just written, through the one preview path
-        advanceCursor();
+        if (grown()) advanceCursor();
     }
 
-    // SPACE: this step stays silent. Skipping SWITCHES THE STEP OFF - after a reset every step is on at
-    // offset 0, so a step merely passed by would play the root (maintainer 2026-08-11). The pitch is
-    // left alone, so switching the step back on restores what was written there.
+    // SPACE: this step stays silent. Skipping SWITCHES THE STEP OFF - a step merely passed by would
+    // play whatever is parked there (maintainer 2026-08-11). The pitch is left alone, so switching the
+    // step back on restores what was written there.
     inline void StepSeqView::skipStep()
     {
         if (cursorStep < 0)
             return;
         port.pattern (lane).setOn (cursorStep, false);
-        advanceCursor();
+        if (grown()) advanceCursor();
     }
 
     // ENTER makes the step plain (an accented step loses its accent - no other key removes one),
@@ -278,29 +301,49 @@ namespace Modules
         fig.setAccent (cursorStep, accent);
         fig.setOn (cursorStep, true);
         auditionGated (lane, fig.pitch (cursorStep), accent, fig.gate (cursorStep));
-        advanceCursor();
+        if (grown()) advanceCursor();
     }
 
-    // Past LEN back to step 1 (maintainer test 2026-12-14: a figure is a loop, the second pass writes
-    // on; ESC ends the writing).
+    // 15.11: the cell is written FIRST, then LEN goes up - the other order lets one audio block play
+    // what was parked on the step. The ring is then on the figure's last step and advanceCursor takes
+    // it to the new append place. LEN that did not rise: back to step 1, as at the maximum.
+    inline bool StepSeqView::grown()
+    {
+        if (! appending)
+            return true;
+        appending = false;
+        if (port.growLength != nullptr && port.growLength (lane) && length (lane) > cursorStep)
+            return true;
+        setCursor (lane, 0);
+        return false;
+    }
+
+    // From the last step onto the append place, one step behind LEN (15.11, maintainer 2026-12-26:
+    // the figure grows with the NEXT note - sixteen notes at LEN 16 stay LEN 16). Where nothing can
+    // grow - LEN at its maximum, a port without growLength - back to step 1 (2026-12-14).
     inline void StepSeqView::advanceCursor()
     {
         if (cursorStep < 0)
             return;
         const int len  = length (lane);
         const int next = cursorStep + 1;
-        setCursor (lane, (next >= len || next >= StepSequencer::kMaxSteps) ? 0 : next);
+        if (next == len && canAppend (len))
+            moveCursor (lane, next, true);
+        else
+            setCursor (lane, (next >= len || next >= StepSequencer::kMaxSteps) ? 0 : next);
     }
 
-    inline bool StepSeqView::enter (bool shift)
+    inline bool StepSeqView::enter (bool shift, bool repeat)
     {
         if (cursorStep < 0)
             return false;
+        if (repeat && appending)
+            return true;   // a held ENTER stops at the end of the figure
         keepStep (shift);
         return true;
     }
 
-    inline bool StepSeqView::key (const juce::KeyPress& k)
+    inline bool StepSeqView::key (const juce::KeyPress& k, bool repeat)
     {
         if (cursorStep < 0)
             return false;
@@ -316,6 +359,8 @@ namespace Modules
         {
             const int last = juce::jmin (length (lane), (int) StepSequencer::kMaxSteps) - 1;
             const int dir  = (k == juce::KeyPress::rightKey) ? 1 : -1;
+            if (appending && dir > 0)
+                return true;   // nothing behind the append place; RIGHT never enters it either (last)
             setCursor (lane, juce::jlimit (0, last, cursorStep + dir));
             return true;
         }
@@ -334,7 +379,8 @@ namespace Modules
         // SPACE: leave this step empty and move on - a rest is the one thing no note key can express.
         if (k == juce::KeyPress::spaceKey)
         {
-            skipStep();
+            if (! (repeat && appending))   // a held SPACE stops at the end of the figure
+                skipStep();
             return true;
         }
         return false;
@@ -385,7 +431,13 @@ namespace Modules
                 // into a silent sequencer is a sane way to work (and the only quiet one).
                 // 15.10: ...and when LEN is turned below the cursor's step (the ring on step 8 stays
                 // at LEN 8 and ends at LEN 7) - before a parked note can land behind the figure.
-                if (const int len = length (l); onLast[(size_t) l] != onNow || (len > 0 && cursorStep >= len))
+                // 15.11: the append place is the one exception, and only as long as LEN stands where
+                // advanceCursor left it: LEN turned up puts the ring inside the figure (no longer
+                // appending), turned below it ends the writing like any other ring.
+                const int len = length (l);
+                if (appending && cursorStep != len)
+                    appending = false;
+                if (onLast[(size_t) l] != onNow || (len > 0 && cursorStep >= len && ! appending))
                     stopCursor();
                 else if (const int p = pending.exchange (-1); p >= 0)
                 {

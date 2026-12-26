@@ -409,6 +409,9 @@ public:
         return true;
     }
     bool isPercRecording() const { return percRecording.load(); }
+    // 15.11: a figure that is being written grows by one step - LEN of that layer's STEP SEQ plus
+    // one, false at the maximum. Not an edit of both layers: the A+B link does not carry it to B.
+    bool growSeqLength (int lane);
     // Story 16.5: the base tempo of the last block (the host's in a DAW, MASTER standalone), before
     // any LFO modulation of the MASTER tempo. PERC's SAVE MIDI writes it; before the first block, MASTER.
     double getRunningBpm() const

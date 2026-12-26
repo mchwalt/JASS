@@ -3728,6 +3728,7 @@ namespace
         sp.baseOctave      = [&octave] { return octave; };
         sp.refreshReadouts = [&refreshes] { ++refreshes; };
         sp.writingStarted  = [&] { ++seqStarted; percRec = false; pp.view.stopRing(); };   // as the editor wires it
+        sp.growLength      = [&r] (int l) { return r.p->growSeqLength (l); };              // ...and this (15.11)
         pp.apvts           = &apvts;
         pp.pattern         = &store.perc;
         pp.playingStep     = [&percPlaying] { return percPlaying; };
@@ -3761,7 +3762,89 @@ namespace
         expect (figA.pitch (1) == 24, "STEP SEQ: with a latch the reference is the latched root; the offset is clamped to +24");
         latch[0] = -1;
         sv.noteParked (48, -1); sv.tick(); sv.noteParked (48, -1); sv.tick();
-        expect (sv.cursor() == 0 && figA.on (3), "STEP SEQ: past LEN the cursor is back on step 1 (2026-12-14)");
+        auto lenOf = [&] (bool b) { return (int) apvts.getRawParameterValue ((b ? bp : juce::String()) + ID::seqLength)->load(); };
+        expect (sv.cursor() == 4 && sv.isAppending() && figA.on (3) && lenOf (false) == 4,
+                "STEP SEQ: after the last step the ring waits one step behind LEN, LEN unchanged (15.11)");
+
+        // --- 15.11: the figure grows with the NEXT note; the append place is advanceCursor's alone
+        {
+            sv.tick(); sv.tick();
+            const bool waits = sv.cursor() == 4 && sv.isAppending();   // the LEN rule does not end it
+            const bool rightStays = sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 4 && lenOf (false) == 4;
+            const bool repeatIdle = sv.key (K (juce::KeyPress::spaceKey), true) && sv.enter (false, true) && sv.cursor() == 4 && lenOf (false) == 4;
+            expect (waits && rightStays && repeatIdle,
+                    (juce::String ("STEP SEQ: the ring stays on the append place over ticks") + (waits ? "" : " (FAILED)")
+                     + ", RIGHT does nothing there" + (rightStays ? "" : " (FAILED)")
+                     + ", a held SPACE or ENTER does not write there" + (repeatIdle ? "" : " (FAILED)")).toRawUTF8());
+            r.set (ID::layerFocus, 2.0f);   // the A+B view: an edit of A's LEN would be mirrored onto B
+            const int lenB = lenOf (true);
+            figA.setPitch (4, 9); figA.setOn (4, true);
+            sv.noteParked (62, -1); sv.tick();
+            expect (lenOf (false) == 5 && figA.on (4) && figA.pitch (4) == 14 && sv.cursor() == 5 && sv.isAppending(),
+                    "STEP SEQ: a note on the append place makes the figure one step longer and lands on the new last step");
+            expect (lenOf (true) == lenB, "STEP SEQ: in the A+B view the growth of A's figure leaves B's LEN alone");
+            r.set (ID::layerFocus, 0.0f);
+            figA.setPitch (5, 3); figA.setOn (5, true);
+            const bool spaceGrows = sv.key (K (juce::KeyPress::spaceKey)) && lenOf (false) == 6 && ! figA.on (5) && sv.cursor() == 6;
+            figA.setPitch (6, 3); figA.setOn (6, false);
+            const bool enterGrows = sv.enter (false) && lenOf (false) == 7 && figA.on (6) && figA.pitch (6) == 3 && sv.cursor() == 7;
+            expect (spaceGrows && enterGrows,
+                    (juce::String ("STEP SEQ: SPACE grows the figure by a rest") + (spaceGrows ? "" : " (FAILED)")
+                     + ", ENTER by the step as it is parked there" + (enterGrows ? "" : " (FAILED)")).toRawUTF8());
+            const bool leftBack = sv.key (K (juce::KeyPress::leftKey)) && sv.cursor() == 6 && ! sv.isAppending();
+            const bool rightNotIn = sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 6 && ! sv.isAppending();
+            sv.noteParked (60, -1); sv.tick();   // rewrites the last step: no growth, the ring behind it again
+            const bool noGrowth = lenOf (false) == 7 && sv.cursor() == 7 && sv.isAppending();
+            const bool backspace = sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 6 && ! figA.on (6) && lenOf (false) == 7 && ! sv.isAppending();
+            expect (leftBack && rightNotIn && noGrowth && backspace,
+                    (juce::String ("STEP SEQ: LEFT leaves the append place for the last step") + (leftBack ? "" : " (FAILED)")
+                     + ", RIGHT does not enter it" + (rightNotIn ? "" : " (FAILED)")
+                     + ", a note on the last step does not grow" + (noGrowth ? "" : " (FAILED)")
+                     + ", BACKSPACE takes back the last step and leaves LEN" + (backspace ? "" : " (FAILED)")).toRawUTF8());
+            // LEN by hand while the ring waits behind it: up - the ring is inside the figure and a note
+            // there grows nothing; down onto it afterwards - it ends, as any ring does (15.10).
+            sv.noteParked (60, -1); sv.tick();   // ring on the append place again (7)
+            r.set (ID::seqLength, 9.0f); sv.tick();
+            const bool inside = sv.cursor() == 7 && ! sv.isAppending();
+            r.set (ID::seqLength, 7.0f); sv.tick();
+            const bool endsThere = sv.cursor() < 0;
+            sv.setCursor (0, 6); sv.noteParked (60, -1); sv.tick();   // append place again
+            r.set (ID::seqLength, 5.0f); sv.tick();
+            const bool belowEndsIt = sv.cursor() < 0 && ! sv.isAppending();
+            expect (inside && endsThere && belowEndsIt,
+                    (juce::String ("STEP SEQ: LEN turned up puts the waiting ring inside the figure") + (inside ? "" : " (FAILED)")
+                     + ", turned back down onto it the ring ends" + (endsThere ? "" : " (FAILED)")
+                     + ", LEN turned below the append place ends it" + (belowEndsIt ? "" : " (FAILED)")).toRawUTF8());
+            // A click on the append step never sets a ring; a key pinned to the other layer grows nothing.
+            sv.setCursor (0, 5);
+            const bool clickRefused = sv.cursor() < 0;
+            sv.setCursor (0, 4); sv.noteParked (60, -1); sv.tick();   // append place (5)
+            sv.setCursor (0, 5);
+            const bool clickKeeps = sv.cursor() == 5 && sv.isAppending();
+            sv.noteParked (60, 1); sv.tick();
+            const bool pinnedIdle = lenOf (false) == 5 && sv.cursor() == 5;
+            expect (clickRefused && clickKeeps && pinnedIdle,
+                    (juce::String ("STEP SEQ: a touch on the step behind LEN sets no ring") + (clickRefused ? "" : " (FAILED)")
+                     + ", and leaves a waiting ring where it is" + (clickKeeps ? "" : " (FAILED)")
+                     + "; a key of a keyboard pinned to B does not grow A's figure" + (pinnedIdle ? "" : " (FAILED)")).toRawUTF8());
+            // The maximum: no append place, back to step 1. A port that cannot grow wraps as well.
+            r.set (ID::seqLength, (float) StepSequencer::kMaxSteps); sv.tick();
+            sv.setCursor (0, StepSequencer::kMaxSteps - 1); sv.noteParked (60, -1); sv.tick();
+            const bool maxWraps = sv.cursor() == 0 && ! sv.isAppending() && lenOf (false) == StepSequencer::kMaxSteps;
+            r.set (ID::seqLength, 4.0f); sv.tick();
+            const auto keep = sp.growLength; sp.growLength = nullptr;
+            sv.setCursor (0, 3); sv.noteParked (60, -1); sv.tick();
+            const bool bareWraps = sv.cursor() == 0 && lenOf (false) == 4;
+            sp.growLength = keep;
+            sv.stopCursor(); sv.setCursor (1, 15); sv.noteParked (60, -1); sv.tick(); sv.noteParked (60, -1); sv.tick();
+            const bool laneB = lenOf (true) == 17 && lenOf (false) == 4 && sv.cursor() == 17 && sv.cursorLane() == 1;
+            setB (ID::seqLength, 16.0f); sv.tick();
+            expect (maxWraps && bareWraps && laneB && sv.cursor() < 0,
+                    (juce::String ("STEP SEQ: at LEN 768 the ring goes back to step 1") + (maxWraps ? "" : " (FAILED)")
+                     + ", so does a port that cannot grow" + (bareWraps ? "" : " (FAILED)")
+                     + "; B's figure grows B's LEN only" + (laneB ? "" : " (FAILED)")).toRawUTF8());
+            sv.setCursor (0, 0);
+        }
 
         // --- a note played before the cursor was set is not written
         sv.stopCursor();

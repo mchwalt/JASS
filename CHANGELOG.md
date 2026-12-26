@@ -66,6 +66,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   description had the rings, the rack did not draw them. Nothing sounds different.
 
 ### Changed
+- **STEP SEQ: a figure grows while you play it in (Story 15.11).** Until now the write ring jumped back
+  to step 1 behind LEN, so a figure longer than LEN had to be planned: set LEN first, then play. Now
+  the ring waits one step behind the red line after the last step, and the next note - or SPACE, or
+  ENTER - makes the figure one step longer; LEN follows. It grows with the *next* note, not with the
+  one that fills the last step: sixteen notes at LEN 16 are still a bar. ESC ends the writing and the
+  figure is as long as what was played; a note too many is turned back at LEN. A held SPACE or ENTER
+  stops at the end of the figure instead of running on. In the A+B view only the figure you write
+  into grows. At LEN 768 the ring still goes back to step 1, and PERC's ring wraps at its LEN as
+  before - a beat is a fixed bar, a figure is not. A click right of LEN still sets no ring.
 - **F10 on a fresh install is `SuperSawDemo DUAL`.** The DUAL version is the wider and softer of the two
   SuperSaw demos - its twins drift against each other, where the first one's Pseudo-Stereo is a fixed
   comb - and the better first impression of the wave. `SuperSawDemo` still ships and loads from the

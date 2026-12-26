@@ -3121,6 +3121,22 @@ juce::StringArray SynthyProcessor::listenedParamIds() const
 // Linked editing (21.6): A's parameter `idA` moved by `deltaRaw` (in its own units); B follows.
 // Knobs move by the same distance on the knob's travel, clamped — B keeps its offset; switches,
 // choices and content selectors take A's value. Message thread only (parameterChanged checks).
+bool SynthyProcessor::growSeqLength (int lane)
+{
+    const juce::String id = (lane == 1 ? juce::String (Modules::kLayerBPrefix) : juce::String()) + Parameters::ID::seqLength;
+    auto* param = apvts.getParameter (id);
+    const auto* raw = apvts.getRawParameterValue (id);
+    if (param == nullptr || raw == nullptr)
+        return false;
+    const int len = (int) raw->load();
+    if (len >= StepSequencer::kMaxSteps)
+        return false;
+    // Writing one figure is not an edit of both layers: in the A+B view B's LEN stays (15.11).
+    const juce::ScopedValueSetter<bool> noLink (linkSuspended, true);
+    param->setValueNotifyingHost (param->convertTo0to1 ((float) (len + 1)));
+    return (int) raw->load() == len + 1;
+}
+
 void SynthyProcessor::mirrorToLayerB (const juce::String& idA, float deltaRaw)
 {
     auto* a = apvts.getParameter(idA);
