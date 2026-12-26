@@ -72,6 +72,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   description had the rings, the rack did not draw them. Nothing sounds different.
 
 ### Changed
+- **Stop, Play and Record of a keyboard set to Always A or B act on that layer (Story 22.25).** With one
+  keyboard per layer there was no way to stop or start one figure from the transport buttons: Stop
+  stopped both figures and the drums, Play started everything, and Record stood the whole transport
+  still. Now a keyboard pinned to a layer has that layer's STEP SEQ as its transport: Stop stops its
+  figure and ends its step recording, Play starts it again - a figure that never ran plays on the
+  note it was written against, as the function pad does - and Record stops only the figure it is
+  about to write. The other layer and PERC run on. The MPK Mini IV's STOP/PLAY follows the row of its
+  DAW port. A keyboard that follows the view keeps the old transport, so one keyboard alone loses
+  nothing. The price: with both keyboards pinned no transport button reaches the drums - PERC is
+  stopped and started by its function pad (bank B, pad 3) or its STOP button. Standalone only.
 - **Record brings its STEP SEQ on screen (Story 15.12).** Since the write ring exists only in a STEP SEQ
   you can see, Record on a keyboard whose layer was not shown did nothing - correct, and in the way:
   the player at the keyboard pressed Record and could not see why nothing happened. Now the view

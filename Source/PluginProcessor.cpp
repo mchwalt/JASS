@@ -4615,26 +4615,31 @@ void SynthyProcessor::pollDevice (int slot)
                 continue;
             }
             // 22.6: the transport. Several presses inside one tick are one Play / one Stop.
+            // 22.25: a pinned keyboard's transport is its layer's STEP SEQ alone (PERC runs on).
+            const int tl = pinnedDevice ? (pin == kPinB ? 1 : 0) : -1;
+            const auto stopNow = [&] { if (tl < 0) transportStop(); else { stopSeqLatch (tl); transportLaneStops[(size_t) tl].fetch_add (1); } };
+            const auto playNow = [&] { if (tl < 0) transportPlay(); else transportLanePlays[(size_t) tl].fetch_add (1); };   // the editor has the root
             if (c.kind == CP::Kind::Stop)
             {
-                if (presses > 0) transportStop();
+                if (presses > 0) stopNow();
                 continue;
             }
             if (c.kind == CP::Kind::Play)
             {
-                if (presses > 0) transportPlay();
+                if (presses > 0) playNow();
                 continue;
             }
             if (c.kind == CP::Kind::PlayStop)   // 22.21: one STOP/PLAY button
             {
-                if (presses > 0) { if (transportRunning()) transportStop(); else transportPlay(); }
+                if (presses > 0) { if (tl < 0 ? transportRunning() : transportRunning (tl)) stopNow(); else playNow(); }
                 continue;
             }
             if (c.kind == CP::Kind::Record)
             {
                 // The write cursor is the editor's (15.4): it takes the count and toggles.
                 // 22.23: counted for this slot's mark layer (its STEP SEQ lane, its marked PERC).
-                if (presses > 0) transportRecordRequests[(size_t) ml].fetch_add (presses);
+                // 22.25: a pinned keyboard's presses are counted apart - they stop its lane only.
+                if (presses > 0) (tl < 0 ? transportRecordRequests[(size_t) ml] : transportRecordPinned[(size_t) tl]).fetch_add (presses);
                 continue;
             }
             if (c.kind == CP::Kind::Tap)
@@ -4811,6 +4816,13 @@ void SynthyProcessor::transportPlay()
         if (const int r = l.resumeRoot.load(); r >= 0)
             startSeqLatch (l.index, r);
     }
+}
+
+// Story 22.25 — see the header. sounding() is 'latched', so a figure waiting for its entry counts.
+bool SynthyProcessor::transportRunning (int lane) const
+{
+    const auto& l = lanes[(size_t) (lane & 1)];
+    return l.sounding() || l.recordArmed.load();
 }
 
 // Story 22.21 — see the header. The function pads' "Playing" (getFunctionPadState) plus an armed

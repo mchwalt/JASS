@@ -441,6 +441,16 @@ public:
     // 22.23: one Record counter per mark layer - a press counts for its device's mark layer.
     int getTransportRecordRequests (int markLayer) const noexcept { return transportRecordRequests[(size_t) (markLayer & 1)].load(); }
     int getTransportStops() const noexcept          { return transportStops.load(); }
+    // Story 22.25: the transport of a keyboard PINNED to a layer (Always A / B) is that layer's STEP
+    // SEQ alone - PERC and the other figure run on. Its Stop stops the lane here and counts, so the
+    // editor ends a write ring in THAT lane only; its Play only counts - the root a figure that never
+    // ran plays on is the editor's (the reference it was written against); its Record has its own
+    // counter, because the editor then stops that lane alone instead of the whole transport.
+    // A keyboard that follows the view keeps the transport of 22.6: everything.
+    bool transportRunning (int lane) const;   // that lane's figure sounds or is being written
+    int getLaneStops (int lane) const noexcept          { return transportLaneStops[(size_t) (lane & 1)].load(); }
+    int getLanePlays (int lane) const noexcept          { return transportLanePlays[(size_t) (lane & 1)].load(); }
+    int getPinnedRecordRequests (int lane) const noexcept { return transportRecordPinned[(size_t) (lane & 1)].load(); }
 
     // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
     // and steps on from (message thread): Off = module switched off, Recording = STEP SEQ write
@@ -1299,6 +1309,7 @@ private:
     std::vector<double> tapCount;                                                      // message thread: the taps of the current count
     std::array<std::atomic<int>, 2> transportRecordRequests {};                        // 22.23: per mark layer
     std::atomic<int> transportStops { 0 };                                             // 22.6, see getTransportStops
+    std::array<std::atomic<int>, 2> transportLaneStops {}, transportLanePlays {}, transportRecordPinned {};   // 22.25: a pinned keyboard's, per lane
     void captureControllers (const juce::MidiBuffer& midi, int slot) noexcept;         // audio thread, one device's messages
     struct ControllerPoll : juce::Timer
     {

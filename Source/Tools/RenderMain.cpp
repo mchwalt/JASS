@@ -3652,7 +3652,7 @@ namespace
             settle();
             const bool wasOff = state (CP::PadTarget::SeqB) == PS::Off && ! paramOn (bp + ID::seqOn);
             cc (108); settle();
-            const bool recJumps = focus() == 1 && paramOn (bp + ID::seqOn) && ! paramOn (bp + ID::arpOn) && r.p->isPercHeld()
+            const bool recJumps = focus() == 1 && paramOn (bp + ID::seqOn) && ! paramOn (bp + ID::arpOn) && ! r.p->isPercHeld()   // 22.25: PERC runs on
                                && state (CP::PadTarget::SeqB) == PS::Recording && editor->stepSeqOnScreenForTest (1);
             editor->stepSeqTickForTest(); editor->stepSeqTickForTest();
             const bool ringStays = state (CP::PadTarget::SeqB) == PS::Recording;
@@ -3691,6 +3691,48 @@ namespace
             const bool padStarts = focus() == 1 && paramOn (bp + ID::seqOn) && state (CP::PadTarget::SeqB) == PS::Recording;
             pad (45); pad (45);   // played, stopped
             expect (padWasOff && padStarts, "the function pad of a STEP SEQ that is switched off shows it, switches it on and records (15.12)");
+            // 22.25: Stop, Play and Record of a keyboard pinned to a layer are that layer's STEP SEQ alone.
+            {
+                r.p->holdPerc (false);
+                pad (44); settle(); pad (44); settle();   // A: recording, then playing
+                pad (45); settle(); pad (45); settle();   // B the same
+                const bool bothRun = r.p->isSeqLatched (0) && r.p->isSeqLatched (1) && ! r.p->isPercHeld();
+                const int stopsBefore = r.p->getTransportStops(), laneStopsBefore = r.p->getLaneStops (1);
+                cc (106); settle();   // Stop on the keyboard pinned to B
+                const bool stopB = ! r.p->isSeqLatched (1) && r.p->isSeqLatched (0) && ! r.p->isPercHeld()
+                                && r.p->getTransportStops() == stopsBefore && r.p->getLaneStops (1) == laneStopsBefore + 1 && r.p->getLaneStops (0) == 0;
+                const bool runningPerLane = r.p->transportRunning (0) && ! r.p->transportRunning (1) && r.p->transportRunning();
+                cc (107); settle();   // Play on it
+                const bool playB = r.p->isSeqLatched (1) && r.p->isSeqLatched (0) && ! r.p->isPercHeld();
+                expect (bothRun && stopB && playB && runningPerLane,
+                        (juce::String ("Stop on a keyboard pinned to B stops B's figure alone - A's and PERC run on") + (stopB ? "" : " (FAILED)")
+                         + "; Play starts it again" + (playB ? "" : " (FAILED)")
+                         + "; 'running' is asked per lane" + (runningPerLane ? "" : " (FAILED)") + " (22.25)").toRawUTF8());
+                r.p->holdPerc (true);
+                cc (106); settle(); cc (107); settle();
+                const bool percStaysHeld = r.p->isSeqLatched (1) && r.p->isPercHeld();
+                r.p->holdPerc (false);
+                expect (percStaysHeld, "Play on a pinned keyboard starts its figure and leaves a held PERC held (22.25)");
+                // A write ring in A outlives B's Stop; a ring in B ends with it.
+                pad (44); settle();   // A: stopped
+                pad (44); settle();   // A: recording - the view goes to A
+                cc (106); settle();
+                const bool ringAStays = state (CP::PadTarget::SeqA) == PS::Recording;
+                pad (45); settle();   // B was stopped by that Stop: recording - the one cursor goes to B
+                const bool ringInB = state (CP::PadTarget::SeqB) == PS::Recording;
+                cc (106); settle();
+                const bool ringBEnds = state (CP::PadTarget::SeqB) == PS::Stopped;
+                expect (ringAStays && ringInB && ringBEnds,
+                        (juce::String ("a pinned Stop leaves a write ring in the other layer") + (ringAStays ? "" : " (FAILED)")
+                         + " and ends the one in its own" + (ringBEnds ? "" : " (FAILED)") + " (22.25)").toRawUTF8());
+                // Record on it: B's figure stands and is written, A's runs on, and so do the drums.
+                pad (44); settle(); pad (44); settle();   // A: recording, playing (the view on A)
+                cc (108); settle();
+                const bool recOwnLane = state (CP::PadTarget::SeqB) == PS::Recording && r.p->isSeqLatched (0) && ! r.p->isPercHeld() && focus() == 1;
+                cc (108); settle();
+                expect (recOwnLane, "Record on a pinned keyboard stops its own figure only: the other one and PERC run on (22.25)");
+                r.p->stopSeqLatch(); settle();
+            }
             // A keyboard that follows the view records the layer on screen, as before.
             r.p->setDeviceRowForTest (0, nullptr, SynthyProcessor::kFollow);
             view (0); settle();
@@ -11195,13 +11237,17 @@ namespace
             expect (raw ("bfilterOn") > 0.5f && raw ("filterOn") < 0.5f, "22.23: @power on the pinned-B keyboard switches bfilterOn, A's stays off");
             r.set ("bfilterOn", 0.0f);
 
-            // Record counts for the pressing keyboard's mark layer
+            // Record counts for the pressing keyboard's mark layer - a pinned keyboard's on its own
+            // counter (22.25: the editor then stops that layer's figure only).
             const int recA = r.p->getTransportRecordRequests (0), recB = r.p->getTransportRecordRequests (1);
+            const int pinA = r.p->getPinnedRecordRequests (0), pinB = r.p->getPinnedRecordRequests (1);
             cc (1, 77, 127); cc (1, 77, 0); tick();
-            const bool recOnB = r.p->getTransportRecordRequests (1) == recB + 1 && r.p->getTransportRecordRequests (0) == recA;
+            const bool recOnB = r.p->getPinnedRecordRequests (1) == pinB + 1 && r.p->getPinnedRecordRequests (0) == pinA
+                             && r.p->getTransportRecordRequests (1) == recB && r.p->getTransportRecordRequests (0) == recA;
             cc (0, 77, 127); cc (0, 77, 0); tick();
-            expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB + 1,
-                    "22.23: Record from the pinned-B keyboard counts for layer B, from the follower for layer A");
+            expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB
+                    && r.p->getPinnedRecordRequests (1) == pinB + 1,
+                    "22.23 / 22.25: Record from the pinned-B keyboard counts for layer B on the pinned counter, from the follower for layer A");
 
             // displays: each at rest shows its slot's mark; a turn is not cut by the other knob 8
             CP::MpkRowsText rows;

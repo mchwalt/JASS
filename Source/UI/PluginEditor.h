@@ -495,6 +495,8 @@ private:
     // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
     int  transportRecordSeen[2] { -1, -1 }, transportStopSeen = -1;   // 22.23: Record per mark layer
+    int  laneStopSeen[2] { -1, -1 }, lanePlaySeen[2] { -1, -1 }, pinnedRecordSeen[2] { -1, -1 };   // 22.25: a pinned keyboard's transport
+    void playSeqLane (int lane);   // the figure of that layer plays what was entered (the pad's Play, a pinned Play)
     void applyTransportRequests();
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
     // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).

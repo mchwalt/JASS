@@ -53,9 +53,11 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 - **Stop** — Shift + Pad 5: stops STEP SEQ (both layers) and PERC, like SPACE plus PERC's STOP; also ends a step recording and PERC's live recording
 - **Play** — Shift + Pad 6: PERC starts on step 1, each STEP SEQ that is on starts again on its last root; a STEP SEQ that never had one waits for a key
+- **Stop / Play, keyboard on Always A or B** — only that layer's STEP SEQ: Stop stops its figure and ends its step recording, Play starts it on its last root (a figure that never ran: on the note it was written against); the other layer and PERC run on
+- **Drums with two keyboards on Always A / B** — no transport button reaches PERC then: use pad B3 or PERC's STOP
 - **Record, PERC marked (on this keyboard's layer)** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
 - **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); the view changes to that layer
-- **Step recording** — starts on step 1 and stops the playback like Stop; press again or Stop to end it, Play to hear it; a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
+- **Step recording** — starts on step 1 and stops the playback like Stop (keyboard on Always A or B: only that layer's figure, PERC runs on); press again or Stop to end it, Play to hear it; a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 
@@ -73,7 +75,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **First switch** — a layer whose mark was never set takes the other layer's module the first time it is needed; after that each layer keeps its own
 - **Click** — marks for the layer you edit (A+B: A); in A+B a click on a B module marks B while a keyboard with a profile is set to Always B; only its keyboard changes a B mark shown in view A
 - **HOLD** — with a keyboard set to a layer HOLD has two sides: B left (Enter), A right (Shift+Enter); see KEYBOARD's help
-- **Pads, transport, Shift** — pads and Stop / Play / Record / Tap from any keyboard act on the same PERC and STEP SEQ; Shift belongs to its keyboard (the MPK Mini IV's two ports share one)
+- **Pads, transport, Shift** — pads and Tap from any keyboard act on the same PERC and STEP SEQ, Stop / Play / Record of a keyboard on Always A or B on its layer's STEP SEQ; Shift belongs to its keyboard (the MPK Mini IV's two ports share one)
 - **No profile** — its channel-10 notes are keys, its knobs do nothing
 - **Not connected** — the row stays greyed; Remove deletes it
 - **Recognised by port name** — another USB socket can give the keyboard a new name and so a new row: set that one up and Remove the old one
@@ -91,7 +93,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Knob 8** — as on the MiniLab: a short turn right / left marks the next / previous module, it stops at the last / first
 - **Shift + knob 8** — the next / previous bank of the marked module; after the last comes the first
 - **Pads** — bank A plays PERC's tracks 1–8; bank B pads 1–3: STEP SEQ A, STEP SEQ B, PERC as on the MiniLab (no colours); the DAW Port's copies of the pads are ignored
-- **Buttons** (DAW port) — SHIFT for Shift + knob 8; STOP/PLAY stops whatever runs (PERC switched on counts, also a recording), otherwise plays; RECORD as Record above; TAP TEMPO: tap a few times, TEMPO follows; PLUS switches the marked module on or off
+- **Buttons** (DAW port) — SHIFT for Shift + knob 8; STOP/PLAY stops whatever runs (PERC switched on counts, also a recording), otherwise plays - with the DAW port's row on Always A or B it stops and plays that layer's STEP SEQ only; RECORD as Record above; TAP TEMPO: tap a few times, TEMPO follows; PLUS switches the marked module on or off
 - **Edited MPK Mini IV.json** — one you edited before this version stays as it is (PLUGIN mode, no display): delete it to get the new one
 
 **Other keyboards**

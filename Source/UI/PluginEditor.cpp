@@ -2031,7 +2031,29 @@ void SynthyEditor::applyTransportRequests()
         transportStopSeen = stops;
         transportRecordSeen[0] = records[0];
         transportRecordSeen[1] = records[1];
+        for (int l = 0; l < 2; ++l)
+        {
+            laneStopSeen[l]     = processor.getLaneStops (l);
+            lanePlaySeen[l]     = processor.getLanePlays (l);
+            pinnedRecordSeen[l] = processor.getPinnedRecordRequests (l);
+        }
         return;
+    }
+    // 22.25: Stop and Play of a keyboard pinned to a layer - that lane only. The processor stopped
+    // the figure already; here its write ring ends (the other lane's stays) and Play finds the root.
+    for (int l = 0; l < 2; ++l)
+    {
+        if (const int n = processor.getLaneStops (l); n != laneStopSeen[l])
+        {
+            laneStopSeen[l] = n;
+            if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == l)
+                stepSeqPort.view.stopCursor();
+        }
+        if (const int n = processor.getLanePlays (l); n != lanePlaySeen[l])
+        {
+            lanePlaySeen[l] = n;
+            playSeqLane (l);
+        }
     }
     if (stops != transportStopSeen)
     {
@@ -2040,12 +2062,17 @@ void SynthyEditor::applyTransportRequests()
             stepSeqPort.view.stopCursor();
     }
     // 22.23: one counter per mark layer, A first (one cursor: B's press then acts on what A's left).
+    // 22.25: ...and one per pinned keyboard's layer (pass 1), which stops its own lane only.
+    for (int pass = 0; pass < 2; ++pass)
     for (int layer = 0; layer < 2; ++layer)
     {
-        if (records[layer] == transportRecordSeen[layer])
+        const bool pinned = pass == 1;
+        int& seen = pinned ? pinnedRecordSeen[layer] : transportRecordSeen[layer];
+        const int now = pinned ? processor.getPinnedRecordRequests (layer) : records[layer];
+        if (now == seen)
             continue;
-        const bool toggle = ((records[layer] - transportRecordSeen[layer]) & 1) != 0;
-        transportRecordSeen[layer] = records[layer];
+        const bool toggle = ((now - seen) & 1) != 0;
+        seen = now;
         // 22.10 (maintainer 2026-11-28): Record acts on the MARKED module - PERC marked: live
         // recording; otherwise step recording in STEP SEQ. 22.23: the mark is the pressing
         // keyboard's layer's, and the lane that layer (STEP SEQ, another module or none marked);
@@ -2066,8 +2093,15 @@ void SynthyEditor::applyTransportRequests()
                 // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
                 // gleichzeitig stoppen"): what a Stop press does, minus its cursor removal - the
                 // roots are remembered, so Play restarts the figure that was just written.
-                processor.stopSeqLatch();
-                processor.holdPerc (true);
+                // 22.25 (maintainer 2026-12-26): from a keyboard pinned to a layer only that layer's
+                // figure stops - the other one and PERC run on, as with the function pad.
+                if (pinned)
+                    processor.stopSeqLatch (lane);
+                else
+                {
+                    processor.stopSeqLatch();
+                    processor.holdPerc (true);
+                }
                 // 15.12: a STEP SEQ that is not on screen or switched off is shown and switched on
                 // first; a cursor in the other layer is handed over (StepSeqView::setCursor).
                 stepSeqPort.view.record (lane);
@@ -2105,17 +2139,22 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
         stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
     }
     else if (action == CP::PadAction::Play)
-    {
-        // The root it runs on, else the one it stopped on, else the one the keys were written
-        // against - so it plays what was entered.
-        const int root = CP::seqPlayRoot(processor.getSeqLatchRoot(lane), processor.getSeqResumeRoot(lane),
-                                         stepSeqPort.view.pitchReference (lane));
-        stepSeqPort.view.setCursor (lane, -1);
-        if (! processor.isSeqLatched(lane))
-            processor.startSeqLatch(lane, root);
-    }
+        playSeqLane (lane);
     else
         processor.stopSeqLatch(lane);   // root remembered for Play
+}
+
+// The root it runs on, else the one it stopped on, else the one the keys were written against - so
+// it plays what was entered, also a figure that never ran. A STEP SEQ that is off plays nothing.
+void SynthyEditor::playSeqLane (int lane)
+{
+    if (! stepSeqPort.view.isOn (lane))
+        return;
+    const int root = ControllerProfiles::seqPlayRoot (processor.getSeqLatchRoot (lane), processor.getSeqResumeRoot (lane),
+                                                      stepSeqPort.view.pitchReference (lane));
+    stepSeqPort.view.setCursor (lane, -1);
+    if (! processor.isSeqLatched (lane))
+        processor.startSeqLatch (lane, root);
 }
 
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from
