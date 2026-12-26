@@ -30,6 +30,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   PERC is in - red recording, white stopped, blue playing, all dark while PERC is off. A profile
   you edited keeps its three pads as Record pads and has no Stop / Play pad until you add
   `@percStop` / `@percPlay` or delete the file. Standalone only, as all controller functions.
+- **Demo preset Los Ninos is saved in the current format.** It was the last demo still in format
+  10 and was converted at every load. Nothing sounds different: the sound, the figure and the beat
+  are the ones it had; the file now carries the fields added since (all at their defaults), PERC's
+  eight tracks and the rack layout it was saved with, and it opens in the A+B view.
 
 ## [2026.12.6] – 2026-12-26
 

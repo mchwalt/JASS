@@ -1,827 +1,892 @@
 {
-  "FormatVersion": 10,
+  "FormatVersion": 12,
   "Name": "Los Ninos",
   "Modified": false,
-  "Filter": {
-    "Enabled": true,
-    "Type": "Lowpass",
-    "Cutoff": 420.0,
-    "Resonance": 2.6
-  },
-  "Compressor": {
-    "Enabled": false,
-    "Threshold": -18.0,
-    "Ratio": 2.0,
-    "Attack": 10.000001,
-    "Release": 120.0,
-    "Makeup": 0.0
-  },
-  "Stereo": {
-    "Enabled": true,
-    "Mode": "Kunstkopf (HRTF)",
-    "Width": 0.5,
-    "Time": 12.0,
-    "Room": 0.5
-  },
-  "Master": {
-    "On": true,
-    "Volume": 0.5,
-    "Tempo": 114.0
-  },
-  "Sub": {
-    "Enabled": false,
-    "Waveform": "Sine",
-    "Octave": "-1 Oct",
-    "Feedback": 0.0,
-    "Amp": 0.5,
-    "Pan": 0.0
-  },
-  "Noise": {
-    "Enabled": false,
-    "Type": "White",
-    "Amount": 0.5,
-    "Pan": 0.0
-  },
-  "Formant": {
-    "Enabled": false,
-    "Vowel": 0.5,
-    "Resonance": 0.7,
-    "Mix": 0.79999995
-  },
-  "Distortion": {
-    "Enabled": false,
-    "Type": "SoftClip",
-    "Drive": 0.35,
-    "Mix": 0.5
-  },
-  "Wavefold": {
-    "Enabled": false,
-    "Drive": 0.29999998,
-    "Symmetry": 0.0,
-    "Mix": 1.0
-  },
-  "Bitcrush": {
-    "Enabled": false,
-    "Bits": 8.0,
-    "Rate": 1.0,
-    "Mix": 1.0
-  },
-  "Phaser": {
-    "Enabled": false,
-    "Type": "Phaser",
-    "Rate": 0.5,
-    "Depth": 0.7,
-    "Feedback": 0.5,
-    "Mix": 0.5
-  },
-  "Chorus": {
-    "Enabled": false,
-    "Rate": 1.5,
-    "Depth": 0.0050000004,
-    "Mix": 0.5
-  },
-  "Delay": {
-    "Enabled": false,
-    "SyncDiv": "1/8",
-    "Time": 0.19,
-    "Feedback": 0.29999998,
-    "Mix": 0.19999999
-  },
-  "Reverb": {
-    "Enabled": false,
-    "RoomSize": 0.29999998,
-    "Damping": 0.59999996,
-    "Mix": 0.14999999
-  },
-  "Arp": {
-    "Enabled": false,
-    "Mode": "Up",
-    "Rate": 5.2000003,
-    "Octaves": 1.0,
-    "Gate": 1.0
-  },
-  "Glide": {
-    "Enabled": false,
-    "Mode": "Mono",
-    "Time": 0.020000001
-  },
-  "PitchEnv": {
-    "Enabled": false,
-    "Amount": 0.0,
-    "Time": 0.3
-  },
-  "Osc1": {
-    "Enabled": true,
-    "Waveform": "Sawtooth",
-    "Frequency": 262.0,
-    "UnisonVoices": 1.0,
-    "UnisonDetune": 0.0,
-    "Feedback": 0.0,
-    "Amplitude": 0.59999996,
-    "Pan": 0.0
-  },
-  "Osc2": {
-    "Enabled": false,
-    "Waveform": "Sawtooth",
-    "Frequency": 262.0,
-    "UnisonVoices": 1.0,
-    "UnisonDetune": 0.0,
-    "Feedback": 0.0,
-    "Amplitude": 0.39999998,
-    "Pan": 0.0
-  },
-  "Osc3": {
-    "Enabled": false,
-    "Waveform": "Sine",
-    "Frequency": 131.0,
-    "UnisonVoices": 1.0,
-    "UnisonDetune": 0.2,
-    "Feedback": 0.0,
-    "Amplitude": 0.5,
-    "Pan": 0.0
-  },
-  "CrossMod": {
-    "On": false,
-    "Mode": "RingMod",
-    "SrcA": "OSC 1",
-    "SrcB": "OSC 2"
-  },
-  "Lfo1": {
-    "Enabled": true,
-    "Waveform": "Sawtooth",
-    "Target": "Filter Cutoff",
-    "SyncDiv": "1/8",
-    "Rate": 3.8,
-    "Depth": 1.0
-  },
-  "Lfo2": {
-    "Enabled": true,
-    "Waveform": "Sine",
-    "Target": "Frequency",
-    "SyncDiv": "Free",
-    "Rate": 0.5,
-    "Depth": 1.0
-  },
-  "Lfo3": {
-    "Enabled": false,
-    "Waveform": "Sine",
-    "Target": "Frequency",
-    "SyncDiv": "Free",
-    "Rate": 2.0,
-    "Depth": 0.5
-  },
-  "Lfo4": {
-    "Enabled": false,
-    "Waveform": "Sine",
-    "Target": "Frequency",
-    "SyncDiv": "Free",
-    "Rate": 2.0,
-    "Depth": 0.5
-  },
-  "ModMatrix": {
-    "On": true,
-    "Slots": [
-      {
-        "Source": "LFO 1",
-        "Module": "FILTER",
-        "Param": 0,
-        "ParamName": "CUTOFF",
-        "Amount": -0.14999998,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 2",
-        "Module": "Alle OSC",
-        "Param": 3,
-        "ParamName": "FREQ",
-        "Amount": 0.012000084,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      },
-      {
-        "Source": "LFO 1",
-        "Module": "Off",
-        "Param": 0,
-        "ParamName": "-",
-        "Amount": 0.5000001,
-        "Quant": "Off"
-      }
-    ]
-  },
-  "Karplus": {
-    "Enabled": false,
-    "Frequency": 262.0,
-    "Amplitude": 0.5,
-    "Damping": 0.5,
-    "Stretch": 0.0,
-    "Pan": 0.0
-  },
-  "Wavetable": {
-    "Enabled": false,
-    "BankIndex": 0.0,
-    "Position": 0.0,
-    "Frequency": 262.0,
-    "Amplitude": 0.5,
-    "UnisonVoices": 1.0,
-    "UnisonDetune": 0.2,
-    "Pan": 0.0,
-    "Feedback": 0.0
-  },
-  "Adsr": {
-    "Enabled": true,
-    "Attack": 0.0050000004,
-    "Decay": 0.05,
-    "Sustain": 1.0,
-    "Release": 0.120000005
-  },
-  "Scope": {
-    "Enabled": true
-  },
-  "Spectrum": {
-    "Enabled": true
-  },
-  "Keyboard": {
-    "Enabled": true
-  },
-  "PresetBank": {
-    "Enabled": true
-  },
-  "Sampler": {
-    "Enabled": false,
-    "Set": 0.0,
-    "Root": 60.0,
-    "Start": 0.0,
-    "End": 1.0,
-    "Mode": "One-Shot",
-    "Amp": 0.5,
-    "Pan": 0.0,
-    "Speed": 1.0,
-    "Stretch": false,
-    "Release": 0.0,
-    "File": "Bell_C4"
-  },
-  "StepSeq": {
-    "Enabled": true,
-    "SyncDiv": "1/16",
-    "Rate": 7.6,
-    "Length": 24.0,
-    "Gate": 1.0,
-    "Accent": 0.5,
-    "LatchRoot": 46,
-    "Steps": [
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 49,
-        "Name": "C#3",
-        "Accent": false,
-        "Gate": 41
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 44,
-        "Name": "G#2",
-        "Accent": false,
-        "Gate": 41
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 41
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 49,
-        "Name": "C#3",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 34,
-        "Name": "A#1",
-        "Accent": false,
-        "Gate": 36
-      },
-      {
-        "On": true,
-        "Note": 51,
-        "Name": "D#3",
-        "Accent": true,
-        "Gate": 87
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      },
-      {
-        "On": true,
-        "Note": 46,
-        "Name": "A#2",
-        "Accent": false,
-        "Gate": 100
-      }
-    ]
-  },
-  "Perc": {
-    "Enabled": true,
-    "Kit": 19.0,
-    "Amp": 1.0,
-    "SyncDiv": "1/8",
-    "Rate": 7.6,
-    "Length": 16.0,
-    "File": "LosNinosDrums",
-    "Lanes": [
-      {
-        "Note": 36,
-        "Name": "Bass Drum 1",
-        "Amp": 0.79999995,
-        "Pan": 0.0,
-        "Steps": "X...X...X...X..................."
-      },
-      {
-        "Note": 38,
-        "Name": "Acoustic Snare",
-        "Amp": 0.65,
-        "Pan": 0.0,
-        "Steps": "..X...X...X...X................."
-      },
-      {
-        "Note": 43,
-        "Name": "High Floor Tom",
-        "Amp": 0.5,
-        "Pan": 0.0,
-        "Steps": "X.X.X.X.X.X.X.X................."
-      },
-      {
-        "Note": 39,
-        "Name": "Hand Clap",
-        "Amp": 0.59999996,
-        "Pan": 0.14999998,
-        "Steps": "..X...X...X...X................."
-      }
-    ]
-  },
-  "Chaos": {
-    "Enabled": false,
-    "Rate": 0.99999994
-  },
-  "RackLayout": [
-    {
-      "id": "presets",
-      "zone": "MASTER BUS",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
+  "Instrument": {
+    "Compressor": {
+      "Enabled": false,
+      "Threshold": -18.0,
+      "Ratio": 2.0,
+      "Attack": 10.000001,
+      "Release": 120.0,
+      "Makeup": 0.0
     },
-    {
-      "id": "compressor",
-      "zone": "MASTER BUS",
-      "pos": 1,
-      "vis": false,
-      "alignR": true
+    "Stereo": {
+      "Enabled": true,
+      "Mode": "Kunstkopf (HRTF)",
+      "Width": 0.5,
+      "Time": 12.0,
+      "Room": 0.5
     },
-    {
-      "id": "stereo",
-      "zone": "MASTER BUS",
-      "pos": 2,
-      "vis": true,
-      "alignR": true
+    "Master": {
+      "On": true,
+      "Volume": 0.5,
+      "Tempo": 114.0
     },
-    {
-      "id": "master",
-      "zone": "MASTER BUS",
-      "pos": 3,
-      "vis": true,
-      "alignR": true
+    "Scope": {
+      "Enabled": true
     },
-    {
-      "id": "osc1",
-      "zone": "GENERATORS",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
+    "Spectrum": {
+      "Enabled": true
     },
-    {
-      "id": "osc2",
-      "zone": "GENERATORS",
-      "pos": 1,
-      "vis": true,
-      "alignR": false
+    "Keyboard": {
+      "Enabled": true
     },
-    {
-      "id": "osc3",
-      "zone": "GENERATORS",
-      "pos": 2,
-      "vis": true,
-      "alignR": false
+    "PresetBank": {
+      "Enabled": true
     },
-    {
-      "id": "sub",
-      "zone": "GENERATORS",
-      "pos": 3,
-      "vis": false,
-      "alignR": false
+    "Perc": {
+      "Enabled": true,
+      "Kit": 22.0,
+      "Amp": 1.0,
+      "SyncDiv": "1/8",
+      "Rate": 7.6,
+      "Length": 16.0,
+      "Velocity": false,
+      "File": "LosNinosDrums",
+      "Lanes": [
+        {
+          "Note": 36,
+          "Name": "Bass Drum 1",
+          "Amp": 0.79999995,
+          "Pan": 0.0,
+          "Steps": "X...X...X...X..."
+        },
+        {
+          "Note": 38,
+          "Name": "Acoustic Snare",
+          "Amp": 0.65,
+          "Pan": 0.0,
+          "Steps": "..X...X...X...X."
+        },
+        {
+          "Note": 43,
+          "Name": "High Floor Tom",
+          "Amp": 0.5,
+          "Pan": 0.0,
+          "Steps": "X.X.X.X.X.X.X.X."
+        },
+        {
+          "Note": 39,
+          "Name": "Hand Clap",
+          "Amp": 0.59999996,
+          "Pan": 0.14999998,
+          "Steps": "..X...X...X...X."
+        },
+        {
+          "Note": 39,
+          "Name": "Hand Clap",
+          "Amp": 0.79999995,
+          "Pan": 0.0,
+          "Steps": "................"
+        },
+        {
+          "Note": 37,
+          "Name": "Side Stick",
+          "Amp": 0.79999995,
+          "Pan": 0.0,
+          "Steps": "................"
+        },
+        {
+          "Note": 45,
+          "Name": "Low Tom",
+          "Amp": 0.79999995,
+          "Pan": 0.0,
+          "Steps": "................"
+        },
+        {
+          "Note": 49,
+          "Name": "Crash Cymbal 1",
+          "Amp": 0.79999995,
+          "Pan": 0.0,
+          "Steps": "................"
+        }
+      ]
     },
-    {
-      "id": "noise",
-      "zone": "GENERATORS",
-      "pos": 4,
-      "vis": true,
-      "alignR": false
+    "Chaos": {
+      "Enabled": false,
+      "Rate": 0.99999994
     },
-    {
-      "id": "stringkarplus",
-      "zone": "GENERATORS",
-      "pos": 5,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "wavetable",
-      "zone": "GENERATORS",
-      "pos": 6,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "sampler",
-      "zone": "GENERATORS",
-      "pos": 7,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "envelopeadsr",
-      "zone": "MODULATION",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "lfo",
-      "zone": "MODULATION",
-      "pos": 1,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "lfo2",
-      "zone": "MODULATION",
-      "pos": 2,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "lfo3",
-      "zone": "MODULATION",
-      "pos": 3,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "lfo4",
-      "zone": "MODULATION",
-      "pos": 4,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "arpeggiator",
-      "zone": "MODULATION",
-      "pos": 5,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "stepseq",
-      "zone": "MODULATION",
-      "pos": 6,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "glide",
-      "zone": "MODULATION",
-      "pos": 7,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "pitchenv",
-      "zone": "MODULATION",
-      "pos": 8,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "mixmode",
-      "zone": "MODULATION",
-      "pos": 9,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "modmatrix",
-      "zone": "MODULATION",
-      "pos": 10,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "filter",
-      "zone": "PROCESSING",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "formant",
-      "zone": "PROCESSING",
-      "pos": 1,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "distortion",
-      "zone": "PROCESSING",
-      "pos": 2,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "wavefold",
-      "zone": "PROCESSING",
-      "pos": 3,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "bitcrush",
-      "zone": "PROCESSING",
-      "pos": 4,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "phaser",
-      "zone": "PROCESSING",
-      "pos": 5,
-      "vis": false,
-      "alignR": false
-    },
-    {
-      "id": "chorus",
-      "zone": "PROCESSING",
-      "pos": 6,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "delay",
-      "zone": "PROCESSING",
-      "pos": 7,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "reverb",
-      "zone": "PROCESSING",
-      "pos": 8,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "oscilloscope",
-      "zone": "VISUALIZATION",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "spectrum",
-      "zone": "VISUALIZATION",
-      "pos": 1,
-      "vis": true,
-      "alignR": false
-    },
-    {
-      "id": "keyboard",
-      "zone": "INPUT",
-      "pos": 0,
-      "vis": true,
-      "alignR": false
+    "Layers": {
+      "Mode": "Single",
+      "Split": 48.0,
+      "Focus": "A+B",
+      "ALevel": 1.0,
+      "BLevel": 1.0,
+      "APan": 0.0,
+      "BPan": 0.0
     }
-  ]
+  },
+  "LayerA": {
+    "Filter": {
+      "Enabled": true,
+      "Type": "Lowpass",
+      "Cutoff": 420.0,
+      "Resonance": 2.6,
+      "Track": 0.0,
+      "Slope": "12",
+      "Drive": 0.0
+    },
+    "Sub": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Octave": "-1 Oct",
+      "Feedback": 0.0,
+      "Amp": 0.5,
+      "Pan": 0.0
+    },
+    "Noise": {
+      "Enabled": false,
+      "Type": "White",
+      "Amount": 0.5,
+      "Pan": 0.0
+    },
+    "Formant": {
+      "Enabled": false,
+      "Vowel": 0.5,
+      "Resonance": 0.7,
+      "Mix": 0.79999995
+    },
+    "Distortion": {
+      "Enabled": false,
+      "Type": "SoftClip",
+      "Drive": 0.35,
+      "Mix": 0.5
+    },
+    "Wavefold": {
+      "Enabled": false,
+      "Drive": 0.29999998,
+      "Symmetry": 0.0,
+      "Mix": 1.0
+    },
+    "Bitcrush": {
+      "Enabled": false,
+      "Bits": 8.0,
+      "Rate": 1.0,
+      "Mix": 1.0
+    },
+    "Phaser": {
+      "Enabled": false,
+      "Type": "Phaser",
+      "Rate": 0.5,
+      "Depth": 0.7,
+      "Feedback": 0.5,
+      "Mix": 0.5
+    },
+    "Chorus": {
+      "Enabled": false,
+      "Rate": 1.5,
+      "Depth": 0.0050000004,
+      "Mix": 0.5
+    },
+    "Delay": {
+      "Enabled": false,
+      "SyncDiv": "1/8",
+      "Time": 0.19,
+      "Feedback": 0.29999998,
+      "Mix": 0.19999999
+    },
+    "Reverb": {
+      "Enabled": false,
+      "RoomSize": 0.29999998,
+      "Damping": 0.59999996,
+      "Mix": 0.14999999
+    },
+    "Arp": {
+      "Enabled": false,
+      "Mode": "Up",
+      "Rate": 5.2000003,
+      "Octaves": 1.0,
+      "Gate": 1.0,
+      "SyncDiv": "Free"
+    },
+    "Glide": {
+      "Enabled": false,
+      "Mode": "Mono",
+      "Time": 0.020000001,
+      "BendRange": 2.0
+    },
+    "PitchEnv": {
+      "Enabled": false,
+      "Amount": 0.0,
+      "Time": 0.3
+    },
+    "Osc1": {
+      "Enabled": true,
+      "Waveform": "Sawtooth",
+      "Frequency": 262.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.0,
+      "Feedback": 0.0,
+      "Amplitude": 0.59999996,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 0.0,
+      "Width": 0.0
+    },
+    "Osc2": {
+      "Enabled": false,
+      "Waveform": "Sawtooth",
+      "Frequency": 262.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.0,
+      "Feedback": 0.0,
+      "Amplitude": 0.39999998,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 0.0,
+      "Width": 0.0
+    },
+    "Osc3": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Frequency": 131.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Feedback": 0.0,
+      "Amplitude": 0.5,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 0.0,
+      "Width": 0.0
+    },
+    "CrossMod": {
+      "On": false,
+      "Mode": "RingMod",
+      "SrcA": "OSC 1",
+      "SrcB": "OSC 2",
+      "Ratio": "FREE",
+      "Oversample": false
+    },
+    "Lfo1": {
+      "Enabled": true,
+      "Waveform": "Sawtooth",
+      "Target": "Filter Cutoff",
+      "SyncDiv": "1/8",
+      "Rate": 3.8000002,
+      "Depth": 1.0,
+      "Global": false
+    },
+    "Lfo2": {
+      "Enabled": true,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 0.50000006,
+      "Depth": 1.0,
+      "Global": false
+    },
+    "Lfo3": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "Lfo4": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "ModMatrix": {
+      "On": true,
+      "Slots": [
+        {
+          "Source": "LFO 1",
+          "Module": "FILTER",
+          "Param": 0,
+          "ParamName": "CUTOFF",
+          "Amount": -0.14999998,
+          "Quant": "Off"
+        },
+        {
+          "Source": "LFO 2",
+          "Module": "Alle OSC",
+          "Param": 3,
+          "ParamName": "FREQ",
+          "Amount": 0.012000084,
+          "Quant": "Off"
+        }
+      ]
+    },
+    "Karplus": {
+      "Enabled": false,
+      "Frequency": 262.0,
+      "Amplitude": 0.5,
+      "Damping": 0.5,
+      "Stretch": 0.0,
+      "Pan": 0.0
+    },
+    "Wavetable": {
+      "Enabled": false,
+      "BankIndex": 0.0,
+      "Position": 0.0,
+      "Frequency": 262.0,
+      "Amplitude": 0.5,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Pan": 0.0,
+      "Feedback": 0.0
+    },
+    "Adsr": {
+      "Enabled": true,
+      "Attack": 0.0050000004,
+      "Decay": 0.05,
+      "Sustain": 1.0,
+      "Release": 0.120000005
+    },
+    "Sampler": {
+      "Enabled": false,
+      "Set": 3.0,
+      "Root": 60.0,
+      "Start": 0.0,
+      "End": 1.0,
+      "Mode": "One-Shot",
+      "Amp": 0.5,
+      "Pan": 0.0,
+      "Speed": 1.0,
+      "Stretch": false,
+      "Release": 0.0,
+      "File": "Bell_C4"
+    },
+    "StepSeq": {
+      "Enabled": true,
+      "SyncDiv": "1/16",
+      "Rate": 7.6,
+      "Length": 24.0,
+      "Gate": 1.0,
+      "Accent": 0.5,
+      "LatchRoot": 46,
+      "Steps": [
+        {
+          "Step": 1,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 2,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 3,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 4,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 5,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 6,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 7,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 8,
+          "On": true,
+          "Note": 49,
+          "Name": "C#3",
+          "Accent": false,
+          "Gate": 41
+        },
+        {
+          "Step": 9,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 10,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 11,
+          "On": true,
+          "Note": 44,
+          "Name": "G#2",
+          "Accent": false,
+          "Gate": 41
+        },
+        {
+          "Step": 12,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 13,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 41
+        },
+        {
+          "Step": 14,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 15,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 16,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 17,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 18,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 19,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 20,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 21,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 22,
+          "On": true,
+          "Note": 49,
+          "Name": "C#3",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 23,
+          "On": true,
+          "Note": 34,
+          "Name": "A#1",
+          "Accent": false,
+          "Gate": 36
+        },
+        {
+          "Step": 24,
+          "On": true,
+          "Note": 51,
+          "Name": "D#3",
+          "Accent": true,
+          "Gate": 87
+        },
+        {
+          "Step": 25,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 26,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 27,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 28,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 29,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 30,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 31,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 32,
+          "On": true,
+          "Note": 46,
+          "Name": "A#2",
+          "Accent": false,
+          "Gate": 100
+        }
+      ]
+    },
+    "Grain": {
+      "Enabled": false,
+      "Position": 0.0,
+      "Spray": 0.1,
+      "Size": 60.0,
+      "Density": 20.0,
+      "Pitch": 0.0,
+      "Quant": "Off",
+      "Amp": 0.5,
+      "Pan": 0.0,
+      "Key": false
+    },
+    "Comb": {
+      "Enabled": false,
+      "Tune": 0.0,
+      "Feedback": 0.84999996,
+      "Damp": 0.25,
+      "Mix": 1.0
+    }
+  },
+  "RackLayout": {
+    "MASTER BUS": [
+      {
+        "id": "presets",
+        "vis": true,
+        "alignR": false
+      },
+      {
+        "id": "compressor",
+        "vis": false,
+        "alignR": true
+      },
+      {
+        "id": "stereo",
+        "vis": true,
+        "alignR": true
+      },
+      {
+        "id": "master",
+        "vis": true,
+        "alignR": true
+      },
+      {
+        "id": "layers",
+        "vis": true,
+        "alignR": false
+      }
+    ],
+    "GENERATORS": [
+      {
+        "id": "osc1",
+        "vis": true,
+        "visB": true,
+        "alignR": false
+      },
+      {
+        "id": "osc2",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "osc3",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "sub",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "noise",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "stringkarplus",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "wavetable",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "sampler",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "grain",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      }
+    ],
+    "MODULATION": [
+      {
+        "id": "envelopeadsr",
+        "vis": true,
+        "visB": true,
+        "alignR": false
+      },
+      {
+        "id": "lfo",
+        "vis": true,
+        "visB": true,
+        "alignR": false
+      },
+      {
+        "id": "lfo2",
+        "vis": true,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "lfo3",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "lfo4",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "arpeggiator",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "stepseq",
+        "vis": true,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "perc",
+        "vis": true,
+        "alignR": false
+      },
+      {
+        "id": "glide",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "pitchenv",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "mixmode",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "chaos",
+        "vis": false,
+        "alignR": false
+      },
+      {
+        "id": "modmatrix",
+        "vis": true,
+        "visB": true,
+        "alignR": false
+      }
+    ],
+    "PROCESSING": [
+      {
+        "id": "comb",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "filter",
+        "vis": true,
+        "visB": true,
+        "alignR": false
+      },
+      {
+        "id": "formant",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "distortion",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "wavefold",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "bitcrush",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "phaser",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "chorus",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "delay",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
+        "id": "reverb",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      }
+    ],
+    "VISUALIZATION": [
+      {
+        "id": "oscilloscope",
+        "vis": true,
+        "alignR": false
+      },
+      {
+        "id": "spectrum",
+        "vis": true,
+        "alignR": false
+      }
+    ],
+    "INPUT": [
+      {
+        "id": "keyboard",
+        "vis": true,
+        "alignR": false
+      }
+    ]
+  }
 }
