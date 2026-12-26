@@ -51,12 +51,12 @@ quick-access bank on **F1–F6** (in the order listed below).
   room. Hold one note; then raise PITCH for a spread around the centre, DENS for a pad, SPRAY 0
   for the stutter, or swap the SET for one of the grand pianos.
 
-- **SuperSawDemo.jass** (F10) — the **SuperSaw** WAVE (Story 21.10, user-authored): OSC 1 and
+- **SuperSawDemo.jass** — the **SuperSaw** WAVE (Story 21.10, user-authored): OSC 1 and
   OSC 2 play a SuperSaw an octave apart, OSC 3 a sine an octave below as the sub, through
   **STEREO · Pseudo-Stereo** for width (the SuperSaw itself is mono). Play chords; turn DETUNE
   (about 0.5 is the classic JP-8000 trance sound) and MIX (centre against sides).
 
-- **SuperSawDemo DUAL.jass** — the same patch made wide by **OSC DUAL** instead (Story 21.2):
+- **SuperSawDemo DUAL.jass** (F10) — the same patch made wide by **OSC DUAL** instead (Story 21.2):
   **STEREO · Stereo-Pan**, OSC 1 DUAL 15 ct / WIDTH 0.8, OSC 2 DUAL 10 ct / WIDTH 0.9 (two beat
   rates, so the pairs do not pump together), the sine sub stays centred; OSC AMP 0.797 instead of
   0.5 matches SuperSawDemo's loudness (Stereo-Pan sets a centred source 3 dB lower than
@@ -75,6 +75,23 @@ quick-access bank on **F1–F6** (in the order listed below).
 
 - **SID Reminiscence 3.jass** — SID Reminiscence with a beat: **PERC** on the **SIDDrums** kit (1/16,
   two bars). The beat starts with the preset; press A1 to bring in the bass on its next downbeat.
+
+- **Comb Flute.jass** — **COMB FILTER** (Story 21.17) on plain NOISE: the filter alone makes the
+  notes. Play A3 for the original melody (STEP SEQ, 1/8). FB sets how airy it is, DAMP how bright.
+
+- **Comb Bite Bass.jass** — one dry saw through COMB FILTER; two One-Shot LFOs pull its TUNE down
+  from four octaves above the note at every step. Play A1 for the original figure.
+
+- **Comb Slow Ride.jass** — a held saw while LFO 1 (Sine, 0.25 Hz) moves TUNE over three octaves
+  and back. Hold A2 for four seconds or longer.
+
+- **Marimba.jass** — a struck bar from three sines and one filter, no effects: OSC 1 the fundamental,
+  OSC 2 two octaves above it, OSC 3 an inharmonic partial at 9.2 times the pitch. The level envelope
+  (DEC 1.2, SUS 0) also closes the FILTER (Envelope → CUTOFF), so brightness and level die away
+  together. The mallet is **LFO 1 as a One-Shot** at RATE 16 - a second, fast contour beside the slow
+  one: it opens the filter for about 60 ms and lets a soft burst of pink NOISE through (LFO 1 →
+  FILTER · CUTOFF and NOISE · AMP). Play single notes around the middle of the keyboard. Raise the
+  NOISE row's AMT or switch NOISE to White for a harder mallet; it tips over quickly.
 
 These ship embedded in the binary and are seeded into the user's Presets folder on
 first run if missing (`PresetIO::seedDemoPresets`), so every user gets them.

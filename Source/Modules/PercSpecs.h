@@ -4,24 +4,25 @@
 #include "../DSP/PercSequencer.h"   // kLanes / kMaxSteps — one definition for DSP and UI
 
 // PERC (Story 16.1) — eight percussion tracks (four until 16.4) on a 768-step grid shown one
-// 48-step page at a time, rendered straight into the master bus. Params only: the body is
-// assembled in the editor, because the step grid is a custom component (a switch per step at a
-// 62 px grid cell would be many rack units) and the KIT combo is a dynamic list, like the
-// SAMPLER's SET.
+// 48-step page at a time, rendered straight into the master bus. The spec gives the parameters and
+// the row's plain controls; the step grid (a painted component - a switch per step at a 62 px grid
+// cell would be many rack units), the dynamic KIT list and the lane knobs are PercBind.h.
 //
 // What this module is, in one line: a SECOND SAMPLER INSTANCE at processor level, pointed at a drum
 // kit. Not a second note sequencer — JASS is monotimbral, so MIDI notes would drag the drums through
 // the bass's filter and effects (see PercSequencer.h for the full reasoning).
 //
-// Body layout, filled in this order after the editor puts the grid in front:
+// Body layout (bodyOrder below, completed by the bind):
 //     row 1 = the step grid (a Display spanning the full row; four of the eight lanes at a time)
-//     row 2 = KIT | LANE NOTE AMP PAN | SYNC RATE LEN | VOL VEL, left-aligned (the editor orders it;
-//             VOL is percAmp, the kit's master — captioned AMP until 2026-11-28)
+//     row 2 = KIT | LANE NOTE AMP PAN | SYNC RATE LEN | VOL VEL, left-aligned (VOL is percAmp, the
+//             kit's master — captioned AMP until 2026-11-28, and still "PERC AMP" in a DAW)
 // Story 16.4: eight lanes with a NOTE / AMP / PAN each would be 24 knobs. The per-lane parameters
 // stay (presets, DAW state and automation keep working) but get no knob of their own; one NOTE /
-// AMP / PAN group edits the lane LANE selects (the editor re-points them, rack::LaneKnobs).
+// AMP / PAN group edits the lane LANE selects (the frame re-points them, rack::LaneKnobs).
 namespace Modules
 {
+    void bindPerc (rack::ModuleDescriptor&, ModuleHost&);   // PercBind.h
+
     inline ModuleSpec perc()
     {
         ModuleSpec m;
@@ -61,8 +62,11 @@ namespace Modules
         // is +12 dB over the kit as recorded and unity sits at a quarter turn. A drum kit is
         // mastered with reserve — SamsSonor even ships group_volume=-3.8 — while three oscillators
         // with unison sit near full scale, which is why PERC sounded quiet at maximum before.
-        m.params.push_back ({ "percAmp", "Amp", "AMP", ParamSpec::Kind::Float,
+        // Shown as VOL (two AMP knobs in one row read as one too many, maintainer 2026-11-28); the DAW
+        // name stays "PERC AMP" (hostName).
+        m.params.push_back ({ "percAmp", "Amp", "VOL", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f });
+        m.params.back().hostName = "AMP";
         m.params.push_back ({ "percSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 5.0f, SyncDivision::kNames });
         m.params.push_back ({ "percRate", "Rate", "RATE", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.5f, 32.0f, 0.1f), 8.0f });   // steps/s when Free
@@ -126,6 +130,11 @@ namespace Modules
         // `Lanes[].Steps` rows from it, and the DAW state carries it as one XML element. Removing
         // the params does not break the append-only contract for the REST: VST3 ids are hashes of
         // the id strings, so every remaining parameter keeps its id.
+
+        // DISPLAY order of the spec's own controls; the bind puts the grid and KIT in front and the
+        // lane knobs NOTE AMP PAN behind LANE. The registration order above is untouched.
+        m.bodyOrder = { "percLane", "percSync", "percRate", "percLength", "percAmp", "percVel" };
+        m.bind = &bindPerc;
         return m;
     }
 }

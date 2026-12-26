@@ -104,6 +104,8 @@ public:
         repaint();
     }
 
+    int pageOffsetShown() const noexcept { return pageOffset; }   // the first step of the shown page
+
     // The shown half: 0 = lanes 1-4, 4 = lanes 5-8. View state, never persisted.
     int laneOffset() const noexcept { return shownOffset; }
     void showHalfOf (int lane0)

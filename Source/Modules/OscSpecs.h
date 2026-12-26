@@ -12,6 +12,8 @@
 // PAN. Values verbatim.
 namespace Modules
 {
+    void bindOsc (rack::ModuleDescriptor&, ModuleHost&, int i);   // OscBind.h
+
     inline ModuleSpec osc (int i)
     {
         static const float defFreq[3] = { 261.63f, 523.25f, 130.81f };
@@ -40,6 +42,9 @@ namespace Modules
             { p + "Width",     "Width",        "WIDTH",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::OscWidth },
         };
         m.bodyOrder = { p + "Wave", p + "Round", p + "Freq", p + "UniVoices", p + "UniDetune", p + "Feedback", p + "SsMix", p + "Dual", p + "Width", p + "Amp", p + "Pan" };
+        m.collapseTitle = "WAVE"; m.collapsedSize = rack::SizeClass::W10H1; m.startCollapsed = true;   // 21.12: the wave view starts folded
+        m.bind = [i] (rack::ModuleDescriptor& d, ModuleHost& h) { bindOsc (d, h, i); };
+        m.foreign = { { "mixModeOn", ModuleSpec::Foreign::Use::Reads }, { "mixSrcA", ModuleSpec::Foreign::Use::Reads }, { "mixSrcB", ModuleSpec::Foreign::Use::Reads }, { "mixRatio", ModuleSpec::Foreign::Use::Reads }, { "mixMode", ModuleSpec::Foreign::Use::Reads }, { "outputMode", ModuleSpec::Foreign::Use::Reads } };   // FREQ under a CROSS MOD RATIO; WIDTH in Mono / Pseudo-Stereo
         return m;
     }
 }

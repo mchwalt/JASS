@@ -1,6 +1,14 @@
 #pragma once
 #include <JuceHeader.h>
 #include "../PluginProcessor.h"
+#include "../Modules/ModuleHost.h"   // the generic module host (Story 2.5)
+#include "../Modules/KarplusPort.h"
+#include "../Modules/LayersPort.h"
+#include "../Modules/PresetBankPort.h"
+#include "../Modules/CapturePort.h"
+#include "../Modules/KeyboardPort.h"
+#include "../Modules/StepSeqPort.h"
+#include "../Modules/PercPort.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "WaveformDisplay.h"
@@ -11,6 +19,9 @@
 #include "HelpPanel.h"                // movable per-module help panel (Story 6.1)
 #include "PercGrid.h"                 // PERC step field + instrument names (Story 16.1)
 #include "PitchModWheels.h"           // KEYBOARD's pitch + mod wheels (Story 22.2 addendum)
+#include "LayerSelector.h"            // LAYERS' A / B buttons (own header since Story 2.5)
+#include "EnvelopeDisplay.h"          // ENVELOPE's curve
+#include "OscWaveDisplay.h"           // OSC 1-3 wave view
 #include "../DSP/OscWaveView.h"       // OSC wave view: renderWavePeriod + OscMod (Story 21.12)
 
 // On-screen keyboard that always spreads its full note range across its own width, so
@@ -238,200 +249,8 @@ private:
     int splitNote = -1;
 };
 
-// LAYERS (AD-16, Story 21.6): which layer the rack edits — two buttons, A and B, each on its own
-// or both together (A+B: both play, the rack shows every module either layer uses, a knob on an A
-// frame moves B too, on/off stays per layer — see Rack::viewFrameIsB). One of
-// them is always lit: clicking the only lit button does nothing; see toggle(). Writes `layerFocus`
-// (0 = A, 1 = B, 2 = A+B); polls it, so a preset load or RESET shows up here.
-class LayerSelector : public juce::Component, private juce::Timer
-{
-public:
-    explicit LayerSelector (juce::AudioProcessorValueTreeState& s) : apvts (s)
-    {
-        for (auto* b : { &btnA, &btnB })
-        {
-            addAndMakeVisible (*b);
-            b->setClickingTogglesState (false);
-            b->setColour (juce::TextButton::buttonColourId,   juce::Colour (0xff334155));
-            b->setColour (juce::TextButton::textColourOffId,  juce::Colours::white.withAlpha (0.55f));
-            b->setColour (juce::TextButton::textColourOnId,   juce::Colours::white);
-        }
-        btnA.setColour (juce::TextButton::buttonOnColourId, rack::kLayerAColour.darker (0.35f));
-        btnB.setColour (juce::TextButton::buttonOnColourId, rack::kLayerBColour);
-        btnA.setTooltip ("Layer A (key 1) - click: add A (both play, edits go to both); double-click: A only");
-        btnB.setTooltip ("Layer B (key 2) - click: add B (both play, edits go to both); double-click: B only");
-        btnA.onClick = [this] { toggle (true); };
-        btnB.onClick = [this] { toggle (false); };
-        sync();
-        startTimerHz (10);
-    }
 
-    void resized() override
-    {
-        auto r = getLocalBounds().reduced (2);
-        const int h = juce::jmin (r.getHeight(), 34);
-        r = r.withSizeKeepingCentre (r.getWidth(), h);
-        btnA.setBounds (r.removeFromLeft (r.getWidth() / 2).reduced (2, 0));
-        btnB.setBounds (r.reduced (2, 0));
-    }
 
-private:
-    void timerCallback() override { sync(); }
-
-    int focus() const
-    {
-        const auto* f = apvts.getRawParameterValue (Parameters::ID::layerFocus);
-        return f != nullptr ? juce::roundToInt (f->load()) : 0;
-    }
-
-    void sync()
-    {
-        const int f = focus();
-        btnA.setToggleState (f != 1, juce::dontSendNotification);
-        btnB.setToggleState (f != 0, juce::dontSendNotification);
-    }
-
-public:
-    // Keys 1 / 2 (21.6): exactly a click on A / B.
-    void press (bool isA) { toggle (isA); }
-
-private:
-    // Maintainer 2026-11-23: a single press on an unlit layer adds it (A+B); a single press on a lit
-    // one does nothing; a quick double press (or double-click, within the system's double-click
-    // time) keeps only the pressed layer. So B, B quickly goes from A to B and A, A back - pressed
-    // slowly, the second press changes nothing. No press ever drops the layer you pressed.
-    void toggle (bool isA)
-    {
-        sync();   // the buttons may be up to one timer tick behind the parameter (review)
-        const auto now = juce::Time::getMillisecondCounter();
-        const bool quick = lastPress != 0 && lastWasA == isA
-                        && (int) (now - lastPress) <= juce::MouseEvent::getDoubleClickTimeout();
-        lastPress = quick ? 0u : now;   // a third quick press starts a new pair
-        lastWasA  = isA;
-        const int own = isA ? 0 : 1;
-        const int cur = focus();
-        const int f = quick ? own : (cur == 1 - own ? 2 : cur);
-        if (f == cur) return;
-        if (auto* p = apvts.getParameter (Parameters::ID::layerFocus))
-        {
-            p->beginChangeGesture();
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) f));
-            p->endChangeGesture();
-        }
-        sync();
-    }
-
-    juce::AudioProcessorValueTreeState& apvts;
-    juce::TextButton btnA { "A" }, btnB { "B" };
-    juce::uint32 lastPress = 0;   // ms counter of the last single press (0 = none pending)
-    bool lastWasA = true;
-};
-
-// A compact ADSR curve preview: attack ramp → decay to the sustain level →
-// sustain hold → release tail. The A/D/R segment widths are drawn proportional
-// to their durations (always filling the strip), the sustain segment is a fixed
-// hold, and the sustain knob sets the hold height. Self-contained: it polls the
-// four envelope params and only repaints when one of them moves.
-class EnvelopeDisplay : public juce::Component, private juce::Timer
-{
-public:
-    // `layerPrefix` (AD-16, 21.6): "" = layer A's envelope, "b" = layer B's.
-    EnvelopeDisplay(juce::AudioProcessorValueTreeState& apvts, juce::Colour colour,
-                    const juce::String& layerPrefix = {})
-        : col(colour)
-    {
-        pA = apvts.getRawParameterValue(layerPrefix + Parameters::ID::attack);
-        pD = apvts.getRawParameterValue(layerPrefix + Parameters::ID::decay);
-        pS = apvts.getRawParameterValue(layerPrefix + Parameters::ID::sustain);
-        pR = apvts.getRawParameterValue(layerPrefix + Parameters::ID::release);
-        startTimerHz(20);
-    }
-    ~EnvelopeDisplay() override { stopTimer(); }
-
-    void paint(juce::Graphics&) override;
-
-private:
-    void timerCallback() override
-    {
-        if (pA == nullptr || pD == nullptr || pS == nullptr || pR == nullptr) return;   // paint() guards too
-        const float a = pA->load(), d = pD->load(), s = pS->load(), r = pR->load();
-        if (a != lA || d != lD || s != lS || r != lR)
-        {
-            lA = a; lD = d; lS = s; lR = r;
-            repaint();
-        }
-    }
-
-    std::atomic<float> *pA = nullptr, *pD = nullptr, *pS = nullptr, *pR = nullptr;
-    float lA = -1, lD = -1, lS = -1, lR = -1;
-    juce::Colour col;
-};
-
-// OSC wave view (Story 21.12): two periods of the oscillator's wave, rendered offline through the
-// real Oscillator code (renderWavePeriod, DSP/OscWaveView.h) from the module's WAVE, ROUND, FB,
-// VOICES, DETUNE and MIX plus the live modulation the frame feeds it (the same idle feed that
-// lights the knob rings: LFOs, CHAOS, mod wheel - not envelope / velocity). Normalised: shape, not
-// level. A 20 Hz change check; the render itself happens only in paint, i.e. only while the view
-// is showing (folded behind the WAVE latch = hidden = nothing rendered) and the values moved.
-class OscWaveDisplay : public juce::Component, public rack::LiveFeedReceiver, private juce::Timer
-{
-public:
-    // `oscIndex` 1..3; `layerPrefix` "" = layer A, "b" = layer B (OSC params are layered).
-    OscWaveDisplay(juce::AudioProcessorValueTreeState& apvts, juce::Colour colour, int oscIndex,
-                   const juce::String& layerPrefix = {})
-        : col(colour), osc(juce::jlimit(1, 3, oscIndex) - 1)
-    {
-        namespace P = Parameters::ID;
-        const int i = osc + 1;
-        pWave   = apvts.getRawParameterValue(layerPrefix + P::oscWave(i));
-        pRound  = apvts.getRawParameterValue(layerPrefix + P::oscRound(i));
-        pFb     = apvts.getRawParameterValue(layerPrefix + P::oscFeedback(i));
-        pVoices = apvts.getRawParameterValue(layerPrefix + P::oscUniVoices(i));
-        pDetune = apvts.getRawParameterValue(layerPrefix + P::oscUniDetune(i));
-        pMix    = apvts.getRawParameterValue(layerPrefix + P::oscSsMix(i));
-        setInterceptsMouseClicks(false, false);
-        startTimerHz(20);
-    }
-    ~OscWaveDisplay() override { stopTimer(); }
-
-    void paint(juce::Graphics&) override;
-
-    // rack::LiveFeedReceiver: this OSC's own offsets plus the "Alle OSC" ones.
-    void setLiveFeed(const rack::LiveModFeed& feed) override
-    {
-        auto pick = [&feed, this] (LFOTarget t)
-        {
-            return Offset { feed.byTarget[(size_t) t], feed.osc[osc][ModDest::oscParamSlot(t)] };
-        };
-        mRound  = pick(LFOTarget::OscRound);
-        mFb     = pick(LFOTarget::OscFeedback);
-        mDetune = pick(LFOTarget::OscDetune);
-        mVoices = pick(LFOTarget::OscVoices);
-        check();
-    }
-
-    // The values the picture is drawn with: the knobs plus the fed modulation, scaled and clamped
-    // as the voice does (OscMod).
-    OscViewParams currentParams() const;
-
-private:
-    struct Offset { float global = 0.0f, own = 0.0f; };
-
-    void timerCallback() override { check(); }
-    void check()
-    {
-        if (! isShowing()) return;   // folded or hidden: no work at all
-        if (currentParams() != drawn) repaint();
-    }
-
-    std::atomic<float> *pWave = nullptr, *pRound = nullptr, *pFb = nullptr,
-                       *pVoices = nullptr, *pDetune = nullptr, *pMix = nullptr;
-    Offset mRound, mFb, mDetune, mVoices;
-    OscViewParams drawn;           // what `wave` was rendered from
-    std::vector<float> wave;       // two periods, normalised (empty = not rendered yet)
-    juce::Colour col;
-    int osc = 0;                   // 0..2
-};
 
 // A slowly Y-rotating, extruded 3D rendering of the "J A S S" wordmark — the old-school
 // 3D-text-screensaver look, drawn with layered affine glyph fills (no OpenGL): the flat glyph
@@ -545,10 +364,7 @@ public:
             processor.setControllerFrames ({});
         }
         processor.getKeyboardState().removeListener (this);
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)
-            processor.setSeqRecordArmed (l, false);   // a closed window must never leave a sequencer
-                                                      // rootless — it would look enabled and stay silent
-        stopAudition();   // the timer is gone — close a running STEP SEQ preview by hand
+        stepSeqPort.view.shutdown();   // no STEP SEQ stays armed (it would look enabled and stay silent), no preview keeps sounding
         // Dismiss the MODULES call-out NOW (before rackBody is destroyed): its RackCustomizePanel
         // holds a reference to *rackBody, so a callout left open when the editor closes would dangle.
         if (auto* co = modulesCallout.getComponent())
@@ -568,6 +384,16 @@ public:
     bool keyStateChanged(bool isKeyDown) override;   // F1..F12 preset-bank triggers (event-driven)
     void mouseDown(const juce::MouseEvent& e) override;   // right-click title => 3D-anim toggle menu
     void timerCallback() override;
+    // JASS_Render --selftest only: the tick runs the controller's Record / Stop / function-pad routing
+    // in the standalone alone, and the selftest's processor is the DAW path.
+    void applyTransportRequestsForTest() { applyTransportRequests(); }
+    // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
+    // the player's MODULES panel and LAYERS buttons do.
+    rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    // ...and STEP SEQ's own tick (the end of writing when the module is switched) and whether a
+    // layer's STEP SEQ is the one on screen.
+    void stepSeqTickForTest() { stepSeqPort.view.tick(); }
+    bool stepSeqOnScreenForTest (int lane) const { return stepSeqPort.view.canWrite (lane); }
 
 private:
     SynthyProcessor& processor;
@@ -608,7 +434,6 @@ private:
     juce::String savePresetFile(const juce::File& f);   // shared SAVE path (SAVE dialog + control channel); "" or the error
     void updateStandaloneTitle();                // "JUCE" + the control channel's tag (19.1)
     void resetAll();                             // the header's RESET (also the control channel's app.reset)
-    void doublePercPattern();                    // PERC header x2: pattern doubles behind itself
     // STEP SEQ header LOAD MIDI / SAVE MIDI (15.8) — of the layer whose module was clicked (21.8).
     void chooseMidiImport(int lane);
     void chooseMidiExport(int lane);
@@ -665,83 +490,23 @@ private:
     juce::TooltipWindow tooltipWindow { this, 400 };
     int kbBaseOctave = 4;   // computer-keyboard octave (Up / Down arrows shift it)
 
-    // Preview of a STEP SEQ step while it is edited (Story 15.3). The step's value is an offset in
-    // semitones, so it needs a reference — seqPitchReference(): the LATCHED root while a figure is
-    // running (what you click is what the loop plays), otherwise the computer keyboard's current C.
-    // Story 21.8: every STEP SEQ function takes the LANE (= the layer whose module it is: 0 = A,
-    // 1 = B); the preview plays on that layer's audition channel, so B's steps sound in B.
-    void auditionStep (int lane, int semitones, bool sounding, bool accented = false);
-    void stopAudition();              // close a running preview, whichever lane it belongs to
-    // GATE preview: sound the step for gate% of the current step length (TIE / SLIDE = one full
-    // step), re-triggering on every call so a scrubbed gate is heard length by length.
-    void auditionStepGated (int lane, int semitones, bool accented, int gate);
-    int  seqPitchReference (int lane) const;   // the root a step offset actually sounds against (15.6)
-    std::array<int, SynthyProcessor::kNumLanes> seqRefShown { -1, -1 };   // last reference the note boxes were texted with
-    int auditionNote  = -1;   // MIDI note currently previewing, or -1
-    int auditionChannel = SynthyProcessor::kAuditionChannel;   // ...and the channel it sounds on
-    bool auditionAccented = false;   // 15.2: preview velocity of the sounding audition note
-    int auditionTicks = 0;    // 30 Hz timer ticks until the safety release (a wheel or a typed
-                              // value has no drag end that could close the note)
-
-    // --- Writing a figure by playing it (Story 15.4) ------------------------------------------
-    // The write cursor is the ONE step the next played note goes into: 0-based, -1 = not recording.
-    // Pure UI state — nothing about it belongs in a preset (AC9). Reset (↺) arms it at step 0, a
-    // click on any step knob moves it there; past LEN it wraps to step 0 (16.6 maintainer test), and
-    // ESC or STEP SEQ going off clears it.
-    // One cursor for the whole rack (21.8): it sits in ONE lane's figure at a time.
-    int  seqCursor = -1;
-    int  seqCursorLane = 0;
-    void seqSetCursor (int lane, int step);  // -1 stops; also drives that lane's record flag
-    void seqStopCursor() { seqSetCursor (seqCursorLane, -1); }
-    // Story 16.6: PERC's writing ring - one cell the keys edit. Its lane is the selected lane
-    // (percLane), so only the STEP is stored: 0-based, -1 = no ring. UI state, never persisted.
-    // One ring in the rack: setting it ends STEP SEQ's cursor, and seqSetCursor (step >= 0) ends it.
-    int  percRing = -1;
-    bool percOnLast = false;                 // edge: PERC switched off or on (ends the ring)
-    void percSetRing (int step);             // -1 ends; >= 0 ends STEP SEQ's cursor, shows the ring's page
-    void percStopRing() { percSetRing (-1); }
-    int  percRingLane() const;               // the selected lane, 0-based
-    void percRingReveal();                   // bring the ring's half and page into view
-    void percRingWrite (int velocity);       // ENTER (127) / Shift+ENTER (64) / SPACE (0): write, move on
-    bool percRingKey (const juce::KeyPress& key);   // the ring's keys other than ENTER; true = taken
+    // STEP SEQ's write cursor, pages and preview and PERC's writing ring and pages are the modules'
+    // own view state (Story 2.6): stepSeqPort.view / percPort.view, declared with the ports below.
     // Story 22.6: the controller's Record / Stop presses as the processor counted them, last seen
     // (-1 = not read yet: the first tick only takes the counts, it acts on nothing).
     int  transportRecordSeen[2] { -1, -1 }, transportStopSeen = -1;   // 22.23: Record per mark layer
+    int  laneStopSeen[2] { -1, -1 }, lanePlaySeen[2] { -1, -1 }, pinnedRecordSeen[2] { -1, -1 };   // 22.25: a pinned keyboard's transport
+    void playSeqLane (int lane);   // the figure of that layer plays what was entered (the pad's Play, a pinned Play)
     void applyTransportRequests();
-    void setPercRecording (bool on);         // 22.10: PERC live recording (ends a STEP SEQ cursor)
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
     // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).
     std::array<int, ControllerProfiles::kPadTargets> padRequestSeen { -1, -1, -1 };
     void stepFunctionPad (ControllerProfiles::PadTarget target);
 
-    // --- Step pages (16.3) ---------------------------------------------------------------------
-    // View state for the two paged sequencer grids: which 48-step page is shown, and whether the
-    // display follows the playhead (the catch convention: a MANUAL page pick pauses FOLLOW so the
-    // page cannot flip away under an editing cursor; re-latching jumps to the playing page). The
-    // ModuleFrames poll these through their descriptor's paging hooks and rebuild/repaint on a
-    // change; the timer below does the auto-flip. Pure UI state — never in a preset.
-    std::array<int,  SynthyProcessor::kNumLanes> seqShownPage { 0, 0 };   // per STEP SEQ (21.8)
-    std::array<bool, SynthyProcessor::kNumLanes> seqFollow    { true, true };
-    int  percShownPage = 0;
-    bool percFollow    = true;
     int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed
     int controllerFocusPushed = -1;          // 22.13: layer focus when the controller frames were last pushed (frame titles)
-    PercGrid* percGrid = nullptr;            // typed pointer (rackOwned owns it): page offset pushes
-    int  seqPlayingPage (int lane) const;   // page under that lane's playhead, -1 when not running
-    int  percPlayingPage() const;
-    void setSeqPage  (int lane, int page, bool manual);   // manual = a page-button pick (pauses FOLLOW)
-    void setPercPage (int page, bool manual);
-    void seqWriteNote (int midiNote);        // write the cursor's step from a played note, advance
-    void seqAdvanceCursor();                 // next step, past LEN back to step 0
-    void seqSkipStep();                      // SPACE: switch this step OFF (a rest) and move on
-    void seqKeepStep (bool accent);          // ENTER / Shift+ENTER: switch this step ON (plain / accented) and move on (15.9)
     // handleNoteOn runs on the AUDIO thread for hardware MIDI (MidiKeyboardState is pumped in
-    // processBlock), so it only parks the note here; the 30 Hz timer picks it up on the message
-    // thread and does the parameter write. -1 = nothing pending.
-    std::atomic<int> seqPendingNote { -1 };
-    static constexpr int kSeqPendingFromB = 256;   // 22.20: the parked note came from a keyboard pinned to B (B's figure only)
-    static constexpr int kSeqPendingFromA = 512;   // ...pinned to A (A's figure only)
-    std::array<bool, SynthyProcessor::kNumLanes> seqOnLast { false, false };   // edge: "STEP SEQ was switched off" (ends a recording)
+    // processBlock), so it only parks the note in STEP SEQ's view; the 30 Hz timer's tick writes it.
     void handleNoteOn  (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     bool keyboardPlayable = true;   // mirrors keyboardOn: false => dimmed AND input-blocked
@@ -772,11 +537,22 @@ private:
     // components (ADSR curve, scope, spectrum, preset bank) that the rack's ModuleFrames reference
     // by raw pointer. rackBody MUST be declared AFTER rackOwned so it is destroyed FIRST — otherwise
     // the frames would dangle over already-freed Displays during teardown.
-    int shownSampleSets = -1;   // set count the SET combo was last listed with (12.6 background preload)
+    // Story 2.5: the module hosts (layer A, layer B). Bind closures hold raw pointers into them and
+    // their components land in rackOwned - declared BEFORE both, so they are destroyed last.
+    std::unique_ptr<ModuleHost> moduleHostA, moduleHostB;
+    Modules::KarplusPort karplusPort;         // the instrument's side of the ports the modules declare
+    Modules::LayersPort layersPort;
+    Modules::PresetBankPort presetBankPort;
+    Modules::CapturePort capturePort;
+    Modules::KeyboardPort keyboardPort;
+    Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
+    Modules::PercPort percPort;
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<rack::Rack> rackBody;
     bool shiftShownOnReset = false;   // 7.6: last Shift state shown on the module ↺ icons
-    void buildRack();
+    void buildRack();           // the rack, its two layer hosts, the modules' descriptors handed on - nothing of a module
+    void serveModulePorts();    // the instrument's side of the ports the modules declare
+    void loadPresetBank();      // PRESETS' F-key assignments: a file of the installation
 
     // Online help (Story 6.1): a header language selector + one shared movable HelpPanel.
     juce::ComboBox langBox;                 // EN / DE

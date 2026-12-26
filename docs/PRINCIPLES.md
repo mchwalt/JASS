@@ -38,7 +38,8 @@ Pull requests from outside get a mechanical check (`.github/pr-guard/`, check
 
 - **P-RACK-1** One generic `ModuleFrame` renders every module from a
   declarative descriptor; a module is data (AD-1, AD-4). No hand-built module
-  panels, no new control kinds outside the fixed vocabulary.
+  panels, no descriptor assembled outside `Source/Modules/`, no new control
+  kinds outside the fixed vocabulary.
 - **P-RACK-2** The Rack owns all placement: fixed proportional grid, rack-unit
   rows, size classes from one table, fixed design width, height fits the
   visible rack (AD-2, AD-10, AD-12). A module declares its size class, never
@@ -61,6 +62,23 @@ Pull requests from outside get a mechanical check (`.github/pr-guard/`, check
   AD-9. The frame owns every parameter attachment (AD-6).
 - **P-MOD-3** Adding or removing a module is one unit: spec, DSP, help (EN +
   DE), registry entry.
+- **P-MOD-4** A module is **declared completely in its own files** under
+  `Source/Modules/`: every control, its label, order and ring target, the
+  title, size class, zone, default visibility, fold and pin behaviour, help
+  id, and every rule that belongs to it (what greys out, what a pick
+  switches, what reset restores). What a static declaration cannot hold - the
+  parameter state, a component of its own, a service of the instrument - the
+  module gets from the generic **module host** (`ModuleHost.h`) in its `bind`
+  hook, or asks for through a **port** it declares itself. Every frame reaches
+  the rack through `Modules::buildModuleDescriptor`. Key, MIDI and timer
+  routing is instrument behaviour; it reaches a module through that module's
+  port, never by the module's id. There is no exception to this rule: the
+  rack is walked by `Modules::buildRack`, the selftest builds every module
+  without the editor and holds it against what the rack gets, and the PR
+  guard rejects a spec or bind header included outside `Source/Modules/`.
+- **P-MOD-5** A module that shows, reads or writes a parameter of another
+  module **declares** it (`foreign`, with the direction). Undeclared reach
+  into another module is a breach of P-MOD-1.
 
 ## 4. Presets and state (fundamental)
 

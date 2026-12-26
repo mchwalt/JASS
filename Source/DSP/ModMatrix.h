@@ -106,6 +106,8 @@ inline void modMatrixAccumulate (const ModSlot* slots, bool matrixOn,
                     v = quantizeSemis (v * 12.0, sl.quant) / 12.0;
                 else if (sl.quant > 0 && sl.target == (int) LFOTarget::GrainPitch)
                     v = quantizeSemis (v * 24.0, sl.quant) / 24.0;
+                else if (sl.quant > 0 && sl.target == (int) LFOTarget::CombTune)   // 21.17: AMT 1 = 48
+                    v = quantizeSemis (v * 48.0, sl.quant) / 48.0;
 
                 if (sl.oscIndex >= 0 && sl.oscIndex < 3)   // per-oscillator: only this OSC moves
                 {

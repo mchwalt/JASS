@@ -220,6 +220,12 @@ namespace rack
         // disabled and dimmed while the module stays live. MOD MATRIX QUANT uses it — the mask
         // only acts on FREQ routings, so on any other target the combo reads as "not in play".
         std::function<bool()> activeWhen;
+        // A provider list that follows something outside the rack says so (Story 2.6): a number
+        // the frame polls; it re-lists when the number changes, before it re-syncs the shown item -
+        // nobody outside has to know the combo. SAMPLER SET and PERC KIT give the sample store's
+        // set count, whose sets arrive from a background thread (12.6): a list that grows is
+        // followed, a set replaced in place at the same count is not (as before 2.6).
+        std::function<int()> providerVersion;
     };
 
     struct Toggle
@@ -327,10 +333,20 @@ namespace rack
         // marks itself (violet header tint + top strip) so it is never in doubt which layer a knob
         // belongs to. `id` is "b<layer A id>", `helpId` the layer-A module's help.
         bool layerB = false;
+        // Story 2.5: set by Modules::buildModuleDescriptor - the frame came down the one generic path
+        // (spec -> bind -> generic rules). The selftest asserts that every frame of the rack carries it.
+        bool fromSpec = false;
         // Shown after every reset — header RESET, MODULES layout reset, zone reset — and in the
         // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
         // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.
         bool pinnedOnReset = false;
+        // AD-13 (Story 18.1): in a DAW the host owns what this module sets (MASTER: mute, level,
+        // tempo) - the rack locks its frame when it is told it is hosted (Rack::setHosted).
+        bool lockedWhenHosted = false;
+        // Story 15.10: the frame tells the module whether it is on screen - its OWN visibility (the
+        // rack's layout pass: MODULES, the layer view), once when the frame is built (not shown yet)
+        // and on every change. A minimised window or a hidden parent is not reported. Optional.
+        std::function<void (bool shown)> onShownChanged;
 
         // Horizontal alignment WITHIN the zone row. false (default) => the module packs flush
         // left; true => it is shifted (as a block with the other right-aligned modules) to hug

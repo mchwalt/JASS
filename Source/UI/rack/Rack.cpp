@@ -1,4 +1,5 @@
 #include "Rack.h"
+#include "DescriptorDump.h"     // Story 2.5: the descriptor tap
 #include "../HelpTextStore.h"   // has()/get() for zone info icons (Story 6.1 pattern)
 #include <array>
 #include <algorithm>
@@ -296,8 +297,10 @@ namespace rack
         const auto id   = desc.id;
         const bool vis  = desc.defaultVisible;              // factory visibility (Story 4.3)
         const bool alignR = desc.alignRight;                // per-module H-alignment within the zone
+        if (auto& tap = descriptorTap()) tap (desc);
         if (desc.pinnedOnReset) pinnedIds.push_back (id);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
+        if (hosted && f->lockedWhenHosted()) f->lockForHost();   // added to a rack that already is hosted (see setHosted)
         addAndMakeVisible (*f);
         // Forward this frame's help-icon click up to the editor (Story 6.1).
         f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };
@@ -428,6 +431,7 @@ namespace rack
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
     {
         desc.layerB = true;
+        if (auto& tap = descriptorTap()) tap (desc);
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
         addChildComponent (*f);   // hidden until B is focused (layout() decides)
         wireLayerSwitch (*f, layerAId);
@@ -462,6 +466,14 @@ namespace rack
         relayout();   // the same zones and order, the other view's frames and visible set (21.6 review)
         // No onLayoutChanged: every zone is sized for the tallest view already (layout), so a
         // switch never resizes the window.
+    }
+
+    void Rack::pickLayer (const juce::String& id, bool layerB)
+    {
+        if (! viewBoth || ! hasLayerB (id)) return;
+        if (auto it = bothPick.find (id); it != bothPick.end() && it->second == layerB) return;
+        bothPick[id] = layerB;
+        relayout();
     }
 
     void Rack::clearLayerPicks()

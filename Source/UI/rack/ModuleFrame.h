@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include <limits>
 #include "ModuleDescriptor.h"
 #include "IconButton.h"
 
@@ -20,6 +21,7 @@ namespace rack
         ~ModuleFrame() override;
 
         void resized() override;
+        void visibilityChanged() override;   // 15.10: the descriptor's onShownChanged
         void paint (juce::Graphics&) override;
         void paintOverChildren (juce::Graphics&) override;
 
@@ -48,6 +50,8 @@ namespace rack
         // (the host ignores them; the standalone still reads them from the same patch). One-way.
         void lockForHost();
         bool isHostLocked() const noexcept { return hostLocked; }
+        bool lockedWhenHosted() const noexcept { return desc.lockedWhenHosted; }
+        void pollNow() { timerCallback(); }   // one tick of the frame's own poll, without a message loop (selftest)
 
         // A module that only DRAWS (scope, spectrum): hiding it changes nothing you can hear, so
         // the rack may take it at its word — see ModuleDescriptor::visualOnly.
@@ -300,7 +304,12 @@ namespace rack
 
         // Combos built from a dynamic provider (e.g. the Wavetable bank list). Recorded so
         // an Action/FileAction can re-poll them declaratively via refreshCombo (Story 1.5).
-        struct DynCombo { juce::String paramId; juce::ComboBox* box; std::function<juce::StringArray()> provider; };
+        struct DynCombo
+        {
+            juce::String paramId; juce::ComboBox* box; std::function<juce::StringArray()> provider;
+            std::function<int()> version;                               // Combo::providerVersion, polled per tick
+            int lastVersion = std::numeric_limits<int>::min();          // unread: the first tick re-lists
+        };
         std::vector<DynCombo> dynCombos;
 
         // Dependent combos (MOD MATRIX): desc.comboDeps links a watched param to a combo to re-list.

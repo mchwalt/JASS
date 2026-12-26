@@ -24,6 +24,11 @@ Source/Modules/ModuleSpec.h	P-MOD-1..3
 Source/Modules/ParamSpec.h	P-MOD-1..3
 Source/Modules/ModuleRegistry.*	P-MOD-3
 Source/Modules/AllModules.h	P-MOD-3
+Source/Modules/ModuleHost.h	P-MOD-4
+Source/Modules/ModuleBuild.*	P-MOD-4
+Source/Modules/BindTools.h	P-MOD-4
+Source/Modules/*Bind.h	P-MOD-4
+Source/Modules/*Port.h	P-MOD-4
 Source/Audio/Parameters.h	P-STATE-2
 
 # State

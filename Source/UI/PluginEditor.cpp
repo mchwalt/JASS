@@ -5,7 +5,8 @@
 #include "../Audio/SeqMidiIO.h"    // MIDI ⇄ STEP SEQ through the LOAD/SAVE dialogs (15.8)
 #include "../Audio/Parameters.h"   // Parameters::ID for the rack
 #include "../Version.h"            // JASS::versionString() (CalVer)
-#include "../Modules/AllModules.h"  // spec-driven module descriptors (makeModuleDescriptor + Modules::*)
+#include "../Modules/ModuleBuild.h" // the one path from the modules' own files to the rack (Stories 2.5, 2.6); no spec or bind header here (P-MOD-4)
+#include "rack/ActiveRules.h"       // the layer / operand dependent activeWhen rules (selftested)
 #include <map>
 #include <memory>
 #include <vector>
@@ -31,7 +32,7 @@ static constexpr const char* kControllerHelpTitle = "CONTROLLER";
 // exist per layer; an instrument param (STEREO's outputMode, the sequencers, …) is the same for both.
 static juce::String lid (const juce::String& pre, const juce::String& id)
 {
-    return (pre.isNotEmpty() && Modules::isLayeredParamId (id)) ? pre + id : id;
+    return rack::activeRules::layerParamId (pre, id);
 }
 
 namespace EditorGeom
@@ -685,8 +686,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
             if (self == nullptr) return;
             self->setPresetName(self->processor.getCurrentPresetName());
             if (self->rackBody) self->rackBody->reloadLayoutFromState();
-            self->seqStopCursor();
-            self->percStopRing();   // 16.6
+            self->stepSeqPort.view.stopCursor();
+            self->percPort.view.stopRing();   // 16.6
             if (self->rackBody) self->rackBody->clearLayerPicks();
             self->processor.clearControllerSelection();
             self->syncControllerMark();
@@ -862,9 +863,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         // + dimmed; its stored params stay as they are for the standalone.
         if (processor.isHostedByDaw())
         {
-            if (auto* master = rackBody->moduleById ("master"))
-                master->lockForHost();
-            rackBody->setHosted (true);   // no enable writes from the editor in a DAW (see Rack::setHosted)
+            rackBody->setHosted (true);   // locks what the host owns (MASTER says so itself); no enable writes from the editor in a DAW
         }
         // Tell the rack which enable params ship "on" in the Init patch despite a declared
         // default of 0 (mirrors SynthyProcessor::resetToDefault): OSC 1..3. A zone RESET then
@@ -1284,7 +1283,7 @@ void SynthyEditor::timerCallback()
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
         // (KEYBOARD switched off ends HOLD in the processor.)
         if (processor.isHoldOn() || processor.isHoldLeftOn())   // 22.18: both sides
-            if (auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr; f != nullptr && ! f->isVisible())
+            if (auto* frame = keyboard != nullptr ? keyboard->getParentComponent() : nullptr; frame != nullptr && ! frame->isVisible())   // the keys sit in their module's frame
                 processor.endHold();
 
         // Safety sweep for the computer-key notes: a key released while JASS is NOT the foreground
@@ -1296,79 +1295,15 @@ void SynthyEditor::timerCallback()
         else
             releaseComputerKeys();
 
-        // Same idea for the STEP SEQ preview (15.3): a knob moved by the wheel or the value box
-        // never reports a drag end, so the note is closed on a timeout instead.
-        if (auditionTicks > 0 && --auditionTicks == 0)
-            stopAudition();
-
         // Show the running pattern on the keyboard (maintainer 2026-08-11): the sequencer's notes
         // bypass the keyboard state on purpose, so the display is fed from the processor's atomic.
         if (keyboard != nullptr)
             keyboard->setPatternNotes (processor.getSeqNote (0), processor.getSeqNote (1));   // 21.8: one per layer
 
-        // Step pages (16.3), the FOLLOW auto-flip: while a pattern runs and FOLLOW is latched,
-        // the shown page tracks the playhead's page. Editing wins — while the write cursor is
-        // armed the display stays with the cursor (seqSetCursor moves it), so the flip is skipped.
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)   // 21.8: each STEP SEQ its own pager
-            if (seqFollow[(size_t) l] && ! (seqCursor >= 0 && seqCursorLane == l))
-                if (const int p = seqPlayingPage (l); p >= 0 && p != seqShownPage[(size_t) l])
-                    setSeqPage (l, p, false);
-        // 16.6: so is PERC's - while its writing ring is set the page stays with the ring.
-        if (percFollow && percRing < 0)
-            if (const int p = percPlayingPage(); p >= 0 && p != percShownPage)
-                setPercPage (p, false);
-
-        // The STEP SEQ note boxes resolve their names over the root that actually sounds (15.6) —
-        // re-text them whenever that reference moves: a new latch, a stopped one, an octave shift.
-        {
-            bool moved = false;
-            for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)
-                if (const int ref = seqPitchReference (l); ref != seqRefShown[(size_t) l])
-                {
-                    seqRefShown[(size_t) l] = ref;
-                    moved = true;
-                }
-            if (moved && rackBody != nullptr)
-                rackBody->refreshNamedReadouts();
-        }
-
-        // Recording a figure (15.4): parameters are written HERE, on the message thread, from the
-        // note handleNoteOn parked — that callback runs on the audio thread for hardware MIDI.
-        // Switching STEP SEQ off ends the recording, so an armed cursor can never outlive its module.
-        for (int l = 0; l < SynthyProcessor::kNumLanes; ++l)   // 21.8: the cursor's own STEP SEQ
-        {
-            const juce::String pre = l == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-            const bool seqOnNow = *apvts.getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
-            if (seqCursor >= 0 && seqCursorLane == l)
-            {
-                // AC6 ends the recording when the module is SWITCHED — off AND on (maintainer
-                // 2026-11-23: off and on again must leave entry for sure; a step clicked to listen
-                // while the module was off had re-armed the ring, and switching on kept it, so the
-                // next key landed on that step). Being off is no reason on its own: writing a figure
-                // into a silent sequencer is a sane way to work (and the only quiet one).
-                if (seqOnLast[(size_t) l] != seqOnNow)
-                    seqStopCursor();
-                else if (const int pending = seqPendingNote.exchange (-1); pending >= 0)
-                {
-                    // 22.20: a pinned keyboard's key writes into its own layer's figure only.
-                    if (((pending & kSeqPendingFromB) == 0 || seqCursorLane == 1) && ((pending & kSeqPendingFromA) == 0 || seqCursorLane == 0))
-                        seqWriteNote (pending & 127);
-                }
-            }
-            seqOnLast[(size_t) l] = seqOnNow;
-        }
-        // 16.6: PERC's writing ring ends when PERC is switched (off or on - the STEP SEQ rule;
-        // arming it while off is allowed) and when LEN falls to or below its step.
-        {
-            const bool percOnNow = *apvts.getRawParameterValue (Parameters::ID::percOn) >= 0.5f;
-            // ...and when PERC is hidden (MODULES) or its grid is gone: an unseen ring must not
-            // keep taking the arrows, ENTER and SPACE.
-            if (percRing >= 0
-                && (percGrid == nullptr || ! percGrid->isShowing() || percOnNow != percOnLast
-                    || percRing >= (int) *apvts.getRawParameterValue (Parameters::ID::percLength)))
-                percStopRing();
-            percOnLast = percOnNow;
-        }
+        // STEP SEQ and PERC keep their own view state (StepSeqPort.h, PercPort.h): the preview's
+        // timeout, FOLLOW, the note boxes, the parked note, the end of the cursor and the ring.
+        stepSeqPort.view.tick();
+        percPort.view.tick();
 
         // A modal popup (MODULES call-out, a combo dropdown, …) grabs the keyboard focus, so
         // computer-key playing pauses while it's open. When it closes, hand focus back to the
@@ -1379,28 +1314,6 @@ void SynthyEditor::timerCallback()
             && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
             keyboard->grabKeyboardFocus();
         modalWasOpen = modalOpen;
-    }
-
-    // Story 12.6: the sample sets are preloaded on a background thread, so the SET combo has to
-    // pick up entries as they land. Edge-triggered on the set COUNT — a plain int compare per
-    // tick, and the re-list only happens while sets are still arriving (a few times at startup).
-    if (const int sets = SampleBankStore::instance().getNumSets(); sets != shownSampleSets)
-    {
-        shownSampleSets = sets;
-        if (rackBody)
-        {
-            if (auto* f = rackBody->moduleById("sampler"))
-                f->refreshCombo(Parameters::ID::samplerSet);
-            if (auto* f = rackBody->moduleById(juce::String(Modules::kLayerBPrefix) + "sampler"))   // layer B's (review)
-                f->refreshCombo(juce::String(Modules::kLayerBPrefix) + Parameters::ID::samplerSet);
-            // ...and PERC's KIT, for exactly the same reason. Without this its list stayed as it was
-            // built — at startup that is EMPTY apart from "(no kit)" — so the combo could not show
-            // the kit the patch was actually playing: the parameter pointed at a real set, the
-            // resync skipped an item index the list did not have yet, and the box kept reading
-            // "(no kit)" while the drums ran (maintainer 2026-08-11).
-            if (auto* f = rackBody->moduleById("perc"))
-                f->refreshCombo(Parameters::ID::percKit);
-        }
     }
 
     // The live feed drives the rack (AD-8): ONE timer, rack fans out to its frames.
@@ -1651,8 +1564,8 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     // A loaded preset must never sit in figure-writing mode: the cursor is state about the PREVIOUS
     // patch (armed by touching a step knob, 15.4 AC7), and the freshly loaded figure is exactly what
     // the next played key would overwrite.
-    seqStopCursor();
-    percStopRing();   // 16.6: PERC's writing ring, likewise
+    stepSeqPort.view.stopCursor();
+    percPort.view.stopRing();   // 16.6: PERC's writing ring, likewise
     // ...and PERC's STOP latch is a hand on the PREVIOUS patch's transport, like the cursor: a
     // loaded preset plays its pattern (maintainer 2026-11-29: "beim Laden eines Presets wird ein
     // gesetztes Stopp nicht zurückgesetzt"). Releasing it starts PERC on step 1.
@@ -1729,26 +1642,6 @@ void SynthyEditor::chooseMidiExport(int lane)
     });
 }
 
-// PERC's x2 (maintainer 2026-08-30): append the pattern behind itself and double LEN — the
-// classic drum-machine "same bar again, then vary the copy". Capped at kMaxSteps; short of the
-// cap it copies what still fits (a partial doubling beats a dead button), at the cap it does
-// nothing. Cells go to the PatternStore (AD-14), LEN is still a parameter.
-void SynthyEditor::doublePercPattern()
-{
-    namespace P = Parameters::ID;
-    auto& a = processor.getAPVTS();
-    auto& grid = processor.getPatterns().perc;
-    const int len    = (int) *a.getRawParameterValue(P::percLength);
-    const int newLen = juce::jmin(2 * len, (int) PercSequencer::kMaxSteps);
-    if (newLen <= len)
-        return;
-    for (int l = 0; l < PercSequencer::kLanes; ++l)
-        for (int s = 0; s + len < newLen; ++s)
-            grid.setVelocity(l, s + len, grid.velocity(l, s));   // 22.10: a recorded hit keeps its strength
-    if (auto* lp = a.getParameter(P::percLength))
-        lp->setValueNotifyingHost(lp->convertTo0to1((float) newLen));
-}
-
 // The import itself (story 15.8): the transcription becomes the running figure. Errors are as
 // LOUD as the preset path's — a file that silently does nothing teaches the user the feature
 // does not exist. Success is silent: the imported figure latches to its root and PLAYS.
@@ -1789,7 +1682,7 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
         return;
     }
     // Same hygiene as a preset load: an armed write cursor belongs to the figure that is gone.
-    seqStopCursor();
+    stepSeqPort.view.stopCursor();
 }
 
 // PERC's LOAD MIDI / SAVE MIDI (story 16.5): the same gesture as STEP SEQ's, the file a plain drum
@@ -1895,7 +1788,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
         return;
     }
     processor.setPercRecording(false);   // a take must not overdub into the loaded beat
-    percStopRing();                      // 16.6: the ring belongs to the beat that is gone
+    percPort.view.stopRing();                      // 16.6: the ring belongs to the beat that is gone
     SeqMidiIO::applyPerc(params, res);   // grid, LEN, SYNC, PERC on
     processor.holdPerc(false);           // a set STOP is released: the loaded beat plays
 
@@ -2111,106 +2004,11 @@ void SynthyEditor::retuneSoundingComputerKeys()
     }
 }
 
-// The root a step's semitone offset resolves against — for the preview, for writing by playing,
-// and for the note names in the boxes, so all three always agree with the figure itself (15.6).
-// While a figure is LATCHED that is the latched root: clicking a step then sounds exactly what the
-// running loop plays there (before, the preview stayed in the keyboard's key while the pattern ran
-// transposed — no way to build a melody by ear, maintainer 2026-08-23). Without a latch it is the
-// computer keyboard's current C, moving with the Up/Down octave keys as before.
-int SynthyEditor::seqPitchReference(int lane) const
-{
-    return processor.isSeqLatched(lane) ? processor.getSeqLatchRoot(lane) : 12 * kbBaseOctave;
-}
-
-// Sound the step that is being edited (Story 15.3). A step's value is a number of SEMITONES, so it
-// needs a reference pitch: seqPitchReference() — the root the figure actually sounds at.
-//
-// It rides its own MIDI channel. Channel 1 would be swallowed: while STEP SEQ (or the ARP) runs the
-// processor drops every channel-1 note so that only the pattern sounds — precisely the moment a
-// preview is wanted. Velocity is the 100 the sequencer itself emits, or the preview would be louder
-// than the step it previews.
-void SynthyEditor::stopAudition()
-{
-    if (auditionNote >= 0)
-        processor.getKeyboardState().noteOff(auditionChannel, auditionNote, 0.0f);
-    auditionNote  = -1;
-    auditionTicks = 0;
-}
-
-void SynthyEditor::auditionStep(int lane, int semitones, bool sounding, bool accented)
-{
-    auto& state = processor.getKeyboardState();
-    // 21.8: each layer's preview channel — the router sends it to that layer, so a step of B's
-    // STEP SEQ sounds through B, whatever the selection.
-    const int ch = SynthyProcessor::auditionChannelOf(lane);
-    if (! sounding)
-    {
-        stopAudition();
-        return;
-    }
-    const int note = juce::jlimit(0, 127, seqPitchReference(lane) + semitones);
-    if (note != auditionNote || accented != auditionAccented || ch != auditionChannel)   // accent change re-triggers too (15.2)
-    {
-        if (auditionNote >= 0)
-            state.noteOff(auditionChannel, auditionNote, 0.0f);   // re-trigger: a drag scrubs the scale
-        // 100 is what the sequencer emits for a plain step; an ACCENTED one plays hot (127),
-        // so the preview sounds exactly like the figure will (15.2).
-        state.noteOn(ch, note, accented ? 1.0f : 100.0f / 127.0f);
-        auditionNote = note;
-        auditionChannel = ch;
-        auditionAccented = accented;
-    }
-    auditionTicks = 24;   // ~0.8 s at the editor's 30 Hz — the wheel and the value box have no
-                          // drag end, and a hanging note is worse than a short one
-}
-
-// The GATE row's preview (maintainer 2026-10-10: turning a gate knob sounded a note of always the
-// same length, so the value could not be judged by ear). The step's pitch is played for gate% of
-// the step length the processor last resolved (SYNC against the tempo, or RATE) — the length the
-// figure itself will give the note. TIE and SLIDE have no second step to run into here, so they
-// sound as one full step. Always a fresh attack: hearing the length means hearing it end.
-void SynthyEditor::auditionStepGated(int lane, int semitones, bool accented, int gate)
-{
-    stopAudition();   // re-trigger: a note still sounding would just be extended
-    auditionStep(lane, semitones, true, accented);
-    const double frac  = gate >= StepPattern::kGateTie ? 1.0 : juce::jlimit(5, 100, gate) / 100.0;
-    const double hold  = frac * juce::jmax(0.02, processor.getSeqStepSeconds(lane));
-    auditionTicks = juce::jmax(1, juce::roundToInt(hold * 30.0));   // the timer runs at 30 Hz
-}
-
-// --- Writing a figure by playing it (Story 15.4) -------------------------------------------------
-// The cursor is the step the next played note lands in. It is UI state only: no parameter, nothing
-// persisted (AC9). Setting it also arms the processor, which then stops looking for a root note —
-// otherwise every key entered would restart and transpose the figure while it is being written.
-void SynthyEditor::seqSetCursor(int lane, int step)
-{
-    if (step == seqCursor && lane == seqCursorLane)
-        return;
-    if (lane != seqCursorLane)   // 21.8: one cursor — taking it into another STEP SEQ ends the old one
-    {
-        processor.setSeqRecordArmed(seqCursorLane, false);
-        seqPendingNote.store(-1);   // a note parked for the old figure must not land in the new one (review)
-    }
-    seqCursorLane = lane;
-    seqCursor = step;
-    processor.setSeqRecordArmed(lane, seqCursor >= 0);
-    if (seqCursor < 0)
-        seqPendingNote.store(-1);   // drop anything parked between the last note and the stop
-    else
-    {
-        processor.setPercRecording(false);   // 22.10: one recording at a time
-        percRing = -1;                       // 16.6: one writing ring at a time
-    }
-    // Step pages (16.3): editing wins over the playhead — the shown page follows the cursor
-    // across a 48-step boundary (a write running past page A continues visibly on page B).
-    // Not a manual page pick: FOLLOW stays latched and resumes once the cursor stops.
-    if (seqCursor >= 0)
-        setSeqPage(lane, seqCursor / StepSequencer::kPageSteps, false);
-}
-
 // Story 22.6: the controller's Record toggles step recording in the focused layer's STEP SEQ (A+B:
 // A) — the cursor on step 1, or away; its Stop takes the cursor away too. The processor only counts
 // the presses (the cursor is editor state); two Record presses inside one tick cancel out.
+// 15.12: a keyboard pinned to the layer that is not on screen, and the function pads, bring that
+// layer's STEP SEQ on screen first (StepSeqView::record) - 15.10's refusal is gone.
 void SynthyEditor::applyTransportRequests()
 {
     // 22.7: function pads first, one press at a time - each reads the state the one before left.
@@ -2233,74 +2031,107 @@ void SynthyEditor::applyTransportRequests()
         transportStopSeen = stops;
         transportRecordSeen[0] = records[0];
         transportRecordSeen[1] = records[1];
+        for (int l = 0; l < 2; ++l)
+        {
+            laneStopSeen[l]     = processor.getLaneStops (l);
+            lanePlaySeen[l]     = processor.getLanePlays (l);
+            pinnedRecordSeen[l] = processor.getPinnedRecordRequests (l);
+        }
         return;
+    }
+    // 22.25: Stop and Play of a keyboard pinned to a layer - that lane only. The processor stopped
+    // the figure already; here its write ring ends (the other lane's stays) and Play finds the root.
+    for (int l = 0; l < 2; ++l)
+    {
+        if (const int n = processor.getLaneStops (l); n != laneStopSeen[l])
+        {
+            laneStopSeen[l] = n;
+            if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == l)
+                stepSeqPort.view.stopCursor();
+        }
+        if (const int n = processor.getLanePlays (l); n != lanePlaySeen[l])
+        {
+            lanePlaySeen[l] = n;
+            playSeqLane (l);
+        }
     }
     if (stops != transportStopSeen)
     {
         transportStopSeen = stops;
-        if (seqCursor >= 0)
-            seqStopCursor();
+        if (stepSeqPort.view.cursor() >= 0)
+            stepSeqPort.view.stopCursor();
     }
     // 22.23: one counter per mark layer, A first (one cursor: B's press then acts on what A's left).
+    // 22.25: ...and one per pinned keyboard's layer (pass 1), which stops its own lane only.
+    for (int pass = 0; pass < 2; ++pass)
     for (int layer = 0; layer < 2; ++layer)
     {
-        if (records[layer] == transportRecordSeen[layer])
+        const bool pinned = pass == 1;
+        int& seen = pinned ? pinnedRecordSeen[layer] : transportRecordSeen[layer];
+        const int now = pinned ? processor.getPinnedRecordRequests (layer) : records[layer];
+        if (now == seen)
             continue;
-        const bool toggle = ((records[layer] - transportRecordSeen[layer]) & 1) != 0;
-        transportRecordSeen[layer] = records[layer];
+        const bool toggle = ((now - seen) & 1) != 0;
+        seen = now;
         // 22.10 (maintainer 2026-11-28): Record acts on the MARKED module - PERC marked: live
         // recording; otherwise step recording in STEP SEQ. 22.23: the mark is the pressing
         // keyboard's layer's, and the lane that layer (STEP SEQ, another module or none marked);
         // PERC only while it is that mark's ACTIVE module (a hidden PERC never records). Never both.
         const auto sel = processor.getControllerSelection (layer);
-        if (toggle && sel.valid && sel.active && sel.entryId == "perc")
+        if (toggle && sel.valid && sel.active && sel.entryId == percPort.moduleId)
         {
-            setPercRecording(! processor.isPercRecording());
+            percPort.view.setRecording (! processor.isPercRecording());
             continue;
         }
         if (toggle)
         {
             const int lane = layer;
-            const juce::String pre = lane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-            const bool seqOn = *processor.getAPVTS().getRawParameterValue (pre + Parameters::ID::seqOn) >= 0.5f;
-            if (seqCursor >= 0 && seqCursorLane == lane)
-                seqStopCursor();
-            else if (seqOn)
+            if (stepSeqPort.view.cursor() >= 0 && stepSeqPort.view.cursorLane() == lane)
+                stepSeqPort.view.stopCursor();
+            else
             {
                 // Recording starts from a standing transport (maintainer 2026-11-28: "muss auch
                 // gleichzeitig stoppen"): what a Stop press does, minus its cursor removal - the
                 // roots are remembered, so Play restarts the figure that was just written.
-                processor.stopSeqLatch();
-                processor.holdPerc (true);
-                seqSetCursor (lane, 0);   // a cursor in the other layer is handed over (seqSetCursor)
+                // 22.25 (maintainer 2026-12-26): from a keyboard pinned to a layer only that layer's
+                // figure stops - the other one and PERC run on, as with the function pad.
+                if (pinned)
+                    processor.stopSeqLatch (lane);
+                else
+                {
+                    processor.stopSeqLatch();
+                    processor.holdPerc (true);
+                }
+                // 15.12: a STEP SEQ that is not on screen or switched off is shown and switched on
+                // first; a cursor in the other layer is handed over (StepSeqView::setCursor).
+                stepSeqPort.view.record (lane);
+                // Switching a STEP SEQ on takes two relayouts before its lane is armed: a key held
+                // meanwhile (it played that layer's ARP) must not have started the figure (review).
+                processor.stopSeqLatch (lane);
             }
         }
     }
 }
 
-// Story 22.10: PERC live recording on / off (REC latch, or Record with PERC marked). Starting it
-// takes STEP SEQ's write cursor away - one recording at a time. The processor refuses while PERC is
-// off (the latch then stays dark and the cursor stays).
-void SynthyEditor::setPercRecording(bool on)
-{
-    if (processor.setPercRecording(on) && on && seqCursor >= 0)
-        seqStopCursor();
-}
-
 // Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
 // or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
-// nothing. STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
-// at a time stays (seqSetCursor / setPercRecording end the other).
+// PERC nothing, a STEP SEQ records (15.12). STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
+// at a time stays (the ports' writingStarted, see serveModulePorts, ends the other).
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;
-    const auto action = CP::padAction(processor.getFunctionPadState(target));
+    const auto padState = processor.getFunctionPadState(target);
+    auto action = CP::padAction(padState);
+    // 15.12 (maintainer 2026-12-26): the pad of a STEP SEQ that is switched off records, as Record
+    // does - the module is shown and switched on. PERC's pad stays as it was.
+    if (target != CP::PadTarget::Perc && padState == CP::PadState::Off)
+        action = CP::PadAction::Record;
     if (action == CP::PadAction::None)
         return;
     if (target == CP::PadTarget::Perc)
     {
-        if      (action == CP::PadAction::Record) setPercRecording(true);    // the pattern runs (22.10)
-        else if (action == CP::PadAction::Play)   setPercRecording(false);   // recording ends, PERC runs on
+        if      (action == CP::PadAction::Record) percPort.view.setRecording (true);    // the pattern runs (22.10)
+        else if (action == CP::PadAction::Play)   percPort.view.setRecording (false);   // recording ends, PERC runs on
         else                                      processor.holdPerc(true);  // the STOP latch
         return;
     }
@@ -2308,218 +2139,26 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
     if (action == CP::PadAction::Record)
     {
         processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
-        seqSetCursor(lane, 0);          // step recording from step 1
+        stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
+        processor.stopSeqLatch(lane);   // ...and nothing a held key latched while it was switched on (review)
     }
     else if (action == CP::PadAction::Play)
-    {
-        // The root it runs on, else the one it stopped on, else the one the keys were written
-        // against - so it plays what was entered.
-        const int root = CP::seqPlayRoot(processor.getSeqLatchRoot(lane), processor.getSeqResumeRoot(lane),
-                                         seqPitchReference(lane));
-        seqSetCursor(lane, -1);
-        if (! processor.isSeqLatched(lane))
-            processor.startSeqLatch(lane, root);
-    }
+        playSeqLane (lane);
     else
         processor.stopSeqLatch(lane);   // root remembered for Play
 }
 
-// --- Step pages (16.3) ---------------------------------------------------------------------------
-// The shown page is view state the ModuleFrames poll (they rebuild their step cells against the
-// new page's params); PERC's grid gets its window pushed directly. A MANUAL pick — a page button —
-// pauses FOLLOW (the Logic/Cubase catch convention): the display must never flip away under an
-// editing cursor. Re-latching FOLLOW (setFollow true) jumps to the playing page and resumes.
-int SynthyEditor::seqPlayingPage(int lane) const
+// The root it runs on, else the one it stopped on, else the one the keys were written against - so
+// it plays what was entered, also a figure that never ran. A STEP SEQ that is off plays nothing.
+void SynthyEditor::playSeqLane (int lane)
 {
-    const int s = processor.getSeqStep(lane);
-    return s >= 0 ? s / StepSequencer::kPageSteps : -1;
-}
-
-int SynthyEditor::percPlayingPage() const
-{
-    const int s = processor.getPercStep();
-    return s >= 0 ? s / PercSequencer::kPageSteps : -1;
-}
-
-void SynthyEditor::setSeqPage(int lane, int page, bool manual)
-{
-    seqShownPage[(size_t) lane] = juce::jlimit(0, StepSequencer::kMaxSteps / StepSequencer::kPageSteps - 1, page);
-    if (manual)
-        seqFollow[(size_t) lane] = false;
-}
-
-void SynthyEditor::setPercPage(int page, bool manual)
-{
-    percShownPage = juce::jlimit(0, PercSequencer::kMaxSteps / PercSequencer::kPageSteps - 1, page);
-    if (manual)
-        percFollow = false;
-    if (percGrid != nullptr)
-        percGrid->setPageOffset(percShownPage * PercSequencer::kPageSteps);
-}
-
-// Write the played note into the cursor's step and move on. The value is the offset from
-// seqPitchReference() — the SAME reference auditionStep previews with (15.3), so what a knob
-// sounds and what a key writes agree. With a latch running that means WYSIWYG: the keys played
-// into the figure are exactly the notes the figure then plays (15.6).
-void SynthyEditor::seqWriteNote(int midiNote)
-{
-    if (seqCursor < 0 || seqCursor >= StepSequencer::kMaxSteps)
+    if (! stepSeqPort.view.isOn (lane))
         return;
-    auto& fig       = processor.getPatterns().steps[(size_t) seqCursorLane];   // the figure is content (AD-14)
-    const int semis = juce::jlimit(-24, 24, midiNote - seqPitchReference(seqCursorLane));
-
-    fig.setPitch(seqCursor, semis);
-    // A written step is not a rest (AC3) — a figure entered by playing must sound without a
-    // second pass over 32 switches.
-    fig.setOn(seqCursor, true);
-
-    auditionStep(seqCursorLane, semis, true);   // hear what was just written, through 15.3's one preview path
-    seqAdvanceCursor();
-}
-
-// SPACE: this step stays silent. Skipping has to SWITCH THE STEP OFF, not merely step over it —
-// after ↺ every step is on at offset 0, so a step passed by without a word would play the root
-// rather than rest (maintainer 2026-08-11). The pitch is left alone, so switching the step back on
-// restores whatever was written there before.
-void SynthyEditor::seqSkipStep()
-{
-    if (seqCursor < 0)
-        return;
-    processor.getPatterns().steps[(size_t) seqCursorLane].setOn(seqCursor, false);
-    seqAdvanceCursor();
-}
-
-// ENTER / Shift+ENTER (15.9): SPACE's counterpart - this step plays, with the note it keeps, and
-// the cursor moves on. ENTER makes it plain (an accented step loses its accent - no other key
-// removes one), Shift+ENTER accented. Pitch and GATE stay as they are. The accent is written
-// before the switch, as the corner switch does, so the audio thread never plays a stale accent.
-// The preview is the gated one: a fresh attack at the step's own length, so two neighbouring
-// steps on the same pitch sound as two notes, not one long one.
-void SynthyEditor::seqKeepStep(bool accent)
-{
-    if (seqCursor < 0 || seqCursor >= StepSequencer::kMaxSteps)
-        return;
-    auto& fig = processor.getPatterns().steps[(size_t) seqCursorLane];
-    fig.setAccent(seqCursor, accent);
-    fig.setOn(seqCursor, true);
-    auditionStepGated(seqCursorLane, fig.pitch(seqCursor), accent, fig.gate(seqCursor));
-    seqAdvanceCursor();
-}
-
-// Next step — past LEN back to step 1 (maintainer test 2026-12-14: a figure is a loop, the second
-// pass writes on; ESC ends the writing). Before, it stopped after LEN (15.4 AC6).
-void SynthyEditor::seqAdvanceCursor()
-{
-    if (seqCursor < 0)
-        return;
-    const juce::String pre = seqCursorLane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-    const int len  = (int) *processor.getAPVTS().getRawParameterValue(pre + Parameters::ID::seqLength);
-    const int next = seqCursor + 1;
-    seqSetCursor(seqCursorLane, (next >= len || next >= StepSequencer::kMaxSteps) ? 0 : next);
-}
-
-// --- PERC's writing ring (Story 16.6) -------------------------------------------------------------
-// One cell the keys edit: its lane is the selected lane (percLane - the knobs below edit it too),
-// its step lives here. Set by Shift + click on a cell; ENTER / Shift + ENTER / SPACE write and move
-// on, BACKSPACE takes back, the arrows move it, ESC ends it. One ring in the rack: setting this one
-// ends STEP SEQ's cursor (and seqSetCursor ends this one). REC is left alone - both write the same
-// lock-free cells.
-void SynthyEditor::percSetRing(int step)
-{
-    percRing = step < 0 ? -1 : juce::jlimit(0, PercSequencer::kMaxSteps - 1, step);
-    if (percRing < 0)
-        return;
-    if (seqCursor >= 0)
-        seqStopCursor();
-    percRingReveal();
-}
-
-int SynthyEditor::percRingLane() const
-{
-    return juce::jlimit(0, PercSequencer::kLanes - 1,
-                        juce::roundToInt(processor.getAPVTS().getRawParameterValue(Parameters::ID::percLane)->load()) - 1);
-}
-
-// The page follows the ring (not a manual pick: FOLLOW stays latched and resumes when the ring
-// ends), and so does the shown half - also after a half arrow or a page button looked elsewhere.
-void SynthyEditor::percRingReveal()
-{
-    if (percRing < 0)
-        return;
-    setPercPage(percRing / PercSequencer::kPageSteps, false);
-    if (percGrid != nullptr)
-    {
-        percGrid->showHalfOf(percRingLane());
-        percGrid->repaint();
-    }
-}
-
-// ENTER (127), Shift + ENTER (64) or SPACE (0): the ring's cell gets that strength and the ring moves
-// one step on; past LEN back to step 1 (STEP SEQ's rule; ESC ends it). A hit set is heard as it will
-// play - the soft one softer only while VEL plays strengths; a rest is silent.
-void SynthyEditor::percRingWrite(int velocity)
-{
-    if (percRing < 0)
-        return;
-    const int lane = percRingLane();
-    processor.getPatterns().perc.setVelocity(lane, percRing, velocity);
-    if (velocity > 0)
-    {
-        const bool velOn = processor.getAPVTS().getRawParameterValue(Parameters::ID::percVel)->load() > 0.5f;
-        processor.auditionPercLane(lane, velOn ? velocity : 127);
-    }
-    const int len  = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
-    const int next = percRing + 1;
-    percSetRing((next >= len || next >= PercSequencer::kMaxSteps) ? 0 : next);
-    if (percGrid != nullptr)
-        percGrid->repaint();
-}
-
-// The ring's keys besides ENTER (which keyPressed takes before HOLD). Called only while the ring is
-// set. ↑ / ↓ are the one exception to the octave rule (maintainer 2026-12-14): they move the ring
-// between the lanes - selecting the lane as a click on its name does, without its sound - and are
-// always taken here, also on lane 1 / 8 where they go nowhere.
-bool SynthyEditor::percRingKey(const juce::KeyPress& key)
-{
-    if (key == juce::KeyPress::escapeKey)
-    {
-        percStopRing();
-        if (percGrid != nullptr) percGrid->repaint();
-        return true;
-    }
-    if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
-    {
-        const int lane = percRingLane();
-        const int to   = lane + (key == juce::KeyPress::upKey ? -1 : 1);
-        if (to >= 0 && to < PercSequencer::kLanes && percGrid != nullptr)
-            percGrid->selectLane(to);
-        percRingReveal();
-        return true;
-    }
-    if (key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey)
-    {
-        const int len = (int) *processor.getAPVTS().getRawParameterValue(Parameters::ID::percLength);
-        const int last = juce::jlimit(0, PercSequencer::kMaxSteps - 1, len - 1);
-        percSetRing(juce::jlimit(0, last, percRing + (key == juce::KeyPress::rightKey ? 1 : -1)));
-        return true;
-    }
-    if (key == juce::KeyPress::backspaceKey)
-    {
-        if (percRing > 0)
-        {
-            percSetRing(percRing - 1);
-            processor.getPatterns().perc.setVelocity(percRingLane(), percRing, 0);
-        }
-        percRingReveal();
-        return true;
-    }
-    if (key == juce::KeyPress::spaceKey)
-    {
-        spaceKeyDown = true;   // a SPACE held on after the ring ends must not stop a latch or pluck
-        percRingWrite(0);
-        return true;
-    }
-    return false;
+    const int root = ControllerProfiles::seqPlayRoot (processor.getSeqLatchRoot (lane), processor.getSeqResumeRoot (lane),
+                                                      stepSeqPort.view.pitchReference (lane));
+    stepSeqPort.view.setCursor (lane, -1);
+    if (! processor.isSeqLatched (lane))
+        processor.resumeSeqLatch (lane, root);   // back in at once, on the drums' grid
 }
 
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from
@@ -2527,14 +2166,14 @@ bool SynthyEditor::percRingKey(const juce::KeyPress& key)
 // the message thread. Our own preview channel and the HOLD drone are not played notes.
 void SynthyEditor::handleNoteOn(juce::MidiKeyboardState*, int midiChannel, int midiNote, float)
 {
-    if (seqCursor < 0)
+    if (! stepSeqPort.view.isArmed())
         return;
     if (midiChannel == SynthyProcessor::kAuditionChannel || midiChannel == SynthyProcessor::kAuditionChannelB
         || midiChannel == SynthyProcessor::kDroneChannel)
         return;
     // 22.20: a pinned keyboard's key is marked - the timer writes it into its own layer's figure only.
     const int pin = processor.pinOfChannel (midiChannel);
-    seqPendingNote.store((midiNote & 127) | (pin == SynthyProcessor::kPinB ? kSeqPendingFromB : pin == SynthyProcessor::kPinA ? kSeqPendingFromA : 0));
+    stepSeqPort.view.noteParked (midiNote, pin == SynthyProcessor::kPinB ? 1 : pin == SynthyProcessor::kPinA ? 0 : -1);
 }
 
 void SynthyEditor::handleNoteOff(juce::MidiKeyboardState*, int, int, float) {}
@@ -2637,20 +2276,18 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // the writing, and the next auto-repeat must not then toggle HOLD.
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
-        && seqCursor >= 0)
+        && stepSeqPort.view.enter (mods.isShiftDown(), holdKeyDown))   // holdKeyDown: this is the held key's repeat (15.11)
     {
         holdKeyDown = true;
-        seqKeepStep(mods.isShiftDown());
         return true;
     }
     // 16.6: PERC's writing ring takes ENTER the same way - a hit at full strength (Shift: a soft
     // one, 64) and on to the next step; holdKeyDown for the same auto-repeat reason.
     if (key.getKeyCode() == juce::KeyPress::returnKey
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
-        && percRing >= 0)
+        && percPort.view.enter (mods.isShiftDown()))
     {
         holdKeyDown = true;
-        percRingWrite(mods.isShiftDown() ? 64 : 127);
         return true;
     }
     // Story 22.17: Enter switches KEYBOARD's HOLD on and off, without reaching for the mouse
@@ -2662,7 +2299,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         && ! (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown())
         && ! processor.isHostedByDaw())
     {
-        auto* f = rackBody ? rackBody->moduleById ("keyboard") : nullptr;
+        auto* f = keyboard != nullptr ? keyboard->getParentComponent() : nullptr;   // the keys' module frame
         const bool kbOn = processor.getAPVTS().getRawParameterValue (Parameters::ID::keyboardOn)->load() > 0.5f;
         if (f != nullptr && f->isVisible() && kbOn)
         {
@@ -2684,42 +2321,20 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
         helpPanel->setVisible(false);
         return true;
     }
-    // ESC ends figure-writing (15.4). Entry is cheap by design — every touch of a step knob moves
-    // the cursor there (AC7) — but until now the only exits were writing past the pattern's end or
-    // switching the module off. Tuning a step by ear left the sequencer armed indefinitely, with
-    // every played key overwriting the figure. ESC is the universal "stop editing" key.
-    if (key == juce::KeyPress::escapeKey && seqCursor >= 0)
+    // While a figure is being written (15.4) the cursor's keys belong to STEP SEQ: ESC ends the
+    // writing, LEFT / RIGHT move the cursor, BACKSPACE takes back, SPACE is a rest (StepSeqPort.h).
+    // After the help panel's ESC above; a SPACE taken is remembered (16.6, see below).
+    if (stepSeqPort.view.key (key, key == juce::KeyPress::spaceKey && spaceKeyDown))   // a held SPACE's repeat (15.11)
     {
-        seqStopCursor();
+        if (key == juce::KeyPress::spaceKey) spaceKeyDown = true;
         return true;
     }
-    // 16.6: PERC's writing ring - ESC, the four arrows, BACKSPACE, SPACE. Before the octave keys
-    // (↑ / ↓ move the ring between the lanes while it is set) and before every other SPACE meaning.
-    if (percRing >= 0 && percRingKey(key))
-        return true;
-    // ← / → move the write cursor without touching the figure (15.6): step back to fix a slip,
-    // step forward to leave steps as they are. Like SPACE, the keys are only claimed while a
-    // figure is being written — outside of that they keep whatever meaning they have elsewhere.
-    if ((key == juce::KeyPress::leftKey || key == juce::KeyPress::rightKey) && seqCursor >= 0)
+    // 16.6: PERC's writing ring - ESC, the four arrows, BACKSPACE, SPACE (PercPort.h). Before the
+    // octave keys (UP / DOWN move the ring between the lanes while it is set) and before every
+    // other SPACE meaning. Cursor and ring exclude each other, so the order of the two is free.
+    if (percPort.view.key (key))
     {
-        const juce::String pre = seqCursorLane == 0 ? juce::String() : juce::String (Modules::kLayerBPrefix);
-        const int len  = (int) *processor.getAPVTS().getRawParameterValue(pre + Parameters::ID::seqLength);
-        const int last = juce::jmin(len, (int) StepSequencer::kMaxSteps) - 1;
-        const int dir  = (key == juce::KeyPress::rightKey) ? 1 : -1;
-        seqSetCursor(seqCursorLane, juce::jlimit(0, last, seqCursor + dir));
-        return true;
-    }
-    // Backspace takes back the last entry: cursor back one step AND that step switched off. The
-    // pitch survives (the SPACE rule), so re-writing or re-enabling the step restores it. On the
-    // first step there is nothing to take back — the key is consumed, nothing changes.
-    if (key == juce::KeyPress::backspaceKey && seqCursor >= 0)
-    {
-        if (seqCursor > 0)
-        {
-            const int prev = seqCursor - 1;
-            seqSetCursor(seqCursorLane, prev);
-            processor.getPatterns().steps[(size_t) seqCursorLane].setOn(prev, false);
-        }
+        if (key == juce::KeyPress::spaceKey) spaceKeyDown = true;   // a SPACE held on after the ring ends must not stop a latch or pluck
         return true;
     }
     // Up / Down arrows shift the computer-keyboard octave. (Moved off z/x — those are now note keys,
@@ -2746,15 +2361,6 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
             rackBody->refreshNamedReadouts();
         return true;
     }
-    // While a figure is being recorded (15.4) SPACE means "leave this step empty and move on".
-    // It takes precedence over the Karplus pluck below: during recording the whole keyboard is a
-    // writing surface, and a rest is the one thing no note key can express.
-    if (key == juce::KeyPress::spaceKey && seqCursor >= 0)
-    {
-        spaceKeyDown = true;   // 16.6: see below
-        seqSkipStep();
-        return true;
-    }
     // 16.6: a SPACE still held after its ring ended (ESC, a STEP SEQ knob touch ...) - its
     // auto-repeat must not then stop a latched figure, pluck the string or reach the host.
     if (key == juce::KeyPress::spaceKey && spaceKeyDown)
@@ -2778,7 +2384,7 @@ bool SynthyEditor::keyPressed(const juce::KeyPress& key)
     // visibly presses too (its onClick calls pluckString); fall back to the direct call.
     if (key == juce::KeyPress::spaceKey)
     {
-        if (auto* f = rackBody ? rackBody->moduleById("stringkarplus") : nullptr)
+        if (auto* f = rackBody ? rackBody->moduleById (karplusPort.moduleId) : nullptr)   // the id the module registered
             f->clickFirstAction();
         else
             processor.pluckString();
@@ -3263,12 +2869,118 @@ void SynthyEditor::mouseDown(const juce::MouseEvent& e)
                     });
 }
 
+// The editor's module host (Story 2.5): what a module's bind hook may ask for. One per layer. It is
+// generic - no module is named here; the ports modules declare are served in findPort.
+namespace
+{
+    struct EditorModuleHost final : ModuleHost
+    {
+        EditorModuleHost (SynthyProcessor& p, juce::OwnedArray<juce::Component>& o, juce::String layer)
+            : processor (p), owned (o), pre (std::move (layer)) {}
+        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
+        juce::String layerPrefix() const override            { return pre; }
+        bool hostedByDaw() const override                    { return processor.wrapperType != juce::AudioProcessor::wrapperType_Standalone; }
+        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
+
+        SynthyProcessor& processor;
+        juce::OwnedArray<juce::Component>& owned;
+        juce::String pre;
+    };
+}
+
+// The instrument's side of the ports the modules declare in their own files (KarplusPort.h,
+// StepSeqPort.h, ...): what only the editor or the processor can do. A module asks its host for its
+// port; the host knows no module, and no module is assembled or reached by its id here.
+void SynthyEditor::serveModulePorts()
+{
+    karplusPort.pluck         = [this] { processor.pluckString(); };
+    presetBankPort.loadSlot   = [this] (int i) { triggerPresetSlot (i); };
+    presetBankPort.assignSlot = [this] (int i) { assignPresetSlot (i); };
+    presetBankPort.resetBank  = [this] { resetPresetBank(); };
+    capturePort.capture       = &processor.getWaveformCapture();
+    keyboardPort.keyboard     = keyboard.get();
+    keyboardPort.wheels       = wheels.get();
+    keyboardPort.setHold      = [this] (bool on) { processor.setHold (on); };
+    keyboardPort.isHoldOn     = [this] { return processor.isHoldOn(); };
+    // STEP SEQ and PERC own their view state (cursor, ring, pages - StepSeqPort.h, PercPort.h); this is
+    // what they ask the instrument for. The dialogs stay here: one file chooser, the help language.
+    stepSeqPort.apvts           = &processor.getAPVTS();
+    stepSeqPort.pattern         = [this] (int lane) -> StepPattern& { return processor.getPatterns().steps[(size_t) lane]; };
+    stepSeqPort.playingStep     = [this] (int lane) { return processor.getSeqStep (lane); };
+    stepSeqPort.stepSeconds     = [this] (int lane) { return processor.getSeqStepSeconds (lane); };
+    stepSeqPort.isLatched       = [this] (int lane) { return processor.isSeqLatched (lane); };
+    stepSeqPort.latchRoot       = [this] (int lane) { return processor.getSeqLatchRoot (lane); };
+    stepSeqPort.setRecordArmed  = [this] (int lane, bool on) { processor.setSeqRecordArmed (lane, on); };
+    stepSeqPort.noteOn          = [this] (int ch, int note, float vel) { processor.getKeyboardState().noteOn (ch, note, vel); };
+    stepSeqPort.noteOff         = [this] (int ch, int note) { processor.getKeyboardState().noteOff (ch, note, 0.0f); };
+    stepSeqPort.auditionChannel = [] (int lane) { return SynthyProcessor::auditionChannelOf (lane); };
+    stepSeqPort.baseOctave      = [this] { return kbBaseOctave; };
+    stepSeqPort.refreshReadouts = [this] { if (rackBody != nullptr) rackBody->refreshNamedReadouts(); };
+    stepSeqPort.loadMidi        = [this] (int lane) { chooseMidiImport (lane); };
+    stepSeqPort.saveMidi        = [this] (int lane) { chooseMidiExport (lane); };
+    // One writing surface in the rack: a cursor ends PERC's recording (22.10) and its ring (16.6) ...
+    stepSeqPort.writingStarted  = [this] { processor.setPercRecording (false); percPort.view.stopRing(); };
+    stepSeqPort.growLength      = [this] (int lane) { return processor.growSeqLength (lane); };   // 15.11
+    // 15.12: Record for a STEP SEQ that is not on screen. The layer view follows the recorded layer
+    // (A <-> B - the LAYERS selection, as a press on it); the A+B view stays and switches the module's
+    // A | B. The rack is moved here and now: the tick would only do it after the ring was refused.
+    stepSeqPort.bringOnScreen   = [this] (int lane)
+    {
+        if (rackBody == nullptr) return;
+        if (const int focus = processor.getLayerFocus(); focus != 2 && focus != lane)
+            if (auto* p = processor.getAPVTS().getParameter (Parameters::ID::layerFocus))
+            {
+                p->beginChangeGesture();
+                p->setValueNotifyingHost (p->convertTo0to1 ((float) lane));
+                p->endChangeGesture();
+            }
+        rackBody->setLayerView (processor.getLayerFocus());
+        rackBody->revealAfterLayerLoad();   // on means shown, in the layer it is on in
+        rackBody->pickLayer (stepSeqPort.moduleId, lane == 1);
+    };
+    percPort.apvts              = &processor.getAPVTS();
+    percPort.pattern            = &processor.getPatterns().perc;
+    percPort.playingStep        = [this] { return processor.getPercStep(); };
+    percPort.auditionLane       = [this] (int lane, int velocity) { processor.auditionPercLane (lane, velocity); };
+    percPort.isRecording        = [this] { return processor.isPercRecording(); };
+    percPort.setRecording       = [this] (bool on) { return processor.setPercRecording (on); };
+    percPort.hold               = [this] (bool on) { processor.holdPerc (on); };
+    percPort.isHeld             = [this] { return processor.isPercHeld(); };
+    percPort.loadMidi           = [this] { choosePercMidiImport(); };
+    percPort.saveMidi           = [this] { choosePercMidiExport(); };
+    // ... and a ring or an accepted recording ends STEP SEQ's cursor.
+    percPort.writingStarted     = [this] { if (stepSeqPort.view.cursor() >= 0) stepSeqPort.view.stopCursor(); };
+    for (auto* h : { moduleHostA.get(), moduleHostB.get() })
+    {
+        h->serve (&stepSeqPort); h->serve (&percPort);
+        h->serve (&karplusPort); h->serve (&layersPort); h->serve (&presetBankPort);
+        h->serve (&capturePort); h->serve (&keyboardPort);
+    }
+}
+
+// PRESETS' F1..F12 assignments are a file of the installation, not of the module: read after the
+// rack is built, with the handles the modules registered in their ports.
+void SynthyEditor::loadPresetBank()
+{
+    // What the modules registered in their ports: the typed handles the key routing uses.
+    layerSelector = layersPort.selector;      // keys 1 / 2 press its buttons
+    presetBank    = presetBankPort.panel;     // F1..F12
+    // PRESETS: the 12 assignments are a file of the installation, not of the module. Self-heal a
+    // pre-existing bank where one preset sits on several keys (possible before the uniqueness rule):
+    // keep the first, clear the rest.
+    presetSlots = PresetIO::loadPresetBanks();
+    bool deduped = false;
+    for (int a = 0; a < (int) presetSlots.size(); ++a)
+        if (presetSlots[(size_t) a].isNotEmpty())
+            for (int b = a + 1; b < (int) presetSlots.size(); ++b)
+                if (presetSlots[(size_t) b] == presetSlots[(size_t) a])
+                { presetSlots[(size_t) b].clear(); deduped = true; }
+    if (deduped) PresetIO::savePresetBanks(presetSlots);
+    if (presetBank != nullptr) presetBank->setAllAssignments(presetSlots);
+}
+
 void SynthyEditor::buildRack()
 {
-    // TEMP (Story 1.3): a throwaway population to verify the grid engine, zone headers
-    // and shared look at the fixed 1920×1200 target. It mirrors the mockup census
-    // (≈10×S, 6×M, 4×L) and binds REAL Parameters::ID values so the frames' APVTS
-    // attachments resolve. Story 1.5 replaces this with the real module descriptors.
     using namespace rack;
     auto& apvts = processor.getAPVTS();
     // MASTER BUS is the top row (first zone), then the three main zones below it.
@@ -3277,1067 +2989,21 @@ void SynthyEditor::buildRack()
                                  Rack::Zone::Modulation, Rack::Zone::Processing,
                                  Rack::Zone::Visualization, Rack::Zone::Input });
 
-    namespace P = Parameters::ID;
-
-    // Per-generator PAN gating (Epic 10 follow-up). In Mono and Pseudo-Stereo the voice renders
-    // SINGLE-channel — positionToGains collapses to gain 1.0 and the pan VALUE is never read — so
-    // every PAN knob is inert in those two modes. Left looking live it actively misleads, because PAN
-    // is the one control that makes Stereo-Pan / Binaural / Kunstkopf differ from each other at all:
-    // with every generator centred those three modes render identical mono, since there is no
-    // direction to place. So grey the knobs out where they do nothing. Applied centrally on the way
-    // into the rack, which also covers the hand-built bodies (KARPLUS, WAVETABLE) and any PAN
-    // parameter added later; an explicit per-knob predicate (STEREO's WIDTH/TIME) is never overwritten.
-    auto* outModeRaw = apvts.getRawParameterValue (P::outputMode);
-    auto panKnobsActive = [outModeRaw]
+    // Every module is complete in its own files (spec + bind, P-MOD-4) and reaches the rack down
+    // one path, Modules::buildRack. Nothing of a module is assembled here: this function creates the
+    // rack, gives it the two layer hosts and hands on what the modules built.
+    moduleHostA = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String());
+    moduleHostB = std::make_unique<EditorModuleHost> (processor, rackOwned, juce::String (Modules::kLayerBPrefix));
+    serveModulePorts();
+    // Layer A's frames in Modules::rackOrder() - the seed layout for a module a layout file does not
+    // know - then layer B's patch modules: placed by A's layout entry, shown while B is focused.
+    Modules::buildRack (*moduleHostA, *moduleHostB, [this] (rack::ModuleDescriptor d, const ModuleSpec& spec, bool layerB)
     {
-        const int m = (int) outModeRaw->load();
-        return m != (int) OutputMode::Mono && m != (int) OutputMode::PseudoStereo;
-    };
-    // AD-16 (Story 21.6): two frame sets for the PATCH modules. Every patch module below is built
-    // by a `patch` builder: it runs once now for layer A (pre = "") and once more at the end of
-    // this function for layer B (pre = "b"), where `lid(pre, id)` prefixes the patch params and
-    // leaves instrument params (STEREO's outputMode, …) alone. Lambdas that read a param at run
-    // time capture `pre` BY VALUE, so A's frames keep A's ids after B's pass. B's frames go to
-    // Rack::addLayerBModule: placed by A's layout entry, shown while B is focused.
-    juce::String pre;
-    std::vector<std::function<void()>> patchBuilders;
-    auto patch = [&patchBuilders] (std::function<void()> build) { build(); patchBuilders.push_back (std::move (build)); };
-    auto LS = [&pre] (ModuleSpec m)   // a patch module's spec with layer B's ids
-    {
-        if (pre.isEmpty() || ! m.layered) return m;
-        for (auto& p : m.params) p.id = lid (pre, p.id);
-        if (m.enableParamId.isNotEmpty()) m.enableParamId = lid (pre, m.enableParamId);
-        for (auto& id : m.bodyOrder) if (id.isNotEmpty() && ! id.startsWith ("step:")) id = lid (pre, id);
-        return m;
-    };
-
-    auto addRackModule = [this, panKnobsActive, &pre] (ModuleDescriptor d)
-    {
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob> (&el))
-                if (k->activeWhen == nullptr && k->paramId.endsWith ("Pan"))
-                    k->activeWhen = panKnobsActive;
-        if (pre.isEmpty())
-        {
-            rackBody->addModule (std::move (d));
-            return;
-        }
-        const auto aId = d.id;                      // layer B: same module, "b" id, A's help,
-        if (d.helpId.isEmpty()) d.helpId = aId;     // placed by A's layout entry
-        d.id = pre + aId;
-        rackBody->addLayerBModule (aId, std::move (d));
-    };
-
-    // small builders to keep the descriptor list readable
-    auto K = [](juce::String id, juce::String lbl) { return Knob{ std::move(id), std::move(lbl) }; };
-    auto C = [](juce::String id, juce::String lbl, juce::StringArray items)
-             { return Combo{ std::move(id), std::move(lbl), std::move(items) }; };
-    // Story 1.4 (verification wiring; folded into the real descriptors in 1.5/2.2):
-    // a knob tagged as an LFO ring target …
-    auto Kmod = [](juce::String id, juce::String lbl, ModTarget mt)
-             { Knob k{ std::move(id), std::move(lbl) }; k.modTarget = mt; return k; };
-    // (Kfreq — the FREQ display-transform helper — is now in OscSpecs.h via freqDisplay.)
-
-    // A free-running knob is meaningless while its module is tempo-synced: SYNC other than "Free"
-    // means the division decides and the DSP ignores the knob entirely. Grey it out instead of
-    // leaving it sitting there looking live (user 2026-08-10) - the same treatment STEREO's
-    // WIDTH/TIME get outside Pseudo-Stereo. Index 0 is "Free" (SyncDivision::kNames), so the knob
-    // is active exactly when the index is 0.
-    auto greyWhenSynced = [&apvts] (ModuleDescriptor& d, const juce::String& knobId,
-                                    const juce::String& syncParamId)
-    {
-        auto* sync = apvts.getRawParameterValue (syncParamId);
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob> (&el))
-                if (k->paramId == knobId)
-                    k->activeWhen = [sync] { return sync != nullptr && (int) sync->load() == 0; };
-    };
-
-    auto add = [&](Rack::Zone zone, SizeClass sc, ModuleType type, juce::String title,
-                   juce::String enableParam, std::vector<BodyElement> body,
-                   std::function<void()> onReset = {}, bool visualOnly = false,
-                   bool defaultVisible = true)
-    {
-        ModuleDescriptor d;
-        d.sizeClass = sc; d.type = type; d.visualOnly = visualOnly;
-        d.defaultVisible = defaultVisible;   // false = hidden until switched on (stock rack = Init set)
-        // Stable slug from the title (e.g. "OSC 1" -> "osc1") — the RackLayout key for
-        // show/hide + drag-drop (AD-10). Derived once here so every module gets one.
-        d.id = title.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
-        d.title = std::move(title);
-        d.defaultZone = zone;   // AD-10: zone declared on the descriptor
-        d.enableParam = std::move(enableParam); d.body = std::move(body);
-        d.onReset = std::move(onReset);   // extra non-param reset (e.g. scope time-base)
-        addRackModule(std::move(d));
-    };
-
-
-    // ---- MASTER BUS (top row; PROTOTYPE: decisions A+B) ----
-    // Stereo becomes a normal module whose Enable IS stereoOn (no special-case header
-    // chrome); Master is the new XS class (a single knob). Demonstrates "everything is a
-    // module" before we formalise FR14 / the XS size class via correct-course.
-    // COMPRESSOR: master-bus glue (runs on the summed mix in processBlock). id "compressor".
-    // MASTER BUS — spec-driven (Modules::*). See Source/Modules/*Specs.h.
-    // PRESETS quick-access bank (F1..F12): a custom panel the editor owns (like the scope/keyboard),
-    // injected as a Display. The 12 slot assignments are a GLOBAL app setting (PresetIO), not
-    // per-preset; they are loaded here and re-persisted whenever a slot is (re)assigned. Added
-    // FIRST so it is the left-most MASTER BUS module (it is left-aligned; the others hug the right).
-    {
-        auto* panel = new PresetBankPanel();
-        presetBank = panel;
-        rackOwned.add(panel);
-        presetSlots = PresetIO::loadPresetBanks();
-        // Defensive: enforce uniqueness in case the file ever holds duplicates (hand-edited / older).
-        // Keep the first occurrence, clear later ones; self-heal the file if anything changed.
-        bool deduped = false;
-        for (int a = 0; a < (int) presetSlots.size(); ++a)
-            if (presetSlots[(size_t) a].isNotEmpty())
-                for (int b = a + 1; b < (int) presetSlots.size(); ++b)
-                    if (presetSlots[(size_t) b] == presetSlots[(size_t) a])
-                    { presetSlots[(size_t) b].clear(); deduped = true; }
-        if (deduped) PresetIO::savePresetBanks(presetSlots);
-        panel->setAllAssignments(presetSlots);
-        panel->onLoadSlot   = [this](int i) { triggerPresetSlot(i); };
-        panel->onAssignSlot = [this](int i) { assignPresetSlot(i); };
-        // The module's ↺ restores the factory F-key bank — the bank is this module's content,
-        // and the header RESET reaches it through the sum of all module resets.
-        add(Rack::Zone::MasterBus, SizeClass::W8H1, ModuleType::Processor, "PRESETS",
-            P::presetBankOn, { Display{ panel, 8 } }, [this] { resetPresetBank(); });
-    }
-
-    addRackModule(makeModuleDescriptor(Modules::compressor()));
-    // STEREO — spec-driven; the editor injects the per-knob relevance predicates (they read apvts
-    // atomics, which a static spec can't capture). WIDTH/TIME drive the Haas widener, which ONLY
-    // runs in Pseudo-Stereo; ROOM drives the Kunstkopf early-reflection stage (Story 10.4), which
-    // ONLY runs in Kunstkopf — in every other output mode the DSP ignores them, so the knobs are
-    // greyed out there instead of sitting there looking live.
-    {
-        auto d = makeModuleDescriptor(Modules::stereo());
-        auto* mode = apvts.getRawParameterValue (P::outputMode);
-        auto pseudoOnly    = [mode] { return (int) mode->load() == (int) OutputMode::PseudoStereo; };
-        auto kunstkopfOnly = [mode] { return (int) mode->load() == (int) OutputMode::Kunstkopf; };
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob> (&el))
-            {
-                if (k->paramId == P::stereoWidth || k->paramId == P::stereoTime)
-                    k->activeWhen = pseudoOnly;
-                else if (k->paramId == P::hrtfRoom)
-                    k->activeWhen = kunstkopfOnly;
-            }
-        addRackModule(std::move(d));
-    }
-    addRackModule(makeModuleDescriptor(Modules::master()));
-
-    // LAYERS (AD-16, Story 21.6; maintainer 2026-11-16: "der Layer Block ist ein Modul und gehört
-    // auf den MasterBus") — an instrument module: which layer the rack edits (A, B or both =
-    // linked editing), B ON, LAYER/SPLIT with the split point (+ LEARN: the next played key), each
-    // layer's level and balance. Loading a preset into a layer is the header's LOAD, which follows
-    // the A/B selection (maintainer 2026-11-16) — no extra load/copy buttons here. No module
-    // enable: A's level and the selection matter with B off too, so nothing here may dim.
-    {
-        ModuleDescriptor d;
-        d.id = "layers"; d.title = "LAYERS";
-        d.pinnedOnReset = true;   // back on screen after every reset (maintainer 2026-11-16)
-        d.sizeClass = SizeClass::W10H1; d.type = ModuleType::Processor;
-        d.defaultZone = Rack::Zone::MasterBus;
-        auto* selector = new LayerSelector (apvts);
-        selector->getProperties().set ("noControllerTouch", true);   // 22.23: switching the view marks nothing
-        rackOwned.add (selector);
-        layerSelector = selector;   // keys 1 / 2 press its buttons
-        Knob split = K (P::splitNote, "SPLIT");
-        split.alwaysFine = true;   // a key is aimed at, one semitone at a time (maintainer 2026-11-16)
-        split.textFromValue = [] (double v) { return juce::MidiMessage::getMidiNoteName (juce::roundToInt (v), true, true, 4); };
-        split.tooltipFromValue = [] (double v)
-        {
-            const int n = juce::roundToInt (v);
-            return juce::MidiMessage::getMidiNoteName (n, true, true, 4) + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (n)
-                 + " - keys below go to B";
-        };
-        Knob aPan = K (P::layerAPan, "A PAN"), bPan = K (P::layerBPan, "B PAN");
-        aPan.activeWhen = [] { return true; };   // a layer balance is not a generator PAN: never gated by the output mode
-        bPan.activeWhen = [] { return true; };
-        d.body = {
-            Display { selector, 2 },
-            split,   // MODE is gone (maintainer 2026-11-23): A / B / A+B say what plays, SPLIT on the keyboard splits
-            K (P::layerALevel, "A LVL"), aPan,
-            K (P::layerBLevel, "B LVL"), bPan,
-        };
-        addRackModule (std::move (d));
-    }
-
-    // 21.15: while a CROSS MOD RATIO is set, the SRC runs at DEST x ratio, not at its own FREQ - greyed,
-    // by the voice's own rule (OSC 1's FREQ still tunes SUB: accepted, see the help). src: 0..2 = OSC 1-3, 3 = WAVETABLE (the SRC choice order).
-    auto freqActive = [&apvts] (const juce::String& layerPrefix, int src) -> std::function<bool()>
-    {
-        auto* on    = apvts.getRawParameterValue(lid(layerPrefix, P::mixModeOn));
-        auto* selA  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcA));
-        auto* selB  = apvts.getRawParameterValue(lid(layerPrefix, P::mixSrcB));
-        auto* ratio = apvts.getRawParameterValue(lid(layerPrefix, P::mixRatio));
-        auto* mode  = apvts.getRawParameterValue(lid(layerPrefix, P::mixMode));
-        return [on, selA, selB, ratio, mode, src]
-        {
-            return ! ((int) selA->load() == src
-                      && mixRatioDrivesSrc(on->load() > 0.5f, (MixMode) (int) mode->load(), src, (int) selB->load(), (int) ratio->load()));
-        };
-    };
-
-    // ---- GENERATORS ----
-    // OSC 1-3 — spec-driven (OscSpecs.h). FREQ display-transform + AMP ring come from the spec.
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    for (int i = 1; i <= 3; ++i)
-    {
-        // 21.10: the SuperSaw is always seven saws (VOICES greyed); MIX only acts on the SuperSaw.
-        // 21.11: ROUND softens corners - the sine has none, so ROUND is greyed there.
-        // 21.2: WIDTH is greyed like every generator PAN in Mono / Pseudo-Stereo, where it does nothing.
-        // DUAL works on every wave, the SuperSaw included (2026-12-18).
-        auto d = makeModuleDescriptor(LS(Modules::osc(i)));
-        auto* wave = apvts.getRawParameterValue(lid(pre, P::oscWave(i)));
-        auto isSuperSaw = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::SuperSaw; };
-        auto isSine     = [wave] { return wave != nullptr && (int) wave->load() == (int) WaveformType::Sine; };
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob>(&el))
-            {
-                if (k->paramId == lid(pre, P::oscUniVoices(i))) k->activeWhen = [isSuperSaw] { return ! isSuperSaw(); };
-                if (k->paramId == lid(pre, P::oscSsMix(i)))     k->activeWhen = isSuperSaw;
-                if (k->paramId == lid(pre, P::oscRound(i)))     k->activeWhen = [isSine] { return ! isSine(); };
-                if (k->paramId == lid(pre, P::oscWidth(i)))     k->activeWhen = panKnobsActive;
-                if (k->paramId == lid(pre, P::oscFreq(i)))      k->activeWhen = freqActive(pre, i - 1);   // 21.15
-            }
-        // 21.12: the wave view, a second row under the knobs behind the header's WAVE latch (like
-        // ADSR's CURVE). It starts FOLDED: the module keeps its one-row footprint until asked.
-        // 12 slots = the knob row's LAYOUT width (ModuleFrame lays the WAVE combo over 2 cells, + 10 knobs
-        // since 21.2), so the picture gets a row of its own. The capacity count (elementSlots) sees 11 + 12 = 23.
-        d.body.push_back(Display{ rackOwned.add(new OscWaveDisplay(apvts, juce::Colour(0xff22d3ee), i, pre)), 12 });
-        d.collapseTitle = "WAVE";
-        d.collapsedSize = SizeClass::W10H1;
-        d.startCollapsed = true;
-        addRackModule(std::move(d));
-    }
-    });
-    // CROSS MOD now lives in the MODULATION zone (it shapes the oscillators, it is not a source).
-    // Added below with the other modulators so its default within-zone position is natural.
-
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::sub())));
-    addRackModule(makeModuleDescriptor(LS(Modules::noise())));
-    });
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    add(Rack::Zone::Generators, SizeClass::W8H1, ModuleType::Generator, "STRING - KARPLUS", lid(pre, P::karplusOn),   // W8: PLUCK + 5 knobs incl. PAN
-        { Action{ "PLUCK", [this, pre] { processor.pluckString(); }, {} },
-          K(lid(pre, P::karplusFreq), "FREQ"),
-          K(lid(pre, P::karplusDamping), "DAMP"), K(lid(pre, P::karplusStretch), "STR"),
-          K(lid(pre, P::karplusAmp), "AMP"),   // AMP·PAN grouped last as the output stage (rack-wide convention)
-          Kmod(lid(pre, P::karplusPan), "PAN", ModTarget::KarplusPan) },   // Epic 10: stereo placement + auto-pan target
-        {}, /*visualOnly*/ false, /*defaultVisible*/ false);     // hidden until switched on (2026-10-03)
-    });
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    Knob wtFreq = Kmod(lid(pre, P::wavetableFreq), "FREQ", ModTarget::WavetableFreq);
-    wtFreq.activeWhen = freqActive(pre, 3);   // 21.15: greyed while a CROSS MOD RATIO drives the WAVETABLE
-    // BANK: item index == store index == param value, so the combo must bypass the
-    // ComboBoxAttachment (indexIsValue). With the attachment, 6 items were spread over the
-    // full 0..63 range: "Digital" wrote 13, "Vocal" 38 … and getBank() clamped every one of
-    // them to the LAST bank — all built-ins except Basic played Spectral (user-heard 2026-08-18).
-    Combo bankCombo{ lid(pre, P::wavetableBank), "BANK",
-                     std::function<juce::StringArray()>([] { return WavetableBankStore::instance().getNames(); }) };
-    bankCombo.indexIsValue = true;
-    // 22.9: reachable from a controller knob — the banks are in memory, a step loads nothing.
-    add(Rack::Zone::Generators, SizeClass::W10H1, ModuleType::Generator, "WAVETABLE", lid(pre, P::wavetableOn),   // W10: BANK+LOAD+7 knobs incl. FB+PAN (9 slots of 10)
-        { bankCombo,
-          FileAction{ "LOAD WAV",
-                      [this, bankId = lid(pre, P::wavetableBank)] (juce::File f)
-                      {
-                          int idx = WavetableBankStore::instance().loadWav(f);
-                          if (idx >= 0)
-                              if (auto* pr = processor.getAPVTS().getParameter(bankId))
-                                  pr->setValueNotifyingHost(pr->convertTo0to1((float) idx));
-                      },
-                      { juce::String(lid(pre, P::wavetableBank)) },   // refresh the BANK combo after load
-                      PresetIO::wavetablesFolder(), "*.wav",   // first run: the shipped examples folder
-                      /*pickDirectory*/ false, "wavetable" },  // then: wherever LOAD WAV last picked
-          Kmod(lid(pre, P::wavetablePosition), "POS", ModTarget::WavetablePosition), wtFreq,
-          Kmod(lid(pre, P::wavetableUniVoices), "VOICES", ModTarget::WavetableVoices), Kmod(lid(pre, P::wavetableUniDetune), "DETUNE", ModTarget::WavetableDetune),
-          Kmod(lid(pre, P::wavetableFeedback), "FB", ModTarget::WavetableFeedback),   // Self-FM depth (body order matches OSC: … DETUNE, FB, AMP, PAN)
-          Kmod(lid(pre, P::wavetableAmp), "AMP", ModTarget::WavetableAmp),   // AMP·PAN grouped last as the output stage (rack-wide convention)
-          Kmod(lid(pre, P::wavetablePan), "PAN", ModTarget::WavetablePan) },   // Epic 10: stereo placement + auto-pan target
-        [this, pre]   // ↺ (Shift) drops user-loaded banks → back to the standard list —
-        {             // unless the OTHER layer plays one of them (21.6 review)
-            const juce::String other = pre.isEmpty() ? juce::String (Modules::kLayerBPrefix) : juce::String();
-            auto& store = WavetableBankStore::instance();
-            if ((int) processor.getAPVTS().getRawParameterValue (other + P::wavetableBank)->load() < store.getBuiltInCount())
-                store.resetToBuiltIns();
-        },
-        /*visualOnly*/ false, /*defaultVisible*/ false);             // hidden until switched on (2026-10-03)
-    });
-    // SAMPLER (Story 12.1) — recordings as a generator: dynamic SET combo over the session's
-    // SampleBankStore + LOAD (which COPIES the file into %AppData%\JASS\Samples so presets can
-    // re-resolve it by name). Hand-built body like WAVETABLE; default-HIDDEN like COMPRESSOR
-    // (show via MODULES) so the GENERATORS zone stays compact.
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W12H1; d.type = ModuleType::Generator;
-        d.id = "sampler"; d.title = "SAMPLER";
-        d.defaultZone = Rack::Zone::Generators;
-        d.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set
-                                    // (maintainer 2026-10-03; visible from the start before)
-        d.enableParam = lid(pre, P::samplerOn);
-        // SET selects a STORE INDEX: bind by item index (indexIsValue), NOT via ComboBoxAttachment —
-        // that maps item positions across the whole 0..31 range and lands on the wrong sample
-        // (the classic combo-index bug class; found by ear: "Brass" played CH_01).
-        Combo setCombo{ lid(pre, P::samplerSet), "SET",
-                        std::function<juce::StringArray()>([] { return SampleBankStore::instance().getNames(); }) };
-        setCombo.indexIsValue = true;
-        // 22.9: reachable from a controller knob — the sets are in memory, a step loads nothing;
-        // a controller pick runs onUserSelect below like a mouse pick.
-        // Standard width (2 slots), NOT the 3 it used to claim for long set names like
-        // "SalamanderPiano" (user 2026-08-09: "beim SAMPLER ist die Combo noch zu breit").
-        // Since every combo is now capped at one width, a wider one just stands out. The
-        // full name still shows in the drop-down list; only the closed box may clip it.
-        // Side benefit: one content slot back makes the SAMPLER cells - and its knobs -
-        // a little larger (52 -> 56 px; still under the standard 62, accepted by the user).
-        // A mapped (multisample) set is a chromatic INSTRUMENT — Loop mode starts its notes at
-        // the shared loop phase, i.e. mid-sample, which no piano survives; and STRETCH buys
-        // nothing when every zone transposes at most a couple of semitones, while costing CPU,
-        // 60 ms engine lead and phase-vocoder character. When the USER picks a mapped set,
-        // MODE follows to One-Shot and STRETCH switches off (requests 2026-08-04); preset loads
-        // stay untouched (programmatic combo updates don't fire onUserSelect), and picking a
-        // single-sample set never flips anything back — loops keep their setting.
-        auto oneShotForMappedSet = [this, pre] (int setIdx)
-        {
-            // Picking a set by hand ends any pending restore (12.6): the user's choice is the
-            // one that must be saved, not the set a preset was still waiting for.
-            PresetIO::hooks(processor.getAPVTS()).pendingFor (lid(pre, P::samplerSet)).clear();
-            const auto* s = SampleBankStore::instance().getSet (setIdx);
-            if (s != nullptr && s->isMapped())
-            {
-                if (auto* pm = processor.getAPVTS().getParameter (lid(pre, P::samplerMode)))
-                    pm->setValueNotifyingHost (pm->convertTo0to1 (0.0f));   // One-Shot
-                if (auto* ps = processor.getAPVTS().getParameter (lid(pre, P::samplerStretch)))
-                    ps->setValueNotifyingHost (0.0f);                        // STRETCH off
-                // An instrument wants a note-off fade everywhere: lift REL off 0 so zones the
-                // .sfz left without ampeg_release (Splendid's mid range) fade too. Only from 0 —
-                // a deliberately set knob value survives the set switch; zones with own values
-                // ignore REL either way. (user request 2026-08-04)
-                if (auto* pr = processor.getAPVTS().getParameter (lid(pre, P::samplerRelease)))
-                    if (pr->getValue() <= 0.0f)
-                        pr->setValueNotifyingHost (pr->convertTo0to1 (2.16f));   // user's pick (by ear)
-                // ...and its tail must not be cut by the global ADSR: switch the ENVELOPE module
-                // off, but ONLY when the sampler is the sole active generator — in a hybrid
-                // preset the envelope belongs to the other generators too, and yanking it would
-                // gut the whole voice. Cross-module, but through APVTS only (AD-9); precedent:
-                // the mod matrix auto-enables source+target modules. (user request 2026-08-04)
-                auto isOn = [this, pre] (const juce::String& id)
-                { return *processor.getAPVTS().getRawParameterValue (id) > 0.5f; };
-                const bool otherGenOn = isOn (lid(pre, P::oscOn (1))) || isOn (lid(pre, P::oscOn (2))) || isOn (lid(pre, P::oscOn (3)))
-                                     || isOn (lid(pre, P::subOn)) || isOn (lid(pre, P::noiseOn))
-                                     || isOn (lid(pre, P::karplusOn)) || isOn (lid(pre, P::wavetableOn));
-                // The OUTPUT MODE is the instrument's: only when the other layer sounds nothing
-                // either (review 2026-11-18 — a B pick must not re-spatialise A's oscillators).
-                const juce::String other = pre.isEmpty() ? juce::String (Modules::kLayerBPrefix) : juce::String();
-                const bool otherLayerOn = isOn (other + P::oscOn (1)) || isOn (other + P::oscOn (2)) || isOn (other + P::oscOn (3))
-                                       || isOn (other + P::subOn) || isOn (other + P::noiseOn) || isOn (other + P::karplusOn)
-                                       || isOn (other + P::wavetableOn) || isOn (other + P::samplerOn);
-                if (! otherGenOn)
-                {
-                    if (auto* pa = processor.getAPVTS().getParameter (lid(pre, P::adsrOn)))
-                        pa->setValueNotifyingHost (0.0f);   // sampler governs its own tail (12.4)
-                    // ...and the output stage must not colour it: Stereo-Pan is the one mode
-                    // that renders a stereo recording untouched (hard L/R). Kunstkopf/Binaural
-                    // re-spatialise through HRIR/ITD — audibly wrong on a piano (user 2026-08-04);
-                    // Mono/Pseudo-Stereo sum the mic channels (comb). Same guard: sole generator.
-                    if (! otherLayerOn)
-                        if (auto* po = processor.getAPVTS().getParameter (lid(pre, P::outputMode)))
-                            po->setValueNotifyingHost (po->convertTo0to1 ((float) (int) OutputMode::StereoPan));
-                }
-            }
-        };
-        setCombo.onUserSelect = oneShotForMappedSet;
-        // Shared by LOAD (file or .sfz) and FOLDER (12.2): import via PresetIO (copies into
-        // %AppData%\JASS\Samples for preset portability), select on success, explain on failure.
-        auto importSource = [this, pre, oneShotForMappedSet] (juce::File f)
-        {
-            juce::String err;
-            const int idx = PresetIO::importSamplerSource(f, &err);
-            if (idx >= 0)
-            {
-                if (auto* pr = processor.getAPVTS().getParameter(lid(pre, P::samplerSet)))
-                    pr->setValueNotifyingHost(pr->convertTo0to1((float) idx));
-                oneShotForMappedSet(idx);   // importing an instrument is a user gesture too
-            }
-            else   // name the culprit — a generic limits lecture forces the user to guess
-                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                    "SAMPLER", "Could not load \"" + f.getFileName() + "\": " + err);
-        };
-        // ROOT applies only to single samples — a mapped (multisample) set carries its own root
-        // per zone, so the knob dims (per-knob relevance, like STEREO's WIDTH/TIME).
-        // 12.4: the sampler's own note-off fade — the fallback for zones whose .sfz brought no
-        // ampeg_release (those always win). When the loaded set carries one on EVERY zone, the
-        // knob cannot change anything: it then dims like ROOT does for mapped sets, and — user
-        // request 2026-08-08 — displays the release the instrument actually plays instead of its
-        // own inert value. Decoupled display (toDisplay/fromDisplay), so the shown number follows
-        // the SET; fromDisplay is identity because a dimmed knob cannot be dragged anyway.
-        Knob relKnob = K(lid(pre, P::samplerRelease), "REL");
-        auto currentSampleSet = [this, pre]
-        {
-            return SampleBankStore::instance().getSet(
-                static_cast<int>(*processor.getAPVTS().getRawParameterValue(lid(pre, P::samplerSet))));
-        };
-        relKnob.activeWhen = [currentSampleSet]
-        {
-            const auto* s = currentSampleSet();
-            return s == nullptr || ! s->ownsRelease();
-        };
-        relKnob.toDisplay = [currentSampleSet](double base, double)
-        {
-            const auto* s = currentSampleSet();
-            return (s != nullptr && s->ownsRelease()) ? (double) s->typicalRelease() : base;
-        };
-        relKnob.fromDisplay = [](double shown, double) { return shown; };
-
-        Knob rootKnob = K(lid(pre, P::samplerRoot), "ROOT");
-        rootKnob.activeWhen = [this, pre]
-        {
-            const auto* s = SampleBankStore::instance().getSet(
-                static_cast<int>(*processor.getAPVTS().getRawParameterValue(lid(pre, P::samplerSet))));
-            return s == nullptr || ! s->isMapped();
-        };
-        // ROOT is a key, so it reads as one: the box says "C4", the hover adds the MIDI number
-        // ("C4 · 60") — same convention as STEP SEQ and PERC NOTE (maintainer 2026-08-18).
-        // The stored value stays the note number; typing a number into the box still works.
-        rootKnob.textFromValue = [](double v)
-        { return juce::MidiMessage::getMidiNoteName(juce::roundToInt(v), true, true, 4); };
-        rootKnob.tooltipFromValue = [](double v)
-        {
-            const int note = juce::roundToInt(v);
-            return juce::MidiMessage::getMidiNoteName(note, true, true, 4)
-                 + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(note);   // "·" as UTF-8 escape (BOM-less file + MSVC = mojibake)
-        };
-        d.body = {
-            setCombo,
-            FileAction{ "LOAD", importSource,
-                        { juce::String(lid(pre, P::samplerSet)) },   // refresh the SET combo after load
-                        PresetIO::samplesFolder(), juce::String(SampleMapping::kAudioWildcard) + ";*.sfz",
-                        /*pickDirectory*/ false, "sampler" },   // reopens where LOAD/FOLDER last picked
-            // 12.2: import a whole folder as ONE multisample set (mapping derived from filenames
-            // "Name_C3.wav" — or from an .sfz found inside the folder).
-            FileAction{ "FOLDER", importSource,
-                        { juce::String(lid(pre, P::samplerSet)) },
-                        PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler" },
-            Combo{ lid(pre, P::samplerMode), "MODE", juce::StringArray{ "One-Shot", "Loop", "Reverse", "Rev-Loop" } },
-            // 12.3: pitch/time decoupling — grouped right beside MODE (both choose the playback
-            // regime); renders caption-above like the knobs (review feedback 2026-08-04).
-            Toggle{ lid(pre, P::samplerStretch), "STRETCH" },
-            rootKnob, K(lid(pre, P::samplerStart), "START"), K(lid(pre, P::samplerEnd), "END"),
-            K(lid(pre, P::samplerSpeed), "SPEED"),
-            relKnob,
-            Kmod(lid(pre, P::samplerLevel), "AMP", ModTarget::SamplerLevel),   // renamed from LEVEL (generator standard)
-            Kmod(lid(pre, P::samplerPan),   "PAN",   ModTarget::SamplerPan) };
-        addRackModule(std::move(d));
-    }
-    });
-    // GRAIN (Story 17.1) — spec-driven, right after the SAMPLER whose SET it plays. Hidden by
-    // default (the rack is full); the rack menu shows it. 17.2: with KEY on the grain rate is the
-    // played note, so DENS greys out — same path as an LFO's RATE under Tempo-Sync (Bool reads 0/1).
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        auto d = makeModuleDescriptor(LS(Modules::grain()));
-        greyWhenSynced(d, lid(pre, P::grainDensity), lid(pre, P::grainKey));
-        // The material is the SAMPLER's SET, chosen over there — say so in GRAIN's own header
-        // (maintainer 2026-09-22: "woher sehe ich, welches Sample GRAIN verwendet?"). Same readout
-        // hook as STEP SEQ's step counter; blank when no set is selected.
-        d.headerReadout = [&apvts, pre]
-        {
-            const int idx = (int) *apvts.getRawParameterValue(lid(pre, P::samplerSet));
-            if (const auto* set = SampleBankStore::instance().getSet(idx); set != nullptr)
-                return set->getName();
-            return juce::String();
-        };
-        d.headerReadoutWidth   = 120;   // set names ("SalamanderPiano") need more than the step counter's 56
-        d.headerReadoutTooltip = "The SAMPLER set the cloud plays - pick it in the SAMPLER module";
-        addRackModule(std::move(d));
-    }
+        if (layerB) rackBody->addLayerBModule (spec.id, std::move (d));
+        else        rackBody->addModule (std::move (d));
     });
 
-    // ---- MODULATION ----
-    // ADSR: the second unit-row is the REAL EnvelopeDisplay (attack→decay→sustain→release
-    // curve), a Display body element (AD-5), owned by rackOwned so its lifetime is tied
-    // to the editor. The curve FOLDS behind the header's CURVE latch (16.2, maintainer
-    // 2026-08-31): folded the module is one knob row (W4H1) and the rack re-packs live.
-    // It starts FOLDED — since the sequencers took the width, ADSR lives among the flat
-    // modulators, and the curve is a look-up, not a thing to stare at (maintainer's call).
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W4U7; d.type = ModuleType::Modulator;
-        d.title = "ENVELOPE - ADSR";
-        d.id = d.title.toLowerCase().retainCharacters("abcdefghijklmnopqrstuvwxyz0123456789");
-        d.defaultZone = Rack::Zone::Modulation;
-        d.enableParam = lid(pre, P::adsrOn);
-        d.body = { K(lid(pre, P::attack), "ATK"), K(lid(pre, P::decay), "DEC"), K(lid(pre, P::sustain), "SUS"), K(lid(pre, P::release), "REL"),
-                   Display{ rackOwned.add(new EnvelopeDisplay(apvts, juce::Colour(0xff22d3ee), pre)), 4 } };
-        d.collapseTitle = "CURVE";
-        d.collapsedSize = SizeClass::W4H1;
-        d.startCollapsed = true;
-        addRackModule(std::move(d));
-    }
-    });
-    // LFOs (indexed), ARP, GLIDE, PITCH ENV, MOD MATRIX — spec-driven. LFO 1 visible (id "lfo");
-    // further LFOs hidden by default. MOD MATRIX builds its 4 SRC·DEST·AMT rows from the spec.
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    for (int i = 1; i <= kNumLFOs; ++i)
-    {
-        auto d = makeModuleDescriptor(LS(Modules::lfo(i)));
-        greyWhenSynced(d, lid(pre, P::lfoRate(i)), lid(pre, P::lfoSyncDiv(i)));
-        addRackModule(std::move(d));
-    }
-    });
-    patch([&] {   // 21.8: each layer has its own ARP (built for A here, again for B at the end)
-    {
-        auto d = makeModuleDescriptor(LS(Modules::arpeggiator()));
-        greyWhenSynced(d, lid(pre, P::arpRate), lid(pre, P::arpSync));   // 21.9: RATE only on Free
-        addRackModule(std::move(d));
-    }
-    });
-    // STEP SEQ (Story 15.1) — spec-driven; the editor only adds the mutual exclusion with the ARP.
-    // Both REPLACE the held chord, so both running at once is not a thing; rather than a silent
-    // precedence rule that leaves a lit ARP doing nothing, switching one on switches the other off,
-    // so the rack always shows the truth. (The processor enforces the precedence as well, for the
-    // case where a preset arrives with both set.)
-    patch([&] {   // 21.8: each layer has its own STEP SEQ (built for A here, again for B at the end)
-        // The lane = the layer this frame belongs to; every hook below captures it BY VALUE, so A's
-        // frame keeps driving A's figure after B's pass.
-        const int lane = pre.isEmpty() ? 0 : 1;
-        auto d = makeModuleDescriptor(LS(Modules::stepSeq()));
-        // Pin each step's on/off into the corner of its own pitch knob. The switch params are
-        // declared showInBody=false so they claim no grid cell; ModuleFrame draws them top-right
-        // and greys the knob when a step is off, through the same path as any inactive control.
-        // ... and let each step sound while it is being edited (Story 15.3): a semitone offset is
-        // a number, not a note, so writing a figure without hearing it is guesswork. The hook is
-        // injected here because only the editor knows the keyboard state and the current octave.
-        // ... and let the KEYBOARD write the figure (Story 15.4): each step knob knows its own index,
-        // so touching it moves the write cursor there (AC7) and the ring marks where the next played
-        // note will land. Both hooks are UI state the spec cannot express — only the editor owns the
-        // cursor, the keyboard state and the current octave.
-        // The step cells are PATTERN cells (AD-14): Knob::patternStep says which step of page A
-        // the cell shows; the frame binds the knob, the three-state corner switch and the GATE
-        // alt row to PatternStore::step itself, so nothing here names a parameter.
-        d.stepPattern = &processor.getPatterns().steps[(size_t) lane];
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob>(&el))
-                if (k->patternStep >= 0)
-                {
-                    const int step = k->patternStep + 1;   // 1-based, page A
-                    // Step pages (16.3): this CELL shows step `step` OF THE SHOWN PAGE — the frame
-                    // rebinds its params per page, and these editor hooks translate themselves
-                    // through the same shared page state, so cell 7 on page C selects, marks and
-                    // previews step 103. (Read seqShownPage at CALL time, never captured.)
-                    auto absStep = [this, step, lane] { return step + seqShownPage[(size_t) lane] * StepSequencer::kPageSteps; };
-                    k->audition = [this, absStep, lane](int semis, bool sounding)
-                    {
-                        if (sounding) seqSetCursor(lane, absStep() - 1);   // a click selects, exactly as 15.3 sounds
-                        // An accented step previews HOT (15.2) — the same velocity the figure plays.
-                        const bool acc = processor.getPatterns().steps[(size_t) lane].accent(absStep() - 1);
-                        auditionStep(lane, semis, sounding, acc);
-                    };
-                    k->highlightWhen = [this, absStep, lane] { return seqCursor == absStep() - 1 && seqCursorLane == lane; };
-                    // …and mark the step the pattern is ON, the way PERC's grid marks its column
-                    // (maintainer 2026-08-11). Ring = where writing goes, dot = what is sounding.
-                    k->playingWhen = [this, absStep, lane] { return processor.getSeqStep(lane) == absStep() - 1; };
-                    // …and read out the NOTE, not the raw semitone count (maintainer 2026-08-18):
-                    // the value stays an offset, the display resolves it through the SAME reference
-                    // audition sounds it with — seqPitchReference(), so box, preview and the RUNNING
-                    // figure always agree, latched or not (15.6). The timer re-texts the boxes when
-                    // that reference moves (a new latch, the octave keys). 60 = C4, as everywhere.
-                    k->textFromValue = [this, lane](double v)
-                    {
-                        const int note = juce::jlimit(0, 127, seqPitchReference(lane) + juce::roundToInt(v));
-                        return juce::MidiMessage::getMidiNoteName(note, true, true, 4);
-                    };
-                    // Hover adds the MIDI number the box has no room for ("E1 · 40") — for
-                    // transcribing from templates that count in numbers (maintainer 2026-08-18).
-                    k->tooltipFromValue = [this, lane](double v)
-                    {
-                        const int note = juce::jlimit(0, 127, seqPitchReference(lane) + juce::roundToInt(v));
-                        return juce::MidiMessage::getMidiNoteName(note, true, true, 4)
-                             + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(note);   // "·" as UTF-8 escape
-                    };
-                    // …and give the knob its SECOND meaning (15.7): the per-step gate. The GATE
-                    // header latch flips the row (the frame builds the alt slider on the pattern
-                    // cell's gate); the value is one continuum — 5..100 % of the step, then TIE
-                    // (held through, next step takes over without a retrigger) and SLIDE (the
-                    // same, gliding — the 303). Read-out spells the two names.
-                    // ...and hear the gate while turning it: the step at exactly that length.
-                    k->altAudition = [this, absStep, lane](int gate, int semis, bool sounding)
-                    {
-                        if (! sounding) return;
-                        seqSetCursor(lane, absStep() - 1);   // a touch selects, as on the pitch row
-                        const bool acc = processor.getPatterns().steps[(size_t) lane].accent(absStep() - 1);
-                        auditionStepGated(lane, semis, acc, gate);
-                    };
-                    k->altTextFromValue = [](double v)
-                    {
-                        const int gv = juce::roundToInt(v);
-                        if (gv >= 102) return juce::String("SLIDE");
-                        if (gv == 101) return juce::String("TIE");
-                        return juce::String(gv) + "%";
-                    };
-                    k->altValueFromText = [](const juce::String& t)
-                    {
-                        const auto u = t.trim().toUpperCase();
-                        if (u.startsWith("SL"))  return 102.0;   // "SLIDE" (any spelling attempt)
-                        if (u.startsWith("TIE") || u == "T") return 101.0;
-                        return (double) juce::jlimit(5, 100, (int) u.getDoubleValue());
-                    };
-                }
-                else if (k->paramId == lid(pre, P::seqLength))
-                    // LEN across 768 steps (cap raise 2026-09-02): bare drag/wheel in 8s —
-                    // half a bar of 16ths per move — Shift in single steps, as before.
-                    k->coarseStep = 8;
-        // The reset ↺ empties the pattern and arms step entry at step 1 (AC1): the button that
-        // clears a figure is precisely the moment one wants to fill it again, so recording needs no
-        // control of its own. doReset() writes the defaults first and calls this after.
-        // Only while the module is ON (maintainer 2026-10-19): the header RESET fires every module's
-        // ↺, STEP SEQ included, and Init leaves it off — the next key must sound the Init patch, not
-        // land in step 1. Arming is the active sequencer's reset; an off module's reset just empties.
-        d.onReset = [this, lane, onId = lid(pre, P::seqOn)]
-        {
-            const bool on = *processor.getAPVTS().getRawParameterValue (onId) >= 0.5f;
-            if (on)                      seqSetCursor (lane, 0);
-            else if (seqCursorLane == lane) seqStopCursor();
-        };
-        d.altRowTitle = "GATE";   // 15.7: the header latch that flips the knobs to the gate row
-        // 16.2: the red line after step LEN — "where does the figure end", at a glance. The
-        // marker cells are the pattern cells (no prefix needed since AD-14).
-        d.lenMarkerLengthParam = lid(pre, P::seqLength);
-        // Step pages (16.3): the 48 knobs are a window onto kMaxSteps; A/B/C/D + FOLLOW in the
-        // header. State lives HERE (the cursor, the timer's auto-flip and these hooks share it).
-        d.paging.pageCount     = StepSequencer::kMaxSteps / StepSequencer::kPageSteps;
-        d.paging.stepsPerPage  = StepSequencer::kPageSteps;   // pattern cells page by index (AD-14)
-        d.paging.getPage       = [this, lane] { return seqShownPage[(size_t) lane]; };
-        d.paging.setPage       = [this, lane](int p) { setSeqPage(lane, p, true); };
-        d.paging.playingPage   = [this, lane] { return seqPlayingPage(lane); };
-        d.paging.getFollow     = [this, lane] { return (bool) seqFollow[(size_t) lane]; };
-        d.paging.setFollow     = [this, lane](bool f)
-        {
-            seqFollow[(size_t) lane] = f;
-            if (f)   // re-latching jumps to the playing page and resumes following
-                if (const int p = seqPlayingPage(lane); p >= 0) setSeqPage(lane, p, false);
-        };
-        // Laufindex (maintainer 2026-09-02): live "step/LEN" beside the pager — at 768 steps
-        // the playing-page dot alone no longer says where in the figure the playhead is.
-        d.headerReadout = [this, lane, lenId = lid(pre, P::seqLength)]
-        {
-            const int s = processor.getSeqStep(lane);
-            if (s < 0) return juce::String();
-            const int len = (int) *processor.getAPVTS().getRawParameterValue(lenId);
-            return juce::String(s + 1) + "/" + juce::String(len);
-        };
-        // MIDI ⇄ figure (15.8): the sequencer's own entry points, so "whole preset or just the
-        // MIDI track?" is answered by WHERE the user clicks, before any dialog opens.
-        d.headerActions.push_back({ "LOAD MIDI",
-                                    "Import a .mid transcription as the figure",
-                                    [this, lane] { chooseMidiImport(lane); } });
-        d.headerActions.push_back({ "SAVE MIDI",
-                                    "Export the figure as a .mid file",
-                                    [this, lane] { chooseMidiExport(lane); } });
-        greyWhenSynced(d, lid(pre, P::seqRate), lid(pre, P::seqSync));
-        addRackModule(std::move(d));
-    });
-    // PERC (Story 16.1) — the drum grid next to the note sequencer. Two things the spec cannot
-    // declare: the step field is a painted component (128 switches would be six rack units at the
-    // grid's 62 px cell), and the KIT list is dynamic, exactly like the SAMPLER's SET.
-    {
-        auto d = makeModuleDescriptor(Modules::perc());
-        auto* grid = new PercGrid(apvts, processor.getPatterns().perc,
-                                  [this] { return processor.getPercStep(); },
-                                  [this](int lane) { processor.auditionPercLane(lane); },
-                                  [this] { return processor.isPercRecording(); },    // 22.10: REC shown on the grid
-                                  [this] { return percRing; },                        // 16.6: the writing ring
-                                  [this](int lane, int step)                          // 16.6: Shift + click sets it
-                                  {
-                                      if (percGrid != nullptr && lane != percRingLane())
-                                          percGrid->selectLane(lane);
-                                      percSetRing(step);
-                                  });
-        // Module ↺ clears the grid too (AD-14): the cells are no parameters, so the frame's
-        // parameter reset cannot reach them — and a reset that keeps the beat is no reset.
-        d.onReset = [this] { processor.getPatterns().perc.clear(); percStopRing(); };   // 16.6: and the ring ends
-        // 7.6: a plain ↺ brings the grid back as loaded (no snapshot ⇒ cleared, like factory).
-        d.onPresetReset = [this]
-        {
-            auto& grid = processor.getPatterns().perc;
-            if (! grid.restoreBaseline())
-                grid.clear();
-            percStopRing();   // 16.6
-        };
-        rackOwned.add(grid);   // typed pointer kept: the COPY latch below talks to PercGrid itself
-        percGrid = grid;       // 16.3: page flips push their window offset into the grid
-        // Step pages (16.3): same A/B/C/D + FOLLOW as STEP SEQ. No paged body cells here — the
-        // grid windows itself via setPageOffset — so a flip costs a repaint, not a rebuild.
-        d.paging.pageCount    = PercSequencer::kMaxSteps / PercSequencer::kPageSteps;
-        d.paging.stepsPerPage = PercSequencer::kPageSteps;
-        d.paging.getPage      = [this] { return percShownPage; };
-        d.paging.setPage      = [this](int p) { setPercPage(p, true); };
-        d.paging.playingPage  = [this] { return percPlayingPage(); };
-        d.paging.getFollow    = [this] { return percFollow; };
-        d.paging.setFollow    = [this](bool f)
-        {
-            percFollow = f;
-            if (f)
-                if (const int p = percPlayingPage(); p >= 0) setPercPage(p, false);
-        };
-        // Step duplication (maintainer 2026-08-30, "3. bitte" = both): COPY latches a
-        // column-stamp mode on the grid; x2 appends the pattern behind itself. Visible header
-        // buttons, no context menu — the house rule.
-        // STOP (maintainer 2026-10-10): PERC runs the moment it is on, unlike STEP SEQ which waits
-        // for a key — so editing a beat meant editing against the beat. A latch, like COPY: held,
-        // the pattern stands still (clicks still sound their lane); released, it starts on step 1.
-        d.headerActions.push_back({ "STOP",
-                                    "Hold the pattern while you edit (clicks still sound); release = start on step 1",
-                                    {}, [this](bool on) { processor.holdPerc(on); },
-                                    [this] { return processor.isPercHeld(); } });   // 22.6: a controller's Stop / Play sets it too
-        // REC (Story 22.10): live recording from the pads - the pattern runs (from step 1 if it
-        // stood), every hit lands on its nearest step. The same latch as Shift + Record with PERC
-        // marked; STOP or REC again ends it. Standalone only, like every controller path.
-        if (! processor.isHostedByDaw())
-            d.headerActions.push_back({ "REC",
-                                        "Record the pads live: the pattern runs, every hit lands on its nearest step (overdub); STOP or REC again ends it",
-                                        {}, [this](bool on) { setPercRecording(on); },
-                                        [this] { return processor.isPercRecording(); } });
-        d.headerActions.push_back({ "COPY",
-                                    "Copy a step column: click the source, then every target (right-click re-picks)",
-                                    {}, [grid](bool on) { grid->setCopyMode(on); } });
-        d.headerActions.push_back({ "x2",
-                                    "Double the pattern: steps 1..LEN repeat behind themselves, LEN doubles",
-                                    [this] { doublePercPattern(); }, {} });
-        // MIDI ⇄ beat (16.5): STEP SEQ's two buttons, for the drums. The grid only - the kit stays.
-        d.headerActions.push_back({ "LOAD MIDI",
-                                    "Load a drum .mid as the beat (notes go to the lanes with that NOTE; the kit stays)",
-                                    [this] { choosePercMidiImport(); } });
-        d.headerActions.push_back({ "SAVE MIDI",
-                                    "Save the beat as a drum .mid (channel 10, the lanes' NOTEs)",
-                                    [this] { choosePercMidiExport(); } });
-        // The grid goes FIRST so it fills row 1 and the controls wrap into row 2 beneath it. Cells
-        // fill in body order, so this one insert is the whole layout.
-        constexpr int kGridSlots = 19;   // row 1 = the grid; row 2 keeps the same nineteen slots
-        d.body.insert(d.body.begin(), Display{ grid, kGridSlots });
-        // Item 0 is "(no kit)", so the value is the store index PLUS ONE and a fresh PERC points at
-        // nothing instead of at whatever sample sits at index 0 — which on this machine was
-        // "Drums_110BPM", a one-shot loop offered as a drum kit (maintainer 2026-08-11).
-        // Only MAPPED sets are offered: a single WAV would put the same recording on every lane
-        // at different pitches, which is never what a drum track wants (maintainer 2026-08-11). The
-        // filtering is why the combo carries an explicit value list — its positions are no longer
-        // store indices, and a value that quietly follows the list is the oldest bug in this rack.
-        Combo kitCombo{ P::percKit, "KIT",
-                        std::function<juce::StringArray()>([]
-                        {
-                            juce::StringArray items { "(no kit)" };
-                            const auto& store = SampleBankStore::instance();
-                            for (int i = 0; i < store.getNumSets(); ++i)
-                                if (const auto* s = store.getSet(i); s != nullptr && s->isMapped())
-                                    items.add(s->getName());
-                            return items;
-                        }) };
-        kitCombo.itemValues = []
-        {
-            juce::Array<int> values { 0 };   // 0 = "(no kit)"
-            const auto& store = SampleBankStore::instance();
-            for (int i = 0; i < store.getNumSets(); ++i)
-                if (const auto* s = store.getSet(i); s != nullptr && s->isMapped())
-                    values.add(i + 1);       // the parameter stays store index + 1
-            return values;
-        };
-        kitCombo.indexIsValue = true;   // ... with itemValues supplying the value per position
-        // 22.9: reachable from a controller knob — the kits are in memory, a step loads nothing.
-        // A hand pick (mouse or knob) ends a preset's pending kit restore, as SET's does: the kit
-        // still being fetched must not land on top of it later, and PERC must not stay muted.
-        kitCombo.onUserSelect = [this] (int)
-        {
-            auto& h = PresetIO::hooks(processor.getAPVTS());
-            h.pendingFor(P::percKit).clear();
-            if (h.cancelSamplerSet)
-                h.cancelSamplerSet(P::percKit);   // drops the fetch, clears percKitPending
-        };
-        d.body.insert(d.body.begin() + 1, kitCombo);
-        // Story 16.4: eight lanes, ONE NOTE / AMP / PAN group for the lane LANE selects (24 knobs
-        // would not fit, maintainer 2026-11-28). The knobs carry lane 1's ids; the frame re-points
-        // them at the selected lane (rack::LaneKnobs), the controller gets the selected lane's id.
-        // Row 2, left-aligned, in the maintainer's order (2026-11-28): KIT · LANE NOTE AMP PAN ·
-        // SYNC RATE LEN · VOL. VOL is the kit's master (percAmp, captioned AMP until then — two AMP
-        // knobs in one row read as one too many). The controller follows the same order (22.9): MiniLab
-        // bank 1 is KIT LANE NOTE AMP PAN SYNC RATE, bank 2 LEN VOL. Free space stays on the right.
-        {
-            auto* laneRaw = apvts.getRawParameterValue(P::percLane);
-            d.laneKnobs.prefixes = { "percNote", "percLevel", "percPan" };
-            d.laneKnobs.count    = PercSequencer::kLanes;
-            d.laneKnobs.lane     = [laneRaw] { return juce::roundToInt(laneRaw->load()); };
-            // The spec's elements, picked by id (the grid and KIT are already in front).
-            auto take = [&d](const juce::String& id) -> BodyElement
-            {
-                for (const auto& el : d.body)
-                    if (const auto* k = std::get_if<Knob>(&el); k != nullptr && k->paramId == id) return el;
-                    else if (const auto* c = std::get_if<Combo>(&el); c != nullptr && c->paramId == id) return el;
-                jassertfalse;
-                return Caption { {} };
-            };
-            auto vol = take(P::percAmp);
-            if (auto* k = std::get_if<Knob>(&vol)) k->label = "VOL";
-            // 22.10: VEL after VOL - both act on the whole kit; bank 1 of the controller stays as it was.
-            d.body = { d.body[0], d.body[1],   // grid, KIT
-                       take(P::percLane),
-                       Knob { P::percNote(1),  "NOTE" }, Knob { P::percLevel(1), "AMP" }, Knob { P::percPan(1), "PAN" },
-                       take(P::percSync), take(P::percRate), take(P::percLength),
-                       vol, Toggle { P::percVel, "VEL" } };
-            // Spacers at the END keep row 2 at the grid's nineteen slots, so the knobs sit left at
-            // their old spacing and the free space is on the right (a combo takes two slots).
-            int used = 0;
-            for (const auto& el : d.body)
-                if (const auto* c = std::get_if<Combo>(&el))  used += juce::jmax(1, c->slots);
-                else if (const auto* k = std::get_if<Knob>(&el)) used += juce::jmax(1, k->slots);
-                else if (! std::holds_alternative<Display>(el)) used += 1;
-            d.body.insert(d.body.end(), (size_t) juce::jmax(0, kGridSlots - used), BodyElement { Caption { {} } });
-        }
-        // NOTE reads out the instrument (decision B, 2026-08-10): the zone's own name if the kit
-        // brought one, else the General MIDI drum map, else the note name. The MIDI number rides
-        // along ("Kick · 36", 2026-08-18) so a GM drum-map template transfers without guessing.
-        for (auto& el : d.body)
-            if (auto* k = std::get_if<Knob>(&el))
-            {
-                if (k->paramId.startsWith("percNote"))
-                    k->textFromValue = [this](double v)
-                    {
-                        const auto* kit = SampleBankStore::instance().getSet(
-                            static_cast<int>(*processor.getAPVTS().getRawParameterValue(P::percKit)) - 1);
-                        return PercNames::forNote(kit, (int) v) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String((int) v);   // "·" as UTF-8 escape
-                    };
-                else if (k->paramId == P::percLength)
-                    k->coarseStep = 8;   // same LEN feel as STEP SEQ: 8s bare, single steps shifted
-            }
-        greyWhenSynced(d, P::percRate, P::percSync);
-        addRackModule(std::move(d));
-    }
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::glide())));
-    addRackModule(makeModuleDescriptor(LS(Modules::pitchEnv())));
-    });
-    addRackModule(makeModuleDescriptor(Modules::chaos()));   // LFO expansion — Lorenz mod source
-    // CROSS MOD — spec-driven; the editor injects the derived lit/dim predicate (reads apvts atomics,
-    // which a static spec can't capture). Lit = mixModeOn AND both SELECTED operands enabled (21.14:
-    // SRC WAVETABLE reads wavetableOn).
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        auto d = makeModuleDescriptor(LS(Modules::crossmod()));
-        auto* selA = apvts.getRawParameterValue (lid(pre, P::mixSrcA));
-        auto* selB = apvts.getRawParameterValue (lid(pre, P::mixSrcB));
-        std::array<std::atomic<float>*, 4> srcOn { apvts.getRawParameterValue (lid(pre, P::oscOn (1))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (2))),
-                                                   apvts.getRawParameterValue (lid(pre, P::oscOn (3))),
-                                                   apvts.getRawParameterValue (lid(pre, P::wavetableOn)) };
-        // 21.16: RATIO does nothing in SYNC (mixRatioDrivesSrc) - greyed there.
-        auto* mode = apvts.getRawParameterValue (lid(pre, P::mixMode));
-        for (auto& el : d.body)
-            if (auto* c = std::get_if<Combo> (&el); c != nullptr && c->paramId == lid(pre, P::mixRatio))
-                c->activeWhen = [mode] { return (int) mode->load() != (int) MixMode::Sync; };
-        d.enabledWhen = [selA, selB, srcOn]
-        {
-            const int a = juce::jlimit (0, 3, (int) selA->load());   // 3 = WAVETABLE
-            const int b = juce::jlimit (0, 2, (int) selB->load());
-            return srcOn[(size_t) a]->load() >= 0.5f && srcOn[(size_t) b]->load() >= 0.5f;
-        };
-        addRackModule(std::move(d));
-    }
-    });
-    // MOD MATRIX — APVTS params are spec-driven (ModMatrixSpecs.h), but the BODY is hand-built here:
-    // each slot's PARAM combo is DEPENDENT on its MODULE selection (which params exist depends on the
-    // picked module), and a static spec can't read APVTS. The editor supplies the per-slot provider +
-    // ComboDependency (clamp PARAM if out of range, then re-list) where apvts is available.
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    {
-        ModuleDescriptor d;
-        // Full rack width since QUANT: a fifth control per slot makes 24 cells per row, and the
-        // two columns W28 saved would push the combos below ~52 px. W30 keeps them at ~55 —
-        // still below the 62 px knob guideline, but the only knob (AMT) spans 2 cells and is
-        // capped by the row height anyway, so only combo text pays (the popup shows full names).
-        // Height: 7 quarter units = 207 px instead of 238 (Story 7.4). Two rows at the standard knob
-        // size, captions and value boxes intact — the maintainer's call: "Beschriftungen werden NICHT
-        // geopfert". (176 px is reachable, but only by dropping the repeated captions.)
-        d.sizeClass = SizeClass::W30U7; d.type = ModuleType::Modulator;   // 8 slots (4/row × 2),
-        d.id = "modmatrix"; d.title = "MOD MATRIX"; d.defaultZone = Rack::Zone::Modulation;   // roomy combos + knobs
-        d.enableParam = lid(pre, P::modMatrixOn);
-        d.defaultVisible = false;   // seed for RackLayout.json: Init switches the matrix OFF (2026-10-03). This
-                                    // descriptor is hand-built, so the flag in ModMatrixSpecs.h does not reach it.
-
-        static constexpr const char* srcNames[] { "LFO 1", "Envelope", "Velocity", "LFO 2", "LFO 3", "LFO 4", "Chaos X", "Chaos Y", "Mod Wheel" };   // == ModSource
-        static_assert (std::size (srcNames) == (size_t) ModMatrixConfig::kNumSources, "SRC must list every ModSource");
-        const juce::StringArray srcItems (srcNames, (int) std::size (srcNames));
-        // MOD lists the catalog's modules SORTED by name (maintainer 2026-11-08: the catalog is
-        // append-only, so COMPRESSOR … GRAIN had piled up behind WAVETABLE). The catalog index stays
-        // the persisted value; the combo shows items in display order and maps each position back
-        // to its index through itemValues — the PERC KIT pattern. Off first, then A→Z.
-        juce::Array<int> modOrder;
-        modOrder.add (0);
-        {
-            juce::Array<int> rest;
-            for (int i = 1; i < ModDest::kNumModules; ++i) rest.add (i);
-            std::sort (rest.begin(), rest.end(), [] (int a, int b)
-                       { return juce::String (ModDest::moduleLabel (a)).compareIgnoreCase (ModDest::moduleLabel (b)) < 0; });
-            modOrder.addArray (rest);
-        }
-        juce::StringArray modItems;
-        for (int i : modOrder) modItems.add (ModDest::moduleLabel (i));
-
-        for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
-        {
-            const juce::String modId = lid(pre, P::modSlotModule (n));
-            const juce::String parId = lid(pre, P::modSlotParam  (n));
-            d.body.push_back (C (lid(pre, P::modSlotSource (n)), "SRC", srcItems));
-            Combo modCombo = C (modId, "MOD", modItems);
-            modCombo.indexIsValue = true;                       // position ≠ value: see modOrder above
-            modCombo.itemValues   = [modOrder] { return modOrder; };
-            d.body.push_back (modCombo);
-            // PARAM: the params of whichever MODULE this slot currently selects (re-listed on change).
-            // indexIsValue: the selected item index IS the param value (0/1/2), so a 2-item module
-            // maps its 2nd entry to 1 (not the ComboBoxAttachment's index/(numItems-1) mismap).
-            Combo paramCombo { parId, "PARAM",
-                std::function<juce::StringArray()> ([this, modId]
-                {
-                    const int m = (int) processor.getAPVTS().getRawParameterValue (modId)->load();
-                    juce::StringArray items;
-                    for (int p = 0; p < ModDest::numParams (m); ++p) items.add (ModDest::paramLabel (m, p));
-                    return items;
-                }) };
-            paramCombo.indexIsValue = true;
-            d.body.push_back (paramCombo);
-            // AMT takes TWO slots (Story 7.5): a 1-slot cell here is 62 px wide but 100 px tall, and
-            // a knob is capped by the narrower side — so the row's height went to waste next to a
-            // small knob. Two slots make the cell 108 px and the knob reaches the 65 px the height
-            // offers. The module keeps its 28 columns; the combos give up 2 px of width for it.
-            // QUANT: per-slot scale mask for pitch routings (Off/Chrom/Major/Minor/Penta) — a
-            // stepped source (S&H, Chaos) on FREQ becomes a melody instead of detune. Items match
-            // the spec's Choice strings (attachment maps by index; kept short to fit the cell).
-            // Placed BEFORE AMT: the knob stays the routing's LAST control, so the green activity
-            // dot keeps anchoring beside AMT (paintOverChildren anchors to the group's final cell)
-            // and the four combos read as one cluster. The mask only acts on FREQ routings, so on
-            // any other target the combo is greyed via activeWhen (maintainer, 2026-08-18).
-            Combo quantCombo = C (lid(pre, P::modSlotQuant (n)), "QUANT",
-                                  juce::StringArray { "Off", "Chrom", "Major", "Minor", "Penta" });
-            auto* qMod = apvts.getRawParameterValue (modId);
-            auto* qPar = apvts.getRawParameterValue (parId);
-            quantCombo.activeWhen = [qMod, qPar]
-            {
-                return ModDest::targetOf ((int) qMod->load(), (int) qPar->load()) == LFOTarget::Frequency;
-            };
-            d.body.push_back (quantCombo);
-            Knob amt = K (lid(pre, P::modSlotAmount (n)), "AMT");
-            amt.slots = 2;
-            d.body.push_back (amt);
-            // MODULE changed → if PARAM is now beyond the new module's param count, snap it back to 0.
-            d.comboDeps.push_back (ComboDependency { modId, parId,
-                [this, parId] (int newModule)
-                {
-                    auto& a = processor.getAPVTS();
-                    if (auto* pp = a.getParameter (parId))
-                        if ((int) a.getRawParameterValue (parId)->load() >= ModDest::numParams (newModule))
-                            pp->setValueNotifyingHost (pp->convertTo0to1 (0.0f));
-                } });
-        }
-        // Per-slot activity highlight: a slot is "active" when its MOD combo != Off (index 0). The
-        // frame dims inactive slots and draws a lit dot on active ones (groupSize 5 =
-        // SRC/MOD/PARAM/AMT/QUANT — the group ALSO drives the row layout's gap logic, so a stale
-        // count here shifts every fifth control and clips the row's right edge).
-        d.slotActivity.groupSize = 5;
-        d.slotActivity.isActive  = [this, pre] (int slot)
-        {
-            return (int) processor.getAPVTS().getRawParameterValue (lid(pre, P::modSlotModule (slot + 1)))->load() != 0;
-        };
-        addRackModule (std::move (d));
-    }
-    });
-
-    // ---- PROCESSING (spec-driven) ----
-    patch([&] {   // 21.6: built for layer A here, again for layer B at the end
-    addRackModule(makeModuleDescriptor(LS(Modules::filter())));
-    // PROCESSING — spec-driven (Modules::*). Display-only combo labels (e.g. DISTORTION
-    // "Soft Clip") live in the spec's displayChoices; canonical strings stay in choices.
-    addRackModule(makeModuleDescriptor(LS(Modules::formant())));
-    addRackModule(makeModuleDescriptor(LS(Modules::distortion())));
-    addRackModule(makeModuleDescriptor(LS(Modules::wavefold())));
-    addRackModule(makeModuleDescriptor(LS(Modules::bitcrush())));
-    addRackModule(makeModuleDescriptor(LS(Modules::phaser())));
-    addRackModule(makeModuleDescriptor(LS(Modules::chorus())));
-    {
-        // DELAY's free-running knob is TIME rather than RATE, but the relationship is identical.
-        auto d = makeModuleDescriptor(LS(Modules::delay()));
-        greyWhenSynced(d, lid(pre, P::delayTime), lid(pre, P::delaySyncDiv));
-        addRackModule(std::move(d));
-    }
-    addRackModule(makeModuleDescriptor(LS(Modules::reverb())));
-    });
-    // Real visualizers (own instances, separate from the legacy ones behind the rack —
-    // one-parent rule). setShowTitle(false): the module header already shows the title.
-    // Sharing the one WaveformCapture across instances is safe (updateSnapshot is idempotent
-    // per frame). Sample rate reaches them via the capture (set in prepareToPlay).
-    auto* scope = new WaveformDisplay(processor.getWaveformCapture());
-    scope->setShowTitle(false);
-    scope->setEnableSource(apvts.getRawParameterValue(P::scopeOn));   // scopeOn off => freeze+blank
-    rackOwned.add(scope);
-    // visualOnly: the two VISUALIZATION modules are the only ones in the rack that nothing can be
-    // heard from, so hiding them frees their height for good (see ModuleDescriptor::visualOnly).
-    // Together they are one row of 2 units plus the zone header — measured at 286 px (1732 → 1446
-    // of a 1929 px budget), which is what makes room for another module of that size without
-    // touching the readability floor.
-    add(Rack::Zone::Visualization, SizeClass::W12H2, ModuleType::Processor, "OSCILLOSCOPE", P::scopeOn,
-        { Display{ scope, 12 } },
-        [scope] { scope->resetTimeRange(); },   // ↺ restores the 10 ms default time-base
-        /*visualOnly*/ true);
-    auto* spec = new SpectrumDisplay(processor.getWaveformCapture());
-    spec->setShowTitle(false);
-    spec->setEnableSource(apvts.getRawParameterValue(P::spectrumOn));   // spectrumOn off => freeze+blank
-    rackOwned.add(spec);
-    // SPECTRUM has no adjustable state yet — its ↺ is a uniform-anatomy placeholder (a no-op
-    // for now) so every module carries the same header controls; wire real params here later.
-    add(Rack::Zone::Visualization, SizeClass::W12H2, ModuleType::Processor, "SPECTRUM", P::spectrumOn,
-        { Display{ spec, 12 } },
-        [] { },
-        /*visualOnly*/ true);
-
-    // The on-screen keyboard is itself a module (INPUT zone) so it can be hidden like any
-    // other — e.g. when playing via an external MIDI keyboard. It wraps the existing keyboard
-    // as a Display (AD-5; the editor owns its lifetime). enableParam keyboardOn is UI-only: it
-    // dims the module and blocks the input of the keys and the wheels (see the poll below). The
-    // ↺ resets BEND A / BEND B (body knobs; GLIDE's ↺ no longer does); the onReset is a no-op.
-    // Full-width single row (W30H1). Its own info icon carries the play/shortcut help.
-    // 22.2 addendum: pitch wheel and mod wheel left of the keys, then each layer's bend range.
-    // BEND A / BEND B are GLIDE's layered bendRange / "b"bendRange (persisted there, hidden from
-    // GLIDE's body) — fixed ids like LAYERS' knobs, so each moves only its own layer.
-    // Story 22.14: HOLD — a latch in the title bar that plays the drone (C4, the edited layer's
-    // sound) while it is on. It replaced the drone that started by itself. UI state in the
-    // processor, polled by the frame: a played key, PLUCK or a started figure moves it too.
-    // Standalone only — in a DAW the drone never sounds, so the switch is not shown.
-    {
-        ModuleDescriptor d;
-        d.sizeClass = SizeClass::W30H1; d.type = ModuleType::Generator;
-        d.id = "keyboard"; d.title = "KEYBOARD";
-        d.defaultZone = Rack::Zone::Input;
-        d.enableParam = P::keyboardOn;
-        d.body = { Display{ wheels.get(), 2 },
-                   K(P::bendRange, "BEND A"),
-                   K(juce::String(Modules::kLayerBPrefix) + P::bendRange, "BEND B"),
-                   Display{ keyboard.get(), 24 } };
-        d.onReset = [] { };
-        if (! processor.isHostedByDaw())
-            d.headerActions.push_back({ "HOLD",
-                                        "Hold the last played note or chord (C4 before any) on the edited layer's sound, to hear the patch without playing; the next key after letting go replaces it (Enter). With SPLIT this is HOLD A, the right side's on layer A (Shift+Enter)",
-                                        {}, [this](bool on) { processor.setHold(on); },
-                                        [this] { return processor.isHoldOn(); } });
-        addRackModule(std::move(d));
-    }
-
-    // AD-16 (21.6): layer B's frames — every patch builder once more, with B's ids.
-    pre = Modules::kLayerBPrefix;
-    for (auto& build : patchBuilders)
-        build();
-    pre.clear();
+    loadPresetBank();
 
     // Added LAST so the opaque rack covers the legacy body; the header chrome stays live.
     addAndMakeVisible(*rackBody);

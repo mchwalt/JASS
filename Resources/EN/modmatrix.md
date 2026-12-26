@@ -18,7 +18,7 @@ Essentially every continuous knob on every module is a target. Highlights:
 
 - **OSC 1 / OSC 2 / OSC 3** — modulate a SINGLE oscillator: FREQ · AMP · DETUNE · FB · VOICES · PAN · ROUND · DUAL · WIDTH. A routing here moves only that one oscillator.
 - **Alle OSC** — the same params applied to ALL oscillators at once (classic global vibrato / tremolo).
-- **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **FILTER** (CUTOFF · RESO · DRIVE), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
+- **WAVETABLE** (POS · FREQ · AMP · VOICES · DETUNE), **SUB** (AMP), **NOISE** (AMP), **KARPLUS** (AMP · DAMP · STR), **PITCH ENV** (AMOUNT), **COMB** (TUNE · FB · DAMP · MIX), **FILTER** (CUTOFF · RESO · DRIVE), **FORMANT** (VOWEL · RESO · MIX), **WAVEFOLD** (DRIVE · SYM · MIX), **DISTORTION** (DRIVE · MIX), **BITCRUSH** (BITS · RATE · MIX), **CHORUS** (RATE · DEPTH · MIX), **PHASER** (RATE · DEPTH · FB · MIX), **DELAY** (TIME · FB · MIX), **REVERB** (ROOM · DAMP · MIX).
 - **KARPLUS** offers AMP · DAMP · STR only — the string's pitch is baked in the moment it is plucked, so FREQ can't be modulated while it rings.
 
 ### Master-bus targets (LFO, Chaos and Mod Wheel only)
@@ -28,7 +28,7 @@ Essentially every continuous knob on every module is a target. Highlights:
 Choosing a MODULE (other than "Alle OSC") auto-enables it — and a per-OSC routing switches that oscillator on — so the routing is actually heard; clearing the row (MOD = Off) undoes an enable JASS made itself.
 
 - **AMT** — amount, bipolar: right adds, left inverts, centre (0) does nothing.
-- **QUANT** — snaps this row's pitch push to a scale (Chrom / Major / Minor / Penta). Off = smooth octaves (vibrato, drift). With S&H or Chaos on a FREQ target it turns steps into melodies. Acts only when the row targets FREQ; per row, so a smooth vibrato can run next to a quantized melody.
+- **QUANT** — snaps this row's pitch push to a scale (Chrom / Major / Minor / Penta). Off = smooth octaves (vibrato, drift). With S&H or Chaos on a FREQ target it turns steps into melodies. Acts only when the row targets FREQ, GRAIN PITCH or COMB TUNE; per row, so a smooth vibrato can run next to a quantized melody.
 
 Note: stepped parameters (VOICES, BITCRUSH BITS/RATE) modulate in whole steps, so they change audibly in stages rather than gliding.
 

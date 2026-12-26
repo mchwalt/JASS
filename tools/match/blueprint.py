@@ -82,7 +82,7 @@ QUIET_MODULES = {"envelopeadsr", "lfo", "lfo1", "lfo2", "lfo3", "lfo4", "chaos",
 MODULE_ENABLE = {
     "osc1": "osc1On", "osc2": "osc2On", "osc3": "osc3On", "sub": "subOn", "noise": "noiseOn",
     "wavetable": "wavetableOn", "sampler": "samplerOn", "stringkarplus": "karplusOn", "grain": "grainOn",
-    "mixmode": "mixModeOn", "filter": "filterOn", "formant": "formantOn", "distortion": "distortionOn",
+    "mixmode": "mixModeOn", "filter": "filterOn", "comb": "combOn", "formant": "formantOn", "distortion": "distortionOn",
     "wavefold": "wavefoldOn", "bitcrush": "bitcrushOn", "chorus": "chorusOn", "phaser": "phaserOn",
     "delay": "delayOn", "reverb": "reverbOn", "compressor": "compOn", "stereo": "stereoOn",
     "envelopeadsr": "adsrOn", "pitchenv": "pitchEnvOn", "lfo": "lfo1On", "lfo1": "lfo1On", "lfo2": "lfo2On",

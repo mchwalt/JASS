@@ -58,14 +58,14 @@ nested format on load.
                     "ALevel": 1.0, "BLevel": 1.0, "APan": 0.0, "BPan": 0.0 }
     // … Chaos, Scope, Spectrum, Keyboard, PresetBank
   },
-  "LayerA": {               // layer A's patch: the 29 patch modules (incl. StepSeq, Arp)
+  "LayerA": {               // layer A's patch: the 30 patch modules (incl. StepSeq, Arp)
     "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0, "Slope": "12", "Drive": 0.0 },
     "Osc1":    { … },
     "Sampler": { …, "File": "Splendid" },
     "ModMatrix": { "Enabled": true, "Slots": [ … ] },
     "StepSeq": { …, "LatchRoot": 46, "Steps": [ … ] }   // v12: the layer's own STEP SEQ (figure + latch)
     // … Osc2/3, Sub, Noise, Karplus, Wavetable, Grain, CrossMod, Adsr, PitchEnv, Glide,
-    //   Lfo1..4, Arp, Formant, Distortion, Wavefold, Bitcrush, Phaser, Chorus, Delay, Reverb
+    //   Lfo1..4, Arp, Comb, Formant, Distortion, Wavefold, Bitcrush, Phaser, Chorus, Delay, Reverb
   },
   // Optional. Layer B's patch, same object and field names as LayerA. Written when B is on or
   // differs from a fresh layer; absent ⇒ B at defaults, off.

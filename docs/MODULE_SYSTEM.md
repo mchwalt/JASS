@@ -24,15 +24,15 @@ system *generates*:
    `Modules::createParameterLayout()`, one parameter *group* per module (the
    VST3 wrapper exports a group as a unit, so a DAW that honours units shows
    the rack's modules as folders);
-2. the **rack UI descriptor** — `makeModuleDescriptor(spec)` builds the
-   module's body from its parameters;
+2. the **rack UI descriptor** — `Modules::buildModuleDescriptor(spec, host)`
+   builds the module's body from its parameters and lets the module's own
+   `bind` hook add what data cannot say ([§6](#6-host-bind-and-ports));
 3. the **nested [`.jass`](Glossary.md#jass-format) persistence** — `Modules::writeState/readState` walk
    the specs, one JSON object per module.
 
 **Hand-written remains** (deliberately): the [DSP](Glossary.md#dsp) `process()` of each module
-(`Source/DSP/`), the param → DSP wiring in `Parameters::applyToVoice`, and the
-UI bodies of ~9 modules that need dynamic providers, file dialogs or injected
-display components (see [§6](#6-editor-bound-modules)).
+(`Source/DSP/`) and the param → DSP wiring in `Parameters::applyToVoice`. No
+module's UI body is hand-written in the editor ([§6](#6-host-bind-and-ports)).
 
 The core compatibility contract everywhere in this system is
 **[append-only](Glossary.md#append-only)**:
@@ -122,13 +122,16 @@ Notes:
 | `defaultVisible` | Factory visibility — only the SEED for `%AppData%\JASS\RackLayout.json`, written on first run; from then on that file is the default layout (2026-10-03). The seed is the Init set: only the modules the header RESET switches on (OSC 1–3, ENVELOPE, the displays, MASTER BUS, KEYBOARD) ship visible. |
 | `alignRight` | Pack right within the zone row (MASTER BUS modules). |
 | `params` | The `ParamSpec` list. |
-| `enabledWhen` / `onReset` / `extraBody` | Hooks for derived enable state, extra reset work, and appended body elements. **Currently unused by every spec** — modules needing them are hand-built in the editor instead, because a static spec cannot capture `apvts`/`processor`. |
+| `lockedWhenHosted` | The host owns this module in a DAW (MASTER, AD-13): the rack locks its frame when it is told it is hosted. |
 
 `makeModuleDescriptor(spec)` copies the identity fields and builds the body:
 the enable param becomes the header toggle (never a body cell), `showInBody ==
 false` params are skipped, `Choice` → `Combo`, `Bool` → `Toggle`, everything
 else → `Knob` (with mod ring and, when `freqDisplay`, the guarded
-display-transform pair). `extraBody` is appended last.
+display-transform pair). What data cannot say — a derived enable, extra reset
+work, further body elements — is the module's bind hook (section 6); a spec has
+no hooks of its own (`enabledWhen` / `onReset` / `extraBody` were removed with
+Story 2.6, unused by every spec).
 
 **The display order is also the hardware knob order (Story 22.5).** A
 controller's knobs 1–7 take the selected module's knobs, combos and toggles in
@@ -234,39 +237,82 @@ simply pack more per row. Only "full width" is relative — those modules moved
 
 ---
 
-## 6. Editor-bound modules
+## 6. Host, bind and ports
 
-Nine modules need things a static spec cannot express (dynamic combo
-providers, file dialogs, injected `Display` components, predicates reading
-APVTS, action buttons). Their **parameters still come from the specs**, but
-their descriptors are hand-built in `SynthyEditor::buildRack()`
-(`Source/UI/PluginEditor.cpp`):
+**The rule (P-MOD-4): a module is complete in its own files, and every frame
+reaches the rack down one path.** There is no "editor-bound" kind of module.
 
-| Module | Why hand-built |
-|---|---|
-| PRESETS | injected `PresetBankPanel` display |
-| STRING – KARPLUS | PLUCK `Action` (mirrored by the Space key) |
-| WAVETABLE | dynamic BANK combo (`WavetableBankStore` provider), `FileAction` LOAD WAV, `onReset` → `resetToBuiltIns()` |
-| SAMPLER | dynamic SET combo with `indexIsValue`, `FileAction` LOAD (file or `.sfz`) + FOLDER (`pickDirectory`, multisample import — both copy into `%AppData%\JASS\Samples`), ROOT knob `activeWhen` (inert for mapped sets), STRETCH toggle = pitch/time decoupling via a per-voice vendored Signalsmith Stretch (Story 12.3) |
-| ENVELOPE – ADSR | injected `EnvelopeDisplay` |
-| MOD MATRIX | per-slot dynamic PARAM combos (`indexIsValue`), `ComboDependency`, `SlotActivity` |
-| OSCILLOSCOPE / SPECTRUM | injected display components |
-| KEYBOARD | injected `MidiKeyboardComponent`; enable enforced in the editor timer because JUCE's keyboard ignores `isEnabled` |
-| CROSS MOD | spec descriptor + injected `enabledWhen` (both selected operands enabled — SRC WAVETABLE reads `wavetableOn`, 21.14); its RATIO greys the SRC's FREQ through an injected `activeWhen` on OSC 1–3 and WAVETABLE (21.15, `mixRatioDrivesSrc`); RATIO itself is greyed in SYNC (21.16) |
+```
+<Name>Specs.h   the data: params, labels, order, rings, size, zone, visibility, fold, pin
+<Name>Bind.h    what data cannot say: predicates, list providers, actions, own components
+ModuleBuild.cpp Modules::buildModuleDescriptor (spec, host)
+                = spec with the layer's ids -> spec.bind -> shared rules (PAN) -> layer B id / help
+```
+
+- **`ModuleHost`** (`Source/Modules/ModuleHost.h`) is what a `bind` hook may ask:
+  the APVTS, the layer (`id()`, `raw()`, `otherId()`), `hostedByDaw()`,
+  `own()` for a component the module built, and `port<T>()` for a service the
+  module declared itself. It is generic: adding a module never edits it. Two
+  hosts exist - the editor's (one per layer) and the headless one in
+  `JASS_Render --selftest`.
+- **`bind`** is declared in `<Name>Specs.h` (`void bindStereo (...)`), set on the
+  spec (`m.bind = &bindStereo;`) and defined in `<Name>Bind.h`, which only
+  `ModuleBuild.cpp` includes - the audio side never compiles bind code. A bind
+  addresses a control by its **parameter id** (`BindTools.h`: `knob`, `combo`,
+  `replace`), never by its position.
+- **The walk** is `Modules::buildRack (hostA, hostB, sink)`: layer A's modules in
+  `Modules::rackOrder()`, then layer B's patch modules. The editor's
+  `buildRack()` creates the rack and the two hosts and hands on what the walk
+  built - it assembles nothing and includes no spec or bind header (the PR
+  guard checks that, P-MOD-4). The selftest checks the order, A and B.
+- **The selftest** (`genericPathChecks`) builds every module with the headless
+  host (`HeadlessRack`) and compares it field for field with what the editor
+  hands the rack; every frame must carry the path's stamp. The older checks
+  (spec ids, greying rules, PERC's body) ask the same bound descriptors.
+
+- **Ports** are small structs a module declares in its own `<Name>Port.h`. The
+  instrument fills its side and offers it with `host.serve (&port)`; the module
+  asks with `host.port<T>()`. A port goes both ways: `KarplusPort` (the module
+  asks for the pluck), `LayersPort` and `PresetBankPort` (the module registers
+  its component so the keys 1 / 2 and F1-F12 reach it), `CapturePort` (the
+  output capture for OSCILLOSCOPE and SPECTRUM), `KeyboardPort` (the on-screen
+  keys and wheels - the only components a host provides - and HOLD),
+  `StepSeqPort` and `PercPort`. The instrument's side of all of them is filled
+  in one place, `SynthyEditor::serveModulePorts()`.
+- **View state belongs to the module.** STEP SEQ's write cursor, pages and step
+  preview and PERC's writing ring live in `StepSeqView` / `PercView`, members
+  of their ports. The editor routes keys (`view.enter()`, `view.key()`), MIDI
+  notes (`noteParked()`) and its timer (`tick()`) to them and knows none of
+  the state; a view reports `writingStarted` so the instrument can end the
+  other module's writing (one writing surface in the rack).
+- **What the rack does for a module is asked in the descriptor**, not by an
+  outside reach for the module's id: `lockedWhenHosted` (MASTER in a DAW),
+  `Combo::providerVersion` (a list that follows a store: SAMPLER SET, PERC
+  KIT - the frame polls the number and re-lists on a change),
+  `onShownChanged` (the frame's own visibility, told once when it is built
+  and on every change of the layout: STEP SEQ keeps no write cursor in a
+  frame that is not on screen).
+- **Foreign parameters (P-MOD-5):** `ModuleSpec::foreign` lists what a module
+  shows, reads or writes of another module (KEYBOARD shows the bend range of
+  both layers, GRAIN reads the SAMPLER's set, the SAMPLER's pick rule writes
+  `adsrOn` and `outputMode`, OSC and WAVETABLE read CROSS MOD's routing). The
+  selftest rejects a control on a parameter the module neither owns nor declares.
 
 **Gotchas here:**
 
-- For hand-built modules the spec's `size`/`zone`/`helpId` are **ignored** —
-  the editor's `add()` helper re-derives the ID from the title
-  (lower-cased, alphanumerics only: `"STRING - KARPLUS"` → `"stringkarplus"`)
-  and sets the size itself (e.g. WAVETABLE spec says `W14H1`, editor uses
-  `W10H1`). Change size/body of these modules **in the editor**, not the spec.
-- The editor also registers factory-enable overrides:
-  `setFactoryEnableDefault(oscOn(i), 1.0)` for OSC 1–3 (their spec default is
+- A module's id is `ModuleSpec::id` - the `RackLayout.json` key. Its body order
+  is the controller knob numbering (22.5): change `bodyOrder` knowingly.
+- The editor registers factory-enable overrides:
+  `setFactoryEnableDefault(oscOn(i), 1.0)` for OSC 1-3 (their spec default is
   0 for preset compatibility, but the Init patch ships with them on).
-- A central hook in `addRackModule` installs the PAN-knob relevance predicate
-  on every knob whose `paramId` ends in `"Pan"` (inactive in Mono /
-  Pseudo-Stereo), unless the knob already has an explicit `activeWhen`.
+- `Modules::applySharedRules` greys every knob whose `paramId` ends in `"Pan"`
+  in Mono / Pseudo-Stereo, unless the module's bind already gave it an
+  `activeWhen` (LAYERS' balances, which are no generator PAN).
+- The rules that depend on a layer prefix or an operand index (OSC 1-3:
+  SuperSaw VOICES / MIX, sine ROUND, WIDTH, CROSS MOD RATIO's FREQ; WAVETABLE
+  FREQ; RATIO in SYNC) are free functions in `Source/UI/rack/ActiveRules.h`,
+  called by the binds and asked by `activeRuleChecks`.
+- A new `*Bind.h` is included in `ModuleBuild.cpp` - and nowhere else.
 
 ---
 
@@ -419,8 +465,11 @@ Rules:
    `setSampleRate(double)` + per-sample `process()`), embedded in
    `SynthVoice`, prepared in `prepareToPlay`. A new **`.cpp`** must be added
    to `target_sources` in `CMakeLists.txt`.
-5. Editor: `addRackModule(makeModuleDescriptor(Modules::<name>()))` — or a
-   hand-built descriptor if it needs displays/actions/dynamic combos.
+5. `ModuleBuild.cpp`: add the id to `Modules::rackOrder()` at its place. What
+   data cannot say (a greying rule, a list provider, an action, a display of
+   its own) goes into `<Name>Bind.h` (declared in the Specs header, included in
+   `ModuleBuild.cpp`), an instrument service into a `<Name>Port.h` - see §6.
+   The editor is not touched: `Modules::buildRack` walks the order list.
 6. Help texts `Resources/EN/<id>.md` + `Resources/DE/<id>.md` (CMake
    re-globs; build the help targets with `/t:Rebuild /nodeReuse:false`).
    A help page that belongs to no module (like `controller`, opened by the header's "?" via
@@ -450,11 +499,9 @@ Rules:
 
 ## 11. Known limitations / current quirks
 
-- `ModuleSpec::enabledWhen` / `onReset` / `extraBody` are declared but unused
-  by every spec — all non-pure UI lives in `buildRack()` (a spec cannot
-  capture `apvts`/`processor`).
 - `ModuleDescriptor::resetParams` is dead; reset derives from the body.
-- Spec `size`/`zone`/`helpId` are ignored for the hand-built modules ([§6](#6-editor-bound-modules)).
+- The editor's timer still reads `percLane` itself, to tell the controller which lane PERC's
+  lane knobs show (`controllerPercLane`) - a parameter read, not a reach into the frame.
 - `_bmad-output/project-context.md` predates the AppData rebrand and the
   format evolution (it still says `%AppData%\Synthy` and `kFormatVersion = 1`)
   — where it conflicts with this document, this document wins.

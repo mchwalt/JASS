@@ -10,6 +10,151 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.6] – 2026-12-26
+
+### Added
+- **Demo preset Marimba.** A struck bar from three sines, one filter and no effects, the result of a
+  listening round on the low-pass-gate idea: the envelope on the filter carries the body, but what
+  made it a marimba was the mallet in front of it - a One-Shot LFO that opens the filter for about
+  60 ms and lets a soft burst of pink noise through. Picked by ear from eight renders; the harder,
+  whiter mallet was 'somewhat overdone'. It also shows what a One-Shot LFO is for beside the
+  envelope: a second, fast contour. Loads from the list, on no F-key.
+- **COMB FILTER: a comb filter tuned to the played note (Story 21.17).** A short feedback delay, one period
+  of the note long, so any sound put through it rings at the pitch you play: NOISE becomes a blown
+  tone, a sweep of TUNE gives a bass a bite the FILTER cannot make. KARPLUS has the same structure
+  but only rings its own noise burst, and the Flanger does not follow the keys. A module of its own
+  in front of FILTER, not a third FILTER type, because the two are wanted together. TUNE (semitones
+  above the note), FB, DAMP and MIX, all MOD MATRIX targets; TUNE at full amount moves four octaves.
+  It follows GLIDE, bend, PITCH ENV and an 'Alle OSC' FREQ modulation, because a tooth is only a few
+  cents wide and would lose the harmonics otherwise - for the same reason its C4 is the 262 Hz of the
+  FREQ knobs. QUANT snaps a TUNE row to a scale (S&H on noise plays a melody). Teeth on the harmonics
+  of a saw make it up to 35 dB louder, teeth between them change nothing, so no fixed gain fits: an automatic make-up holds the level near the
+  dry sound, only ever turns down, and leaves a ring that outlives its input alone. Hidden and off
+  by default, no format change: older presets render bit for bit as before. RANDOM may switch it on,
+  with FB and TUNE kept in a musical range.
+- **Demo presets Comb Flute, Comb Bite Bass and Comb Slow Ride (Story 21.17).** The three sounds the
+  module was built for, picked by ear before it existed: played noise, the falling bite and the slow
+  sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
+
+### Fixed
+- **A figure started just after the drums' downbeat no longer waits a whole bar.** A figure entering
+  while PERC runs waits for the pattern's next start, so both share the one. But a press aimed at the
+  one always lands a little behind it - and from a controller it reaches the engine up to 70 ms after
+  the finger - so the restart came a bar late, 'often, not always'. Now an entry up to 100 ms after
+  the downbeat starts at once and its first step is shortened by what it came late: from the second
+  step on the figure sits on the drums' grid exactly as if it had entered on the one. This is the
+  entry of a figure started with a key; Play and the pads come back in at once (see Changed). Found
+  at the acceptance of 22.25.
+- **Help and README no longer say a MIDI keyboard must be on before JASS starts.** It can be plugged in
+  at any time: tick its port in Options > Audio/MIDI Settings. The old advice was wrong (maintainer,
+  2026-12-26).
+- **PERC's beat and STEP SEQ's figures survive quitting the standalone.** After a regular quit the next
+  start named the same preset and brought back every knob, but PERC and STEP SEQ were silent: the grid
+  was empty, every step off, the latch root gone. The patterns are no parameters - the writer of the
+  state file reaches them through the instance's hooks, and the destructor dropped those hooks before
+  it wrote the file one last time. The save now comes first. The same hole made that last save write
+  an untouched layer B in full, as if it were in use; a single-layer sound stays a single-layer state
+  again. Presets were never affected, only the state the standalone keeps between two starts.
+- **After a start, the figure is on the drums' beat.** A state with a running figure and a beat came back
+  with the two a step apart - measured on the playheads, four starts of four, mostly one step, once half
+  a one. While PERC's kit is still being read from the disk, PERC is silent, and its clock stood still:
+  it said 'the bar starts now' for as long as the fetch took, the figure started at once, and the drums
+  began their bar whenever the kit landed. The clock now runs on in silence while a kit is being
+  fetched, so the figure enters on a bar that is really there. Loading the preset in the running app
+  was never off - its kit is already in memory. This start came into use again with the fix above: a
+  state without its latch root had no figure to start. Depending on where the bar is when the state
+  is reloaded, the figure may wait up to one bar for the drums' downbeat, as after a preset load.
+- **STEP SEQ's write ring ends when nobody sees it** (Story 15.10). With the ring in layer B's figure, a
+  change of the view to layer A left it armed: SPACE, ENTER, the arrows and every played key kept going
+  into a figure that was not on screen - SPACE switched a step off instead of plucking or stopping the
+  pattern. The same after hiding the module while it was switched off, and Record or a pad of a keyboard
+  could start writing in the layer that was not shown at all. PERC's ring has always ended when unseen;
+  STEP SEQ never got the rule. Now a ring exists only in the STEP SEQ on screen: it ends with the view
+  change or MODULES, Record for the other layer does nothing, and that layer's pad goes straight from
+  stopped to playing - leaving the recording step out, or it could never start its figure.
+- **The ring stays inside the figure.** Turning LEN below the ring ends writing (the ring on step 8 stays
+  at LEN 8 and ends at LEN 7); before, the next key landed in a step that does not play and the ring
+  jumped to step 1. A click on a step right of LEN sounds it and no longer moves the ring there - such a
+  click also ended a running PERC recording for a ring that had nowhere to go.
+- **GLIDE's help explains MODE.** The Mono / Poly switch has been on the module all along, but neither help
+  file named it - and Mono is the default, so a chord played with GLIDE on collapsed to its last note
+  without a word of explanation. Found while comparing JASS against another synth's manual.
+- **STRING - KARPLUS: DAMP, STR and AMP show their modulation ring (Story 2.5).** The MOD MATRIX has
+  routed all three for a long time, but only PAN showed a ring, so a modulated DAMP moved the sound
+  and nothing on the knob. Found while checking every module against its own description: the
+  description had the rings, the rack did not draw them. Nothing sounds different.
+
+### Changed
+- **A figure brought back by Play, STOP/PLAY or a function pad comes in at once.** It no longer waits
+  for the drums' next downbeat: it enters on the step it would be on had it started on their last one,
+  so it is back within one step and exactly on the grid. Stopping and starting a figure in quick
+  succession felt like a latency of the button - it was that wait, up to a whole bar. Mute-like
+  behaviour is what the gesture asks for; the price is that the figure does not begin with its first
+  step. A figure started with a key (and a loaded preset) still begins on its first step, on the one,
+  with the 100 ms grace. A figure longer than the drum pattern re-enters in its first bar.
+- **Stop, Play and Record of a keyboard set to Always A or B act on that layer (Story 22.25).** With one
+  keyboard per layer there was no way to stop or start one figure from the transport buttons: Stop
+  stopped both figures and the drums, Play started everything, and Record stood the whole transport
+  still. Now a keyboard pinned to a layer has that layer's STEP SEQ as its transport: Stop stops its
+  figure and ends its step recording, Play starts it again - a figure that never ran plays on the
+  note it was written against, as the function pad does - and Record stops only the figure it is
+  about to write. The other layer and PERC run on. The MPK Mini IV's STOP/PLAY follows the row of its
+  DAW port. A keyboard that follows the view keeps the old transport, so one keyboard alone loses
+  nothing. The price: with both keyboards pinned no transport button reaches the drums - PERC is
+  stopped and started by its function pad (bank B, pad 3) or its STOP button. Standalone only.
+- **Record brings its STEP SEQ on screen (Story 15.12).** Since the write ring exists only in a STEP SEQ
+  you can see, Record on a keyboard whose layer was not shown did nothing - correct, and in the way:
+  the player at the keyboard pressed Record and could not see why nothing happened. Now the view
+  follows the press. Record on a keyboard set to Always A or B, and the function pads of bank B,
+  change the layer view to that layer (in the A+B view only STEP SEQ's own A | B) and start the
+  recording; a STEP SEQ that is hidden or switched off is shown and switched on, which switches that
+  layer's ARPEGGIATOR off. The pads have their full cycle again - record, play, stop - and the pad of
+  a STEP SEQ that is off now starts it instead of doing nothing. The rule itself stands: no ring out
+  of sight. Mind that the layer view is also what the computer keys play outside a Split, and that
+  view and switches are saved with the state. Standalone only, as all controller functions.
+- **STEP SEQ: a figure grows while you play it in (Story 15.11).** Until now the write ring jumped back
+  to step 1 behind LEN, so a figure longer than LEN had to be planned: set LEN first, then play. Now
+  the ring waits one step behind the red line after the last step, and the next note - or SPACE, or
+  ENTER - makes the figure one step longer; LEN follows. It grows with the *next* note, not with the
+  one that fills the last step: sixteen notes at LEN 16 are still a bar. ESC ends the writing and the
+  figure is as long as what was played; a note too many is turned back at LEN. A held SPACE or ENTER
+  stops at the end of the figure instead of running on. In the A+B view only the figure you write
+  into grows. At LEN 768 the ring still goes back to step 1, and PERC's ring wraps at its LEN as
+  before - a beat is a fixed bar, a figure is not. A click right of LEN still sets no ring.
+- **F10 on a fresh install is `SuperSawDemo DUAL`.** The DUAL version is the wider and softer of the two
+  SuperSaw demos - its twins drift against each other, where the first one's Pseudo-Stereo is a fixed
+  comb - and the better first impression of the wave. `SuperSawDemo` still ships and loads from the
+  list. An existing installation keeps its own F-key file; only a fresh one and RESET get the new key.
+- **Demo presets SID Reminiscence, SID Reminiscence 3 and SuperSawDemo DUAL carry their sound on both
+  layers.** They held layer A only, so a second keyboard set to Always B played an empty layer after
+  loading one of them. Now layer B has the same sound and, in the two SID presets, a figure of its
+  own (from C2 and from F2), so with one keyboard per layer both are playable at once. With a single
+  keyboard nothing is added: the presets still load as Single. SID Reminiscence's figure on layer A
+  now sits an octave higher (from C4), and SID Reminiscence 3 opens on the layer B view.
+- **Every module is built from its own files - one rule, no exceptions (Story 2.5).** Nothing a
+  player sees or hears changes. Until now twelve modules had their controls assembled by hand in the
+  editor, where the rules of the module system did not reach them: a spec could say one size and the
+  rack show another, and the selftest could not see those controls at all. Now a module declares
+  everything itself (controls, order, rings, size, its greying rules, its own display), asks a generic
+  host for what a declaration cannot hold, and every frame reaches the rack down one path. The
+  selftest builds each module without the editor and compares it field for field with what the rack
+  gets.
+- **STEP SEQ and PERC follow - the editor assembles no module any more (Story 2.6).** Nothing a
+  player sees or hears is meant to change. The two sequencers were the last modules built by hand,
+  and the hardest: the write cursor, the writing ring, the pages and the step preview lived in the
+  editor, so the modules could not be built or tested without it. That state now belongs to the
+  modules (`StepSeqPort.h`, `PercPort.h`); the editor only routes keys, notes and its timer to
+  them. The last reaches for a module by its name are gone as well: MASTER says itself that a DAW
+  locks it, the SET and KIT lists say themselves that they follow the sample store, Space presses
+  the PLUCK button the module registered. The selftest now checks the real STEP SEQ and PERC
+  bodies, and the PR guard rejects a module assembled outside `Source/Modules/`.
+  A code review of the move found no change in behaviour but eight seams no check held - each one
+  line a later change could drop unnoticed (the SET / KIT lists following the store, the standalone's
+  REC and HOLD, the rule that only one thing in the rack takes written notes, the DAW name `PERC
+  AMP`). Each has its selftest now, seven of them proven by breaking the line once; Record, Stop and the function
+  pads are checked on an editor without a window, and the guard also rejects a module reached by a
+  literal id.
+
 ## [2026.12.5] – 2026-12-23
 
 ### Added

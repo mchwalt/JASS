@@ -351,6 +351,7 @@ public:
         if (const int r = l.latchedRoot.load(); r >= 0)
             l.resumeRoot.store (r);
         l.latchedRoot.store (-1);
+        l.resumeEntry.store (false);
         l.anchorPpq.store (-1.0);
     }
     int  getSeqResumeRoot (int lane) const { return lanes[(size_t) lane].resumeRoot.load(); }   // -1 = none
@@ -375,6 +376,14 @@ public:
     {
         lanes[(size_t) lane].latchedRoot.store (juce::jlimit (0, 127, midiNote));
         endHold();
+    }
+    // The same for a figure that is brought BACK - Play, STOP/PLAY, a function pad: it does not wait
+    // for the drums' downbeat but enters at once, on the step it would be on (StepSequencer::enterAt).
+    // A key and a loaded preset keep startSeqLatch: they start the figure on its first step.
+    void resumeSeqLatch (int lane, int midiNote)
+    {
+        lanes[(size_t) lane].resumeEntry.store (true);   // before the root: the block that sees the root sees the flag
+        startSeqLatch (lane, midiNote);
     }
 
     // Sound one PERC lane once — the grid plays a step as it is placed. Message thread → audio
@@ -402,13 +411,16 @@ public:
     bool setPercRecording (bool on)
     {
         if (! on) { percRecording.store (false); return true; }
-        if (isHostedByDaw() || *apvts.getRawParameterValue (Parameters::ID::percOn) < 0.5f)
+        if ((isHostedByDaw() && ! percRecordingForTestOn) || *apvts.getRawParameterValue (Parameters::ID::percOn) < 0.5f)
             return false;
         holdPerc (false);
         percRecording.store (true);
         return true;
     }
     bool isPercRecording() const { return percRecording.load(); }
+    // 15.11: a figure that is being written grows by one step - LEN of that layer's STEP SEQ plus
+    // one, false at the maximum. Not an edit of both layers: the A+B link does not carry it to B.
+    bool growSeqLength (int lane);
     // Story 16.5: the base tempo of the last block (the host's in a DAW, MASTER standalone), before
     // any LFO modulation of the MASTER tempo. PERC's SAVE MIDI writes it; before the first block, MASTER.
     double getRunningBpm() const
@@ -418,6 +430,9 @@ public:
     }
     // JASS_Render --selftest only: the Rig is the DAW path, where setPercRecording refuses.
     void setPercRecordingForTest (bool on) { holdPerc (false); percRecording.store (on); }
+    // ...and for the paths that must go through setPercRecording itself (Record on a marked PERC,
+    // PERC's function pad - the editor's routing): the hosted gate alone is lifted, PERC off still refuses.
+    void allowPercRecordingForTest() noexcept { percRecordingForTestOn = true; }
 
     // Story 22.6 — the controller's transport (message thread; standalone, like every controller
     // path). Stop = SPACE (stopSeqLatch) plus PERC's STOP latch; Play = the latch released (PERC
@@ -435,6 +450,16 @@ public:
     // 22.23: one Record counter per mark layer - a press counts for its device's mark layer.
     int getTransportRecordRequests (int markLayer) const noexcept { return transportRecordRequests[(size_t) (markLayer & 1)].load(); }
     int getTransportStops() const noexcept          { return transportStops.load(); }
+    // Story 22.25: the transport of a keyboard PINNED to a layer (Always A / B) is that layer's STEP
+    // SEQ alone - PERC and the other figure run on. Its Stop stops the lane here and counts, so the
+    // editor ends a write ring in THAT lane only; its Play only counts - the root a figure that never
+    // ran plays on is the editor's (the reference it was written against); its Record has its own
+    // counter, because the editor then stops that lane alone instead of the whole transport.
+    // A keyboard that follows the view keeps the transport of 22.6: everything.
+    bool transportRunning (int lane) const;   // that lane's figure sounds or is being written
+    int getLaneStops (int lane) const noexcept          { return transportLaneStops[(size_t) (lane & 1)].load(); }
+    int getLanePlays (int lane) const noexcept          { return transportLanePlays[(size_t) (lane & 1)].load(); }
+    int getPinnedRecordRequests (int lane) const noexcept { return transportRecordPinned[(size_t) (lane & 1)].load(); }
 
     // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
     // and steps on from (message thread): Off = module switched off, Recording = STEP SEQ write
@@ -1050,6 +1075,7 @@ private:
     { return n >= 0 && n < 128 && (((n < 64 ? agentNotesLo : agentNotesHi).load() >> (n & 63)) & 1u) != 0; }
     bool droneForTest = false;                   // allowDroneForTest: the selftest's standalone gate
     bool standaloneClockForTestOn = false;       // standaloneClockForTest: the selftest's standalone clock
+    bool percRecordingForTestOn = false;         // allowPercRecordingForTest: the selftest's live recording on the DAW path
     std::atomic<float>* keyboardOnParam = nullptr;   // KEYBOARD off ends HOLD (its switch is gone)
 
     std::atomic<float> noteRatio[2] { 1.0f, 1.0f };         // per layer (A, B): played note vs C4 (FREQ display); 1.0 = base
@@ -1292,6 +1318,7 @@ private:
     std::vector<double> tapCount;                                                      // message thread: the taps of the current count
     std::array<std::atomic<int>, 2> transportRecordRequests {};                        // 22.23: per mark layer
     std::atomic<int> transportStops { 0 };                                             // 22.6, see getTransportStops
+    std::array<std::atomic<int>, 2> transportLaneStops {}, transportLanePlays {}, transportRecordPinned {};   // 22.25: a pinned keyboard's, per lane
     void captureControllers (const juce::MidiBuffer& midi, int slot) noexcept;         // audio thread, one device's messages
     struct ControllerPoll : juce::Timer
     {

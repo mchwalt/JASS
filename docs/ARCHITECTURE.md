@@ -106,8 +106,8 @@ The rules that keep this true:
 | Generated from module specs | Hand-written |
 |---|---|
 | APVTS parameter layout (`createLayout()` is one call: `Modules::createParameterLayout`, one parameter group per module) | DSP `process()` of every module (`Source/DSP/`) |
-| Rack UI descriptors (`makeModuleDescriptor`) | Param → DSP wiring (`Parameters::applyToVoice`) |
-| Nested `.jass` persistence (`Modules::writeState/readState`) | ~9 modules with editor-bound UI bodies (see MODULE_SYSTEM.md §6) |
+| Rack UI descriptors (`Modules::buildModuleDescriptor`: spec + the module's `bind` hook, every module - MODULE_SYSTEM.md §6) | Param → DSP wiring (`Parameters::applyToVoice`) |
+| Nested `.jass` persistence (`Modules::writeState/readState`) | the instrument's side of the module ports (`SynthyEditor::serveModulePorts`) |
 
 ---
 
@@ -271,8 +271,11 @@ message-thread, checked by `JASS_Render --selftest`.
   presses: `@stop` (`transportStop`: what SPACE does, `stopSeqLatch`, plus
   PERC's STOP latch `holdPerc (true)`), `@play` (`transportPlay`: the latch
   released, and every STEP SEQ lane whose `seqOn` is on and that stands still
-  re-latched on `PatternLane::resumeRoot`; it enters from silence, so
-  laneInput's quantised entry (16.1) puts it on the drums' downbeat — no
+  re-latched on `PatternLane::resumeRoot` through `resumeSeqLatch`, which sets
+  `PatternLane::resumeEntry`: while the drums run, laneInput enters it at once
+  on the step it would be on (`StepSequencer::resumeEntryFor` / `enterAt`,
+  2026-12-26) instead of the quantised entry (16.1) a key gets; when Play
+  starts the drums too it enters with their downbeat — no
   `requantize`, which set after the root could restart it a pattern late; it
   never switches a module on, and a lane with no root stays silent until a
   key), `@playStop` (22.21, one STOP/PLAY button: `transportRunning()` - PERC
@@ -282,9 +285,9 @@ message-thread, checked by `JASS_Render --selftest`.
   `transposeSeqLatch` while stopped) and on the audio thread when `seqOn`
   goes off with a root latched; `transportPlay` reads it. `@record` (the
   processor only counts it in `transportRecordRequests`; the editor owns the
-  15.4 write cursor and puts it on step 1 of the focused layer's STEP SEQ,
-  A+B → A, handing it over from the other layer, not when that STEP SEQ is
-  off; a second press in the same lane or `transportStops` takes it away),
+  15.4 write cursor and puts it on step 1 of the pressing keyboard's layer's
+  STEP SEQ, handing it over from the other layer, not when that STEP SEQ is
+  off or not on screen (15.10: the press does nothing then); a second press in the same lane or `transportStops` takes it away),
   and `@tap` (its CCs are published like Shift's in the keyboard's `tapCc`; capture
   stamps each press with the block's clock plus the message's offset into
   the `tapTimes` ring, and the poll averages the last taps through
@@ -737,7 +740,7 @@ Per sample:
    `ChannelStrip`, so a left-panned generator also reverberates left:
 
    ```
-   applyFxMods → wavefolder → ×ampGain → filter → formant → ×envGain
+   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → ×envGain
    → distortion → bitcrusher → phaser → chorus → delay → reverb → clamp(±1)
    ```
 
@@ -1292,8 +1295,8 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
   keyboard) gives that.
 - **The rule.**
   1. **Two identical layers, A and B.** Every *patch module* exists twice; layer B is not a
-     reduced copy. Patch modules (29 specs since 21.8): OSC 1–3, SUB, NOISE, STRING,
-     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
+     reduced copy. Patch modules (30 specs since 21.17): OSC 1–3, SUB, NOISE, STRING,
+     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, COMB FILTER, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
      MOD MATRIX, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY, REVERB, STEP SEQ, ARP.
   2. **Instrument modules stay single** and serve both layers: MASTER, COMPRESSOR,
      STEREO (output mode, width, room), PERC, CHAOS, OSCILLOSCOPE, SPECTRUM, KEYBOARD,

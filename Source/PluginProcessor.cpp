@@ -362,6 +362,13 @@ SynthyProcessor::~SynthyProcessor()
         controlChannel.reset();
     }
 
+    // The closing save comes BEFORE the hooks go: the writer reads the PERC grid, the STEP SEQ
+    // figures and their latch roots through them, and without them it writes empty patterns - the
+    // LiveState of a regular quit then came back silent (found 2026-12-25).
+    // Quit during an agent session: the LiveState stays as it was before the session (19.1).
+    if (wrapperType == wrapperType_Standalone && ! controlSession)
+        saveLiveState();
+
     // Stop the loader before anything else goes away, and drop the hook first so a late preset
     // load cannot queue work into a dying thread. The abort is polled per zone, so this returns
     // in milliseconds even mid-piano.
@@ -389,9 +396,6 @@ SynthyProcessor::~SynthyProcessor()
         closeMpk();       // 22.22: the MPK shows its own screen again (it stays in DAW mode)
         stopTimer();
         apvts.state.removeListener(this);
-        // Quit during an agent session: the LiveState stays as it was before the session (19.1).
-        if (! controlSession)
-            saveLiveState();
     }
 }
 
@@ -857,7 +861,8 @@ void SynthyProcessor::updateMatrixModuleEnables()
                                      ID::noiseOn, ID::karplusOn, ID::pitchEnvOn,
                                      ID::compOn, ID::stereoOn, ID::masterOn,
                                      ID::chaosOn,     // LFO expansion: Chaos X/Y source
-                                     ID::grainOn };   // Story 17.1: GRAIN targets
+                                     ID::grainOn,     // Story 17.1: GRAIN targets
+                                     ID::combOn };    // Story 21.17: COMB targets
     // ...for layer A as written, and layer B's copies of the patch ones (21.6).
     juce::StringArray managedAll;
     for (const auto& id : managed)
@@ -1277,6 +1282,11 @@ void SynthyProcessor::randomizeLayerA()
     set(ID::filterDrive, rng.nextFloat() * 0.5f);                         // 0..0.5
     if (*apvts.getRawParameterValue(ID::filterSlope) > 0.5f && *apvts.getRawParameterValue(ID::filterReso) > 6.0f)
         set(ID::filterReso, 6.0f);
+
+    // 21.17: COMB rings without whistling for ever, at an interval that fits the key (0, 12, 19, 24 st).
+    static constexpr float kCombTunes[] = { 0.0f, 12.0f, 19.0f, 24.0f };
+    set(ID::combFb,   0.3f + rng.nextFloat() * 0.6f);                     // 0.3..0.9
+    set(ID::combTune, kCombTunes[rng.nextInt(4)]);
 
     // Restore the whole MASTER BUS zone + the performance/input surfaces the dice roll overwrote.
     for (int i = 0; i < numMasterBus; ++i)
@@ -2429,6 +2439,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         perc.setSource(percKitForTest != nullptr ? percKitForTest
                        : percKitPending.load()   ? nullptr
                                                  : SampleBankStore::instance().getSet(kitIdx));
+        perc.kitPending = percKitForTest == nullptr && percKitPending.load();   // silent, but in time
         // 22.3: the pads play while the module is on - also under its STOP latch or a host's STOP.
         perc.padsLive = *apvts.getRawParameterValue(ID::percOn) > 0.5f;
         // 22.10: live recording ends with the module (nothing to record into a switched-off PERC);
@@ -2693,10 +2704,27 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     // pattern's next step 0. Only on the rising edge — a key ADDED to an already running figure
     // must not restart or delay anything, exactly as in 15.1. 21.8: without PERC, a figure entering
     // while another layer's figure runs waits for that one's next step, so the two share the grid.
-    if (! hosted && playRoot >= 0 && ! lane.seqKeyWasHeld)   // 18.6: a DAW's grid rules
+    const bool rising = playRoot >= 0 && ! lane.seqKeyWasHeld;
+    const bool resume = rising && lane.resumeEntry.exchange (false);
+    if (! hosted && rising)   // 18.6: a DAW's grid rules
     {
-        if (perc.enabled)
-            seq.setStartDelay(perc.samplesToPatternStart());
+        const int sincePerc = perc.enabled ? perc.samplesSincePatternStart() : -1;
+        if (resume && sincePerc >= 0)
+            // Brought back while the drums run: no wait for the downbeat - the step it would be on.
+            seq.enterAt (StepSequencer::resumeEntryFor (sincePerc, seq.stepIntervalSamples(),
+                                                        juce::jlimit (1, StepSequencer::kMaxSteps, seq.length),
+                                                        (int) (getSampleRate() * StepSequencer::kEntryGraceSeconds)));
+        else if (perc.enabled)
+        {
+            // Just after the downbeat (the grace): enter now, the first step shortened - not a
+            // whole pattern later. A press aimed at the one always lands a little behind it.
+            const int wait = perc.samplesToPatternStart();
+            const int late = StepSequencer::lateEntryFor (wait, perc.samplesSincePatternStart(),
+                                                          (int) (getSampleRate() * StepSequencer::kEntryGraceSeconds),
+                                                          seq.stepIntervalSamples());
+            seq.setStartDelay (late >= 0 ? 0 : wait);
+            seq.setLateEntry (late >= 0 ? late : 0);
+        }
         else
             for (const auto& other : lanes)
                 if (&other != &lane && other.seq.enabled && other.seq.playingStep() >= 0)
@@ -3110,6 +3138,24 @@ juce::StringArray SynthyProcessor::listenedParamIds() const
 // Linked editing (21.6): A's parameter `idA` moved by `deltaRaw` (in its own units); B follows.
 // Knobs move by the same distance on the knob's travel, clamped — B keeps its offset; switches,
 // choices and content selectors take A's value. Message thread only (parameterChanged checks).
+bool SynthyProcessor::growSeqLength (int lane)
+{
+    const juce::String id = (lane == 1 ? juce::String (Modules::kLayerBPrefix) : juce::String()) + Parameters::ID::seqLength;
+    auto* param = apvts.getParameter (id);
+    const auto* raw = apvts.getRawParameterValue (id);
+    if (param == nullptr || raw == nullptr)
+        return false;
+    const int len = (int) raw->load();
+    if (len >= StepSequencer::kMaxSteps)
+        return false;
+    // Writing one figure is not an edit of both layers: in the A+B view B's LEN stays (15.11).
+    const juce::ScopedValueSetter<bool> noLink (linkSuspended, true);
+    param->beginChangeGesture();   // a one-shot edit a DAW can record
+    param->setValueNotifyingHost (param->convertTo0to1 ((float) (len + 1)));
+    param->endChangeGesture();
+    return (int) raw->load() == len + 1;
+}
+
 void SynthyProcessor::mirrorToLayerB (const juce::String& idA, float deltaRaw)
 {
     auto* a = apvts.getParameter(idA);
@@ -4588,26 +4634,31 @@ void SynthyProcessor::pollDevice (int slot)
                 continue;
             }
             // 22.6: the transport. Several presses inside one tick are one Play / one Stop.
+            // 22.25: a pinned keyboard's transport is its layer's STEP SEQ alone (PERC runs on).
+            const int tl = pinnedDevice ? (pin == kPinB ? 1 : 0) : -1;
+            const auto stopNow = [&] { if (tl < 0) transportStop(); else { stopSeqLatch (tl); transportLaneStops[(size_t) tl].fetch_add (1); } };
+            const auto playNow = [&] { if (tl < 0) transportPlay(); else transportLanePlays[(size_t) tl].fetch_add (1); };   // the editor has the root
             if (c.kind == CP::Kind::Stop)
             {
-                if (presses > 0) transportStop();
+                if (presses > 0) stopNow();
                 continue;
             }
             if (c.kind == CP::Kind::Play)
             {
-                if (presses > 0) transportPlay();
+                if (presses > 0) playNow();
                 continue;
             }
             if (c.kind == CP::Kind::PlayStop)   // 22.21: one STOP/PLAY button
             {
-                if (presses > 0) { if (transportRunning()) transportStop(); else transportPlay(); }
+                if (presses > 0) { if (tl < 0 ? transportRunning() : transportRunning (tl)) stopNow(); else playNow(); }
                 continue;
             }
             if (c.kind == CP::Kind::Record)
             {
                 // The write cursor is the editor's (15.4): it takes the count and toggles.
                 // 22.23: counted for this slot's mark layer (its STEP SEQ lane, its marked PERC).
-                if (presses > 0) transportRecordRequests[(size_t) ml].fetch_add (presses);
+                // 22.25: a pinned keyboard's presses are counted apart - they stop its lane only.
+                if (presses > 0) (tl < 0 ? transportRecordRequests[(size_t) ml] : transportRecordPinned[(size_t) tl]).fetch_add (presses);
                 continue;
             }
             if (c.kind == CP::Kind::Tap)
@@ -4778,12 +4829,19 @@ void SynthyProcessor::transportPlay()
     {
         if (! l.seqActive() || l.latchedRoot.load() >= 0)   // off, or already running
             continue;
-        // A lane that stood still enters from silence: laneInput's quantised entry (16.1) puts it
-        // on the drums' downbeat. No requantize flag - set after the root, a block in between
+        // A lane that stood still comes back in: on the drums' grid at once when they run (the
+        // resume entry in laneInput), with them on their downbeat when they start here. No requantize flag - set after the root, a block in between
         // would take the entry and the flag would then restart the figure a pattern late.
         if (const int r = l.resumeRoot.load(); r >= 0)
-            startSeqLatch (l.index, r);
+            resumeSeqLatch (l.index, r);
     }
+}
+
+// Story 22.25 — see the header. sounding() is 'latched', so a figure waiting for its entry counts.
+bool SynthyProcessor::transportRunning (int lane) const
+{
+    const auto& l = lanes[(size_t) (lane & 1)];
+    return l.sounding() || l.recordArmed.load();
 }
 
 // Story 22.21 — see the header. The function pads' "Playing" (getFunctionPadState) plus an armed

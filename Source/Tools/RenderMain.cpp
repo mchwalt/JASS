@@ -37,6 +37,14 @@
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
+#include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
+#include "../Modules/ModuleBuild.h"        // Story 2.5: the generic path, asked without an editor
+#include "../Modules/KarplusPort.h"
+#include "../Modules/LayersPort.h"
+#include "../Modules/PresetBankPort.h"
+#include "../Modules/CapturePort.h"
+#include "../Modules/KeyboardPort.h"
+#include "../UI/rack/DescriptorDump.h"     // Story 2.5: --dump-rack
 #include <complex>
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
@@ -2703,6 +2711,1731 @@ namespace
         }
     }
 
+    // ---- The modules without an editor (Stories 2.5, 2.6) -------------------------------------------------
+    // The host a module's bind hook gets when there is no editor: the same interface, nothing behind it
+    // but the parameters. What it builds must equal what the editor hands the rack, field for field.
+    struct HeadlessModuleHost final : ModuleHost
+    {
+        HeadlessModuleHost (SynthyProcessor& p, juce::String layer, bool inDaw = true) : processor (p), pre (std::move (layer)), hosted (inDaw) {}
+        juce::AudioProcessorValueTreeState& apvts() override { return processor.getAPVTS(); }
+        juce::String layerPrefix() const override            { return pre; }
+        bool hostedByDaw() const override                    { return hosted; }   // false: the standalone's set (REC, HOLD)
+        juce::Component* own (std::unique_ptr<juce::Component> c) override { return owned.add (c.release()); }
+        SynthyProcessor& processor;
+        juce::String pre;
+        bool hosted;
+        juce::OwnedArray<juce::Component> owned;
+    };
+
+    // Both layer hosts with the instrument's side of every port, without an instrument: recorders and
+    // the two components a host provides (the keys and the wheels need the processor; a Rig has one).
+    // The checks below build the REAL descriptors with it - spec, bind, shared rules - not a copy.
+    // Member order: the hosts last, so they go first - a host owns the components the modules built
+    // (PERC's grid runs a timer on its port).
+    struct HeadlessRack
+    {
+        explicit HeadlessRack (SynthyProcessor& p, bool inDaw = true)
+            : keys (p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard), wheels (p),
+              hostA (p, {}, inDaw), hostB (p, juce::String (Modules::kLayerBPrefix), inDaw)
+        {
+            karplus.pluck = [this] { ++plucks; };
+            bank.loadSlot = [] (int) {}; bank.assignSlot = [] (int) {}; bank.resetBank = [] {};
+            capture.capture = &p.getWaveformCapture();
+            keyboard.keyboard = &keys; keyboard.wheels = &wheels;
+            keyboard.setHold = [] (bool) {}; keyboard.isHoldOn = [] { return false; };
+            seq.apvts = &p.getAPVTS();
+            seq.pattern         = [&p] (int l) -> StepPattern& { return p.getPatterns().steps[(size_t) l]; };
+            seq.playingStep     = [] (int) { return -1; };
+            seq.stepSeconds     = [] (int) { return 0.2; };
+            seq.isLatched       = [] (int) { return false; };
+            seq.latchRoot       = [] (int) { return -1; };
+            seq.setRecordArmed  = [] (int, bool) {};
+            seq.noteOn          = [] (int, int, float) {};
+            seq.noteOff         = [] (int, int) {};
+            seq.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
+            seq.baseOctave      = [] { return 4; };   // the editor's start octave: the note boxes read the same
+            perc.apvts = &p.getAPVTS();
+            perc.pattern      = &p.getPatterns().perc;
+            perc.playingStep  = [] { return -1; };
+            perc.auditionLane = [] (int, int) {};
+            perc.isRecording  = [] { return false; };
+            perc.setRecording = [] (bool) { return false; };
+            perc.hold         = [] (bool) {};
+            perc.isHeld       = [] { return false; };
+            for (auto* h : { &hostA, &hostB })
+            {
+                h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture);
+                h->serve (&keyboard); h->serve (&seq); h->serve (&perc);
+            }
+        }
+        ModuleHost& host (bool layerB) { return layerB ? static_cast<ModuleHost&> (hostB) : hostA; }
+        // The descriptor of a module by its id, as the rack gets it.
+        rack::ModuleDescriptor build (const juce::String& moduleId, bool layerB = false)
+        {
+            for (const auto& m : Modules::all())
+                if (m.id == moduleId) return Modules::buildModuleDescriptor (m, host (layerB));
+            jassertfalse;
+            return {};
+        }
+        // The relevance predicate of the control bound to `paramId` (knob or combo), or none.
+        static std::function<bool()> activeOf (const rack::ModuleDescriptor& d, const juce::String& paramId)
+        {
+            for (const auto& el : d.body)
+            {
+                if (auto* k = std::get_if<rack::Knob> (&el);  k != nullptr && k->paramId == paramId) return k->activeWhen;
+                if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId) return c->activeWhen;
+            }
+            return {};
+        }
+
+        int plucks = 0;
+        Modules::KarplusPort karplus;
+        Modules::LayersPort layers;
+        Modules::PresetBankPort bank;
+        Modules::CapturePort capture;
+        Modules::KeyboardPort keyboard;
+        Modules::StepSeqPort seq;
+        Modules::PercPort perc;
+        FillWidthKeyboard keys;
+        PitchModWheels wheels;
+        HeadlessModuleHost hostA, hostB;
+    };
+
+    // ---- The greying rules (rack/ActiveRules.h): 21.10 / 21.11 / 21.2 / 21.15 / 21.16 ------------------
+    // Asked on the descriptors the modules build (OscBind.h, WavetableBind.h, CrossModBind.h) - the rack's
+    // own controls, not a copy of the rules. A greyed control is also not moved by a controller knob.
+    void activeRuleChecks()
+    {
+        using namespace Parameters;
+        namespace AR = rack::activeRules;
+        std::cout << "Greying rules of OSC 1-3, WAVETABLE FREQ and CROSS MOD RATIO, on the modules' own descriptors" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        HeadlessRack heads (*r.p);
+        // WIDTH follows the generator PAN rule, which reads STEREO's output mode: Stereo-Pan = PAN is live.
+        auto setPan = [&r] (bool live) { setParam (*r.p, ID::outputMode, (float) (int) (live ? OutputMode::StereoPan : OutputMode::Mono)); };
+        setPan (true);
+
+        struct Layer
+        {
+            juce::String pre;
+            std::array<rack::ModuleDescriptor, 3> osc;
+            std::function<bool()> wtFreq, ratio;
+        };
+        auto build = [&] (const juce::String& pre)
+        {
+            Layer l; l.pre = pre;
+            const bool b = pre.isNotEmpty();
+            for (int i = 1; i <= 3; ++i)
+                l.osc[(size_t) i - 1] = heads.build ("osc" + juce::String (i), b);
+            l.wtFreq = HeadlessRack::activeOf (heads.build ("wavetable", b), AR::layerParamId (pre, ID::wavetableFreq));
+            l.ratio  = HeadlessRack::activeOf (heads.build ("mixmode", b),   AR::layerParamId (pre, ID::mixRatio));
+            return l;
+        };
+        Layer layers[2] = { build ({}), build (bp) };
+
+        auto rule = [] (const Layer& l, int i, const juce::String& id) -> std::function<bool()>
+        {
+            for (const auto& el : l.osc[(size_t) i - 1].body)
+                if (auto* k = std::get_if<rack::Knob> (&el))
+                    if (k->paramId == AR::layerParamId (l.pre, id)) return k->activeWhen;
+            return {};
+        };
+        auto set = [&] (const Layer& l, const juce::String& id, float raw) { setParam (*r.p, AR::layerParamId (l.pre, id), raw); };
+
+        {   // every rule found its knob - a renamed id would drop the rule silently
+            bool ok = true;
+            for (const auto& l : layers)
+                for (int i = 1; i <= 3; ++i)
+                    for (const auto& id : { ID::oscUniVoices (i), ID::oscSsMix (i), ID::oscRound (i), ID::oscWidth (i), ID::oscFreq (i) })
+                        ok = ok && rule (l, i, id) != nullptr;
+            for (const auto& l : layers) ok = ok && l.wtFreq != nullptr && l.ratio != nullptr;
+            expect (ok && AR::layerParamId (bp, ID::oscFreq (1)) == bp + ID::oscFreq (1) && AR::layerParamId (bp, ID::outputMode) == juce::String (ID::outputMode),
+                    "OSC 1-3 on A and B: VOICES, MIX, ROUND, WIDTH and FREQ each carry a rule, WAVETABLE FREQ and CROSS MOD RATIO too; a B id is prefixed, an instrument id is not");
+        }
+
+        for (int li = 0; li < 2; ++li)
+        {
+            const Layer& l = layers[li];
+            const Layer& other = layers[1 - li];
+            const juce::String name = li == 0 ? "A" : "B";
+
+            // WAVE: the SuperSaw greys VOICES and lights MIX, the sine greys ROUND - on that oscillator of that layer only
+            for (const auto& x : layers) for (int i = 1; i <= 3; ++i) set (x, ID::oscWave (i), (float) (int) WaveformType::Sawtooth);
+            bool saw = true;
+            for (int i = 1; i <= 3; ++i)
+                saw = saw && rule (l, i, ID::oscUniVoices (i))() && ! rule (l, i, ID::oscSsMix (i))() && rule (l, i, ID::oscRound (i))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::SuperSaw);
+            const bool super = ! rule (l, 2, ID::oscUniVoices (2))() && rule (l, 2, ID::oscSsMix (2))() && rule (l, 2, ID::oscRound (2))()
+                            && rule (l, 1, ID::oscUniVoices (1))() && ! rule (l, 3, ID::oscSsMix (3))()
+                            && rule (other, 2, ID::oscUniVoices (2))() && ! rule (other, 2, ID::oscSsMix (2))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::Sine);
+            const bool sine = ! rule (l, 2, ID::oscRound (2))() && rule (l, 2, ID::oscUniVoices (2))() && ! rule (l, 2, ID::oscSsMix (2))()
+                           && rule (l, 1, ID::oscRound (1))() && rule (l, 3, ID::oscRound (3))() && rule (other, 2, ID::oscRound (2))();
+            set (l, ID::oscWave (2), (float) (int) WaveformType::Sawtooth);
+            expect (saw && super && sine, ("layer " + name + ": SuperSaw greys VOICES and lights MIX, sine greys ROUND - on OSC 2 alone, the other layer untouched").toRawUTF8());
+
+            setPan (false);
+            const bool widthOff = ! rule (l, 1, ID::oscWidth (1))() && ! rule (l, 3, ID::oscWidth (3))();
+            setPan (true);
+            expect (widthOff && rule (l, 1, ID::oscWidth (1))(), ("layer " + name + ": WIDTH follows the generator PAN rule").toRawUTF8());
+
+            // CROSS MOD RATIO: the SRC's FREQ is greyed, nobody else's
+            auto freq = [&] (const Layer& x) { return std::array<bool, 4> { rule (x, 1, ID::oscFreq (1))(), rule (x, 2, ID::oscFreq (2))(), rule (x, 3, ID::oscFreq (3))(), x.wtFreq() }; };
+            const std::array<bool, 4> all { true, true, true, true };
+            auto only = [] (int src) { std::array<bool, 4> a { true, true, true, true }; a[(size_t) src] = false; return a; };
+            for (const auto& x : layers)
+            {
+                set (x, ID::mixModeOn, 0.0f); set (x, ID::mixMode, (float) (int) MixMode::FM);
+                set (x, ID::mixSrcA, 0.0f); set (x, ID::mixSrcB, 1.0f); set (x, ID::mixRatio, 0.0f);
+            }
+            bool ok = freq (l) == all;
+            set (l, ID::mixModeOn, 1.0f);
+            ok = ok && freq (l) == all;                       // RATIO FREE
+            set (l, ID::mixRatio, 3.0f);                      // x2
+            bool each = true;
+            for (int src = 0; src < 4; ++src)
+            {
+                set (l, ID::mixSrcA, (float) src);
+                set (l, ID::mixSrcB, src == 0 ? 1.0f : 0.0f);
+                each = each && freq (l) == only (src) && freq (other) == all;
+            }
+            expect (ok && each, ("layer " + name + ": a RATIO greys the FREQ of its SRC (OSC 1, 2, 3, WAVETABLE in turn) and no other, the other layer untouched").toRawUTF8());
+
+            // (SRC == DEST cannot be set: the processor keeps the operands distinct)
+            set (l, ID::mixSrcA, 1.0f); set (l, ID::mixSrcB, 0.0f);
+            const bool ratioLit = l.ratio() && freq (l) == only (1);
+            set (l, ID::mixMode, (float) (int) MixMode::Sync);
+            const bool sync = freq (l) == all && ! l.ratio() && other.ratio();
+            set (l, ID::mixMode, (float) (int) MixMode::RingMod);
+            const bool ring = freq (l) == only (1) && l.ratio();
+            set (l, ID::mixModeOn, 0.0f);
+            expect (ratioLit && sync && ring && freq (l) == all,
+                    ("layer " + name + ": FREQ is free again in SYNC (RATIO itself greyed there, not the other layer's) and with CROSS MOD off; RingMod greys like FM").toRawUTF8());
+        }
+    }
+
+    // ---- Every module spec against the parameter list (deferred since Stories 1.1 / 1.2) ---------------
+    // ModuleFrame builds its attachments straight from a descriptor's ids: an id that is no parameter
+    // crashes when the editor opens, a modulation ring on a target the matrix cannot route stays dead.
+    // No editor runs here, so the specs are walked instead - layer A's and, for patch modules, layer B's.
+    void moduleSpecChecks()
+    {
+        namespace AR = rack::activeRules;
+        std::cout << "Module specs and the descriptors they are bound to, against the parameter list (all modules, A and B)" << std::endl;
+        Rig r;
+        HeadlessRack heads (*r.p);
+        auto& apvts = r.p->getAPVTS();
+        const juce::String bp (Modules::kLayerBPrefix);
+        const auto specs = Modules::all();
+
+        juce::StringArray badParam, badEnable, badOrder, badBody, badPair, badCombo, badPersist, badRing, badCatalog, dupId, dupModule;
+        juce::StringArray seenIds, seenModules;
+        int nParams = 0, nBody = 0, nRings = 0;
+
+        auto kindMatches = [&apvts] (const ParamSpec& p) -> bool
+        {
+            auto* prm = apvts.getParameter (p.id);
+            if (prm == nullptr) return false;
+            switch (p.kind)
+            {
+                case ParamSpec::Kind::Bool:   return dynamic_cast<juce::AudioParameterBool*> (prm) != nullptr;
+                case ParamSpec::Kind::Int:    return dynamic_cast<juce::AudioParameterInt*> (prm) != nullptr;
+                case ParamSpec::Kind::Float:  return dynamic_cast<juce::AudioParameterFloat*> (prm) != nullptr;
+                case ParamSpec::Kind::Choice:
+                {
+                    auto* c = dynamic_cast<juce::AudioParameterChoice*> (prm);
+                    return c != nullptr && c->choices == p.choices && ! p.choices.isEmpty()
+                        && (p.displayChoices.isEmpty() || p.displayChoices.size() == p.choices.size());
+                }
+            }
+            return false;
+        };
+        auto exists = [&apvts] (const juce::String& id) { return apvts.getParameter (id) != nullptr; };
+
+        for (const auto& base : specs)
+        {
+            if (seenModules.contains (base.id)) dupModule.add (base.id);
+            seenModules.add (base.id);
+
+            // the matrix catalog's row for this module (by its on/off id), if it has one
+            const ModDest::Module* cat = nullptr;
+            for (int m = 0; m < ModDest::kNumModules; ++m)
+                if (base.enableParamId.isNotEmpty() && base.enableParamId == ModDest::modules[m].enableId)
+                    cat = &ModDest::modules[m];
+
+            for (const juce::String& pre : { juce::String(), bp })
+            {
+                if (pre.isNotEmpty() && ! base.layered) continue;
+                const ModuleSpec m = AR::layerSpec (pre, base);
+                const juce::String tag = (pre.isNotEmpty() ? "B " : "") + base.id + ": ";
+
+                // 1. every parameter exists, as the kind the spec says, once in the whole instrument
+                juce::StringArray keys;
+                for (const auto& p : m.params)
+                {
+                    ++nParams;
+                    if (! kindMatches (p)) badParam.add (tag + p.id);
+                    if (seenIds.contains (p.id)) dupId.add (tag + p.id);
+                    seenIds.add (p.id);
+                    if (p.persistKey.isEmpty() || keys.contains (p.persistKey)) badPersist.add (tag + p.id + " (" + p.persistKey + ")");
+                    keys.add (p.persistKey);
+                    if (p.legacyPersistKey.isNotEmpty()) { if (keys.contains (p.legacyPersistKey)) badPersist.add (tag + p.id + " (legacy " + p.legacyPersistKey + ")"); keys.add (p.legacyPersistKey); }
+                }
+
+                // 2. the header switch is a Bool of this module, and the registry names the same one
+                if (m.enableParamId.isNotEmpty())
+                {
+                    bool own = false;
+                    for (const auto& p : m.params) own = own || (p.id == m.enableParamId && p.kind == ParamSpec::Kind::Bool);
+                    bool layered = false;
+                    if (! own || Modules::moduleEnableParamId (base.id, &layered) != base.enableParamId || layered != base.layered)
+                        badEnable.add (tag + m.enableParamId);
+                }
+
+                // 3. bodyOrder names shown params of this module, each once
+                juce::StringArray ordered;
+                for (const auto& id : m.bodyOrder)
+                {
+                    if (id.isEmpty() || id.startsWith ("step:")) continue;
+                    bool shown = false;
+                    for (const auto& p : m.params) shown = shown || (p.id == id && p.showInBody && p.id != m.enableParamId);
+                    if (! shown || ordered.contains (id)) badOrder.add (tag + id);
+                    ordered.add (id);
+                }
+
+                // 4. the descriptor the rack gets: every id a control binds to is a parameter
+                const auto d = Modules::buildModuleDescriptor (base, heads.host (pre.isNotEmpty()));   // spec + bind + shared rules
+                if (d.enableParam.isNotEmpty() && ! exists (d.enableParam)) badBody.add (tag + "enable " + d.enableParam);
+                std::vector<LFOTarget> rings;
+                for (const auto& el : d.body)
+                {
+                    if (auto* k = std::get_if<rack::Knob> (&el))
+                    {
+                        ++nBody;
+                        if (k->patternStep < 0 && ! exists (k->paramId)) badBody.add (tag + "knob '" + k->paramId + "'");
+                        for (const auto* extra : { &k->toggleParamId, &k->accentParamId, &k->altParamId })
+                            if (extra->isNotEmpty() && ! exists (*extra)) badBody.add (tag + "knob " + k->paramId + " -> " + *extra);
+                        if ((k->toDisplay != nullptr) != (k->fromDisplay != nullptr)) badPair.add (tag + k->paramId);
+                        // 5. a ring's target is one the MOD MATRIX can route to THIS module, and no two knobs share it
+                        if (k->modTarget != LFOTarget::Off)
+                        {
+                            ++nRings;
+                            bool routed = false;
+                            if (cat != nullptr)
+                                for (int i = 0; i < cat->numParams; ++i) routed = routed || cat->params[i].target == k->modTarget;
+                            if (! routed || std::find (rings.begin(), rings.end(), k->modTarget) != rings.end())
+                                badRing.add (tag + k->paramId);
+                            rings.push_back (k->modTarget);
+                        }
+                    }
+                    else if (auto* c = std::get_if<rack::Combo> (&el))
+                    {
+                        ++nBody;
+                        auto* prm = apvts.getParameter (c->paramId);
+                        if (prm == nullptr) { badBody.add (tag + "combo '" + c->paramId + "'"); continue; }
+                        // a plain combo maps by INDEX: as many items as the parameter has choices
+                        if (auto* items = std::get_if<juce::StringArray> (&c->items); items != nullptr && ! c->indexIsValue && ! c->itemValues)
+                            if (auto* ch = dynamic_cast<juce::AudioParameterChoice*> (prm); ch == nullptr || ch->choices.size() != items->size())
+                                badCombo.add (tag + c->paramId);
+                    }
+                    else if (auto* t = std::get_if<rack::Toggle> (&el))
+                    {
+                        ++nBody;
+                        if (dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (t->paramId)) == nullptr) badBody.add (tag + "toggle '" + t->paramId + "'");
+                    }
+                }
+            }
+        }
+
+        // 6. the other way round: a module the matrix lists has its switch in the instrument (and in B)
+        for (int m = 1; m < ModDest::kNumModules; ++m)
+        {
+            const juce::String en (ModDest::modules[m].enableId);
+            if (en.isEmpty()) continue;
+            if (dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter (en)) == nullptr
+                || (Modules::isLayeredParamId (en) && ! exists (bp + en)))
+                badCatalog.add (juce::String (ModDest::modules[m].label) + " -> " + en);
+        }
+
+        auto report = [] (const juce::StringArray& bad, const juce::String& what)
+        {
+            if (! bad.isEmpty()) std::cout << "        " << bad.joinIntoString (", ") << std::endl;
+            expect (bad.isEmpty(), what.toRawUTF8());
+        };
+        std::cout << "        " << specs.size() << " modules, " << nParams << " parameters, " << nBody << " bound controls, " << nRings << " rings" << std::endl;
+        expect (specs.size() > 30 && nParams > 500 && nBody > 300 && nRings > 60, "the walk saw the instrument (modules, parameters, controls, rings)");
+        report (dupModule,  "module ids are unique");
+        report (badParam,   "every spec parameter exists as the kind the spec says (a Choice with the spec's choices)");
+        report (dupId,      "no parameter id is declared twice");
+        report (badPersist, "inside a module every parameter has its own preset key (legacy keys included)");
+        report (badEnable,  "a module's switch is a Bool of its own, and the registry names the same one");
+        report (badOrder,   "bodyOrder names shown parameters of the module, each once");
+        report (badBody,    "every knob, combo, toggle and corner switch of a spec-built body binds to a parameter");
+        report (badPair,    "a knob's display transform is a pair or absent");
+        report (badCombo,   "a plain combo has as many items as its parameter has choices");
+        report (badRing,    "a knob's modulation ring names a target the MOD MATRIX routes to that module, once per module");
+        report (badCatalog, "every module the MOD MATRIX lists has its switch as a parameter, on B too if it is a patch module");
+    }
+
+    // ---- Story 2.5: one path from a module's files to the rack ------------------------------------------
+    void genericPathChecks()
+    {
+        std::cout << "Every module down one path: order, every frame from its own files, headless == editor (Stories 2.5, 2.6)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        struct Seen { juce::String id; bool layerB, fromSpec; juce::String dump; };
+        std::vector<Seen> seen;
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;
+        std::vector<rack::ModuleDescriptor> editorsOwn;   // copies of the editor's STEP SEQ (A) and PERC: their closures reach the editor's ports while it lives
+        rack::descriptorTap() = [&seen, &editorsOwn] (const rack::ModuleDescriptor& d)
+        {
+            seen.push_back ({ d.id, d.layerB, d.fromSpec, rack::dumpDescriptor (d) });
+            if (d.id == "stepseq" || d.id == "perc") editorsOwn.push_back (d);
+        };
+        auto editor = std::make_unique<SynthyEditor> (*r.p);
+        rack::descriptorTap() = nullptr;
+        PresetIO::writesSuspended() = wasSuspended;
+
+        const auto specs = Modules::all();
+        const auto& order = Modules::rackOrder();
+
+        juce::StringArray allIds, layeredOrder, seenA, seenB, unstamped;
+        for (const auto& m : specs) allIds.add (m.id);
+        for (const auto& id : order)
+            for (const auto& m : specs)
+                if (m.id == id && m.layered) layeredOrder.add (id);
+        for (const auto& s : seen)
+        {
+            const juce::String id = s.layerB ? s.id.substring (bp.length()) : s.id;
+            (s.layerB ? seenB : seenA).add (id);
+            if (! s.fromSpec) unstamped.add (s.id);
+        }
+        auto sameSet = [] (juce::StringArray a, juce::StringArray b) { a.sort (false); b.sort (false); return a == b; };
+
+        expect (sameSet (order, allIds) && order.size() == allIds.size() && order[0] == "presets", "rackOrder() names every module of all() once, PRESETS first");
+        expect (seenA == order,        "layer A's frames reach the rack in rackOrder()");
+        expect (seenB == layeredOrder, "layer B's frames: the patch modules, in the same order");
+        expect (unstamped.isEmpty() && seen.size() == (size_t) (order.size() + layeredOrder.size()),
+                ("every frame of the rack was built by the generic path (" + juce::String ((int) seen.size()) + " frames)"
+                 + (unstamped.isEmpty() ? juce::String() : " - built elsewhere: " + unstamped.joinIntoString (" "))).toRawUTF8());
+
+        // The module files alone, no editor: the same descriptor.
+        HeadlessRack heads (*r.p);
+        auto& hostA = heads.hostA; auto& hostB = heads.hostB;
+        auto& layers = heads.layers; auto& bank = heads.bank; auto& perc = heads.perc; int& plucks = heads.plucks;
+        juce::StringArray differs;
+        int compared = 0;
+        for (const auto& m : specs)
+        {
+            for (int li = 0; li < (m.layered ? 2 : 1); ++li)
+            {
+                auto d = Modules::buildModuleDescriptor (m, li == 0 ? hostA : hostB);
+                d.layerB = li == 1;
+                const juce::String mine = rack::dumpDescriptor (d);
+                bool found = false;
+                for (const auto& s : seen)
+                    if (s.id == d.id && s.layerB == d.layerB) { found = true; if (s.dump != mine) differs.add (d.id); }
+                if (! found) differs.add (d.id + "(missing)");
+                ++compared;
+            }
+        }
+        expect (differs.isEmpty() && compared == (int) seen.size(),
+                (juce::String (compared) + " descriptors built without an editor equal the editor's, field for field" + (differs.isEmpty() ? juce::String() : " - differ: " + differs.joinIntoString (" "))).toRawUTF8());
+
+        // A port is the module's: what it registers and what it asks for arrives.
+        bool pluckWired = false;
+        for (const auto& m : specs)
+            if (m.id == "stringkarplus")
+            {
+                auto d = Modules::buildModuleDescriptor (m, hostA);
+                if (auto* a = d.body.empty() ? nullptr : std::get_if<rack::Action> (&d.body.front()); a != nullptr && a->onClick)
+                { const int before = plucks; a->onClick(); pluckWired = plucks == before + 1; }
+            }
+        expect (pluckWired && layers.selector != nullptr && bank.panel != nullptr,
+                "ports: PLUCK reaches the host's KarplusPort; LAYERS and PRESETS registered their components");
+        expect (perc.moduleId == "perc" && perc.view.grid != nullptr, "ports: PERC told its id and registered its step field");
+        // Both layers' KARPLUS were bound above, A then B, on this one port: Space presses A's PLUCK.
+        expect (heads.karplus.moduleId == "stringkarplus",
+                ("ports: KARPLUS registered its frame's id for Space, layer A's after both layers were bound - got '" + heads.karplus.moduleId + "'").toRawUTF8());
+
+        // The seams of Story 2.6 (code review 2026-12-25): each of these was one line a change could
+        // drop without a failing check.
+        {
+            using namespace Parameters;
+            // SET (A, B) and KIT follow the sample store: the real combos say so.
+            auto followsStore = [&heads] (const char* moduleId, bool layerB, const juce::String& paramId)
+            {
+                const auto d = heads.build (moduleId, layerB);
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
+                        return c->providerVersion != nullptr && c->providerVersion() == SampleBankStore::instance().getNumSets();
+                return false;
+            };
+            expect (followsStore ("sampler", false, ID::samplerSet) && followsStore ("sampler", true, bp + ID::samplerSet) && followsStore ("perc", false, ID::percKit),
+                    "SAMPLER SET (A and B) and PERC KIT carry a providerVersion: the sample store's set count");
+
+            // WAVETABLE's BANK (A and B): a list from the bank store, item index == value (22.9's deferral).
+            auto bankFollowsStore = [&heads] (bool layerB, const juce::String& paramId)
+            {
+                const auto d = heads.build ("wavetable", layerB);
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
+                        if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items); provider != nullptr && *provider)
+                            return c->label == "BANK" && c->indexIsValue
+                                   && (*provider)() == WavetableBankStore::instance().getNames() && (*provider)().size() > 0;
+                return false;
+            };
+            expect (bankFollowsStore (false, ID::wavetableBank) && bankFollowsStore (true, bp + ID::wavetableBank),
+                    "WAVETABLE BANK (A and B): the bank store's names, item index == parameter value");
+
+            // VOL is the knob's caption; a DAW project knows the parameter as PERC AMP.
+            auto* amp = r.p->getAPVTS().getParameter (ID::percAmp);
+            expect (amp != nullptr && amp->getName (200) == "PERC AMP",
+                    ("percAmp is named PERC AMP for the host - got '" + (amp != nullptr ? amp->getName (200) : juce::String()) + "'").toRawUTF8());
+
+            // The standalone's set: PERC has REC, and REC goes through the view (an accepted start is a
+            // writing surface); KEYBOARD has HOLD. A hosted editor builds neither.
+            {
+                HeadlessRack alone (*r.p, false);
+                int started = 0; bool asked = false;
+                alone.perc.setRecording   = [&asked] (bool on) { asked = on; return true; };
+                alone.perc.writingStarted = [&started] { ++started; };
+                auto titles = [] (const rack::ModuleDescriptor& d)
+                {
+                    juce::StringArray t;
+                    for (const auto& a : d.headerActions) t.add (a.title);
+                    return t.joinIntoString (" ");
+                };
+                const auto sd = alone.build ("perc");
+                const auto hd = heads.build ("perc");
+                for (const auto& a : sd.headerActions)
+                    if (a.title == "REC" && a.onToggle) a.onToggle (true);
+                expect (titles (sd) == "STOP REC COPY x2 LOAD MIDI SAVE MIDI" && titles (hd) == "STOP COPY x2 LOAD MIDI SAVE MIDI" && asked && started == 1,
+                        ("PERC's header: REC in the standalone only, and REC starts a recording through the view - got '" + titles (sd) + "' / '" + titles (hd) + "'").toRawUTF8());
+                expect (titles (alone.build ("keyboard")).contains ("HOLD") && ! titles (heads.build ("keyboard")).contains ("HOLD"),
+                        "KEYBOARD's header: HOLD in the standalone only");
+            }
+
+            // PERC's view on its real step field: UP / DOWN move the selected lane, the ring shows its
+            // half, a page pick moves the grid's window, and a ring on a field nobody sees ends.
+            {
+                const auto pd = heads.build ("perc");
+                auto& pv = heads.perc.view;
+                auto* g = pv.grid.getComponent();
+                auto lane = [&r] { return juce::roundToInt (r.p->getAPVTS().getRawParameterValue (ID::percLane)->load()); };
+                bool ok = g != nullptr;
+                if (ok)
+                {
+                    setParam (*r.p, ID::percLane, 2.0f);
+                    pv.setRing (0);
+                    pv.key (juce::KeyPress (juce::KeyPress::upKey));
+                    const bool up = lane() == 1;
+                    pv.key (juce::KeyPress (juce::KeyPress::downKey)); pv.key (juce::KeyPress (juce::KeyPress::downKey));
+                    const bool down = lane() == 3 && g->laneOffset() == 0;
+                    g->selectLane (5); pv.ringReveal();
+                    const bool half = g->laneOffset() == 4;
+                    pv.setPage (2, true);
+                    const bool window = g->pageOffsetShown() == 2 * PercSequencer::kPageSteps;
+                    const bool still = pv.ring() == 0;
+                    pv.tick();   // the headless grid is on no screen
+                    ok = up && down && half && window && still && pv.ring() < 0;
+                    pv.setPage (0, false); pv.setFollow (true);
+                    setParam (*r.p, ID::percLane, 1.0f);
+                }
+                expect (ok, "PERC's view on its step field: UP / DOWN select the lane, the ring shows its half, a page pick moves the window, an unseen ring ends");
+            }
+
+            // COPY on PERC's step field (16.x, 22.10): the header latch arms it, the first click picks
+            // the source column, every further click stamps it - all eight lanes, with their strengths.
+            {
+                const auto pd = heads.build ("perc");
+                auto* g = heads.perc.view.grid.getComponent();
+                std::function<void (bool)> copy;
+                for (const auto& a : pd.headerActions) if (a.title == "COPY") copy = a.onToggle;
+                auto& pat = r.p->getPatterns().perc;
+                bool ok = g != nullptr && copy != nullptr;
+                if (ok)
+                {
+                    g->setSize (960, 200);
+                    g->setPageOffset (0); g->showHalfOf (0);
+                    pat.clear();
+                    pat.setVelocity (0, 2, 127); pat.setVelocity (5, 2, 64);   // lane 6 sits on the half that is not shown
+                    pat.setVelocity (1, 7, 100);                               // a hit the stamp must clear
+                    auto click = [g] (int step)   // a left click on lane 1's cell of that step (the grid's own geometry: PercGrid::geometry)
+                    {
+                        const auto full = g->getLocalBounds().reduced (2).toFloat();
+                        const float lw = (float) g->labelWidth();
+                        const float cw = (full.getWidth() - lw) / (float) PercSequencer::kPageSteps, ch = full.getHeight() / 5.0f;   // four lanes + the number strip
+                        const juce::Point<float> at (full.getX() + lw + ((float) step + 0.5f) * cw, full.getY() + 1.5f * ch);
+                        g->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                                                        juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                                        juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                                                        g, g, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+                    };
+                    copy (true);
+                    click (2); click (7); click (9);
+                    copy (false);
+                    ok = pat.velocity (0, 7) == 127 && pat.velocity (5, 7) == 64 && pat.velocity (1, 7) == 0
+                         && pat.velocity (0, 9) == 127 && pat.velocity (5, 9) == 64
+                         && pat.velocity (0, 2) == 127 && pat.velocity (5, 2) == 64 && pat.velocity (0, 3) == 0;
+                    pat.clear();
+                }
+                expect (ok, "PERC's COPY: the first click picks the column, the next ones stamp all eight lanes with their strengths, the source stays");
+            }
+
+            // HOLD's end on a hidden KEYBOARD asks the keys' parent: that is the module's frame, and it
+            // goes invisible with the module.
+            {
+                const bool wasSuspendedHere = PresetIO::writesSuspended();
+                PresetIO::writesSuspended() = true;
+                rack::Rack kbRack (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::Input });
+                kbRack.addModule (heads.build ("keyboard"));
+                auto* kf = kbRack.moduleById ("keyboard");
+                const bool inFrame = kf != nullptr && heads.keys.getParentComponent() == kf && kf->isVisible();
+                kbRack.setModuleVisible ("keyboard", false);
+                expect (inFrame && heads.keys.getParentComponent() == kf && ! kf->isVisible(),
+                        "the keys sit directly in KEYBOARD's frame, and hiding the module makes that parent invisible (HOLD's end rule)");
+                setParam (*r.p, ID::keyboardOn, 1.0f);
+                PresetIO::writesSuspended() = wasSuspendedHere;
+            }
+
+            // 15.10: the rack tells STEP SEQ whether its frame is on screen (onShownChanged), and the
+            // module keeps no write cursor out of sight. A's and B's frame are never shown together.
+            {
+                const bool wasSuspendedHere = PresetIO::writesSuspended();
+                PresetIO::writesSuspended() = true;
+                auto& sv = heads.seq.view;
+                const juce::String bPre (Modules::kLayerBPrefix);
+                const auto dA = heads.build ("stepseq"), dB = heads.build ("stepseq", true);
+                const bool declared = dA.onShownChanged != nullptr && dB.onShownChanged != nullptr;
+                {
+                    juce::Component window;
+                    rack::Rack sr (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::Modulation });
+                    window.addAndMakeVisible (sr);
+                    sr.addModule (dA);
+                    sr.addLayerBModule ("stepseq", dB);
+                    sr.setModuleVisible ("stepseq", true);
+                    setParam (*r.p, ID::seqOn, 1.0f); setParam (*r.p, bPre + ID::seqOn, 1.0f);
+                    setParam (*r.p, ID::seqLength, 16.0f); setParam (*r.p, bPre + ID::seqLength, 16.0f);
+                    sv.tick();
+                    const bool viewA = sv.canWrite (0) && ! sv.canWrite (1);
+                    sv.setCursor (1, 0);
+                    const bool bRefused = sv.cursor() < 0;
+                    sv.setCursor (0, 3);
+                    sr.setLayerView (1);
+                    const bool aEnded = sv.cursor() < 0 && ! sv.canWrite (0);   // right after the call, no tick
+                    sr.setModuleVisible ("stepseq", true);   // each layer has its own MODULES tick
+                    setParam (*r.p, bPre + ID::seqOn, 1.0f); sv.tick();
+                    const bool bShown = sv.canWrite (1);
+                    sv.setCursor (1, 3);
+                    const bool bWrites = sv.cursor() == 3 && sv.cursorLane() == 1;
+                    window.setVisible (false);   // a stand-in for the minimised window: the frame's own flag stays
+                    const bool minimisedKeeps = sv.cursor() == 3;
+                    window.setVisible (true);
+                    sr.setLayerView (0);
+                    const bool bEnded = sv.cursor() < 0 && sv.canWrite (0);
+                    // MODULES: switched on, the switch edge ended it before this story - the hole was the module that is off.
+                    setParam (*r.p, ID::seqOn, 0.0f); sv.tick();
+                    sv.setCursor (0, 1);
+                    const bool offWrites = sv.cursor() == 1;
+                    sr.setModuleVisible ("stepseq", false);
+                    const bool hiddenEnded = sv.cursor() < 0 && ! sv.canWrite (0);
+                    expect (declared && viewA && bRefused && aEnded && bShown && bWrites && bEnded,
+                            (juce::String ("STEP SEQ on a rack: the layer view decides which figure takes a cursor") + (viewA && bRefused ? "" : " (FAILED)")
+                             + ", changing the view ends the cursor at once, A's" + (aEnded ? "" : " (FAILED)") + " and B's" + (bEnded ? "" : " (FAILED)")).toRawUTF8());
+                    expect (minimisedKeeps && offWrites && hiddenEnded,
+                            (juce::String ("STEP SEQ on a rack: a hidden window keeps the cursor") + (minimisedKeeps ? "" : " (FAILED)")
+                             + ", hiding the module while it is off ends it" + (hiddenEnded ? "" : " (FAILED)")).toRawUTF8());
+                }
+                sv.setSeen (0, true); sv.setSeen (1, true);   // the rack is gone: the frame-less host is seen again
+                setParam (*r.p, ID::seqOn, 0.0f); setParam (*r.p, bPre + ID::seqOn, 0.0f); sv.tick();
+                PresetIO::writesSuspended() = wasSuspendedHere;
+            }
+
+            // One writing surface in the rack, on the EDITOR's own ports (serveModulePorts): a cursor
+            // ends PERC's recording, a ring ends the cursor. Driven through the editor's descriptors.
+            {
+                const rack::ModuleDescriptor* edSeq = nullptr; const rack::ModuleDescriptor* edPerc = nullptr;
+                for (const auto& d : editorsOwn) { if (d.id == "stepseq") edSeq = &d; if (d.id == "perc") edPerc = &d; }
+                auto* edGrid = edPerc != nullptr && ! edPerc->body.empty() && std::holds_alternative<rack::Display> (edPerc->body.front())
+                                   ? dynamic_cast<PercGrid*> (std::get<rack::Display> (edPerc->body.front()).component) : nullptr;
+                bool cursorEndsRecording = false, ringEndsCursor = false;
+                if (edSeq != nullptr && edGrid != nullptr && edSeq->onReset && edPerc->onReset)
+                {
+                    auto cursorSet = [edSeq]
+                    {
+                        for (const auto& el : edSeq->body)
+                            if (auto* k = std::get_if<rack::Knob> (&el); k != nullptr && k->patternStep >= 0 && k->highlightWhen && k->highlightWhen())
+                                return true;
+                        return false;
+                    };
+                    {   // 15.10: the cursor needs its STEP SEQ on screen (hidden in the default layout)
+                        const bool ws = PresetIO::writesSuspended();
+                        PresetIO::writesSuspended() = true;
+                        if (auto* er = editor->rackForTest()) { er->setLayerView (0); er->setModuleVisible ("stepseq", true); }
+                        PresetIO::writesSuspended() = ws;
+                    }
+                    setParam (*r.p, ID::percOn, 1.0f); setParam (*r.p, ID::seqOn, 1.0f);
+                    r.p->setPercRecordingForTest (true);
+                    edSeq->onReset();   // reset arms the cursor at step 1 while STEP SEQ is on
+                    const bool armedCursor = cursorSet();
+                    cursorEndsRecording = armedCursor && ! r.p->isPercRecording();
+
+                    // Shift + click on a cell of the editor's grid sets the ring. The grid's geometry is
+                    // its own: sweep one row until a cell takes the click.
+                    edGrid->setSize (960, 200);
+                    const auto shift = juce::ModifierKeys (juce::ModifierKeys::shiftModifier | juce::ModifierKeys::leftButtonModifier);
+                    for (float x = 2.0f; x < 958.0f && cursorSet(); x += 4.0f)
+                    {
+                        const juce::Point<float> at (x, 100.0f);
+                        edGrid->mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at, shift,
+                                                             juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                                             juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                                                             edGrid, edGrid, juce::Time::getCurrentTime(), at, juce::Time::getCurrentTime(), 1, false));
+                    }
+                    ringEndsCursor = armedCursor && ! cursorSet();
+                    edPerc->onReset();   // ends the ring
+                    setParam (*r.p, ID::percLane, 1.0f);
+                    setParam (*r.p, ID::percOn, 0.0f); setParam (*r.p, ID::seqOn, 0.0f);
+                }
+                expect (cursorEndsRecording && ringEndsCursor,
+                        (juce::String ("one writing surface, as the editor wires its ports: a cursor ends PERC's recording")
+                         + (cursorEndsRecording ? "" : " (FAILED)") + ", a ring ends the cursor" + (ringEndsCursor ? "" : " (FAILED)")).toRawUTF8());
+            }
+        }
+
+        // PERC's and STEP SEQ's bodies as the rack gets them (deferred since 16.4 / 22.9: they were
+        // assembled in the editor, out of the selftest's reach). The order is the controller's knob order.
+        {
+            using namespace Parameters;
+            const auto d = heads.build ("perc");
+            juce::StringArray ids, labels;
+            int spacers = 0, lenCoarse = 0;
+            for (const auto& el : d.body)
+            {
+                if (auto* k = std::get_if<rack::Knob> (&el))       { ids.add (k->paramId); labels.add (k->label); if (k->paramId == ID::percLength) lenCoarse = k->coarseStep; }
+                else if (auto* c = std::get_if<rack::Combo> (&el)) { ids.add (c->paramId); labels.add (c->label); }
+                else if (auto* t = std::get_if<rack::Toggle> (&el)) { ids.add (t->paramId); labels.add (t->label); }
+                else if (std::holds_alternative<rack::Caption> (el)) ++spacers;
+            }
+            const auto* grid = d.body.empty() ? nullptr : std::get_if<rack::Display> (&d.body.front());
+            expect (grid != nullptr && grid->slots == 19 && dynamic_cast<PercGrid*> (grid->component) != nullptr
+                    && ids.joinIntoString (" ") == "percKit percLane percNote1 percLevel1 percPan1 percSync percRate percLength percAmp percVel"
+                    && labels.joinIntoString (" ") == "KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL" && spacers == 7 && lenCoarse == 8,
+                    ("PERC's body: the grid over nineteen slots, then KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL and the spacers; LEN in eights - got "
+                     + ids.joinIntoString (" ") + " / " + juce::String (spacers) + " spacers").toRawUTF8());
+            setParam (*r.p, ID::percLane, 6.0f);
+            const auto reach = rack::countableParamIds (d).joinIntoString (" ");
+            setParam (*r.p, ID::percLane, 1.0f);
+            expect (d.laneKnobs.count == PercSequencer::kLanes && d.laneKnobs.lane != nullptr
+                    && reach.contains ("percNote6") && reach.contains ("percLevel6") && reach.contains ("percPan6") && ! reach.contains ("percNote1"),
+                    ("PERC with LANE 6: the controller reaches lane 6's NOTE, AMP and PAN - got " + reach).toRawUTF8());
+
+            for (const bool b : { false, true })
+            {
+                const auto sd = heads.build ("stepseq", b);
+                int cells = 0, wired = 0, lenStep = 0;
+                for (const auto& el : sd.body)
+                    if (auto* k = std::get_if<rack::Knob> (&el))
+                    {
+                        if (k->patternStep >= 0) { ++cells; if (k->audition && k->highlightWhen && k->playingWhen && k->textFromValue && k->altAudition) ++wired; }
+                        else if (k->paramId == (b ? bp : juce::String()) + ID::seqLength) lenStep = k->coarseStep;
+                    }
+                expect (cells == StepSequencer::kPageSteps && wired == cells && lenStep == 8 && sd.stepPattern == &r.p->getPatterns().steps[b ? 1 : 0]
+                        && sd.lenMarkerLengthParam == (b ? bp : juce::String()) + ID::seqLength && sd.altRowTitle == "GATE",
+                        (juce::String ("STEP SEQ ") + (b ? "B" : "A") + ": 48 step cells, each wired to its layer's figure and the view; LEN in eights; the GATE row").toRawUTF8());
+            }
+
+            // Reset arms writing at step 1 only while the module is on (maintainer 2026-10-19).
+            auto sd = heads.build ("stepseq");
+            auto& view = heads.seq.view;
+            setParam (*r.p, ID::seqOn, 0.0f); view.setCursor (0, 5);
+            sd.onReset();
+            const bool offEnds = view.cursor() < 0;
+            setParam (*r.p, ID::seqOn, 1.0f);
+            sd.onReset();
+            const bool onArms = view.cursor() == 0 && view.cursorLane() == 0;
+            view.stopCursor(); setParam (*r.p, ID::seqOn, 0.0f);
+            expect (offEnds && onArms, "STEP SEQ's reset arms writing at step 1 while the module is on, and only ends it while off");
+
+            // PERC's reset and preset reset end the ring.
+            auto pd = heads.build ("perc");
+            heads.perc.view.setRing (3); pd.onReset();
+            const bool resetEnds = heads.perc.view.ring() < 0;
+            heads.perc.view.setRing (3); pd.onPresetReset();
+            expect (resetEnds && heads.perc.view.ring() < 0, "PERC's reset and preset reset end the writing ring");
+        }
+
+        // What the rack does for a module because its descriptor asks (Story 2.6) - no reach by id.
+        {
+            using namespace Parameters;
+            // A provider list with a version: the frame re-lists on a change, on its own tick, and the
+            // parameter that already pointed at the new entry finds its item in that same tick.
+            juce::StringArray names { "(no kit)" };
+            juce::Array<int> values { 0 };
+            int version = 1, listed = 0;
+            rack::ModuleDescriptor d;
+            d.id = "versiontest"; d.title = "KIT"; d.sizeClass = rack::SizeClass::W8H1;
+            rack::Combo kit { ID::percKit, "KIT", std::function<juce::StringArray()> ([&] { ++listed; return names; }) };
+            kit.indexIsValue = true;
+            kit.itemValues = [&] { return values; };
+            kit.providerVersion = [&] { return version; };
+            d.body = { kit };
+            setParam (*r.p, ID::percKit, 7.0f);   // the patch plays set 7, which has not arrived yet
+            rack::ModuleFrame frame (r.p->getAPVTS(), d);
+            juce::ComboBox* box = nullptr;
+            for (auto* c : frame.getChildren()) if (auto* b = dynamic_cast<juce::ComboBox*> (c)) box = b;
+            auto tick = [&frame] { frame.pollNow(); };
+            if (box == nullptr) { expect (false, "version-combo frame builds its box"); return; }
+            tick();
+            const int afterFirst = listed;
+            tick(); tick();
+            const bool quiet = listed == afterFirst && box->getNumItems() == 1;
+            names.add ("Kit Seven"); values.add (7); ++version;   // the background preload delivered it
+            tick();
+            expect (quiet && listed == afterFirst + 1 && box->getNumItems() == 2 && box->getText() == "Kit Seven",
+                    ("a provider list with a version: no re-list while the number stands, one on a change, and the box shows the set the parameter meant - got '"
+                     + box->getText() + "', " + juce::String (listed - afterFirst) + " re-list(s)").toRawUTF8());
+            setParam (*r.p, ID::percKit, 0.0f);
+
+            // lockedWhenHosted: the rack locks that frame when it is told it is hosted, and no other.
+            rack::Rack hostedRack (r.p->getAPVTS(), rack::Rack::kDefaultCols, { rack::Rack::Zone::MasterBus, rack::Rack::Zone::Generators });
+            hostedRack.addModule (heads.build ("master"));
+            hostedRack.addModule (heads.build ("osc1"));
+            auto* master = hostedRack.moduleById ("master");
+            auto* osc    = hostedRack.moduleById ("osc1");
+            const bool before = master != nullptr && osc != nullptr && ! master->isHostLocked();
+            hostedRack.setHosted (true);
+            expect (before && master->isHostLocked() && ! osc->isHostLocked(),
+                    "a hosted rack locks MASTER - the module says lockedWhenHosted itself - and no other frame");
+        }
+
+        // P-MOD-5: a control on a parameter the module does not own is declared; every declared id exists.
+        juce::StringArray undeclared, unknown;
+        for (const auto& m : specs)
+        {
+            for (const auto& f : m.foreign)
+                if (r.p->getAPVTS().getParameter (f.paramId) == nullptr) unknown.add (m.id + ":" + f.paramId);
+            auto d = Modules::buildModuleDescriptor (m, hostA);
+            for (const auto& el : d.body)
+            {
+                juce::String id;
+                std::visit ([&id] (const auto& e) { if constexpr (requires { e.paramId; }) id = e.paramId; }, el);
+                if (id.isEmpty()) continue;
+                bool own = false, shown = false;
+                for (const auto& ps : m.params) own = own || ps.id == id;
+                for (const auto& f : m.foreign) shown = shown || (f.paramId == id && f.use == ModuleSpec::Foreign::Use::Shows);
+                if (! own && ! shown) undeclared.add (m.id + ":" + id);
+            }
+        }
+        expect (undeclared.isEmpty() && unknown.isEmpty(),
+                ("foreign parameters: every control on another module's parameter is declared, every declared id exists"
+                 + (undeclared.isEmpty() ? juce::String() : " - undeclared: " + undeclared.joinIntoString (" "))
+                 + (unknown.isEmpty() ? juce::String() : " - unknown: " + unknown.joinIntoString (" "))).toRawUTF8());
+        editor.reset();
+    }
+
+    // ---- The editor's transport and function-pad routing (22.7, 22.10) ----------------------------------
+    // applyTransportRequests / stepFunctionPad are editor code: the processor counts the presses, the
+    // editor's tick turns them into a cursor, a latch, a STOP. Deferred as "JASS_Render has no editor"
+    // until the off-screen editor (2.5) and the views (2.6) made the state readable from outside. The
+    // Rig is the DAW path: the tick skips this routing there (hence the editor's ForTest entry), and
+    // PERC's live recording is refused (hence allowPercRecordingForTest for the PERC half below).
+    void editorRoutingChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using PS = CP::PadState;
+        std::cout << "The editor's routing of Record, Stop and the function pads (22.7, 22.10)" << std::endl;
+        std::vector<CP::Profile> shipped;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile p;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", nullptr, p))
+                shipped.push_back (p);
+        }
+        const CP::Profile* minilabP = nullptr;
+        for (const auto& p : shipped) if (p.name == "MiniLab 3") minilabP = &p;
+        if (minilabP == nullptr) { expect (false, "editor routing: the MiniLab 3 profile is shipped"); return; }
+        const auto minilab = *minilabP;
+
+        Rig r;
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;   // an editor and its ticks must not touch the player's settings files
+        {
+            auto editor = std::make_unique<SynthyEditor> (*r.p);
+            const juce::String bp (Modules::kLayerBPrefix);
+            auto tick  = [&] { editor->applyTransportRequestsForTest(); };   // what the standalone's 30 Hz tick does with the counters
+            auto state = [&] (CP::PadTarget t) { return r.p->getFunctionPadState (t); };
+            auto cc = [&] (int num)   // a transport button: press and release
+            {
+                juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::controllerEvent (1, num, 127), 0);
+                m.addEvent (juce::MidiMessage::controllerEvent (1, num, 0), 1);
+                r.p->runControllersForTest ({ minilab }, m);
+                tick();
+            };
+            auto* edRack = editor->rackForTest();
+            if (edRack == nullptr) { expect (false, "editor routing: the editor has a rack"); PresetIO::writesSuspended() = wasSuspended; return; }
+            edRack->setLayerView (0);
+            edRack->setModuleVisible ("stepseq", true);   // 15.10: a cursor needs its STEP SEQ on screen (hidden in the default layout)
+            setParam (*r.p, ID::seqOn, 1.0f); setParam (*r.p, bp + ID::seqOn, 1.0f); setParam (*r.p, ID::percOn, 1.0f);
+            r.p->holdPerc (false);
+            r.p->runControllersForTest ({ minilab }, {});
+            tick();   // the first tick only notes where the counters stand
+
+            // Record (CC 108) with no PERC marked: step recording in STEP SEQ A from step 1, the transport stands.
+            cc (108);
+            const bool recordArms = state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording && r.p->isPercHeld();
+            cc (108);
+            const bool recordAgainEnds = state (CP::PadTarget::SeqA) == PS::Stopped;
+            cc (108);
+            const bool armedAgain = state (CP::PadTarget::SeqA) == PS::Recording;
+            cc (106);   // Stop
+            expect (recordArms && recordAgainEnds && armedAgain && state (CP::PadTarget::SeqA) == PS::Stopped,
+                    (juce::String ("Record: the write cursor in STEP SEQ A at a standing transport") + (recordArms ? "" : " (FAILED)")
+                     + ", a second press ends it" + (recordAgainEnds ? "" : " (FAILED)") + ", Stop ends it too").toRawUTF8());
+
+            // The function pads (bank B: 44 = STEP SEQ A, 45 = STEP SEQ B): stopped -> recording -> playing -> stopped.
+            r.device = 0;
+            r.run (0.05);
+            auto pad = [&] (int note)
+            {
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, note, (juce::uint8) 127) } });
+                r.block ({ { 0, juce::MidiMessage::noteOff (10, note) } });
+                r.p->runControllersForTest ({ minilab }, {});
+                tick();
+            };
+            tick();
+            const bool from = state (CP::PadTarget::SeqA) == PS::Stopped;
+            pad (44); const bool rec  = state (CP::PadTarget::SeqA) == PS::Recording;
+            pad (44); const bool play = state (CP::PadTarget::SeqA) == PS::Playing && r.p->isSeqLatched (0);
+            pad (44); const bool stop = state (CP::PadTarget::SeqA) == PS::Stopped && ! r.p->isSeqLatched (0);
+            expect (from && rec && play && stop,
+                    (juce::String ("function pad on STEP SEQ A: stopped -> recording") + (rec ? "" : " (FAILED)") + " -> playing" + (play ? "" : " (FAILED)")
+                     + " -> stopped" + (stop ? "" : " (FAILED)")).toRawUTF8());
+            // 15.12: Record and the function pads bring their STEP SEQ on screen. The view is the LAYERS
+            // selection (the parameter); the editor's tick hands it to the rack - here by hand.
+            auto focus = [&] { return r.p->getLayerFocus(); };
+            auto paramOn = [&] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load() > 0.5f; };
+            auto view = [&] (int v) { setParam (*r.p, ID::layerFocus, (float) v); edRack->setLayerView (v); };
+            auto settle = [&] { r.run (0.02); };   // the pad state reads the switch the audio thread last saw
+            // The view shows A; B's STEP SEQ is on but was never shown. Its pad: the view goes to B, the full cycle.
+            pad (44);   // a cursor in A
+            pad (45); settle();
+            const bool bJumps = focus() == 1 && edRack->layerView() == 1 && state (CP::PadTarget::SeqB) == PS::Recording
+                             && state (CP::PadTarget::SeqA) != PS::Recording && editor->stepSeqOnScreenForTest (1);
+            pad (45); const bool bPlays = state (CP::PadTarget::SeqB) == PS::Playing && r.p->isSeqLatched (1) && focus() == 1;
+            pad (45); const bool bStops = state (CP::PadTarget::SeqB) == PS::Stopped;
+            expect (bJumps && bPlays && bStops,
+                    (juce::String ("function pad on the STEP SEQ that is not on screen: the view goes to its layer and it records") + (bJumps ? "" : " (FAILED)")
+                     + " -> playing" + (bPlays ? "" : " (FAILED)") + " -> stopped" + (bStops ? "" : " (FAILED)") + " (15.12)").toRawUTF8());
+            // ...and back: A's pad from view B hands the one cursor over.
+            pad (45); settle();   // a cursor in B
+            pad (44); settle();
+            const bool aJumps = focus() == 0 && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording;
+            pad (44); pad (44);   // A played, A stopped
+            expect (aJumps, "the other layer's pad takes the view and the one cursor back (15.12)");
+
+            // Record (CC 108) on a keyboard pinned to B, from view A, with B's STEP SEQ hidden and off and
+            // B's ARP on: shown, switched on, the ARP off, the ring there - and still there after a tick.
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);   // B's own MODULES tick: hidden and off
+            setParam (*r.p, bp + ID::arpOn, 1.0f);
+            view (0);
+            r.p->setDeviceRowForTest (0, nullptr, SynthyProcessor::kPinB);
+            r.p->holdPerc (false);
+            settle();
+            const bool wasOff = state (CP::PadTarget::SeqB) == PS::Off && ! paramOn (bp + ID::seqOn);
+            cc (108); settle();
+            const bool recJumps = focus() == 1 && paramOn (bp + ID::seqOn) && ! paramOn (bp + ID::arpOn) && ! r.p->isPercHeld()   // 22.25: PERC runs on
+                               && state (CP::PadTarget::SeqB) == PS::Recording && editor->stepSeqOnScreenForTest (1);
+            editor->stepSeqTickForTest(); editor->stepSeqTickForTest();
+            const bool ringStays = state (CP::PadTarget::SeqB) == PS::Recording;
+            cc (108);
+            const bool secondEnds = state (CP::PadTarget::SeqB) != PS::Recording && focus() == 1;
+            expect (wasOff && recJumps && ringStays && secondEnds,
+                    (juce::String ("Record on a keyboard pinned to B, view A, B's STEP SEQ hidden and off: shown, switched on, its ARP off, recording")
+                     + (recJumps ? "" : " (FAILED)") + "; the ring survives the tick" + (ringStays ? "" : " (FAILED)")
+                     + "; the second press ends it and the view stays" + (secondEnds ? "" : " (FAILED)")).toRawUTF8());
+
+            // The A+B view stays: the module's A | B goes to the recorded layer.
+            view (2);
+            const bool showsA = editor->stepSeqOnScreenForTest (0) && ! editor->stepSeqOnScreenForTest (1);
+            cc (108); settle();
+            const bool pickB = focus() == 2 && state (CP::PadTarget::SeqB) == PS::Recording
+                            && editor->stepSeqOnScreenForTest (1) && ! editor->stepSeqOnScreenForTest (0);
+            cc (108);
+            expect (showsA && pickB,
+                    (juce::String ("Record for B in the A+B view: the view stays, STEP SEQ shows B's figure and records there") + (pickB ? "" : " (FAILED)")
+                     + (showsA ? "" : " (the view did not start on A's frame)")).toRawUTF8());
+            // ...also when B's STEP SEQ is not shown at all: B's is switched on, A's switch is untouched.
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);
+            view (2); settle();
+            cc (108); settle();
+            const bool onlyB = focus() == 2 && paramOn (bp + ID::seqOn) && paramOn (ID::seqOn)
+                            && state (CP::PadTarget::SeqB) == PS::Recording && editor->stepSeqOnScreenForTest (1);
+            cc (108);
+            expect (onlyB, "Record for B in the A+B view with STEP SEQ shown in A only: B's is switched on and shown, A's switch stays");
+            // The pad of a STEP SEQ that is switched off starts it, as Record does (maintainer 2026-12-26).
+            view (1);
+            edRack->setModuleVisible ("stepseq", false);
+            view (0); settle();
+            const bool padWasOff = state (CP::PadTarget::SeqB) == PS::Off;
+            pad (45); settle();
+            const bool padStarts = focus() == 1 && paramOn (bp + ID::seqOn) && state (CP::PadTarget::SeqB) == PS::Recording;
+            pad (45); pad (45);   // played, stopped
+            expect (padWasOff && padStarts, "the function pad of a STEP SEQ that is switched off shows it, switches it on and records (15.12)");
+            // 22.25: Stop, Play and Record of a keyboard pinned to a layer are that layer's STEP SEQ alone.
+            {
+                r.p->holdPerc (false);
+                pad (44); settle(); pad (44); settle();   // A: recording, then playing
+                pad (45); settle(); pad (45); settle();   // B the same
+                const bool bothRun = r.p->isSeqLatched (0) && r.p->isSeqLatched (1) && ! r.p->isPercHeld();
+                const int stopsBefore = r.p->getTransportStops(), laneStopsBefore = r.p->getLaneStops (1);
+                cc (106); settle();   // Stop on the keyboard pinned to B
+                const bool stopB = ! r.p->isSeqLatched (1) && r.p->isSeqLatched (0) && ! r.p->isPercHeld()
+                                && r.p->getTransportStops() == stopsBefore && r.p->getLaneStops (1) == laneStopsBefore + 1 && r.p->getLaneStops (0) == 0;
+                const bool runningPerLane = r.p->transportRunning (0) && ! r.p->transportRunning (1) && r.p->transportRunning();
+                cc (107); settle();   // Play on it
+                const bool playB = r.p->isSeqLatched (1) && r.p->isSeqLatched (0) && ! r.p->isPercHeld();
+                expect (bothRun && stopB && playB && runningPerLane,
+                        (juce::String ("Stop on a keyboard pinned to B stops B's figure alone - A's and PERC run on") + (stopB ? "" : " (FAILED)")
+                         + "; Play starts it again" + (playB ? "" : " (FAILED)")
+                         + "; 'running' is asked per lane" + (runningPerLane ? "" : " (FAILED)") + " (22.25)").toRawUTF8());
+                r.p->holdPerc (true);
+                cc (106); settle(); cc (107); settle();
+                const bool percStaysHeld = r.p->isSeqLatched (1) && r.p->isPercHeld();
+                r.p->holdPerc (false);
+                expect (percStaysHeld, "Play on a pinned keyboard starts its figure and leaves a held PERC held (22.25)");
+                // A write ring in A outlives B's Stop; a ring in B ends with it.
+                pad (44); settle();   // A: stopped
+                pad (44); settle();   // A: recording - the view goes to A
+                cc (106); settle();
+                const bool ringAStays = state (CP::PadTarget::SeqA) == PS::Recording;
+                pad (45); settle();   // B was stopped by that Stop: recording - the one cursor goes to B
+                const bool ringInB = state (CP::PadTarget::SeqB) == PS::Recording;
+                cc (106); settle();
+                const bool ringBEnds = state (CP::PadTarget::SeqB) == PS::Stopped;
+                expect (ringAStays && ringInB && ringBEnds,
+                        (juce::String ("a pinned Stop leaves a write ring in the other layer") + (ringAStays ? "" : " (FAILED)")
+                         + " and ends the one in its own" + (ringBEnds ? "" : " (FAILED)") + " (22.25)").toRawUTF8());
+                // Record on it: B's figure stands and is written, A's runs on, and so do the drums.
+                pad (44); settle(); pad (44); settle();   // A: recording, playing (the view on A)
+                pad (45); settle(); pad (45); settle();   // B: recording, playing (the view on B)
+                pad (44); settle(); pad (44); settle(); pad (44); settle();   // A: stopped, recording (the view back on A), playing
+                const bool bothAgain = r.p->isSeqLatched (0) && r.p->isSeqLatched (1) && focus() == 0;
+                cc (108); settle();
+                const bool recOwnLane = bothAgain && state (CP::PadTarget::SeqB) == PS::Recording && ! r.p->isSeqLatched (1)
+                                     && r.p->isSeqLatched (0) && ! r.p->isPercHeld() && focus() == 1;
+                cc (108); settle();
+                expect (recOwnLane, "Record on a pinned keyboard stops its own figure only: the other one and PERC run on (22.25)");
+                r.p->stopSeqLatch(); settle();
+            }
+            // A keyboard that follows the view records the layer on screen, as before.
+            r.p->setDeviceRowForTest (0, nullptr, SynthyProcessor::kFollow);
+            view (0); settle();
+            r.p->holdPerc (false);
+            cc (108); settle();
+            const bool followsView = focus() == 0 && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording;
+            cc (108);
+            expect (followsView, "Record on a keyboard that follows the view records the layer on screen");
+            // ...and switches a STEP SEQ on that is shown there but off (15.12).
+            setParam (*r.p, ID::seqOn, 0.0f); settle();
+            cc (108); settle();
+            const bool shownButOff = paramOn (ID::seqOn) && state (CP::PadTarget::SeqA) == PS::Recording;
+            editor->stepSeqTickForTest();
+            const bool staysOn = state (CP::PadTarget::SeqA) == PS::Recording;
+            cc (108);
+            expect (shownButOff && staysOn, "Record for a STEP SEQ that is on screen but off switches it on and records (15.12)");
+
+            // PERC. Live recording is the standalone's; the seam lifts the hosted gate, nothing else.
+            const bool refusedHosted = ! r.p->setPercRecording (true) && ! r.p->isPercRecording();
+            r.p->allowPercRecordingForTest();
+            r.p->holdPerc (false);
+
+            // Record acts on the MARKED module (22.10): with PERC marked it toggles live recording and
+            // leaves STEP SEQ alone - and a recording that starts ends a write cursor (one writing surface).
+            SynthyProcessor::ControllerFrame seqFrame, percFrame;
+            seqFrame.entryId  = "stepseq"; seqFrame.controls  = { CP::ModuleControl { ID::seqLength, CP::ControlKind::Knob, 0 } };
+            percFrame.entryId = "perc";    percFrame.controls = { CP::ModuleControl { ID::percAmp,   CP::ControlKind::Knob, 0 } };
+            r.p->setControllerFrames ({ seqFrame, percFrame });
+            pad (44);   // a cursor in STEP SEQ A
+            const bool cursorBefore = state (CP::PadTarget::SeqA) == PS::Recording;
+            const bool marked = r.p->selectControllerModule ("perc", false) && r.p->getControllerSelection (0).active;
+            cc (108);
+            const bool recOnPerc = r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
+            cc (108);
+            const bool recOffPerc = ! r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
+            expect (refusedHosted && cursorBefore && marked && recOnPerc && recOffPerc,
+                    (juce::String ("Record with PERC marked: live recording starts") + (recOnPerc ? "" : " (FAILED)") + " and ends the write cursor, a second press ends the recording"
+                     + (recOffPerc ? "" : " (FAILED)") + "; STEP SEQ gets no cursor" + (marked ? "" : " (PERC not marked)")).toRawUTF8());
+
+            // With STEP SEQ marked instead, Record is step recording again.
+            const bool markedSeq = r.p->selectControllerModule ("stepseq", false);
+            cc (108);
+            const bool backToSeq = markedSeq && state (CP::PadTarget::SeqA) == PS::Recording && ! r.p->isPercRecording();
+            cc (108);
+            expect (backToSeq && state (CP::PadTarget::SeqA) != PS::Recording, "Record with STEP SEQ marked: the write cursor, no PERC recording");
+
+            // PERC's function pad (46): playing -> stopped -> recording -> playing; recording ends a cursor.
+            r.p->holdPerc (false);
+            const bool fromPlaying = state (CP::PadTarget::Perc) == PS::Playing;
+            pad (46); const bool percStop = state (CP::PadTarget::Perc) == PS::Stopped && r.p->isPercHeld();
+            pad (44); const bool cursorB  = state (CP::PadTarget::SeqA) == PS::Recording;
+            pad (46); const bool percRec  = state (CP::PadTarget::Perc) == PS::Recording && r.p->isPercRecording() && state (CP::PadTarget::SeqA) != PS::Recording;
+            pad (46); const bool percPlay = state (CP::PadTarget::Perc) == PS::Playing && ! r.p->isPercRecording();
+            expect (fromPlaying && percStop && cursorB && percRec && percPlay,
+                    (juce::String ("function pad on PERC: playing -> stopped") + (percStop ? "" : " (FAILED)") + " -> recording, which ends STEP SEQ A's cursor"
+                     + (percRec ? "" : " (FAILED)") + " -> playing" + (percPlay ? "" : " (FAILED)")).toRawUTF8());
+            r.p->setControllerFrames ({});
+            editor.reset();
+        }
+        PresetIO::writesSuspended() = wasSuspended;
+    }
+
+    // ---- Story 2.6: STEP SEQ's and PERC's view state, in the modules' files ----------------------------
+    // The write cursor, the writing ring, the pages and the preview were editor privates until 2.6 and
+    // had no check but the maintainer's hands. The views need no editor: a port of recorders is enough.
+    // Each rule below is a dated decision recorded in StepSeqPort.h / PercPort.h.
+    void sequencerViewChecks()
+    {
+        using namespace Parameters;
+        std::cout << "STEP SEQ and PERC view state without an editor: cursor, ring, pages, preview (Story 2.6)" << std::endl;
+        Rig r;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto& apvts = r.p->getAPVTS();
+        auto& store = r.p->getPatterns();
+        for (auto& f : store.steps) f.clear();
+        store.perc.clear();
+
+        struct Note { bool on; int ch, note; float vel; };
+        std::vector<Note> notes;
+        std::array<bool, 2> armedLane { false, false };
+        std::array<int, 2> playing { -1, -1 }, latch { -1, -1 };
+        int octave = 4, refreshes = 0, seqStarted = 0, percStarted = 0, percPlaying = -1;
+        double stepSec = 0.2;
+        bool percRec = false, percAccepts = true, percShown = true;
+        std::vector<std::pair<int, int>> percHits;
+
+        Modules::StepSeqPort sp;
+        Modules::PercPort pp;
+        sp.apvts           = &apvts;
+        sp.pattern         = [&store] (int l) -> StepPattern& { return store.steps[(size_t) l]; };
+        sp.playingStep     = [&playing] (int l) { return playing[(size_t) l]; };
+        sp.stepSeconds     = [&stepSec] (int) { return stepSec; };
+        sp.isLatched       = [&latch] (int l) { return latch[(size_t) l] >= 0; };
+        sp.latchRoot       = [&latch] (int l) { return latch[(size_t) l]; };
+        sp.setRecordArmed  = [&armedLane] (int l, bool on) { armedLane[(size_t) l] = on; };
+        sp.noteOn          = [&notes] (int ch, int n, float v) { notes.push_back ({ true, ch, n, v }); };
+        sp.noteOff         = [&notes] (int ch, int n) { notes.push_back ({ false, ch, n, 0.0f }); };
+        sp.auditionChannel = [] (int l) { return SynthyProcessor::auditionChannelOf (l); };
+        sp.baseOctave      = [&octave] { return octave; };
+        sp.refreshReadouts = [&refreshes] { ++refreshes; };
+        sp.writingStarted  = [&] { ++seqStarted; percRec = false; pp.view.stopRing(); };   // as the editor wires it
+        sp.growLength      = [&r] (int l) { return r.p->growSeqLength (l); };              // ...and this (15.11)
+        pp.apvts           = &apvts;
+        pp.pattern         = &store.perc;
+        pp.playingStep     = [&percPlaying] { return percPlaying; };
+        pp.auditionLane    = [&percHits] (int l, int v) { percHits.push_back ({ l, v }); };
+        pp.isRecording     = [&percRec] { return percRec; };
+        pp.setRecording    = [&] (bool on) { if (on && ! percAccepts) return false; percRec = on; return true; };
+        pp.writingStarted  = [&] { ++percStarted; if (sp.view.cursor() >= 0) sp.view.stopCursor(); };
+        pp.view.shown      = [&percShown] { return percShown; };
+        auto& sv = sp.view;
+        auto& pv = pp.view;
+        auto K = [] (int code) { return juce::KeyPress (code); };
+        auto setB = [&] (const char* id, float v) { setParam (*r.p, bp + id, v); };
+
+        r.set (ID::seqOn, 1.0f); r.set (ID::seqLength, 4.0f);
+        setB (ID::seqOn, 1.0f);  setB (ID::seqLength, 16.0f);
+        sv.tick();   // the first tick takes the switches as they stand
+
+        // --- the cursor arms its lane; one cursor in the rack
+        sv.setCursor (0, 0);
+        expect (sv.cursor() == 0 && sv.cursorLane() == 0 && sv.isArmed() && armedLane[0] && ! armedLane[1] && seqStarted == 1,
+                "STEP SEQ: a cursor arms its lane and announces a writing surface");
+        sv.noteParked (60, -1); sv.tick();
+        auto& figA = store.steps[0];
+        auto& figB = store.steps[1];
+        expect (figA.pitch (0) == 12 && figA.on (0) && sv.cursor() == 1,
+                "STEP SEQ: a played note writes its offset from the octave's C (note 60 at octave 4 = +12), switches the step on, moves on");
+        expect (! notes.empty() && notes.back().on && notes.back().ch == SynthyProcessor::kAuditionChannel && notes.back().note == 60
+                && std::abs (notes.back().vel - 100.0f / 127.0f) < 1.0e-6f,
+                "STEP SEQ: the written note is heard on layer A's preview channel at the sequencer's 100");
+        latch[0] = 50; sv.noteParked (99, -1); sv.tick();
+        expect (figA.pitch (1) == 24, "STEP SEQ: with a latch the reference is the latched root; the offset is clamped to +24");
+        latch[0] = -1;
+        sv.noteParked (48, -1); sv.tick(); sv.noteParked (48, -1); sv.tick();
+        auto lenOf = [&] (bool b) { return (int) apvts.getRawParameterValue ((b ? bp : juce::String()) + ID::seqLength)->load(); };
+        expect (sv.cursor() == 4 && sv.isAppending() && figA.on (3) && lenOf (false) == 4,
+                "STEP SEQ: after the last step the ring waits one step behind LEN, LEN unchanged (15.11)");
+
+        // --- 15.11: the figure grows with the NEXT note; the append place is advanceCursor's alone
+        {
+            sv.tick(); sv.tick();
+            const bool waits = sv.cursor() == 4 && sv.isAppending();   // the LEN rule does not end it
+            const bool rightStays = sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 4 && lenOf (false) == 4;
+            const bool repeatIdle = sv.key (K (juce::KeyPress::spaceKey), true) && sv.enter (false, true) && sv.cursor() == 4 && lenOf (false) == 4;
+            expect (waits && rightStays && repeatIdle,
+                    (juce::String ("STEP SEQ: the ring stays on the append place over ticks") + (waits ? "" : " (FAILED)")
+                     + ", RIGHT does nothing there" + (rightStays ? "" : " (FAILED)")
+                     + ", a held SPACE or ENTER does not write there" + (repeatIdle ? "" : " (FAILED)")).toRawUTF8());
+            r.set (ID::layerFocus, 2.0f);   // the A+B view: an edit of A's LEN would be mirrored onto B
+            const int lenB = lenOf (true);
+            figA.setPitch (4, 9); figA.setOn (4, true);
+            sv.noteParked (62, -1); sv.tick();
+            expect (lenOf (false) == 5 && figA.on (4) && figA.pitch (4) == 14 && sv.cursor() == 5 && sv.isAppending(),
+                    "STEP SEQ: a note on the append place makes the figure one step longer and lands on the new last step");
+            expect (lenOf (true) == lenB, "STEP SEQ: in the A+B view the growth of A's figure leaves B's LEN alone");
+            r.set (ID::layerFocus, 0.0f);
+            figA.setPitch (5, 3); figA.setOn (5, true);
+            const bool spaceGrows = sv.key (K (juce::KeyPress::spaceKey)) && lenOf (false) == 6 && ! figA.on (5) && sv.cursor() == 6;
+            figA.setPitch (6, 3); figA.setOn (6, false);
+            const bool enterGrows = sv.enter (false) && lenOf (false) == 7 && figA.on (6) && figA.pitch (6) == 3 && sv.cursor() == 7;
+            expect (spaceGrows && enterGrows,
+                    (juce::String ("STEP SEQ: SPACE grows the figure by a rest") + (spaceGrows ? "" : " (FAILED)")
+                     + ", ENTER by the step as it is parked there" + (enterGrows ? "" : " (FAILED)")).toRawUTF8());
+            const bool leftBack = sv.key (K (juce::KeyPress::leftKey)) && sv.cursor() == 6 && ! sv.isAppending();
+            const bool rightNotIn = sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 6 && ! sv.isAppending();
+            sv.noteParked (60, -1); sv.tick();   // rewrites the last step: no growth, the ring behind it again
+            const bool noGrowth = lenOf (false) == 7 && sv.cursor() == 7 && sv.isAppending();
+            const bool backspace = sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 6 && ! figA.on (6) && lenOf (false) == 7 && ! sv.isAppending();
+            expect (leftBack && rightNotIn && noGrowth && backspace,
+                    (juce::String ("STEP SEQ: LEFT leaves the append place for the last step") + (leftBack ? "" : " (FAILED)")
+                     + ", RIGHT does not enter it" + (rightNotIn ? "" : " (FAILED)")
+                     + ", a note on the last step does not grow" + (noGrowth ? "" : " (FAILED)")
+                     + ", BACKSPACE takes back the last step and leaves LEN" + (backspace ? "" : " (FAILED)")).toRawUTF8());
+            // LEN by hand while the ring waits behind it: up - the ring is inside the figure and a note
+            // there grows nothing; down onto it afterwards - it ends, as any ring does (15.10).
+            sv.noteParked (60, -1); sv.tick();   // ring on the append place again (7)
+            r.set (ID::seqLength, 9.0f); sv.tick();
+            const bool inside = sv.cursor() == 7 && ! sv.isAppending();
+            r.set (ID::seqLength, 7.0f); sv.tick();
+            const bool endsThere = sv.cursor() < 0;
+            sv.setCursor (0, 6); sv.noteParked (60, -1); sv.tick();   // append place again
+            r.set (ID::seqLength, 5.0f); sv.tick();
+            const bool belowEndsIt = sv.cursor() < 0 && ! sv.isAppending();
+            expect (inside && endsThere && belowEndsIt,
+                    (juce::String ("STEP SEQ: LEN turned up puts the waiting ring inside the figure") + (inside ? "" : " (FAILED)")
+                     + ", turned back down onto it the ring ends" + (endsThere ? "" : " (FAILED)")
+                     + ", LEN turned below the append place ends it" + (belowEndsIt ? "" : " (FAILED)")).toRawUTF8());
+            // A click on the append step never sets a ring; a key pinned to the other layer grows nothing.
+            sv.setCursor (0, 5);
+            const bool clickRefused = sv.cursor() < 0;
+            sv.setCursor (0, 4); sv.noteParked (60, -1); sv.tick();   // append place (5)
+            sv.setCursor (0, 5);
+            const bool clickKeeps = sv.cursor() == 5 && sv.isAppending();
+            sv.noteParked (60, 1); sv.tick();
+            const bool pinnedIdle = lenOf (false) == 5 && sv.cursor() == 5;
+            expect (clickRefused && clickKeeps && pinnedIdle,
+                    (juce::String ("STEP SEQ: a touch on the step behind LEN sets no ring") + (clickRefused ? "" : " (FAILED)")
+                     + ", and leaves a waiting ring where it is" + (clickKeeps ? "" : " (FAILED)")
+                     + "; a key of a keyboard pinned to B does not grow A's figure" + (pinnedIdle ? "" : " (FAILED)")).toRawUTF8());
+            // LEN changed under a waiting ring and a key before the next tick: nothing grows.
+            sv.setCursor (0, 4); sv.noteParked (60, -1); sv.tick();   // append place (5), LEN 5
+            r.set (ID::seqLength, 3.0f);
+            const bool staleKey = sv.key (K (juce::KeyPress::spaceKey)) && lenOf (false) == 3;
+            sv.tick();
+            const bool staleEnds = sv.cursor() == 0 && ! sv.isAppending();   // the ring went on, to step 1
+            // A figure that ends on a page boundary: the ring waits on the next page; when it ends, the
+            // view is back on the figure's last page.
+            r.set (ID::seqLength, (float) StepSequencer::kPageSteps); sv.tick();
+            sv.setCursor (0, StepSequencer::kPageSteps - 1); sv.noteParked (60, -1); sv.tick();
+            const bool nextPage = sv.cursor() == StepSequencer::kPageSteps && sv.isAppending() && sv.shownPage (0) == 1;
+            sv.key (K (juce::KeyPress::escapeKey));
+            const bool pageBack = sv.cursor() < 0 && sv.shownPage (0) == 0 && lenOf (false) == StepSequencer::kPageSteps;
+            expect (staleKey && staleEnds && nextPage && pageBack,
+                    (juce::String ("STEP SEQ: LEN changed under the waiting ring - a key before the tick grows nothing") + (staleKey ? "" : " (FAILED)")
+                     + "; at a page boundary the ring waits on the next page" + (nextPage ? "" : " (FAILED)")
+                     + " and ESC shows the figure's last page again" + (pageBack ? "" : " (FAILED)")).toRawUTF8());
+            r.set (ID::seqLength, 5.0f); sv.tick();
+            // The maximum: no append place, back to step 1. A port that cannot grow wraps as well.
+            r.set (ID::seqLength, (float) StepSequencer::kMaxSteps); sv.tick();
+            sv.setCursor (0, StepSequencer::kMaxSteps - 1); sv.noteParked (60, -1); sv.tick();
+            const bool maxWraps = sv.cursor() == 0 && ! sv.isAppending() && lenOf (false) == StepSequencer::kMaxSteps;
+            r.set (ID::seqLength, 4.0f); sv.tick();
+            const auto keep = sp.growLength; sp.growLength = nullptr;
+            sv.setCursor (0, 3); sv.noteParked (60, -1); sv.tick();
+            const bool bareWraps = sv.cursor() == 0 && lenOf (false) == 4;
+            sp.growLength = keep;
+            sv.stopCursor(); sv.setCursor (1, 15); sv.noteParked (60, -1); sv.tick(); sv.noteParked (60, -1); sv.tick();
+            const bool laneB = lenOf (true) == 17 && lenOf (false) == 4 && sv.cursor() == 17 && sv.cursorLane() == 1;
+            setB (ID::seqLength, 16.0f); sv.tick();
+            expect (maxWraps && bareWraps && laneB && sv.cursor() < 0,
+                    (juce::String ("STEP SEQ: at LEN 768 the ring goes back to step 1") + (maxWraps ? "" : " (FAILED)")
+                     + ", so does a port that cannot grow" + (bareWraps ? "" : " (FAILED)")
+                     + "; B's figure grows B's LEN only" + (laneB ? "" : " (FAILED)")).toRawUTF8());
+            sv.setCursor (0, 0);
+        }
+
+        // --- a note played before the cursor was set is not written
+        sv.stopCursor();
+        expect (! sv.isArmed() && ! armedLane[0], "STEP SEQ: stopping disarms the lane");
+        figA.clear();
+        sv.noteParked (72, -1);
+        sv.setCursor (0, 0); sv.tick();
+        expect (! figA.on (0) && sv.cursor() == 0, "STEP SEQ: a note played before the cursor was set does not land in step 1");
+
+        // --- ENTER, Shift+ENTER, SPACE, BACKSPACE, the arrows, ESC
+        figA.setPitch (0, 7); figA.setAccent (0, true); figA.setGate (0, 50);
+        notes.clear(); stepSec = 0.2;
+        expect (sv.enter (false) && figA.on (0) && ! figA.accent (0) && figA.pitch (0) == 7 && sv.cursor() == 1,
+                "STEP SEQ: ENTER switches the step on, plain - an accent goes, the pitch stays (15.9)");
+        expect (sv.enter (true) && figA.on (1) && figA.accent (1) && ! notes.empty() && notes.back().vel == 1.0f,
+                "STEP SEQ: Shift+ENTER switches it on accented, previewed hot");
+        figA.setPitch (2, 5); figA.setOn (2, true);
+        expect (sv.key (K (juce::KeyPress::spaceKey)) && ! figA.on (2) && figA.pitch (2) == 5 && sv.cursor() == 3,
+                "STEP SEQ: SPACE switches the step off (a rest), keeps its pitch, moves on (2026-08-11)");
+        figA.setPitch (2, 5); figA.setOn (2, true);
+        expect (sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 2 && ! figA.on (2) && figA.pitch (2) == 5,
+                "STEP SEQ: BACKSPACE steps back and switches that step off, the pitch survives");
+        sv.setCursor (0, 0);
+        const bool on0 = figA.on (0);
+        expect (sv.key (K (juce::KeyPress::backspaceKey)) && sv.cursor() == 0 && figA.on (0) == on0,
+                "STEP SEQ: BACKSPACE on step 1 is taken and changes nothing");
+        expect (sv.key (K (juce::KeyPress::leftKey)) && sv.cursor() == 0, "STEP SEQ: LEFT stops at step 1");
+        sv.setCursor (0, 3);
+        expect (sv.key (K (juce::KeyPress::rightKey)) && sv.cursor() == 3, "STEP SEQ: RIGHT stops at LEN");
+        expect (! sv.key (K (juce::KeyPress::upKey)) && ! sv.key (K (juce::KeyPress::downKey)),
+                "STEP SEQ: UP / DOWN are not the cursor's - the octave keys keep them");
+        expect (sv.key (K (juce::KeyPress::escapeKey)) && sv.cursor() < 0, "STEP SEQ: ESC ends the writing");
+        expect (! sv.enter (false) && ! sv.key (K (juce::KeyPress::spaceKey)) && ! sv.key (K (juce::KeyPress::escapeKey)),
+                "STEP SEQ: without a cursor no key is taken");
+
+        // --- the gate preview (2026-10-10): gate % of the step, TIE / SLIDE one step
+        auto ticksUntilOff = [&]
+        {
+            notes.clear();
+            int n = 0;
+            for (; n < 400; ++n)
+            {
+                sv.tick();
+                if (! notes.empty() && ! notes.back().on) return n + 1;
+            }
+            return -1;
+        };
+        stepSec = 1.0;
+        sv.auditionGated (0, 0, false, 50);
+        const int half = ticksUntilOff();
+        sv.auditionGated (0, 0, false, StepPattern::kGateSlide);
+        const int full = ticksUntilOff();
+        expect (half == 15 && full == 30, ("STEP SEQ: the gate preview lasts gate % of the step (50 % of 1 s = 15 ticks, SLIDE = 30) - got "
+                                           + juce::String (half) + " / " + juce::String (full)).toRawUTF8());
+        sv.audition (1, 0, true, false);
+        expect (! notes.empty() && notes.back().ch == SynthyProcessor::kAuditionChannelB, "STEP SEQ: layer B's step previews on B's channel (21.8)");
+        sv.stopAudition();
+
+        // --- the other lane takes the cursor; a pinned keyboard writes into its own layer only (22.20)
+        sv.setCursor (0, 0);
+        sv.noteParked (60, -1);
+        sv.setCursor (1, 2);
+        expect (! armedLane[0] && armedLane[1] && sv.cursorLane() == 1, "STEP SEQ: taking the cursor into B's figure disarms A");
+        sv.tick();
+        expect (! figB.on (2) && sv.cursor() == 2, "STEP SEQ: a note parked for A's figure does not land in B's");
+        sv.noteParked (60, 0); sv.tick();
+        expect (! figB.on (2), "STEP SEQ: a key of a keyboard pinned to A does not write into B's figure");
+        sv.noteParked (60, 1); sv.tick();
+        expect (figB.on (2) && sv.cursor() == 3, "STEP SEQ: a key of a keyboard pinned to B does");
+
+        // --- the switch edge ends the writing, off AND on; being off alone does not (2026-11-23)
+        setB (ID::seqOn, 0.0f); sv.tick();
+        expect (sv.cursor() < 0, "STEP SEQ: switching the module off ends the writing");
+        sv.setCursor (1, 0); sv.tick(); sv.noteParked (50, -1); sv.tick();
+        expect (sv.cursor() == 1 && figB.on (0), "STEP SEQ: writing into a module that is off is allowed");
+        setB (ID::seqOn, 1.0f); sv.tick();
+        expect (sv.cursor() < 0, "STEP SEQ: switching it on ends the writing too");
+
+        // --- 15.10: a cursor only inside the figure and only in a lane that is on screen
+        r.set (ID::seqOn, 1.0f); r.set (ID::seqLength, 8.0f); sv.tick();
+        const int startedAtLen = seqStarted;
+        sv.setCursor (0, 8);   // step 9 of 8: a touch right of LEN
+        const bool beyondRefused = sv.cursor() < 0 && ! armedLane[0] && seqStarted == startedAtLen;
+        sv.setCursor (0, 7); sv.tick();
+        const bool atLenStays = sv.cursor() == 7;   // the ring on step 8, LEN 8
+        sv.noteParked (62, -1);
+        r.set (ID::seqLength, 7.0f); sv.tick();
+        const bool belowEnds = sv.cursor() < 0 && ! armedLane[0] && ! store.steps[0].on (7);   // ...and the parked note is dropped
+        expect (beyondRefused && atLenStays && belowEnds,
+                (juce::String ("STEP SEQ: no cursor behind LEN - a touch right of LEN sets none") + (beyondRefused ? "" : " (FAILED)")
+                 + ", the ring on step 8 stays at LEN 8" + (atLenStays ? "" : " (FAILED)") + " and ends at LEN 7, with the parked note"
+                 + (belowEnds ? "" : " (FAILED)")).toRawUTF8());
+        setB (ID::seqLength, 16.0f);
+        sv.setCursor (0, 2);
+        sv.setSeen (1, false);
+        const bool otherLaneStays = sv.cursor() == 2 && sv.cursorLane() == 0;
+        const int startedSeen = seqStarted;
+        sv.setCursor (1, 0);   // Record, a pad, a reset on the lane that is not shown
+        const bool unseenRefused = sv.cursor() == 2 && sv.cursorLane() == 0 && armedLane[0] && ! armedLane[1] && seqStarted == startedSeen && ! sv.canWrite (1);
+        sv.setSeen (0, false);
+        const bool hiddenEnds = sv.cursor() < 0 && ! armedLane[0];
+        sv.setSeen (0, true); sv.setSeen (1, true);
+        sv.setCursor (1, 0);
+        expect (otherLaneStays && unseenRefused && hiddenEnds && sv.cursor() == 0 && sv.cursorLane() == 1,
+                (juce::String ("STEP SEQ: no cursor out of sight - an unseen lane refuses one and leaves the other lane's alone") + (unseenRefused ? "" : " (FAILED)")
+                 + ", a lane that goes out of sight ends its own" + (hiddenEnds ? "" : " (FAILED)") + ", seen again it writes").toRawUTF8());
+        sv.stopCursor();
+
+        // --- pages (16.3)
+        r.set (ID::seqLength, 200.0f);
+        sv.setCursor (0, 100);
+        expect (sv.shownPage (0) == 2 && sv.follow (0), "STEP SEQ: the shown page follows the cursor; FOLLOW stays latched");
+        playing[0] = 10; sv.tick();
+        expect (sv.shownPage (0) == 2, "STEP SEQ: FOLLOW does not flip the page away under the cursor");
+        sv.stopCursor(); sv.tick();
+        expect (sv.shownPage (0) == 0, "STEP SEQ: without a cursor FOLLOW shows the playing page");
+        sv.setPage (0, 3, true); sv.tick();
+        expect (sv.shownPage (0) == 3 && ! sv.follow (0), "STEP SEQ: a page button pauses FOLLOW");
+        sv.setFollow (0, true);
+        expect (sv.shownPage (0) == 0 && sv.follow (0), "STEP SEQ: re-latching FOLLOW jumps to the playing page");
+        playing[0] = -1;
+
+        // --- the note boxes are re-texted when the reference moves
+        sv.tick();
+        const int before = refreshes;
+        sv.tick();
+        const bool quiet = refreshes == before;
+        octave = 5; sv.tick();
+        const bool onOctave = refreshes == before + 1;
+        latch[1] = 40; sv.tick();
+        expect (quiet && onOctave && refreshes == before + 2 && sv.pitchReference (0) == 60 && sv.pitchReference (1) == 40,
+                "STEP SEQ: the note boxes are re-texted when the octave or a latch moves the reference, not otherwise");
+        latch[1] = -1; octave = 4;
+
+        // --- shutdown
+        sv.setCursor (0, 0); sv.audition (0, 0, true);
+        notes.clear(); sv.shutdown();
+        expect (! armedLane[0] && ! armedLane[1] && notes.size() == 1 && ! notes[0].on, "STEP SEQ: a closing window leaves no lane armed and no preview sounding");
+        sv.stopCursor();
+
+        // ================= PERC =================
+        auto& beat = store.perc;
+        r.set (ID::percOn, 1.0f); r.set (ID::percLength, 4.0f); r.set (ID::percLane, 2.0f); r.set (ID::percVel, 0.0f);
+        pv.tick();
+        sv.setCursor (0, 1);
+        const int startedBefore = percStarted;
+        pv.setRing (1);
+        expect (pv.ring() == 1 && sv.cursor() < 0 && percStarted == startedBefore + 1, "PERC: setting the ring ends STEP SEQ's cursor - one writing surface");
+        sv.setCursor (0, 0);
+        expect (pv.ring() < 0, "PERC: a STEP SEQ cursor ends the ring");
+        sv.stopCursor();
+
+        pv.setRing (0);
+        percHits.clear();
+        expect (pv.enter (false) && beat.velocity (1, 0) == 127 && pv.ring() == 1 && percHits.size() == 1 && percHits[0] == std::make_pair (1, 127),
+                "PERC: ENTER writes a full hit into the selected lane's cell, sounds it, moves on");
+        expect (pv.enter (true) && beat.velocity (1, 1) == 64 && percHits.back().second == 127,
+                "PERC: Shift+ENTER writes a soft hit; with VEL off it is heard at full strength");
+        r.set (ID::percVel, 1.0f);
+        pv.setRing (1); pv.enter (true);
+        expect (percHits.back().second == 64, "PERC: with VEL on the soft hit is heard soft");
+        const auto hitsBefore = percHits.size();
+        expect (pv.key (K (juce::KeyPress::spaceKey)) && beat.velocity (1, 2) == 0 && percHits.size() == hitsBefore && pv.ring() == 3,
+                "PERC: SPACE writes a rest, silently");
+        pv.enter (false);
+        expect (pv.ring() == 0, "PERC: past LEN the ring is back on step 1");
+        pv.setRing (2);
+        expect (pv.key (K (juce::KeyPress::backspaceKey)) && pv.ring() == 1 && beat.velocity (1, 1) == 0, "PERC: BACKSPACE steps back and clears that cell");
+        expect (pv.key (K (juce::KeyPress::rightKey)) && pv.key (K (juce::KeyPress::rightKey)) && pv.key (K (juce::KeyPress::rightKey)) && pv.ring() == 3,
+                "PERC: RIGHT stops at LEN");
+        r.set (ID::percLane, 1.0f);
+        expect (pv.key (K (juce::KeyPress::upKey)) && pv.ring() == 3, "PERC: UP on lane 1 is taken and goes nowhere (2026-12-14)");
+        r.set (ID::percLane, 8.0f);
+        expect (pv.key (K (juce::KeyPress::downKey)) && pv.ring() == 3, "PERC: DOWN on lane 8 likewise");
+        expect (pv.key (K (juce::KeyPress::escapeKey)) && pv.ring() < 0 && ! pv.key (K (juce::KeyPress::escapeKey)) && ! pv.enter (false),
+                "PERC: ESC ends the ring; without a ring no key is taken");
+
+        // --- the ring ends: switched, LEN below it, hidden
+        r.set (ID::percOn, 0.0f); pv.tick();
+        pv.setRing (1); pv.tick();
+        expect (pv.ring() == 1, "PERC: the ring may be set while PERC is off");
+        r.set (ID::percOn, 1.0f); pv.tick();
+        expect (pv.ring() < 0, "PERC: switching PERC ends the ring");
+        pv.setRing (3); r.set (ID::percLength, 3.0f); pv.tick();
+        expect (pv.ring() < 0, "PERC: LEN falling to the ring's step ends it");
+        pv.setRing (1); percShown = false; pv.tick();
+        expect (pv.ring() < 0, "PERC: a hidden PERC ends the ring - an unseen ring takes no keys");
+        percShown = true;
+
+        // --- pages
+        r.set (ID::percLength, 200.0f);
+        pv.setRing (100);
+        percPlaying = 10; pv.tick();
+        expect (pv.shownPage() == 2 && pv.follow(), "PERC: the page follows the ring and stays with it while the pattern plays elsewhere");
+        pv.stopRing(); pv.tick();
+        expect (pv.shownPage() == 0, "PERC: without a ring FOLLOW shows the playing page");
+        pv.setPage (3, true); pv.tick();
+        const bool paused = pv.shownPage() == 3 && ! pv.follow();
+        pv.setFollow (true);
+        expect (paused && pv.shownPage() == 0, "PERC: a page button pauses FOLLOW; re-latching jumps to the playing page");
+        percPlaying = -1;
+
+        // --- live recording: one place, and only an accepted start is a writing surface (22.10)
+        sv.setCursor (0, 0);
+        percAccepts = false; pv.setRecording (true);
+        expect (sv.cursor() == 0 && ! percRec, "PERC: a refused recording leaves STEP SEQ's cursor");
+        percAccepts = true; pv.setRecording (true);
+        expect (sv.cursor() < 0 && percRec, "PERC: an accepted recording ends it");
+        sv.setCursor (0, 0);
+        expect (! percRec, "PERC: a STEP SEQ cursor ends the recording");
+        pv.setRecording (true); const int s0 = percStarted; pv.setRecording (false);
+        expect (! percRec && percStarted == s0, "PERC: ending a recording is no writing surface");
+        sv.stopCursor();
+
+        // --- x2 (2026-08-30): the pattern behind itself, strengths kept (22.10), partial at the cap
+        beat.clear();
+        r.set (ID::percLength, 4.0f);
+        beat.setVelocity (0, 0, 127); beat.setVelocity (3, 2, 64);
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == 8 && beat.velocity (0, 4) == 127 && beat.velocity (3, 6) == 64 && beat.velocity (0, 5) == 0,
+                "PERC: x2 repeats the pattern behind itself, strengths kept, LEN doubled");
+        beat.clear();
+        r.set (ID::percLength, 500.0f);
+        beat.setVelocity (0, 0, 127); beat.setVelocity (0, 300, 127);
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == PercSequencer::kMaxSteps && beat.velocity (0, 500) == 127 && beat.velocity (0, 767) == 0,
+                "PERC: x2 short of the cap copies what still fits");
+        pv.doublePattern();
+        expect ((int) apvts.getRawParameterValue (ID::percLength)->load() == PercSequencer::kMaxSteps, "PERC: x2 at the cap does nothing");
+        beat.clear();
+        for (auto& f : store.steps) f.clear();
+    }
+
+    // ---- Two module rules that live in editor closures today (Story 2.5, Stage 0) ----------------------
+    // Written BEFORE the bodies move out of the editor, against the descriptors the editor builds: the
+    // SAMPLER's pick rule (a mapped set is an instrument) and the WAVETABLE's reset rule. They touch only
+    // the parameters and a store, so they run without a window. After the move the same checks must pass.
+    void moduleRuleChecks()
+    {
+        using namespace Parameters;
+        std::cout << "Module rules in descriptor closures: SAMPLER pick, WAVETABLE reset (Story 2.5)" << std::endl;
+        const juce::String bp (Modules::kLayerBPrefix);
+        Rig r;
+        std::map<juce::String, rack::ModuleDescriptor> mods;   // id (B's with the prefix) -> a copy; closures live while the editor does
+        const bool wasSuspended = PresetIO::writesSuspended();
+        PresetIO::writesSuspended() = true;                    // building the editor must not touch the player's settings files
+        rack::descriptorTap() = [&mods] (const rack::ModuleDescriptor& d) { mods[d.id] = d; };
+        auto editor = std::make_unique<SynthyEditor> (*r.p);
+        rack::descriptorTap() = nullptr;
+        PresetIO::writesSuspended() = wasSuspended;
+
+        auto raw = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        auto set = [&r] (const juce::String& id, float v) { setParam (*r.p, id, v); };
+        const juce::StringArray gens { ID::oscOn (1), ID::oscOn (2), ID::oscOn (3), ID::subOn, ID::noiseOn, ID::karplusOn, ID::wavetableOn };
+
+        // -- SAMPLER: the pick hook of SET ------------------------------------------------------------
+        auto pickOf = [&mods] (const juce::String& moduleId, const juce::String& setId) -> std::function<void (int)>
+        {
+            for (const auto& el : mods[moduleId].body)
+                if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == setId) return c->onUserSelect;
+            return {};
+        };
+        auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
+        expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
+        if (pickA && pickB)
+        {
+            auto& store = SampleBankStore::instance();
+            // Through the store's own loaders, from a temp folder: one file = a single sample, a folder of
+            // "<name>_<note>.wav" files = a mapped set.
+            const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-sets");
+            tmp.deleteRecursively();
+            auto writeWav = [] (const juce::File& f)
+            {
+                f.getParentDirectory().createDirectory();
+                juce::AudioBuffer<float> buf (1, 2048);
+                for (int i = 0; i < 2048; ++i) buf.setSample (0, i, std::sin ((float) i * 0.05f));
+                juce::WavAudioFormat fmt;
+                if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                    if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                    { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 2048); }
+            };
+            writeWav (tmp.getChildFile ("selftest-single.wav"));
+            writeWav (tmp.getChildFile ("selftest-mapped").getChildFile ("tone_C3.wav"));
+            writeWav (tmp.getChildFile ("selftest-mapped").getChildFile ("tone_C4.wav"));
+            // The store never unloads and holds 32 sets at most (a player's machine may be full): take a
+            // set of each kind that is already there, stage only the kind that is missing.
+            int single = -1, mapped = -1;
+            for (int i = 0; i < store.getNames().size(); ++i)
+                if (const auto* st = store.getSet (i))
+                    (st->isMapped() ? mapped : single) = i;
+            juce::String err1, err2;
+            if (single < 0) single = store.loadFile (tmp.getChildFile ("selftest-single.wav"), &err1);
+            if (mapped < 0) mapped = store.loadFolder (tmp.getChildFile ("selftest-mapped"), &err2);
+            if (single < 0 || mapped < 0)
+                std::cout << "        store holds " << store.getNames().size() << " sets; single: " << err1 << "; mapped: " << err2 << std::endl;
+            tmp.deleteRecursively();
+            auto arm = [&] (const juce::String& pre)   // a looping, stretched one-sample patch, nothing else sounding anywhere
+            {
+                for (const juce::String& l : { juce::String(), bp })
+                {
+                    set (l + ID::mixModeOn, 0.0f);
+                    for (const auto& g : gens) set (l + g, 0.0f);
+                    set (l + ID::samplerOn, 0.0f);
+                    set (l + ID::adsrOn, 1.0f);
+                    set (l + ID::samplerMode, 1.0f); set (l + ID::samplerStretch, 1.0f); set (l + ID::samplerRelease, 0.0f);
+                }
+                set (pre + ID::samplerOn, 1.0f);
+                set (ID::outputMode, (float) (int) OutputMode::Kunstkopf);
+            };
+            auto state = [&] (const juce::String& pre)
+            {
+                return std::tuple<int, bool, float, bool, int> { (int) raw (pre + ID::samplerMode), raw (pre + ID::samplerStretch) > 0.5f,
+                                                                 raw (pre + ID::samplerRelease), raw (pre + ID::adsrOn) > 0.5f, (int) raw (ID::outputMode) };
+            };
+            const int pan = (int) OutputMode::StereoPan, kk = (int) OutputMode::Kunstkopf;
+            auto near = [] (float a, float b) { return std::abs (a - b) < 0.01f; };
+            const bool staged = mapped >= 0 && single >= 0 && store.getSet (mapped)->isMapped() && ! store.getSet (single)->isMapped();
+            expect (staged, "a mapped and a single-sample set are in the store");
+            if (staged)
+
+            for (int li = 0; li < 2; ++li)
+            {
+                const juce::String pre = li == 0 ? juce::String() : bp, other = li == 0 ? bp : juce::String();
+                const auto& pick = li == 0 ? pickA : pickB;
+                const juce::String name = li == 0 ? "A" : "B";
+
+                arm (pre); pick (mapped);
+                auto [mode, stretch, rel, adsr, out] = state (pre);
+                const bool sole = mode == 0 && ! stretch && near (rel, 2.16f) && ! adsr && out == pan;
+                const bool otherLayerKept = state (other) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, pan };
+                expect (sole && otherLayerKept, ("SAMPLER " + name + ", mapped set, nothing else sounds: One-Shot, STRETCH off, REL 2.16 s, ENVELOPE off, Stereo-Pan - the other layer's SAMPLER and ENVELOPE untouched").toRawUTF8());
+
+                arm (pre); set (pre + ID::oscOn (2), 1.0f); pick (mapped);
+                std::tie (mode, stretch, rel, adsr, out) = state (pre);
+                expect (mode == 0 && ! stretch && near (rel, 2.16f) && adsr && out == kk, ("SAMPLER " + name + ", an oscillator of the layer on: the ENVELOPE and the output mode stay").toRawUTF8());
+
+                arm (pre); set (other + ID::noiseOn, 1.0f); pick (mapped);
+                std::tie (mode, stretch, rel, adsr, out) = state (pre);
+                expect (mode == 0 && ! adsr && out == kk, ("SAMPLER " + name + ", only the other layer sounds: ENVELOPE off, the output mode stays").toRawUTF8());
+
+                arm (pre); set (pre + ID::samplerRelease, 0.5f); pick (mapped);
+                expect (near (raw (pre + ID::samplerRelease), 0.5f), ("SAMPLER " + name + ": a REL the player set survives the pick").toRawUTF8());
+
+                arm (pre); pick (single);
+                expect (state (pre) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set: nothing changes").toRawUTF8());
+            }
+        }
+
+        // -- WAVETABLE: reset drops the loaded banks, unless the other layer plays one -------------------
+        {
+            auto& store = WavetableBankStore::instance();
+            const int builtIn = store.getBuiltInCount();
+            const auto wav = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-bank.wav");
+            wav.deleteFile();
+            {
+                juce::AudioBuffer<float> buf (1, 4096);
+                for (int i = 0; i < 4096; ++i) buf.setSample (0, i, std::sin ((float) i * 0.01f));
+                juce::WavAudioFormat fmt;
+                if (auto out = std::unique_ptr<juce::FileOutputStream> (wav.createOutputStream()))
+                    if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                    { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 4096); }
+            }
+            auto resetA = mods["wavetable"].onReset, resetB = mods["bwavetable"].onReset;
+            expect (resetA != nullptr && resetB != nullptr && builtIn > 0, "WAVETABLE A and B carry a reset rule");
+            if (resetA && resetB)
+            {
+                auto count = [&store] { return store.getNames().size(); };
+                bool ok = true;
+                for (int li = 0; li < 2; ++li)
+                {
+                    const juce::String other = li == 0 ? bp : juce::String();
+                    const auto& reset = li == 0 ? resetA : resetB;
+                    const int user = store.loadWav (wav);
+                    ok = ok && user == builtIn && count() == builtIn + 1;
+                    set (other + ID::wavetableBank, (float) user);
+                    reset();
+                    ok = ok && count() == builtIn + 1;          // the other layer plays the loaded bank: kept
+                    set (other + ID::wavetableBank, 0.0f);
+                    reset();
+                    ok = ok && count() == builtIn;              // nobody else needs it: back to the standard list
+                }
+                expect (ok, "WAVETABLE reset on A and on B: a loaded bank stays while the other layer plays it, else the list is the built-ins again");
+            }
+            store.resetToBuiltIns();
+            wav.deleteFile();
+        }
+        // -- MOD MATRIX: PARAM lists the picked module's parameters; a MOD change snaps a PARAM out of range ----
+        // (The dump shows these two closures as "present" only - Story 2.5, review 2.)
+        for (int li = 0; li < 2; ++li)
+        {
+            const juce::String pre = li == 0 ? juce::String() : bp, other = li == 0 ? bp : juce::String();
+            const auto& d = mods[pre + "modmatrix"];
+            int bigModule = 1, smallModule = 1;   // catalog indices: most and fewest parameters
+            for (int m = 1; m < ModDest::kNumModules; ++m)
+            {
+                if (ModDest::numParams (m) > ModDest::numParams (bigModule))   bigModule = m;
+                if (ModDest::numParams (m) < ModDest::numParams (smallModule)) smallModule = m;
+            }
+            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true;
+            lists = lists && (int) d.comboDeps.size() == ModMatrixConfig::kNumSlots && d.slotActivity.groupSize == 5 && d.slotActivity.isActive != nullptr;
+            for (int n = 1; n <= ModMatrixConfig::kNumSlots && lists; ++n)
+            {
+                const juce::String modId = pre + ID::modSlotModule (n), parId = pre + ID::modSlotParam (n);
+                const rack::Combo *modCombo = nullptr, *parCombo = nullptr, *quantCombo = nullptr;
+                for (const auto& el : d.body)
+                    if (auto* c = std::get_if<rack::Combo> (&el))
+                    {
+                        if (c->paramId == modId) modCombo = c;
+                        if (c->paramId == parId) parCombo = c;
+                        if (c->paramId == pre + ID::modSlotQuant (n)) quantCombo = c;
+                    }
+                const auto& dep = d.comboDeps[(size_t) (n - 1)];
+                auto* provider = parCombo != nullptr ? std::get_if<std::function<juce::StringArray()>> (&parCombo->items) : nullptr;
+                if (modCombo == nullptr || provider == nullptr || quantCombo == nullptr || ! quantCombo->activeWhen || ! modCombo->itemValues
+                    || dep.watchParamId != modId || dep.refreshParamId != parId || ! dep.onWatchChanged) { lists = false; break; }
+
+                // MOD: Off first, then by name; every catalog module once
+                const auto order = modCombo->itemValues();
+                const auto* names = std::get_if<juce::StringArray> (&modCombo->items);
+                sorted = sorted && modCombo->indexIsValue && names != nullptr && order.size() == ModDest::kNumModules && names->size() == order.size() && order[0] == 0;
+                for (int i = 0; sorted && i < order.size(); ++i)
+                    sorted = (*names)[i] == ModDest::moduleLabel (order[i]) && (i < 2 || (*names)[i - 1].compareIgnoreCase ((*names)[i]) <= 0);
+
+                for (int m : { 0, smallModule, bigModule })
+                {
+                    set (modId, (float) m);
+                    const auto items = (*provider)();
+                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m);
+                    for (int q = 0; lists && q < items.size(); ++q) lists = items[q] == ModDest::paramLabel (m, q);
+                    active = active && d.slotActivity.isActive (n - 1) == (m != 0);
+                }
+                set (other + ID::modSlotModule (n), 0.0f);
+                active = active && d.slotActivity.isActive (n - 1);              // still this layer's slot
+
+                const int last = ModDest::numParams (bigModule) - 1;
+                set (modId, (float) bigModule); set (parId, (float) last);
+                set (other + ID::modSlotParam (n), (float) last);
+                dep.onWatchChanged (bigModule);
+                keeps = keeps && (int) raw (parId) == last;                      // in range: untouched
+                dep.onWatchChanged (smallModule);
+                clamps = clamps && ((int) raw (parId) == (last < ModDest::numParams (smallModule) ? last : 0))
+                                && (int) raw (other + ID::modSlotParam (n)) == last;   // the other layer's slot is not this one's
+
+                // QUANT is live on a FREQ routing only
+                for (int m = 1; m < ModDest::kNumModules; ++m)
+                    for (int q = 0; q < ModDest::numParams (m); ++q)
+                    {
+                        set (modId, (float) m); set (parId, (float) q);
+                        quant = quant && quantCombo->activeWhen() == (ModDest::targetOf (m, q) == LFOTarget::Frequency);
+                    }
+                set (modId, 0.0f); set (parId, 0.0f); set (other + ID::modSlotParam (n), 0.0f);
+            }
+            const juce::String name = li == 0 ? "A" : "B";
+            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows").toRawUTF8());
+            expect (sorted, ("MOD MATRIX " + name + ": MOD shows Off, then every catalog module by name, mapped back to its index").toRawUTF8());
+            expect (keeps && clamps, ("MOD MATRIX " + name + ": a MOD change snaps a PARAM beyond the new module's list to 0, leaves one in range and the other layer alone").toRawUTF8());
+            expect (quant,  ("MOD MATRIX " + name + ": QUANT is live exactly on a FREQ routing").toRawUTF8());
+            expect (active, ("MOD MATRIX " + name + ": a slot counts as active when its MOD is not Off").toRawUTF8());
+        }
+        mods.clear();     // the copies' closures point into the editor
+        editor.reset();
+    }
+
     // ---- Story 21.15: CROSS MOD RATIO - the SRC locked to DEST x a whole number -----------------------
     void mixRatioChecks()
     {
@@ -3353,6 +5086,352 @@ namespace
             std::cout << "        CPU, " << (kind >= 4 ? "FM WAVETABLE" : "SYNC") << ", 2 x 8 voices, " << (kind >= 2 ? "UNISON 7 + DUAL + FB + ROUND on both" : "plain saw") << (p.hq ? ", HQ" : "")
                       << ": " << load << " % of real time" << std::endl;
             expect (allFinite (x) && peakOf (x) > 0.01f, "2 x 8 voices: finite and audible");
+        }
+    }
+
+    // COMB (Story 21.17): the filter by itself, then the module in the synth.
+    void combChecks()
+    {
+        using namespace Parameters;
+        std::cout << "COMB (Story 21.17)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        auto midiHz = [] (double m) { return 440.0 * std::pow (2.0, (m - 69.0) / 12.0); };
+        // Strongest frequency within +/- `span` cents of hz, by a fine search on a Hann window.
+        auto peakHz = [&] (const std::vector<float>& x, double rate, double hz, double span)
+        {
+            auto power = [&] (double f)
+            {
+                const double w = 2.0 * pi * f / rate, c = 2.0 * std::cos (w);
+                double s1 = 0.0, s2 = 0.0;
+                for (size_t n = 0; n < x.size(); ++n)
+                {
+                    const double win = 0.5 - 0.5 * std::cos (2.0 * pi * (double) n / (double) x.size());
+                    const double s0 = win * x[n] + c * s1 - s2; s2 = s1; s1 = s0;
+                }
+                return s1 * s1 + s2 * s2 - c * s1 * s2;
+            };
+            double best = hz, step = span / 20.0;
+            for (int pass = 0; pass < 3; ++pass, step /= 10.0)
+            {
+                const double centre = best; double top = -1.0;
+                for (int k = -20; k <= 20; ++k)
+                {
+                    const double f = centre * std::pow (2.0, k * step / 1200.0), v = power (f);
+                    if (v > top) { top = v; best = f; }
+                }
+            }
+            return best;
+        };
+        auto cents = [] (double a, double b) { return 1200.0 * std::log2 (a / b); };
+
+        {   // (a1) an impulse rings at the set pitch, whatever the rate and DAMP. DAMP 1 cuts at 500 Hz:
+            // above A3 nothing rings there, so there is no pitch to measure.
+            double worst = 0.0, worst8k = 0.0;
+            for (double rate : { 44100.0, 96000.0, 192000.0 })
+                for (double damp : { 0.0, 0.25, 1.0 })
+                    for (double hz : { midiHz (33), midiHz (57), midiHz (81), 2000.0, 8000.0 })
+                    {
+                        if (damp == 1.0 && hz > 300.0) continue;
+                        CombFilter f; f.prepare (rate); f.setEnabled (true); f.feedback = 0.99;
+                        CombTuning t; t.set (hz, damp, rate);
+                        // skip the impulse itself; the window covers the ring
+                        std::vector<float> ring;
+                        const int skip = (int) (4.0 * rate / hz), len = (int) std::min (0.4 * rate, (damp == 1.0 ? 25.0 : 150.0) * rate / hz);
+                        for (int n = 0; n < skip + len; ++n)
+                        {
+                            const float y = f.process (n == 0 ? 1.0f : 0.0f, t);
+                            if (n >= skip) ring.push_back (y);
+                        }
+                        const double off = std::abs (cents (peakHz (ring, rate, hz, 60.0), hz));
+                        (hz < 5000.0 ? worst : worst8k) = std::max (hz < 5000.0 ? worst : worst8k, off);
+                    }
+            std::cout << "        ring against the set pitch: worst " << worst << " cents up to 2 kHz, " << worst8k << " at 8 kHz" << std::endl;
+            expect (worst < 2.0 && worst8k < 10.0, "COMB rings in tune at 44.1 / 96 / 192 kHz, DAMP 0, 0.25 and 1");
+        }
+
+        // Level, sweep and ring of the filter alone at 48 kHz.
+        auto rmsDb = [] (const std::vector<float>& x, size_t from, size_t to)
+        {
+            double e = 1.0e-20;
+            for (size_t n = from; n < to; ++n) e += (double) x[n] * x[n];
+            return 10.0 * std::log10 (e / (double) (to - from));
+        };
+        auto peakOf = [] (const std::vector<float>& x) { float p = 0.0f; for (float v : x) p = std::max (p, std::abs (v)); return p; };
+        auto sawOf = [&] (double hz, size_t n) { std::vector<float> x (n); for (size_t k = 0; k < n; ++k) { const double ph = hz * (double) k / kSampleRate; x[k] = (float) (0.5 * (2.0 * (ph - std::floor (ph)) - 1.0)); } return x; };
+        auto run = [&] (const std::vector<float>& x, double fb, const std::function<double (double)>& hz, double damp = 0.25)
+        {
+            CombFilter f; f.prepare (kSampleRate); f.setEnabled (true); f.feedback = fb;
+            CombTuning t;
+            std::vector<float> y (x.size());
+            for (size_t n = 0; n < x.size(); ++n) { t.set (hz ((double) n / kSampleRate), damp, kSampleRate); y[n] = f.process (x[n], t); }
+            return y;
+        };
+        const size_t two = (size_t) (2.0 * kSampleRate);
+        juce::Random rng (21);
+        std::vector<float> noise (two);
+        for (auto& v : noise) v = rng.nextFloat() - 0.5f;
+        {   // (b1)
+            double lo = 99.0, hi = -99.0, peak = -99.0, noisePeak = -99.0;
+            for (double fb : { 0.5, 0.85, 0.99 })
+                for (int src = 0; src < 4; ++src)
+                {
+                    const double hz = midiHz (src == 1 ? 57 : src == 2 ? 81 : src == 3 ? 57 : 33);
+                    const auto x = src == 3 ? noise : sawOf (hz, two);
+                    const auto y = run (x, fb, [hz] (double) { return hz; });
+                    const double d = rmsDb (y, two / 2, two) - rmsDb (x, two / 2, two);
+                    lo = std::min (lo, d); hi = std::max (hi, d);
+                    // ringing noise has random crests, a flat distribution has none: its own, wider limit
+                    double& top = src == 3 ? noisePeak : peak;
+                    top = std::max (top, 20.0 * std::log10 ((double) peakOf (y) / peakOf (x)));
+                }
+            std::cout << "        wet against dry, saws at TUNE 0 and noise, FB 0.5-0.99: " << lo << " .. " << hi << " dB, peak at most " << peak << " dB (noise " << noisePeak << ")" << std::endl;
+            expect (lo > -4.0 && hi < 1.0 && peak < 3.0 && noisePeak < 5.0, "make-up: the wet level stays near the dry one, peaks included");
+        }
+        {   // the tooth at 0 Hz: a narrow pulse carries DC, FB 0.99 would make it 100 times larger
+            std::vector<float> pulse (two);
+            for (size_t n = 0; n < two; ++n) { const double ph = 110.0 * (double) n / kSampleRate; pulse[n] = ph - std::floor (ph) < 0.1 ? 0.5f : -0.5f; }
+            const auto y = run (pulse, 0.99, [] (double) { return 110.0; });
+            double mean = 0.0;
+            for (size_t n = two / 2; n < two; ++n) mean += y[n];
+            mean /= (double) (two / 2);
+            const double level = rmsDb (y, two / 2, two);
+            std::cout << "        pulse with a DC of -0.4: wet DC " << mean << ", level " << level << " dB" << std::endl;
+            expect (std::abs (mean) < 0.02 && level > -20.0, "COMB does not ring on DC: the tone stays, the offset does not");
+        }
+        {   // (b2) the bite sweep keeps its movement, a ring outlives its input
+            const double hz = midiHz (33);
+            const auto x = sawOf (hz, two / 2);
+            const auto y = run (x, 0.85, [hz] (double s) { return hz * std::pow (2.0, 0.6 + 3.4 * std::exp (-s / 0.12)); });
+            double lo = 99.0, hi = -199.0;
+            for (size_t at = 960; at + 480 <= (size_t) (0.5 * kSampleRate); at += 480)
+            { const double d = rmsDb (y, at, at + 480); lo = std::min (lo, d); hi = std::max (hi, d); }
+            std::vector<float> burst (two / 2, 0.0f);
+            for (size_t n = 0; n < (size_t) (0.05 * kSampleRate); ++n) burst[n] = noise[n];
+            const double a3 = midiHz (57);
+            const auto ring = run (burst, 0.99, [a3] (double) { return a3; });
+            // the uncompensated filter, written out
+            std::vector<float> raw (burst.size(), 0.0f);
+            { CombTuning t; t.set (a3, 0.25, kSampleRate); float low = 0.0f; auto at = [&raw] (int k) { return k >= 0 ? raw[(size_t) k] : 0.0f; };
+              for (int n = 0; n < (int) raw.size(); ++n)
+              { const int i = n - t.whole; low += t.lp * (t.c0 * at (i + 1) + t.c1 * at (i) + t.c2 * at (i - 1) + t.c3 * at (i - 2) - low); raw[(size_t) n] = burst[(size_t) n] + 0.99f * low; } }
+            const size_t r0 = (size_t) (0.2 * kSampleRate), r1 = (size_t) (0.3 * kSampleRate);
+            const double kept = rmsDb (ring, r0, r1) - rmsDb (raw, r0, r1);
+            std::cout << "        bite sweep moves " << hi - lo << " dB; ring after a burst " << kept << " dB re uncompensated" << std::endl;
+            expect (hi - lo > 9.0 && kept > -18.0, "make-up: the sweep is not flattened, the ring is not swallowed");
+        }
+        {   // (e) wild modulation at the top of FB
+            const auto y = run (noise, 0.99, [&] (double s) { return 220.0 * std::pow (2.0, 4.0 * std::sin (2.0 * pi * 6.0 * s)); }, 0.0);
+            bool fine = true; for (float v : y) fine = fine && std::isfinite (v);
+            expect (fine && peakOf (y) < 2.0f, "FB 0.99 under a +/-4 octave LFO stays finite and bounded");
+        }
+
+        // --- in the synth: NOISE through COMB, everything else off
+        const juce::String bp (Modules::kLayerBPrefix);
+        struct P { bool on = true, layerB = false; float tune = 0.0f, fb = 0.98f; int out = (int) OutputMode::Mono; };
+        auto patch = [&] (Rig& r, const P& p)
+        {
+            const juce::String pre = p.layerB ? bp : juce::String();
+            if (p.layerB) { setParam (*r.p, ID::layerFocus, 1.0f); setParam (*r.p, ID::layerALevel, 0.0f); }
+            for (const juce::String& off : std::initializer_list<juce::String> { ID::filterOn, ID::distortionOn, ID::formantOn, ID::wavefoldOn, ID::bitcrushOn,
+                                     ID::phaserOn, ID::delayOn, ID::chorusOn, ID::reverbOn, ID::lfoOn (1), ID::modMatrixOn, ID::subOn, ID::pitchEnvOn,
+                                     ID::oscOn (1), ID::oscOn (2), ID::oscOn (3), ID::mixModeOn, ID::glideOn })
+                setParam (*r.p, pre + off, 0.0f);
+            setParam (*r.p, ID::stereoOn, 0.0f); setParam (*r.p, ID::compOn, 0.0f);
+            setParam (*r.p, ID::outputMode, (float) p.out);
+            setParam (*r.p, pre + ID::sustain, 1.0f);
+            setParam (*r.p, pre + ID::noiseOn, 1.0f); setParam (*r.p, pre + ID::noiseAmp, 0.5f);
+            setParam (*r.p, pre + ID::combTune, p.tune); setParam (*r.p, pre + ID::combFb, p.fb);
+            setParam (*r.p, pre + ID::combOn, p.on ? 1.0f : 0.0f);
+        };
+        // Power at the note against the power half way to the next tooth.
+        auto toothDb = [&] (const std::vector<float>& x, double hz)
+        {
+            double on = 1.0e-20, off = 1.0e-20;
+            const std::vector<double> d (x.begin(), x.end());
+            for (int k = 1; k <= 4; ++k)
+            {   const double a = hannGoertzel (d, hz * k), b = hannGoertzel (d, hz * (k + 0.5)); on += a * a; off += b * b; }
+            return 10.0 * std::log10 (on / off);
+        };
+        auto held = [&] (const P& p, int note, double seconds = 2.0, std::function<void (Rig&)> tweak = {})
+        {
+            Rig r;
+            patch (r, p);
+            if (tweak) tweak (r);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, note, 0.8f) } });
+            r.run (0.3);
+            return renderLR (r, seconds).l;
+        };
+        {   // (a2)
+            const double a3 = midiHz (57);
+            P off; off.on = false;
+            P up;  up.tune = 12.0f;
+            P b;   b.layerB = true;
+            const double on1 = toothDb (held ({}, 57), a3), on2 = toothDb (held ({}, 69), midiHz (69)), dry = toothDb (held (off, 57), a3),
+                         oct = toothDb (held (up, 57), 2.0 * a3), lb = toothDb (held (b, 57), a3);
+            std::cout << "        noise, teeth over gaps: A3 " << on1 << ", A4 " << on2 << ", TUNE +12 " << oct << ", layer B " << lb << ", COMB off " << dry << " dB" << std::endl;
+            expect (on1 > 15.0 && on2 > 15.0 && oct > 15.0 && lb > 15.0 && dry < 8.0, "noise through COMB plays the note (A and B, TUNE +12); without COMB it does not");
+            // a tooth is a few cents wide: long enough to find its middle
+            const auto plain = held ({}, 57, 6.0);
+            const auto bent  = held ({}, 57, 6.0, [&] (Rig& r) { setParam (*r.p, ID::bendRange, 2.0f); r.block ({ { 0, juce::MidiMessage::pitchWheel (1, 16383) } }); });
+            const double knob = a3 * CombTuning::kReferenceHz / midiHz (60);   // the comb's A3: FREQ 262 is C4
+            const double p0 = cents (peakHz (plain, kSampleRate, knob, 60.0), knob), p1 = cents (peakHz (bent, kSampleRate, knob * std::pow (2.0, 2.0 / 12.0), 60.0), knob);
+            std::cout << "        A3 at " << p0 << " cents, bent up 2 st at " << p1 << " cents" << std::endl;
+            expect (std::abs (p0) < 6.0 && std::abs (p1 - 200.0) < 6.0, "COMB is in tune in the synth and follows the bend");
+            {   // a saw at the knob's 262 Hz: its upper harmonics sit on the teeth (against MIX 0)
+                auto saw = [&] (float mix) { P p; p.fb = 0.99f; return held (p, 45, 2.0, [&] (Rig& r)
+                {
+                    setParam (*r.p, ID::noiseOn, 0.0f); setParam (*r.p, ID::oscOn (1), 1.0f); setParam (*r.p, ID::oscWave (1), (float) (int) WaveformType::Sawtooth);
+                    setParam (*r.p, ID::oscFreq (1), 262.0f); setParam (*r.p, ID::oscAmp (1), 0.3f); setParam (*r.p, ID::oscUniVoices (1), 1.0f);
+                    setParam (*r.p, ID::combMix, mix);
+                }); };
+                const auto w = saw (1.0f), d = saw (0.0f);
+                const std::vector<double> wd (w.begin(), w.end()), dd (d.begin(), d.end());
+                const double hz = midiHz (45) * 262.0 / midiHz (60);
+                auto gain = [&] (int k) { return 20.0 * std::log10 (hannGoertzel (wd, hz * k) / hannGoertzel (dd, hz * k)); };
+                const double tilt = gain (4) - gain (1);
+                std::cout << "        saw at FREQ 262, FB 0.99: harmonic 4 against 1 changes by " << tilt << " dB" << std::endl;
+                expect (std::abs (tilt) < 3.0, "COMB and the oscillators share one C4: high FB keeps the upper harmonics");
+            }
+            {   // MIX, DAMP and their modulation reach the filter, on both channels; the other pitch movers too
+                auto lr = [&] (std::function<void (Rig&)> tweak, bool on = true)
+                {
+                    Rig r;
+                    P p; p.on = on; p.out = (int) OutputMode::StereoPan;
+                    patch (r, p);
+                    tweak (r);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 1.0f) } });
+                    r.run (0.3);
+                    return renderLR (r, 1.0);
+                };
+                auto slot = [&] (Rig& r, const char* module, int param, float amount)
+                {
+                    setParam (*r.p, ID::modMatrixOn, 1.0f); setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+                    setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel (module));
+                    setParam (*r.p, ID::modSlotParam (1), (float) param); setParam (*r.p, ID::modSlotAmount (1), amount);
+                };
+                auto tooth = [&] (const std::vector<float>& x, double hz) { const std::vector<double> d (x.begin(), x.end()); double e = 0.0; for (double c = -4.0; c <= 4.0; c += 1.0) e += std::pow (hannGoertzel (d, hz + c), 2.0); return 10.0 * std::log10 (e + 1.0e-20); };
+                const auto off  = lr ([] (Rig&) {}, false);
+                const auto mix0 = lr ([] (Rig& r) { setParam (*r.p, ID::combMix, 0.0f); });
+                expect (off.l == mix0.l && off.r == mix0.r, "MIX 0 is COMB off, sample for sample");
+                const auto bright = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.0f); });
+                const auto dull   = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.7f); });
+                auto top = [&] (const std::vector<float>& x) { return tooth (x, knob * 8) - tooth (x, knob); };
+                expect (top (dull.l) < top (bright.l) - 10.0, "DAMP takes the upper teeth down");
+                const auto dampMod = lr ([&] (Rig& r) { setParam (*r.p, ID::combDamp, 0.2f); slot (r, "COMB", 2, 1.0f); });
+                const auto dampSet = lr ([] (Rig& r) { setParam (*r.p, ID::combDamp, 0.7f); });
+                expect (std::abs (top (dampMod.l) - top (dampSet.l)) < 1.5 && std::abs (top (dampMod.r) - top (dampSet.r)) < 1.5, "MOD MATRIX > DAMP: amount 1 is +0.5, left and right");
+                const auto fbMod  = lr ([&] (Rig& r) { setParam (*r.p, ID::combFb, 0.5f); slot (r, "COMB", 1, 1.0f); });
+                const auto fbSet  = lr ([] (Rig& r) { setParam (*r.p, ID::combFb, 0.9f); });
+                const auto mixMod = lr ([&] (Rig& r) { setParam (*r.p, ID::combMix, 1.0f); slot (r, "COMB", 3, -1.0f); });
+                const auto mixSet = lr ([] (Rig& r) { setParam (*r.p, ID::combMix, 0.5f); });
+                auto close = [] (const LR& a, const LR& b)
+                {
+                    float m = 0.0f;
+                    for (size_t n = 0; n < a.l.size(); ++n) m = std::max ({ m, std::abs (a.l[n] - b.l[n]), std::abs (a.r[n] - b.r[n]) });
+                    return m < 1.0e-3f;
+                };
+                expect (close (fbMod, fbSet) && ! close (fbMod, lr ([] (Rig& r) { setParam (*r.p, ID::combFb, 0.5f); })), "MOD MATRIX > FB: amount 1 is +0.4, left and right");
+                expect (close (mixMod, mixSet) && ! close (mixSet, bright), "MOD MATRIX > MIX: amount -1 is -0.5, left and right");
+                const auto osc = lr ([&] (Rig& r) { slot (r, "Alle OSC", 3, 1.0f); });
+                expect (toothDb (osc.l, 2.0 * knob) > 15.0 && tooth (osc.l, knob) < tooth (osc.l, 2.0 * knob) - 10.0, "'Alle OSC' FREQ moves the comb with the oscillators");
+                const auto env = lr ([] (Rig& r) { setParam (*r.p, ID::pitchEnvOn, 1.0f); setParam (*r.p, ID::pitchEnvAmount, 12.0f); setParam (*r.p, ID::pitchEnvTime, 2.0f); });
+                expect (toothDb (env.l, knob) < 10.0, "PITCH ENV moves the comb");
+                const auto quant = lr ([&] (Rig& r) { slot (r, "COMB", 0, 0.255f); setParam (*r.p, ID::modSlotQuant (1), 1.0f); });   // 12.24 st -> 12
+                const auto plain12 = lr ([] (Rig& r) { setParam (*r.p, ID::combTune, 12.0f); });
+                expect (close (quant, plain12), "QUANT snaps a COMB TUNE row to semitones");
+            }
+            // MOD MATRIX: velocity on COMB > TUNE at +0.25 = one octave (velocity 1)
+            Rig m;
+            patch (m, {});
+            setParam (*m.p, ID::modMatrixOn, 1.0f);
+            setParam (*m.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+            setParam (*m.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("COMB"));
+            setParam (*m.p, ID::modSlotParam (1), 0.0f); setParam (*m.p, ID::modSlotAmount (1), 0.25f);
+            setParam (*m.p, ID::combOn, 1.0f);
+            m.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 1.0f) } });
+            m.run (0.3);
+            const auto mod = renderLR (m, 2.0).l;
+            const std::vector<double> modD (mod.begin(), mod.end());
+            expect (toothDb (mod, 2.0 * a3) > 15.0 && hannGoertzel (modD, a3) < 0.1 * hannGoertzel (modD, 2.0 * a3), "MOD MATRIX > COMB TUNE: amount 0.25 is one octave");
+            // GLIDE: a slow slide from A3 to A4 is still on its way after 0.3 s and arrives
+            Rig g;
+            patch (g, {});
+            setParam (*g.p, ID::glideOn, 1.0f); setParam (*g.p, ID::glideTime, 1.0f);
+            g.block ({ { 0, juce::MidiMessage::noteOn (1, 57, 0.8f) } });
+            g.run (0.3);
+            g.block ({ { 0, juce::MidiMessage::noteOff (1, 57) }, { 1, juce::MidiMessage::noteOn (1, 69, 0.8f) } });
+            const auto way = renderLR (g, 0.2).l;
+            g.run (2.0);
+            const auto there = renderLR (g, 2.0).l;
+            expect (toothDb (way, midiHz (69)) < 6.0 && toothDb (there, midiHz (69)) > 15.0, "GLIDE slides the comb too");
+        }
+        {   // (a3) no old ring. NOISE off after the ring: only what the line still holds could sound.
+            auto level = [&] (Rig& r, double s) { const auto x = renderLR (r, s); return std::max (peakOf (x.l), peakOf (x.r)); };
+            P p; p.fb = 0.99f; p.out = (int) OutputMode::StereoPan;
+            Rig r;
+            patch (r, p);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } });
+            r.run (1.0);
+            setParam (*r.p, ID::combOn, 0.0f); setParam (*r.p, ID::noiseOn, 0.0f);
+            r.run (0.1);
+            setParam (*r.p, ID::combOn, 1.0f);
+            r.block ({});
+            const float again = level (r, 0.2);
+            // one channel and back: channel 2 joins with an empty line
+            Rig q;
+            patch (q, p);
+            q.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } });
+            q.run (1.0);
+            setParam (*q.p, ID::outputMode, (float) (int) OutputMode::Mono);
+            q.run (0.1);
+            setParam (*q.p, ID::noiseOn, 0.0f);
+            q.run (3.5);   // channel 1 rings out here, channel 2 keeps what it had
+            setParam (*q.p, ID::outputMode, (float) p.out);
+            q.block ({});
+            const auto back = renderLR (q, 0.2);
+            // a new note on the same voice
+            Rig n;
+            patch (n, p);
+            for (int k = 0; k < 24; ++k)   // more notes than voices: every voice has rung
+            {
+                n.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) } }); n.run (0.1);
+                n.block ({ { 0, juce::MidiMessage::noteOff (1, 45) } });
+            }
+            n.run (6.0);
+            setParam (*n.p, ID::noiseOn, 0.0f);
+            n.run (0.1);
+            float stale = 0.0f;
+            for (int k = 0; k < 8; ++k) { n.block ({ { 0, juce::MidiMessage::noteOn (1, 48 + k, 0.8f) } }); stale = std::max (stale, level (n, 0.05)); }
+            std::cout << "        left over: switched on again " << again << ", second channel back " << peakOf (back.r) << " (first " << peakOf (back.l) << "), new notes " << stale << std::endl;
+            expect (again < 1.0e-5f && peakOf (back.r) < 1.0e-3f && stale < 1.0e-5f, "no old ring: COMB back on, output mode back, new note");
+        }
+        {   // the preset, and RANDOM
+            auto raw = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            Rig built;
+            setParam (*built.p, ID::layerFocus, 2.0f);
+            const float a[] = { 1.0f, 20.3f, 0.7f, 0.4f, 0.6f }, bb[] = { 1.0f, -7.0f, 0.2f, 0.9f, 0.3f };
+            const char* const ids[] = { ID::combOn, ID::combTune, ID::combFb, ID::combDamp, ID::combMix };
+            for (int k = 0; k < 5; ++k) { setParam (*built.p, ids[k], a[k]); setParam (*built.p, bp + ids[k], bb[k]); }
+            auto var = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "comb"), false, 12));
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            bool same = true;
+            for (int k = 0; k < 5; ++k)
+                same = same && std::abs (raw (fresh, ids[k]) - a[k]) < 0.006f && std::abs (raw (fresh, bp + ids[k]) - bb[k]) < 0.006f;
+            expect (same, "save -> load: COMB comes back, layers A and B");
+            for (const char* lay : { "LayerA", "LayerB" })
+                var[juce::Identifier (lay)].getDynamicObject()->removeProperty ("Comb");
+            PresetIO::applyVar (fresh.p->getAPVTS(), var);
+            expect (raw (fresh, ID::combOn) < 0.5f && raw (fresh, bp + ID::combOn) < 0.5f && std::abs (raw (fresh, ID::combFb) - 0.85f) < 1.0e-3f,
+                    "a preset without COMB loads with it off, at its defaults");
+            bool tame = true;
+            for (int k = 0; k < 30; ++k)
+            {
+                fresh.p->randomize();
+                const float fb = raw (fresh, ID::combFb), t = raw (fresh, ID::combTune);
+                tame = tame && fb > 0.29f && fb < 0.91f && (std::abs (t) < 0.01f || std::abs (t - 12.0f) < 0.01f || std::abs (t - 19.0f) < 0.01f || std::abs (t - 24.0f) < 0.01f);
+            }
+            expect (tame, "RANDOM keeps COMB's FB and TUNE in the musical range");
         }
     }
 
@@ -5236,6 +7315,49 @@ namespace
         expect (n1 >= 2 && t1 == n1, "PERC started under a figure: its step 0 on the figure's step 0");
         expect (n2 >= 2 && t2 == n2, "PERC SYNC 1/16 -> 1/8T (12 steps) mid-bar: the drums' step 0 back on the figure's");
         expect (n3 >= 2 && t3 == n3, "PERC SYNC 1/8T -> 1/16 mid-bar: the same the other way");
+        {
+            // Coming back in (2026-12-26): Play / a function pad (resumeSeqLatch) does not wait for the
+            // downbeat - the figure enters within one step, on the step the drums are on. A key
+            // (startSeqLatch) still starts the figure on its first step, on the drums' downbeat.
+            using SS = StepSequencer;
+            const auto a = SS::resumeEntryFor (5 * 6000 + 100, 6000, 16, 4800);
+            const auto b = SS::resumeEntryFor (5 * 6000 + 5000, 6000, 16, 4800);
+            const auto c = SS::resumeEntryFor (5 * 6000 + 100, 6000, 4, 4800);
+            const auto d = SS::resumeEntryFor (15 * 6000 + 5000, 6000, 16, 4800);
+            expect (a.step == 5 && a.delay == 0 && a.late == 100 && b.step == 6 && b.delay == 1000 && b.late == 0
+                    && c.step == 1 && d.step == 0 && d.delay == 1000,
+                    "re-entry: within the grace the running step sounds at once, later the next step on its boundary; a shorter figure wraps");
+            auto toPercStep = [&r] (int step) { for (int i = 0; i < 4000 && r.p->getPercStep() != step; ++i) r.block(); };
+            auto entry = [&r] (int& waited, int& first, bool& together)
+            {
+                waited = 0; first = -1; together = true;
+                for (int i = 0; i < (int) (2.5 * kSampleRate   /* more than a bar: the wait for a downbeat fits */ / kBlock); ++i)
+                {
+                    r.block();
+                    const int s = r.p->getSeqStep (0);
+                    if (s < 0) { if (first < 0) ++waited; continue; }
+                    if (first < 0) first = s;
+                    together = together && s == r.p->getPercStep();
+                }
+            };
+            const int stepBlocks = (int) (0.125 * kSampleRate / kBlock) + 2;   // one 16th at 120 BPM
+            int w1 = 0, f1 = -1, w2 = 0, f2 = -1; bool tg1 = false, tg2 = false;
+            r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->resumeSeqLatch (0, 60);
+            entry (w1, f1, tg1);
+            expect (f1 > 0 && w1 <= stepBlocks && tg1,
+                    (juce::String ("a figure brought back mid-bar enters within one step") + (w1 <= stepBlocks ? "" : " (FAILED)")
+                     + ", on the step the drums are on" + (f1 > 0 && tg1 ? "" : " (FAILED)")).toRawUTF8());
+            r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->startSeqLatch (0, 60);
+            entry (w2, f2, tg2);
+            expect (f2 == 0 && w2 > stepBlocks && tg2, "a figure started as by a key still waits for the drums' downbeat and enters on its first step");
+            // A stop takes the flag with it: the next start by a key is not a re-entry.
+            r.p->stopSeqLatch (0); r.p->resumeSeqLatch (0, 60); r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->startSeqLatch (0, 60);
+            entry (w2, f2, tg2);
+            expect (f2 == 0 && tg2, "a re-entry that was stopped before it sounded leaves nothing behind");
+        }
         r.set (ID::percOn, 0.0f); r.set (ID::seqOn, 0.0f);
     }
 
@@ -5259,6 +7381,78 @@ namespace
             PercSequencer probe;
             expect (PercSequencer::kLanes == 8 && probe.note[4] == 39 && probe.note[5] == 37 && probe.note[6] == 45 && probe.note[7] == 49,
                     "eight lanes; lanes 5-8 default to clap, side stick, low tom, crash");
+        }
+        {
+            // The clock while there is no kit: it stands without one, and runs on in silence while
+            // one is being fetched - so what entered on it is on the beat when the kit lands.
+            auto seq = std::make_unique<PercSequencer>();
+            seq->prepare (kSampleRate);
+            seq->enabled = true; seq->length = 16; seq->stepSeconds = 0.1;
+            const int interval = (int) (kSampleRate * 0.1);
+            juce::AudioBuffer<float> buf (2, 512);
+            buf.clear();
+            seq->processBlock (buf, 512);
+            expect (seq->samplesToPatternStart() == 0 && seq->playingStep() < 0, "PERC without a kit: the clock stands");
+            const bool noDownbeatYet = seq->samplesSincePatternStart() < 0;
+            seq->kitPending = true;
+            seq->processBlock (buf, 512);
+            expect (seq->samplesToPatternStart() == 16 * interval - 512 && seq->playingStep() == 0,
+                    "PERC while its kit is fetched: the clock runs (the pattern start is one bar less 512 samples away)");
+            expect (noDownbeatYet && seq->samplesSincePatternStart() == 512,
+                    "PERC: samples since the pattern start - none before the clock ran, 512 after one block");
+            seq->kitPending = false;
+            seq->setSource (&kit);
+            for (int done = 512; done < interval + 512; done += 512)
+                seq->processBlock (buf, 512);
+            expect (seq->playingStep() == 1,
+                    "PERC when the kit lands: the pattern goes on from where the silent clock is");
+        }
+        {
+            // The grace of the quantised entry (2026-12-26): a figure asked for just after the drums'
+            // downbeat enters at once, its first step shortened by what it came late.
+            using SS = StepSequencer;
+            const int grace = (int) (kSampleRate * SS::kEntryGraceSeconds);
+            expect (SS::lateEntryFor (40000, 1000, grace, 4800) == 1000      // a little late: enter now
+                    && SS::lateEntryFor (0, 0, grace, 4800) < 0              // on the downbeat: nothing to catch up
+                    && SS::lateEntryFor (40000, grace + 1, grace, 100000) < 0   // beyond the grace: wait
+                    && SS::lateEntryFor (40000, 1000, grace, 900) < 0        // later than the figure's own step: wait
+                    && SS::lateEntryFor (40000, -1, grace, 4800) < 0,        // the drums have not played yet: wait
+                    "quantised entry: late within the grace enters now, on the downbeat / beyond the grace / past a step / before the drums ran waits");
+            auto fig = std::make_unique<SS>();
+            fig->prepare (kSampleRate);
+            fig->enabled = true; fig->length = 4; fig->stepSeconds = 0.1; fig->gate = 0.5;
+            for (int i = 0; i < 4; ++i) { fig->on[(size_t) i] = true; fig->pitch[(size_t) i] = i; }
+            fig->setRoot (60);
+            const int interval = fig->stepIntervalSamples();
+            fig->setStartDelay (0);
+            fig->setLateEntry (1000);
+            std::vector<int> ons, offs;
+            int at = 0;
+            for (int b = 0; b < 3 * interval / 480; ++b, at += 480)
+            {
+                juce::MidiBuffer m;
+                fig->processBlock (480, m, 1, true);
+                for (const auto meta : m)
+                    (meta.getMessage().isNoteOn() ? ons : offs).push_back (at + meta.samplePosition);
+            }
+            const bool firstNow   = ons.size() >= 3 && ons[0] == 0;
+            const bool onTheGrid  = ons.size() >= 3 && ons[1] == interval - 1000 && ons[2] == 2 * interval - 1000;
+            const bool gateShort  = ! offs.empty() && offs[0] == interval / 2 + 1 - 1000;   // a gate of half a step ends one sample after its count
+            expect (firstNow && onTheGrid && gateShort,
+                    (juce::String ("a late entry: the first step sounds at once") + (firstNow ? "" : " (FAILED)")
+                     + ", every later step is on the grid the downbeat set" + (onTheGrid ? "" : " (FAILED)")
+                     + ", the first note ends where it would have" + (gateShort ? "" : " (FAILED)")).toRawUTF8());
+            // Without it nothing changes: the steps are a full interval apart.
+            fig->processBlock (480, *std::make_unique<juce::MidiBuffer>(), 1, false);   // released: re-armed
+            ons.clear(); at = 0;
+            for (int b = 0; b < 2 * interval / 480 + 1; ++b, at += 480)
+            {
+                juce::MidiBuffer m;
+                fig->processBlock (480, m, 1, true);
+                for (const auto meta : m)
+                    if (meta.getMessage().isNoteOn()) ons.push_back (at + meta.samplePosition);
+            }
+            expect (ons.size() >= 2 && ons[0] == 0 && ons[1] == interval, "an entry on time keeps its full first step (the late entry does not stick)");
         }
         bool allFire = true;
         for (int l = 0; l < PercSequencer::kLanes; ++l)
@@ -9166,13 +11360,38 @@ namespace
             expect (raw ("bfilterOn") > 0.5f && raw ("filterOn") < 0.5f, "22.23: @power on the pinned-B keyboard switches bfilterOn, A's stays off");
             r.set ("bfilterOn", 0.0f);
 
-            // Record counts for the pressing keyboard's mark layer
+            // Record counts for the pressing keyboard's mark layer - a pinned keyboard's on its own
+            // counter (22.25: the editor then stops that layer's figure only).
             const int recA = r.p->getTransportRecordRequests (0), recB = r.p->getTransportRecordRequests (1);
+            const int pinA = r.p->getPinnedRecordRequests (0), pinB = r.p->getPinnedRecordRequests (1);
             cc (1, 77, 127); cc (1, 77, 0); tick();
-            const bool recOnB = r.p->getTransportRecordRequests (1) == recB + 1 && r.p->getTransportRecordRequests (0) == recA;
+            const bool recOnB = r.p->getPinnedRecordRequests (1) == pinB + 1 && r.p->getPinnedRecordRequests (0) == pinA
+                             && r.p->getTransportRecordRequests (1) == recB && r.p->getTransportRecordRequests (0) == recA;
             cc (0, 77, 127); cc (0, 77, 0); tick();
-            expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB + 1,
-                    "22.23: Record from the pinned-B keyboard counts for layer B, from the follower for layer A");
+            expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB
+                    && r.p->getPinnedRecordRequests (1) == pinB + 1,
+                    "22.23 / 22.25: Record from the pinned-B keyboard counts for layer B on the pinned counter, from the follower for layer A");
+
+            // 22.25: STOP/PLAY (CC 76) on the port pinned to B asks whether B's figure runs - PERC
+            // running alone makes it Play; B's lane being written makes it Stop. Never the global Stop.
+            {
+                const float percWas = raw ("percOn");
+                r.set ("percOn", 1.0f);
+                r.p->holdPerc (false);
+                const int lp = r.p->getLanePlays (1), ls = r.p->getLaneStops (1), gs = r.p->getTransportStops();
+                const bool percRuns = r.p->transportRunning() && ! r.p->transportRunning (1);
+                cc (1, 76, 127); cc (1, 76, 0); tick();
+                const bool plays = r.p->getLanePlays (1) == lp + 1 && r.p->getLaneStops (1) == ls;
+                r.p->setSeqRecordArmed (1, true);
+                cc (1, 76, 127); cc (1, 76, 0); tick();
+                const bool stops = r.p->getLaneStops (1) == ls + 1 && r.p->getLanePlays (1) == lp + 1;
+                r.p->setSeqRecordArmed (1, false);
+                expect (percRuns && plays && stops && r.p->getTransportStops() == gs && ! r.p->isPercHeld()
+                        && r.p->getLanePlays (0) == 0 && r.p->getLaneStops (0) == 0,
+                        (juce::String ("22.25: STOP/PLAY on the port pinned to B plays B while only PERC runs") + (plays ? "" : " (FAILED)")
+                         + ", stops B while B is written" + (stops ? "" : " (FAILED)") + ", and never holds PERC").toRawUTF8());
+                r.set ("percOn", percWas);
+            }
 
             // displays: each at rest shows its slot's mark; a turn is not cut by the other knob 8
             CP::MpkRowsText rows;
@@ -9397,9 +11616,94 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    // Story 2.5, Stage 0: every descriptor the editor hands the rack, as text, in call order. The
+    // editor is built off screen on a processor no device plays (the HOSTED set: no REC, no HOLD -
+    // those exist standalone only). Nothing is written to the player's JASS folder in AppData.
+    if (argc >= 3 && juce::String (argv[1]) == "--dump-rack")
+    {
+        juce::ScopedJuceInitialiser_GUI juceInit;
+        PresetIO::writesSuspended() = true;
+        juce::String out;
+        int n = 0;
+        std::vector<rack::ModuleDescriptor> kept;   // copies: their closures stay valid while the editor lives
+        rack::descriptorTap() = [&out, &n, &kept] (const rack::ModuleDescriptor& d) { out << rack::dumpDescriptor (d) << "\n"; ++n; kept.push_back (d); };
+        {
+            Rig r;
+            SynthyEditor editor (*r.p);
+            rack::descriptorTap() = nullptr;
+
+            // PROBES: what every relevance predicate answers over eight scenes. A scene sets each switch
+            // and each choice of the instrument (scene k: a Bool to bit 0 of k + its position, a Choice to
+            // index (k + position) mod its size), so neighbours differ and every mode comes up. Not swept:
+            // the lists that load files when they move (SET, KIT, BANK), and the sequencers' grids.
+            {
+                std::vector<juce::RangedAudioParameter*> swept;
+                for (auto* p : r.p->getParameters())
+                    if (auto* w = dynamic_cast<juce::RangedAudioParameter*> (p))
+                    {
+                        const auto& id = w->paramID;
+                        if (id.containsIgnoreCase ("samplerSet") || id.containsIgnoreCase ("percKit") || id.containsIgnoreCase ("wavetableBank")
+                            || id.containsIgnoreCase ("Step") || id.startsWithIgnoreCase ("seq") || id.startsWithIgnoreCase ("bseq") || id.startsWithIgnoreCase ("perc"))
+                            continue;
+                        if (dynamic_cast<juce::AudioParameterBool*> (w) != nullptr || dynamic_cast<juce::AudioParameterChoice*> (w) != nullptr)
+                            swept.push_back (w);
+                    }
+                struct Probe { juce::String name; std::function<bool()> fn; juce::String bits; };
+                std::vector<Probe> probes;
+                for (const auto& d : kept)
+                {
+                    const juce::String mod = d.id + (d.layerB ? " (B)" : "");
+                    if (d.enabledWhen) probes.push_back ({ mod + " enabledWhen", d.enabledWhen, {} });
+                    if (d.slotActivity.isActive)
+                        for (int slot = 0; slot < 8; ++slot)
+                            probes.push_back ({ mod + " slotActive " + juce::String (slot), [f = d.slotActivity.isActive, slot] { return f (slot); }, {} });
+                    for (const auto& el : d.body)
+                    {
+                        if (auto* k = std::get_if<rack::Knob> (&el); k != nullptr && k->activeWhen)
+                            probes.push_back ({ mod + " knob " + k->paramId, k->activeWhen, {} });
+                        if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->activeWhen)
+                            probes.push_back ({ mod + " combo " + c->paramId, c->activeWhen, {} });
+                    }
+                }
+                for (int scene = 0; scene < 8; ++scene)
+                {
+                    int pos = 0;
+                    for (auto* w : swept)
+                    {
+                        if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (w))
+                            w->setValueNotifyingHost (w->convertTo0to1 ((float) ((scene + pos) % juce::jmax (1, c->choices.size()))));
+                        else
+                            w->setValueNotifyingHost ((float) ((scene + pos) & 1));
+                        ++pos;
+                    }
+                    for (auto& pr : probes) pr.bits << (pr.fn() ? "1" : "0");
+                }
+                out << "PROBES (" << (int) swept.size() << " switches and choices swept over 8 scenes)\n";
+                for (const auto& pr : probes) out << "  " << pr.name << ": " << pr.bits << "\n";
+                out << "\n";
+            }
+            kept.clear();   // before the editor goes
+            juce::String names;
+            for (auto* p : r.p->getParameters())
+                if (auto* w = dynamic_cast<juce::AudioProcessorParameterWithID*> (p))
+                    names << w->paramID << " = " << w->getName (200) << "\n";
+            out << "HOST PARAMETER NAMES\n" << names;
+        }
+        const juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[2]));
+        // ...and beside it what the specs alone would build (layer A): the difference between the two
+        // files is the list of what each module's bind hook adds to its spec.
+        juce::String specs;
+        for (const auto& m : Modules::all())
+            specs << rack::dumpDescriptor (makeModuleDescriptor (m)) << "\n";
+        f.getSiblingFile (f.getFileNameWithoutExtension() + ".specs" + f.getFileExtension()).replaceWithText (specs, false, false, "\n");
+        const bool ok = f.replaceWithText (out, false, false, "\n");
+        std::cout << "dump-rack: " << n << " descriptors -> " << f.getFullPathName() << (ok ? "" : "  (WRITE FAILED)") << std::endl;
+        return ok && n > 0 ? 0 : 5;
+    }
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
+        PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in the player's PresetsBackup
         routerChecks();
         processorChecks();
         bendChecks();
@@ -9412,7 +11716,10 @@ int main (int argc, char* argv[])
         dualChecks();
         wavetableSrcChecks();
         mixRatioChecks();
+        activeRuleChecks();
+        moduleSpecChecks();
         syncChecks();
+        combChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();
@@ -9424,6 +11731,10 @@ int main (int argc, char* argv[])
         mpkChecks();
         mpkDisplayChecks();
         controlChecks();
+        genericPathChecks();
+        sequencerViewChecks();
+        editorRoutingChecks();
+        moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }

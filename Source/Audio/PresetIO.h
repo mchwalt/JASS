@@ -160,8 +160,9 @@ namespace PresetIO
         // presets that introduced the STEP SEQ — both retired 2026-08-11: `DAF Beat` plays the same
         // bass figure with PERC underneath it, which is the better demonstration of either, and a
         // drum map driven through the STEP SEQ was the workaround PERC replaced. F9 was taken by
-        // `Grain Cloud` on 2026-09-21; F10 by `SuperSawDemo` on 2026-12-04.
-        slots[9]  = "SuperSawDemo";     // 21.10: two SuperSaws an octave apart over a sine sub, Pseudo-Stereo (user-authored)
+        // `Grain Cloud` on 2026-09-21; F10 by `SuperSawDemo` on 2026-12-04, by its DUAL version on
+        // 2026-12-26 (maintainer) - `SuperSawDemo` still ships, it is just not on a key.
+        slots[9]  = "SuperSawDemo DUAL";   // 21.2: two SuperSaws an octave apart over a sine sub, wide by OSC DUAL in Stereo-Pan
         slots[10] = "DAF Beat";         // 16.1: the bass figure with PERC underneath it
         slots[11] = "Los Ninos";        // Liaisons Dangereuses: 24-step polymetric bass over 4/4 PERC
         return slots;
@@ -182,9 +183,18 @@ namespace PresetIO
         return slots;
     }
 
+    // Story 2.5 (JASS_Render --dump-rack): while set, nothing here writes a settings file - the tool
+    // builds the editor to read its descriptors and must leave the player's AppData as it found it.
+    inline bool& writesSuspended() { static bool suspended = false; return suspended; }
+
+    // While set, loading an old-format file keeps no copy in PresetsBackup. For JASS_Render --selftest:
+    // its old-format files are temp files, and every run used to leave three copies in the player's folder.
+    inline bool& backupsSuspended() { static bool suspended = false; return suspended; }
+
     // Persist the 12 slot assignments as a JSON array of strings.
     inline void savePresetBanks(const std::array<juce::String, kNumPresetSlots>& slots)
     {
+        if (writesSuspended()) return;
         juce::Array<juce::var> arr;
         for (const auto& s : slots)
             arr.add(s);
@@ -255,6 +265,7 @@ namespace PresetIO
 
     inline void setSetting(const juce::String& key, const juce::String& value)
     {
+        if (writesSuspended()) return;
         juce::var v;
         if (settingsFile().existsAsFile())
             v = juce::JSON::parse(settingsFile().loadFileAsString());
@@ -268,7 +279,7 @@ namespace PresetIO
     // leaves the file on the next write of the keyboards. Missing file or key: nothing to do.
     inline void removeSetting(const juce::String& key)
     {
-        if (! settingsFile().existsAsFile()) return;
+        if (writesSuspended() || ! settingsFile().existsAsFile()) return;
         auto v = juce::JSON::parse(settingsFile().loadFileAsString());
         auto* obj = v.getDynamicObject();
         if (obj == nullptr || ! obj->hasProperty(key)) return;
@@ -326,6 +337,7 @@ namespace PresetIO
 
     inline void saveRackLayout(const juce::var& layout)
     {
+        if (writesSuspended()) return;
         rackLayoutFile().replaceWithText(rackLayoutText(layout));   // hand-editable
     }
 
@@ -1650,9 +1662,12 @@ namespace PresetIO
             // place at the current version (same scheme as the startup convertOldPresets). This is
             // the direct-LOAD counterpart to that batch pass, so a hand-picked old file is upgraded
             // dependably instead of silently mis-loading (e.g. a flat file through the nested reader).
-            const juce::File backupDir = jassFolder().getChildFile("PresetsBackup");
-            backupDir.createDirectory();
-            file.copyFileTo(backupDir.getChildFile(file.getFileName()));
+            if (! backupsSuspended())
+            {
+                const juce::File backupDir = jassFolder().getChildFile("PresetsBackup");
+                backupDir.createDirectory();
+                file.copyFileTo(backupDir.getChildFile(file.getFileName()));
+            }
 
             if (r.fileVersion < 3) applyVarFlatLegacy(a, v);   // flat legacy → apvts
             else                   applyVar(a, v, keepLayerB); // nested v3 → apvts

@@ -13,6 +13,8 @@
 // ComboBoxAttachment maps by index). Amount is bipolar. Layout: W28H2 = 3 slots/row × 2 rows.
 namespace Modules
 {
+    void bindModMatrix (rack::ModuleDescriptor&, ModuleHost&);   // ModMatrixBind.h
+
     inline ModuleSpec modMatrix()
     {
         ModuleSpec m;
@@ -23,7 +25,7 @@ namespace Modules
         // (PluginEditor.cpp) uses W30U7: full width since QUANT made it five controls per slot
         // (24 cells per row; at W28 the combos would drop below ~52 px). The zone height is
         // unchanged either way — MOD MATRIX is its zone's last module and owns its two rows.
-        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W28H2;
+        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W30U7;
 
         static constexpr const char* srcNames[] { "LFO 1", "Envelope", "Velocity", "LFO 2", "LFO 3", "LFO 4", "Chaos X", "Chaos Y", "Mod Wheel" };   // == ModSource
         static_assert (std::size (srcNames) == (size_t) ModMatrixConfig::kNumSources, "SRC must list every ModSource");
@@ -67,6 +69,11 @@ namespace Modules
                                   "QUANT", ParamSpec::Kind::Choice, {}, 0.0f, quant });
             m.params.back().hostName = "Slot " + juce::String (n) + " QUANT";
         }
+        // What the eye gets, per slot: SRC, MOD, PARAM, QUANT, AMT (the params vector keeps its append-only order).
+        for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
+            for (const char* part : { "Source", "Module", "Param", "Quant", "Amount" })
+                m.bodyOrder.push_back ("modSlot" + juce::String (n) + part);
+        m.bind = &bindModMatrix;
         return m;
     }
 }

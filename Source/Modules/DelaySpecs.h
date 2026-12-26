@@ -7,6 +7,8 @@
 // display-only; params are keyed by id, so reordering is safe for APVTS/preset round-trips.)
 namespace Modules
 {
+    void bindDelay (rack::ModuleDescriptor&, ModuleHost&);   // DelayBind.h
+
     inline ModuleSpec delay()
     {
         ModuleSpec m;
@@ -21,6 +23,7 @@ namespace Modules
             { "delayFeedback", "Feedback", "FB",   ParamSpec::Kind::Float,  juce::NormalisableRange<float> (0.0f, 0.95f, 0.01f),  0.4f, {}, {}, LFOTarget::DelayFeedback },
             { "delayMix",      "Mix",      "MIX",  ParamSpec::Kind::Float,  juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f),   0.3f, {}, {}, LFOTarget::DelayMix },
         };
+        m.bind = &bindDelay;
         return m;
     }
 }

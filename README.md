@@ -124,6 +124,8 @@ info** so nothing is hidden and every control explains itself.
 **Processing & effects**
 - **Filter** (lowpass / highpass, **12 or 24 dB** slope, **DRIVE** in front,
   resonance, keytracking) + **formant filter**
+- **Comb filter** tuned to the played note: noise becomes a blown tone, a sweep
+  bites
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
 - **Compressor**, **phaser / flanger**, **chorus**, **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,
@@ -164,7 +166,8 @@ info** so nothing is hidden and every control explains itself.
   a plain grand piano, **F9** a grain cloud, **F11** `DAF Beat`: a bass figure
   measured off a 1981 record with the record's drum pattern underneath (needs the
   free SamsSonor kit, see below). Not on a key: **SID Reminiscence, 2 and 3**, C-64 style
-  hard sync sounds, the third with a beat on the shipped **SIDDrums** kit.
+  hard sync sounds, the third with a beat on the shipped **SIDDrums** kit, and
+  **Comb Flute**, **Comb Bite Bass** and **Comb Slow Ride** for the comb filter.
 - **Randomize** the whole rack, **reset** a module, a zone or everything — a
   module's ↺ returns to the loaded preset, Shift + ↺ to the factory values
 
@@ -189,8 +192,8 @@ In the standalone app a MIDI controller does more than play notes:
 - **Transport and tap tempo** from the controller, and on the MiniLab 3 a
   display showing the marked module and the value a knob moves.
 
-Switch the controller on before starting JASS — the standalone opens MIDI inputs
-at start. The in-app help has a controller page (the **?** in the header, left of
+A controller can be plugged in while JASS runs: tick its port in Options > Audio/MIDI
+Settings. The in-app help has a controller page (the **?** in the header, left of
 the help language). In a DAW the host maps knobs and faders; notes on channel 10
 still drum PERC.
 

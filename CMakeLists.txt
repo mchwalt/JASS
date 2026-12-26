@@ -57,6 +57,7 @@ target_sources(JASS PRIVATE
 
     # Module specs (declarative modules → APVTS params + rack descriptors)
     Source/Modules/ModuleRegistry.cpp
+    Source/Modules/ModuleBuild.cpp   # Story 2.5: the one generic path spec -> bind -> rack descriptor
 
     # Audio engine
     Source/Audio/SynthVoice.cpp

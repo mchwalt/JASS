@@ -156,6 +156,14 @@ namespace rack
         };
     }
 
+    // The frame's OWN flag only: JUCE calls this for the component whose setVisible changed, so a
+    // minimised window or a hidden parent never arrives here (15.10; HOLD's rule of 22.14).
+    void ModuleFrame::visibilityChanged()
+    {
+        if (desc.onShownChanged)
+            desc.onShownChanged (isVisible());
+    }
+
     ModuleFrame::ModuleFrame (juce::AudioProcessorValueTreeState& a, ModuleDescriptor d)
         : apvts (a), desc (std::move (d))
     {
@@ -181,6 +189,11 @@ namespace rack
 
         if (desc.enableParam.isNotEmpty())
             enableValue = apvts.getRawParameterValue (desc.enableParam);
+
+        // 15.10: a frame is born invisible, and a layer-B frame is added to the rack that way without
+        // any visibility event - the module hears "not on screen" here, "on screen" from the layout.
+        if (desc.onShownChanged)
+            desc.onShownChanged (isVisible());
 
         // 22.5: a press on the frame or any child, or a wheel turn over a control, is a touch of
         // this module (see touched). Nested, so the controls keep their own mouse handling.
@@ -209,6 +222,7 @@ namespace rack
             || ! condKnobs.empty() || ! markedKnobs.empty() || markerLen != nullptr
             || desc.paging.pageCount > 1
             || ! laneKnobs.empty()   // 16.4: the selected lane is polled
+            || std::any_of (dynCombos.begin(), dynCombos.end(), [] (const auto& dc) { return dc.version != nullptr; })   // 2.6: a list that follows a store
             || std::any_of (desc.headerActions.begin(), desc.headerActions.end(),
                             [] (const auto& a) { return a.onToggle && a.isOn; }))   // 22.6: a latch set elsewhere
         {
@@ -961,7 +975,7 @@ namespace rack
                 else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
                 {
                     if (*provider) box->addItemList ((*provider)(), 1);
-                    dynCombos.push_back ({ c->paramId, box, *provider });   // re-pollable via refreshCombo
+                    dynCombos.push_back ({ c->paramId, box, *provider, c->providerVersion });   // re-pollable via refreshCombo
                 }
                 addAndMakeVisible (*box);
                 if (c->itemValues)
@@ -1649,6 +1663,19 @@ namespace rack
                     g.fillRect (b.getRight() - 1, b.getY(), 3, b.getHeight());
                 }
             }
+            // 15.11: the figure ends exactly at the page before - the line stands at this page's left
+            // edge, so a write ring on the first step here is seen to stand behind the figure.
+            else if (len == 0 && ! markerCells.empty())
+            {
+                const auto& cell = cells[(size_t) markerCells[0]];
+                if (cell.widget != nullptr)
+                {
+                    auto b = cell.widget->getBounds();
+                    if (cell.caption != nullptr) b = b.getUnion (cell.caption->getBounds());
+                    g.setColour (juce::Colour (0xffd64541));
+                    g.fillRect (b.getX() - 2, b.getY(), 3, b.getHeight());
+                }
+            }
         }
 
         // Write cursor (Story 15.4): a ring around the ONE step the keyboard will write next. Drawn
@@ -1901,6 +1928,18 @@ namespace rack
             else if (now != listBuiltFor[i])
                 refreshCombo (dep.refreshParamId);   // filled in between for another value (see header)
         }
+
+        // Provider lists that follow something outside the rack (SET, KIT: sets arrive from a
+        // background thread, 12.6). BEFORE the resync below: a parameter that already points at a
+        // set the list did not have yet must find its item in the same tick, or the box keeps
+        // reading "(no kit)" while the drums run (maintainer 2026-08-11).
+        for (auto& dc : dynCombos)
+            if (dc.version)
+                if (const int v = dc.version(); v != dc.lastVersion)
+                {
+                    dc.lastVersion = v;
+                    refreshCombo (dc.paramId);
+                }
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
         // automation) — they have no attachment, so nothing else would update their displayed item.
