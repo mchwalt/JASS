@@ -125,6 +125,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   SuperSaw demos - its twins drift against each other, where the first one's Pseudo-Stereo is a fixed
   comb - and the better first impression of the wave. `SuperSawDemo` still ships and loads from the
   list. An existing installation keeps its own F-key file; only a fresh one and RESET get the new key.
+- **Demo presets SID Reminiscence, SID Reminiscence 3 and SuperSawDemo DUAL carry their sound on both
+  layers.** They held layer A only, so a second keyboard set to Always B played an empty layer after
+  loading one of them. Now layer B has the same sound and, in the two SID presets, a figure of its
+  own (from C2 and from F2), so with one keyboard per layer both are playable at once. With a single
+  keyboard nothing is added: the presets still load as Single. SID Reminiscence's figure on layer A
+  now sits an octave higher (from C4), and SID Reminiscence 3 opens on the layer B view.
 - **Every module is built from its own files - one rule, no exceptions (Story 2.5).** Nothing a
   player sees or hears changes. Until now twelve modules had their controls assembled by hand in the
   editor, where the rules of the module system did not reach them: a spec could say one size and the

@@ -37,7 +37,7 @@
     },
     "Perc": {
       "Enabled": false,
-      "Kit": 0.0,
+      "Kit": 4.0,
       "Amp": 0.5,
       "SyncDiv": "1/16",
       "Rate": 8.0,
@@ -123,7 +123,9 @@
       "Type": "Lowpass",
       "Cutoff": 550.0,
       "Resonance": 0.71000004,
-      "Track": 0.0
+      "Track": 0.0,
+      "Slope": "12",
+      "Drive": 0.0
     },
     "Sub": {
       "Enabled": false,
@@ -216,9 +218,10 @@
       "UnisonVoices": 1.0,
       "UnisonDetune": 0.2,
       "Feedback": 0.0,
-      "Amplitude": 0.797,
+      "Amplitude": 0.79999995,
       "Pan": 0.0,
       "SuperSawMix": 0.75000006,
+      "Round": 0.0,
       "Dual": 15.0,
       "Width": 0.8
     },
@@ -229,11 +232,12 @@
       "UnisonVoices": 1.0,
       "UnisonDetune": 0.2,
       "Feedback": 0.0,
-      "Amplitude": 0.797,
+      "Amplitude": 0.79999995,
       "Pan": 0.0,
       "SuperSawMix": 0.75000006,
+      "Round": 0.0,
       "Dual": 10.0,
-      "Width": 0.9
+      "Width": 0.90000004
     },
     "Osc3": {
       "Enabled": true,
@@ -242,9 +246,10 @@
       "UnisonVoices": 1.0,
       "UnisonDetune": 0.2,
       "Feedback": 0.0,
-      "Amplitude": 0.797,
+      "Amplitude": 0.79999995,
       "Pan": 0.0,
       "SuperSawMix": 0.75000006,
+      "Round": 0.0,
       "Dual": 0.0,
       "Width": 0.0
     },
@@ -252,7 +257,9 @@
       "On": false,
       "Mode": "RingMod",
       "SrcA": "OSC 1",
-      "SrcB": "OSC 2"
+      "SrcB": "OSC 2",
+      "Ratio": "FREE",
+      "Oversample": false
     },
     "Lfo1": {
       "Enabled": false,
@@ -322,7 +329,7 @@
     },
     "Sampler": {
       "Enabled": false,
-      "Set": 2.0,
+      "Set": 5.0,
       "Root": 60.0,
       "Start": 0.0,
       "End": 1.0,
@@ -483,6 +490,13 @@
       "Amp": 0.5,
       "Pan": 0.0,
       "Key": false
+    },
+    "Comb": {
+      "Enabled": false,
+      "Tune": 0.0,
+      "Feedback": 0.84999996,
+      "Damp": 0.25,
+      "Mix": 1.0
     }
   },
   "RackLayout": {
@@ -523,13 +537,13 @@
       {
         "id": "osc2",
         "vis": true,
-        "visB": false,
+        "visB": true,
         "alignR": false
       },
       {
         "id": "osc3",
         "vis": true,
-        "visB": false,
+        "visB": true,
         "alignR": false
       },
       {
@@ -558,7 +572,7 @@
       },
       {
         "id": "sampler",
-        "vis": true,
+        "vis": false,
         "visB": false,
         "alignR": false
       },
@@ -649,6 +663,12 @@
     ],
     "PROCESSING": [
       {
+        "id": "comb",
+        "vis": false,
+        "visB": false,
+        "alignR": false
+      },
+      {
         "id": "filter",
         "vis": false,
         "visB": true,
@@ -722,5 +742,387 @@
         "alignR": false
       }
     ]
+  },
+  "LayerB": {
+    "Filter": {
+      "Enabled": false,
+      "Type": "Lowpass",
+      "Cutoff": 550.0,
+      "Resonance": 0.71000004,
+      "Track": 0.0,
+      "Slope": "12",
+      "Drive": 0.0
+    },
+    "Sub": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Octave": "-1 Oct",
+      "Feedback": 0.0,
+      "Amp": 0.5,
+      "Pan": 0.0
+    },
+    "Noise": {
+      "Enabled": false,
+      "Type": "White",
+      "Amount": 0.5,
+      "Pan": 0.0
+    },
+    "Formant": {
+      "Enabled": false,
+      "Vowel": 0.5,
+      "Resonance": 0.7,
+      "Mix": 0.79999995
+    },
+    "Distortion": {
+      "Enabled": false,
+      "Type": "SoftClip",
+      "Drive": 0.5,
+      "Mix": 1.0
+    },
+    "Wavefold": {
+      "Enabled": false,
+      "Drive": 0.29999998,
+      "Symmetry": 0.0,
+      "Mix": 1.0
+    },
+    "Bitcrush": {
+      "Enabled": false,
+      "Bits": 8.0,
+      "Rate": 1.0,
+      "Mix": 1.0
+    },
+    "Phaser": {
+      "Enabled": false,
+      "Type": "Phaser",
+      "Rate": 0.5,
+      "Depth": 0.7,
+      "Feedback": 0.5,
+      "Mix": 0.5
+    },
+    "Chorus": {
+      "Enabled": false,
+      "Rate": 1.5,
+      "Depth": 0.0050000004,
+      "Mix": 0.5
+    },
+    "Delay": {
+      "Enabled": false,
+      "SyncDiv": "Free",
+      "Time": 0.29999998,
+      "Feedback": 0.39999998,
+      "Mix": 0.29999998
+    },
+    "Reverb": {
+      "Enabled": false,
+      "RoomSize": 0.7,
+      "Damping": 0.5,
+      "Mix": 0.29999998
+    },
+    "Arp": {
+      "Enabled": false,
+      "Mode": "Up",
+      "Rate": 8.0,
+      "Octaves": 2.0,
+      "Gate": 0.5,
+      "SyncDiv": "Free"
+    },
+    "Glide": {
+      "Enabled": false,
+      "Mode": "Mono",
+      "Time": 0.3,
+      "BendRange": 2.0
+    },
+    "PitchEnv": {
+      "Enabled": false,
+      "Amount": 0.0,
+      "Time": 0.3
+    },
+    "Osc1": {
+      "Enabled": true,
+      "Waveform": "SuperSaw",
+      "Frequency": 262.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Feedback": 0.0,
+      "Amplitude": 0.79999995,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 15.0,
+      "Width": 0.8
+    },
+    "Osc2": {
+      "Enabled": true,
+      "Waveform": "SuperSaw",
+      "Frequency": 523.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Feedback": 0.0,
+      "Amplitude": 0.79999995,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 10.0,
+      "Width": 0.90000004
+    },
+    "Osc3": {
+      "Enabled": true,
+      "Waveform": "Sine",
+      "Frequency": 131.0,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Feedback": 0.0,
+      "Amplitude": 0.79999995,
+      "Pan": 0.0,
+      "SuperSawMix": 0.75000006,
+      "Round": 0.0,
+      "Dual": 0.0,
+      "Width": 0.0
+    },
+    "CrossMod": {
+      "On": false,
+      "Mode": "RingMod",
+      "SrcA": "OSC 1",
+      "SrcB": "OSC 2",
+      "Ratio": "FREE",
+      "Oversample": false
+    },
+    "Lfo1": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "Lfo2": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "Lfo3": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "Lfo4": {
+      "Enabled": false,
+      "Waveform": "Sine",
+      "Target": "Frequency",
+      "SyncDiv": "Free",
+      "Rate": 2.0000002,
+      "Depth": 0.5,
+      "Global": false
+    },
+    "ModMatrix": {
+      "On": false,
+      "Slots": []
+    },
+    "Karplus": {
+      "Enabled": false,
+      "Frequency": 262.0,
+      "Amplitude": 0.5,
+      "Damping": 0.5,
+      "Stretch": 0.0,
+      "Pan": 0.0
+    },
+    "Wavetable": {
+      "Enabled": false,
+      "BankIndex": 0.0,
+      "Position": 0.16000001,
+      "Frequency": 262.0,
+      "Amplitude": 0.5,
+      "UnisonVoices": 1.0,
+      "UnisonDetune": 0.2,
+      "Pan": 0.0,
+      "Feedback": 0.0
+    },
+    "Adsr": {
+      "Enabled": true,
+      "Attack": 0.010000001,
+      "Decay": 0.3,
+      "Sustain": 0.7,
+      "Release": 0.25
+    },
+    "Sampler": {
+      "Enabled": false,
+      "Set": 5.0,
+      "Root": 60.0,
+      "Start": 0.0,
+      "End": 1.0,
+      "Mode": "Loop",
+      "Amp": 0.5,
+      "Pan": 0.0,
+      "Speed": 1.0,
+      "Stretch": false,
+      "Release": 0.0,
+      "File": "CH_01"
+    },
+    "StepSeq": {
+      "Enabled": false,
+      "SyncDiv": "1/8",
+      "Rate": 5.2000003,
+      "Length": 16.0,
+      "Gate": 1.0,
+      "Accent": 0.5,
+      "Steps": [
+        {
+          "Step": 1,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 2,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 3,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 4,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 5,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 6,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 7,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 8,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 9,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 10,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 11,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 12,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 13,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 14,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 15,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        },
+        {
+          "Step": 16,
+          "On": false,
+          "Note": 48,
+          "Name": "C3",
+          "Accent": false,
+          "Gate": 100
+        }
+      ]
+    },
+    "Grain": {
+      "Enabled": false,
+      "Position": 0.0,
+      "Spray": 0.1,
+      "Size": 60.0,
+      "Density": 20.0,
+      "Pitch": 0.0,
+      "Quant": "Off",
+      "Amp": 0.5,
+      "Pan": 0.0,
+      "Key": false
+    },
+    "Comb": {
+      "Enabled": false,
+      "Tune": 0.0,
+      "Feedback": 0.84999996,
+      "Damp": 0.25,
+      "Mix": 1.0
+    }
   }
 }
