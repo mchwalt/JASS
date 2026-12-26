@@ -40,8 +40,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   one always lands a little behind it - and from a controller it reaches the engine up to 70 ms after
   the finger - so the restart came a bar late, 'often, not always'. Now an entry up to 100 ms after
   the downbeat starts at once and its first step is shortened by what it came late: from the second
-  step on the figure sits on the drums' grid exactly as if it had entered on the one. For every start
-  against running drums: a key, a function pad, Play. Found at the acceptance of 22.25.
+  step on the figure sits on the drums' grid exactly as if it had entered on the one. This is the
+  entry of a figure started with a key; Play and the pads come back in at once (see Changed). Found
+  at the acceptance of 22.25.
 - **Help and README no longer say a MIDI keyboard must be on before JASS starts.** It can be plugged in
   at any time: tick its port in Options > Audio/MIDI Settings. The old advice was wrong (maintainer,
   2026-12-26).
@@ -82,6 +83,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   description had the rings, the rack did not draw them. Nothing sounds different.
 
 ### Changed
+- **A figure brought back by Play, STOP/PLAY or a function pad comes in at once.** It no longer waits
+  for the drums' next downbeat: it enters on the step it would be on had it started on their last one,
+  so it is back within one step and exactly on the grid. Stopping and starting a figure in quick
+  succession felt like a latency of the button - it was that wait, up to a whole bar. Mute-like
+  behaviour is what the gesture asks for; the price is that the figure does not begin with its first
+  step. A figure started with a key (and a loaded preset) still begins on its first step, on the one,
+  with the 100 ms grace. A figure longer than the drum pattern re-enters in its first bar.
 - **Stop, Play and Record of a keyboard set to Always A or B act on that layer (Story 22.25).** With one
   keyboard per layer there was no way to stop or start one figure from the transport buttons: Stop
   stopped both figures and the drums, Play started everything, and Record stood the whole transport

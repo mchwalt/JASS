@@ -2704,9 +2704,17 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     // pattern's next step 0. Only on the rising edge — a key ADDED to an already running figure
     // must not restart or delay anything, exactly as in 15.1. 21.8: without PERC, a figure entering
     // while another layer's figure runs waits for that one's next step, so the two share the grid.
-    if (! hosted && playRoot >= 0 && ! lane.seqKeyWasHeld)   // 18.6: a DAW's grid rules
+    const bool rising = playRoot >= 0 && ! lane.seqKeyWasHeld;
+    const bool resume = rising && lane.resumeEntry.exchange (false);
+    if (! hosted && rising)   // 18.6: a DAW's grid rules
     {
-        if (perc.enabled)
+        const int sincePerc = perc.enabled ? perc.samplesSincePatternStart() : -1;
+        if (resume && sincePerc >= 0)
+            // Brought back while the drums run: no wait for the downbeat - the step it would be on.
+            seq.enterAt (StepSequencer::resumeEntryFor (sincePerc, seq.stepIntervalSamples(),
+                                                        juce::jlimit (1, StepSequencer::kMaxSteps, seq.length),
+                                                        (int) (getSampleRate() * StepSequencer::kEntryGraceSeconds)));
+        else if (perc.enabled)
         {
             // Just after the downbeat (the grace): enter now, the first step shortened - not a
             // whole pattern later. A press aimed at the one always lands a little behind it.
@@ -4821,11 +4829,11 @@ void SynthyProcessor::transportPlay()
     {
         if (! l.seqActive() || l.latchedRoot.load() >= 0)   // off, or already running
             continue;
-        // A lane that stood still enters from silence: laneInput's quantised entry (16.1) puts it
-        // on the drums' downbeat. No requantize flag - set after the root, a block in between
+        // A lane that stood still comes back in: on the drums' grid at once when they run (the
+        // resume entry in laneInput), with them on their downbeat when they start here. No requantize flag - set after the root, a block in between
         // would take the entry and the flag would then restart the figure a pattern late.
         if (const int r = l.resumeRoot.load(); r >= 0)
-            startSeqLatch (l.index, r);
+            resumeSeqLatch (l.index, r);
     }
 }
 

@@ -7315,6 +7315,49 @@ namespace
         expect (n1 >= 2 && t1 == n1, "PERC started under a figure: its step 0 on the figure's step 0");
         expect (n2 >= 2 && t2 == n2, "PERC SYNC 1/16 -> 1/8T (12 steps) mid-bar: the drums' step 0 back on the figure's");
         expect (n3 >= 2 && t3 == n3, "PERC SYNC 1/8T -> 1/16 mid-bar: the same the other way");
+        {
+            // Coming back in (2026-12-26): Play / a function pad (resumeSeqLatch) does not wait for the
+            // downbeat - the figure enters within one step, on the step the drums are on. A key
+            // (startSeqLatch) still starts the figure on its first step, on the drums' downbeat.
+            using SS = StepSequencer;
+            const auto a = SS::resumeEntryFor (5 * 6000 + 100, 6000, 16, 4800);
+            const auto b = SS::resumeEntryFor (5 * 6000 + 5000, 6000, 16, 4800);
+            const auto c = SS::resumeEntryFor (5 * 6000 + 100, 6000, 4, 4800);
+            const auto d = SS::resumeEntryFor (15 * 6000 + 5000, 6000, 16, 4800);
+            expect (a.step == 5 && a.delay == 0 && a.late == 100 && b.step == 6 && b.delay == 1000 && b.late == 0
+                    && c.step == 1 && d.step == 0 && d.delay == 1000,
+                    "re-entry: within the grace the running step sounds at once, later the next step on its boundary; a shorter figure wraps");
+            auto toPercStep = [&r] (int step) { for (int i = 0; i < 4000 && r.p->getPercStep() != step; ++i) r.block(); };
+            auto entry = [&r] (int& waited, int& first, bool& together)
+            {
+                waited = 0; first = -1; together = true;
+                for (int i = 0; i < (int) (2.5 * kSampleRate   /* more than a bar: the wait for a downbeat fits */ / kBlock); ++i)
+                {
+                    r.block();
+                    const int s = r.p->getSeqStep (0);
+                    if (s < 0) { if (first < 0) ++waited; continue; }
+                    if (first < 0) first = s;
+                    together = together && s == r.p->getPercStep();
+                }
+            };
+            const int stepBlocks = (int) (0.125 * kSampleRate / kBlock) + 2;   // one 16th at 120 BPM
+            int w1 = 0, f1 = -1, w2 = 0, f2 = -1; bool tg1 = false, tg2 = false;
+            r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->resumeSeqLatch (0, 60);
+            entry (w1, f1, tg1);
+            expect (f1 > 0 && w1 <= stepBlocks && tg1,
+                    (juce::String ("a figure brought back mid-bar enters within one step") + (w1 <= stepBlocks ? "" : " (FAILED)")
+                     + ", on the step the drums are on" + (f1 > 0 && tg1 ? "" : " (FAILED)")).toRawUTF8());
+            r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->startSeqLatch (0, 60);
+            entry (w2, f2, tg2);
+            expect (f2 == 0 && w2 > stepBlocks && tg2, "a figure started as by a key still waits for the drums' downbeat and enters on its first step");
+            // A stop takes the flag with it: the next start by a key is not a re-entry.
+            r.p->stopSeqLatch (0); r.p->resumeSeqLatch (0, 60); r.p->stopSeqLatch (0); r.run (0.05); toPercStep (5);
+            r.p->startSeqLatch (0, 60);
+            entry (w2, f2, tg2);
+            expect (f2 == 0 && tg2, "a re-entry that was stopped before it sounded leaves nothing behind");
+        }
         r.set (ID::percOn, 0.0f); r.set (ID::seqOn, 0.0f);
     }
 

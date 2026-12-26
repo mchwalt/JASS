@@ -271,8 +271,11 @@ message-thread, checked by `JASS_Render --selftest`.
   presses: `@stop` (`transportStop`: what SPACE does, `stopSeqLatch`, plus
   PERC's STOP latch `holdPerc (true)`), `@play` (`transportPlay`: the latch
   released, and every STEP SEQ lane whose `seqOn` is on and that stands still
-  re-latched on `PatternLane::resumeRoot`; it enters from silence, so
-  laneInput's quantised entry (16.1) puts it on the drums' downbeat — no
+  re-latched on `PatternLane::resumeRoot` through `resumeSeqLatch`, which sets
+  `PatternLane::resumeEntry`: while the drums run, laneInput enters it at once
+  on the step it would be on (`StepSequencer::resumeEntryFor` / `enterAt`,
+  2026-12-26) instead of the quantised entry (16.1) a key gets; when Play
+  starts the drums too it enters with their downbeat — no
   `requantize`, which set after the root could restart it a pattern late; it
   never switches a module on, and a lane with no root stays silent until a
   key), `@playStop` (22.21, one STOP/PLAY button: `transportRunning()` - PERC

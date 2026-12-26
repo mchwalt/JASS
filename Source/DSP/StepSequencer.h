@@ -147,6 +147,31 @@ public:
         return (wait > 0 && since > 0 && since <= graceSamples && since < stepInterval - 1) ? since : -1;
     }
     void setLateEntry (int samples) { lateEntry = juce::jmax (0, samples); }
+
+    // Coming back in (2026-12-26, maintainer: on / off / on in quick succession felt like a latency
+    // of the button - it was the wait for the next downbeat). A figure brought back by Play or a
+    // function pad does not wait for the downbeat: it enters on the step it would be on had it
+    // started on the drums' last one. Within the grace after that step's boundary it sounds at
+    // once (shortened, as a late entry); later than that it enters on the next boundary - never a
+    // note off the grid, and never more than one step of silence.
+    struct Entry { int step; int delay; int late; };
+    static Entry resumeEntryFor (int since, int stepInterval, int steps, int graceSamples) noexcept
+    {
+        stepInterval = juce::jmax (1, stepInterval);
+        steps = juce::jmax (1, steps);
+        const int idx = since / stepInterval, off = since % stepInterval;
+        if (off <= graceSamples && off < stepInterval - 1)
+            return { idx % steps, 0, off };
+        return { (idx + 1) % steps, stepInterval - off, 0 };
+    }
+    // Call on the block the figure starts in, before processBlock.
+    void enterAt (const Entry& e)
+    {
+        stepIndex = juce::jmax (0, e.step);
+        sampleCounter = 0;
+        startDelay = juce::jmax (0, e.delay);
+        lateEntry = juce::jmax (0, e.late);
+    }
     int  stepIntervalSamples() const noexcept { return juce::jmax (1, (int) (sampleRate * juce::jmax (0.01, stepSeconds))); }
 
     // 18.6: in a DAW the host owns the clock (AD-13). Called once per block while the host plays,

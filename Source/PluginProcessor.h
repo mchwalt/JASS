@@ -351,6 +351,7 @@ public:
         if (const int r = l.latchedRoot.load(); r >= 0)
             l.resumeRoot.store (r);
         l.latchedRoot.store (-1);
+        l.resumeEntry.store (false);
         l.anchorPpq.store (-1.0);
     }
     int  getSeqResumeRoot (int lane) const { return lanes[(size_t) lane].resumeRoot.load(); }   // -1 = none
@@ -375,6 +376,14 @@ public:
     {
         lanes[(size_t) lane].latchedRoot.store (juce::jlimit (0, 127, midiNote));
         endHold();
+    }
+    // The same for a figure that is brought BACK - Play, STOP/PLAY, a function pad: it does not wait
+    // for the drums' downbeat but enters at once, on the step it would be on (StepSequencer::enterAt).
+    // A key and a loaded preset keep startSeqLatch: they start the figure on its first step.
+    void resumeSeqLatch (int lane, int midiNote)
+    {
+        lanes[(size_t) lane].resumeEntry.store (true);   // before the root: the block that sees the root sees the flag
+        startSeqLatch (lane, midiNote);
     }
 
     // Sound one PERC lane once — the grid plays a step as it is placed. Message thread → audio

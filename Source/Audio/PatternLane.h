@@ -74,6 +74,7 @@ struct PatternLane
     std::atomic<int>    resumeRoot  { -1 };     // 22.6: the root at the last stop / preset load, for a transport Play
     std::atomic<double> anchorPpq   { -1.0 };   // 18.6: host beats of step 0, -1 = none yet
     std::atomic<bool>   requantize  { false };  // preset-load latch: force a fresh quantised entry
+    std::atomic<bool>   resumeEntry { false };  // started by Play / a function pad: enter mid-pattern, on the drums' grid
     std::atomic<bool>   recordArmed { false };  // 15.4: the editor writes this lane's figure
 
     // ---- displays (message thread reads) ----------------------------------------------------------

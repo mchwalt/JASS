@@ -2158,7 +2158,7 @@ void SynthyEditor::playSeqLane (int lane)
                                                       stepSeqPort.view.pitchReference (lane));
     stepSeqPort.view.setCursor (lane, -1);
     if (! processor.isSeqLatched (lane))
-        processor.startSeqLatch (lane, root);
+        processor.resumeSeqLatch (lane, root);   // back in at once, on the drums' grid
 }
 
 // MidiKeyboardState calls this on the AUDIO thread for hardware MIDI (the state is pumped from

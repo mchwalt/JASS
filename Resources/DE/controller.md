@@ -59,6 +59,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); die Ansicht wechselt auf diesen Layer
 - **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop (Keyboard auf Always A oder B: nur die Figur dieses Layers, PERC läuft weiter); noch einmal drücken oder Stop beendet sie, Play spielt sie ab (eine erste Figur, Keyboard nicht auf Always A / B: eine Taste spielen); ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet (sein ARPEGGIATOR geht aus)
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
+- **Sofort wieder da** — eine Figur, die Play, STOP/PLAY oder ihr Pad bei laufendem PERC zurückholt, setzt innerhalb eines Schritts ein, auf dem Schritt, auf dem die Drums gerade sind, nicht auf ihrem ersten; eine mit einer Taste gestartete Figur beginnt mit ihrem ersten Schritt auf der nächsten Eins der Drums
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 
 **Mehrere Keyboards (KEYS)**
