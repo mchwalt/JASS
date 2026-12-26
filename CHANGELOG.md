@@ -35,6 +35,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sweep. Dry on purpose, no FILTER and no effects, so what you hear is the comb.
 
 ### Fixed
+- **A figure started just after the drums' downbeat no longer waits a whole bar.** A figure entering
+  while PERC runs waits for the pattern's next start, so both share the one. But a press aimed at the
+  one always lands a little behind it - and from a controller it reaches the engine up to 70 ms after
+  the finger - so the restart came a bar late, 'often, not always'. Now an entry up to 100 ms after
+  the downbeat starts at once and its first step is shortened by what it came late: from the second
+  step on the figure sits on the drums' grid exactly as if it had entered on the one. For every start
+  against running drums: a key, a function pad, Play. Found at the acceptance of 22.25.
 - **Help and README no longer say a MIDI keyboard must be on before JASS starts.** It can be plugged in
   at any time: tick its port in Options > Audio/MIDI Settings. The old advice was wrong (maintainer,
   2026-12-26).

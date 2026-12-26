@@ -133,6 +133,22 @@ public:
     // drum pattern is running, which leaves 15.1's immediate start exactly as it was.
     void setStartDelay (int samples) { startDelay = juce::jmax (0, samples); }
 
+    // The grace of the quantised entry (2026-12-26, maintainer: nobody presses on the millisecond,
+    // and a controller's Play reaches the audio thread up to 70 ms after the finger). A figure that
+    // asks to enter just AFTER the drums' downbeat does not wait a whole pattern for the next one:
+    // it enters now, and its first step is shortened by what it came late - so step 2 and every
+    // step after it sit on the drums' grid as if it had entered on the downbeat.
+    // 100 ms (maintainer 2026-12-26: 'sind genug').
+    static constexpr double kEntryGraceSeconds = 0.10;
+    // wait: samples to the next downbeat; since: samples since the last one (< 0: no downbeat yet).
+    // The answer is how late the entry is (enter now), or -1: wait for the next downbeat.
+    static int lateEntryFor (int wait, int since, int graceSamples, int stepInterval) noexcept
+    {
+        return (wait > 0 && since > 0 && since <= graceSamples && since < stepInterval - 1) ? since : -1;
+    }
+    void setLateEntry (int samples) { lateEntry = juce::jmax (0, samples); }
+    int  stepIntervalSamples() const noexcept { return juce::jmax (1, (int) (sampleRate * juce::jmax (0.01, stepSeconds))); }
+
     // 18.6: in a DAW the host owns the clock (AD-13). Called once per block while the host plays,
     // with the host's position in STEPS since the song start (ppq / beats per step). Pattern
     // position = host position modulo LEN, so two instances on two tracks agree by construction,
@@ -192,6 +208,7 @@ public:
             stepIndex = 0;
             litStep   = -1;   // nothing running => no playhead
             startDelay = 0;   // a new entry gets a fresh quantisation, not the last one's leftover
+            lateEntry = 0;
             pendingRestart = -1;
             return;
         }
@@ -305,6 +322,16 @@ public:
                     tiePending = false;
                 }
                 stepIndex = (stepIndex + 1) % steps;
+                // A late entry: this first step is shorter by what the figure came late, its gate
+                // with it - the next boundary is on the drums' grid.
+                if (lateEntry > 0)
+                {
+                    const int skip = juce::jmin (lateEntry, interval - 2);
+                    sampleCounter += skip;
+                    if (gateCountdown > 0)
+                        gateCountdown = juce::jmax (1, gateCountdown - skip);
+                    lateEntry = 0;
+                }
             }
 
             if (++sampleCounter >= interval)
@@ -346,4 +373,5 @@ private:
     int    numLegato = 0;
     int    startDelay = 0;   // samples still to wait before the first step (quantised entry, 16.1)
     int    pendingRestart = -1;   // samples until a scheduled legato restart (-1 = none), see restartLegatoIn
+    int    lateEntry = 0;         // samples the first step is shortened by (setLateEntry)
 };

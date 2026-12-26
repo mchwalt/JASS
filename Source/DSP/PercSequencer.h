@@ -220,6 +220,17 @@ public:
         return startDelay + toBoundary + stepsToWrap * interval;   // a pending start counts too
     }
 
+    // Samples since the pattern's last start - the counterpart of samplesToPatternStart, for the
+    // grace of a figure's quantised entry. -1 while the clock has not run yet (a pending start, or
+    // nothing played): then there is no downbeat a figure could be late for.
+    int samplesSincePatternStart() const
+    {
+        if (startDelay > 0 || litStep < 0)
+            return -1;
+        const int total = juce::jlimit (1, kMaxSteps, length) * stepInterval();
+        return (total - samplesToPatternStart() % total) % total;
+    }
+
     int currentStep() const noexcept { return stepIndex; }
     // What is sounding NOW. `stepIndex` has already been advanced to the next step by the time the
     // grid paints, so using it put the playhead one cell ahead of the beat you hear (fixed

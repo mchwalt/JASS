@@ -57,7 +57,7 @@ Drehregler, Fader und Pads eines MIDI-Controllers spielen JASS in der Standalone
 - **Drums bei zwei Keyboards auf Always A / B** — dann erreicht keine Transport-Taste PERC: Pad B3 oder PERCs STOP nehmen
 - **Record, PERC markiert (im Layer dieses Keyboards)** — Shift + Pad 7: Live-Aufnahme von den Pads (siehe PERC); nochmal drücken beendet sie, PERC läuft weiter
 - **Record, sonst** — Shift + Pad 7: Step-Aufnahme im STEP SEQ des Layers dieses Keyboards (Always A / B, sonst der Layer, den du bearbeitest; A+B: A); die Ansicht wechselt auf diesen Layer
-- **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop (Keyboard auf Always A oder B: nur die Figur dieses Layers, PERC läuft weiter); noch einmal drücken oder Stop beendet sie, Play spielt sie ab; ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet (sein ARPEGGIATOR geht aus)
+- **Step-Aufnahme** — beginnt auf Step 1 und stoppt die Wiedergabe wie Stop (Keyboard auf Always A oder B: nur die Figur dieses Layers, PERC läuft weiter); noch einmal drücken oder Stop beendet sie, Play spielt sie ab (eine erste Figur, Keyboard nicht auf Always A / B: eine Taste spielen); ein ausgeblendeter oder ausgeschalteter STEP SEQ wird eingeblendet und eingeschaltet (sein ARPEGGIATOR geht aus)
 - **Tap** — Shift + Pad 8, nur im DAW-Programm: ein paarmal tippen, TEMPO folgt; nach 2 s Pause beginnt das Tippen neu
 - **Programme** — Stop, Play und Record gehen im ARTURIA- und im DAW-Programm, Tap nur im DAW-Programm
 

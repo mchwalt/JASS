@@ -2105,6 +2105,9 @@ void SynthyEditor::applyTransportRequests()
                 // 15.12: a STEP SEQ that is not on screen or switched off is shown and switched on
                 // first; a cursor in the other layer is handed over (StepSeqView::setCursor).
                 stepSeqPort.view.record (lane);
+                // Switching a STEP SEQ on takes two relayouts before its lane is armed: a key held
+                // meanwhile (it played that layer's ARP) must not have started the figure (review).
+                processor.stopSeqLatch (lane);
             }
         }
     }
@@ -2112,7 +2115,7 @@ void SynthyEditor::applyTransportRequests()
 
 // Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
 // or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
-// nothing. STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
+// PERC nothing, a STEP SEQ records (15.12). STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
 // at a time stays (the ports' writingStarted, see serveModulePorts, ends the other).
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
@@ -2137,6 +2140,7 @@ void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
     {
         processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
         stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
+        processor.stopSeqLatch(lane);   // ...and nothing a held key latched while it was switched on (review)
     }
     else if (action == CP::PadAction::Play)
         playSeqLane (lane);

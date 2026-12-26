@@ -3727,8 +3727,12 @@ namespace
                          + " and ends the one in its own" + (ringBEnds ? "" : " (FAILED)") + " (22.25)").toRawUTF8());
                 // Record on it: B's figure stands and is written, A's runs on, and so do the drums.
                 pad (44); settle(); pad (44); settle();   // A: recording, playing (the view on A)
+                pad (45); settle(); pad (45); settle();   // B: recording, playing (the view on B)
+                pad (44); settle(); pad (44); settle(); pad (44); settle();   // A: stopped, recording (the view back on A), playing
+                const bool bothAgain = r.p->isSeqLatched (0) && r.p->isSeqLatched (1) && focus() == 0;
                 cc (108); settle();
-                const bool recOwnLane = state (CP::PadTarget::SeqB) == PS::Recording && r.p->isSeqLatched (0) && ! r.p->isPercHeld() && focus() == 1;
+                const bool recOwnLane = bothAgain && state (CP::PadTarget::SeqB) == PS::Recording && ! r.p->isSeqLatched (1)
+                                     && r.p->isSeqLatched (0) && ! r.p->isPercHeld() && focus() == 1;
                 cc (108); settle();
                 expect (recOwnLane, "Record on a pinned keyboard stops its own figure only: the other one and PERC run on (22.25)");
                 r.p->stopSeqLatch(); settle();
@@ -3741,6 +3745,14 @@ namespace
             const bool followsView = focus() == 0 && state (CP::PadTarget::SeqA) == PS::Recording && state (CP::PadTarget::SeqB) != PS::Recording;
             cc (108);
             expect (followsView, "Record on a keyboard that follows the view records the layer on screen");
+            // ...and switches a STEP SEQ on that is shown there but off (15.12).
+            setParam (*r.p, ID::seqOn, 0.0f); settle();
+            cc (108); settle();
+            const bool shownButOff = paramOn (ID::seqOn) && state (CP::PadTarget::SeqA) == PS::Recording;
+            editor->stepSeqTickForTest();
+            const bool staysOn = state (CP::PadTarget::SeqA) == PS::Recording;
+            cc (108);
+            expect (shownButOff && staysOn, "Record for a STEP SEQ that is on screen but off switches it on and records (15.12)");
 
             // PERC. Live recording is the standalone's; the seam lifts the hosted gate, nothing else.
             const bool refusedHosted = ! r.p->setPercRecording (true) && ! r.p->isPercRecording();
@@ -3925,6 +3937,24 @@ namespace
                     (juce::String ("STEP SEQ: a touch on the step behind LEN sets no ring") + (clickRefused ? "" : " (FAILED)")
                      + ", and leaves a waiting ring where it is" + (clickKeeps ? "" : " (FAILED)")
                      + "; a key of a keyboard pinned to B does not grow A's figure" + (pinnedIdle ? "" : " (FAILED)")).toRawUTF8());
+            // LEN changed under a waiting ring and a key before the next tick: nothing grows.
+            sv.setCursor (0, 4); sv.noteParked (60, -1); sv.tick();   // append place (5), LEN 5
+            r.set (ID::seqLength, 3.0f);
+            const bool staleKey = sv.key (K (juce::KeyPress::spaceKey)) && lenOf (false) == 3;
+            sv.tick();
+            const bool staleEnds = sv.cursor() == 0 && ! sv.isAppending();   // the ring went on, to step 1
+            // A figure that ends on a page boundary: the ring waits on the next page; when it ends, the
+            // view is back on the figure's last page.
+            r.set (ID::seqLength, (float) StepSequencer::kPageSteps); sv.tick();
+            sv.setCursor (0, StepSequencer::kPageSteps - 1); sv.noteParked (60, -1); sv.tick();
+            const bool nextPage = sv.cursor() == StepSequencer::kPageSteps && sv.isAppending() && sv.shownPage (0) == 1;
+            sv.key (K (juce::KeyPress::escapeKey));
+            const bool pageBack = sv.cursor() < 0 && sv.shownPage (0) == 0 && lenOf (false) == StepSequencer::kPageSteps;
+            expect (staleKey && staleEnds && nextPage && pageBack,
+                    (juce::String ("STEP SEQ: LEN changed under the waiting ring - a key before the tick grows nothing") + (staleKey ? "" : " (FAILED)")
+                     + "; at a page boundary the ring waits on the next page" + (nextPage ? "" : " (FAILED)")
+                     + " and ESC shows the figure's last page again" + (pageBack ? "" : " (FAILED)")).toRawUTF8());
+            r.set (ID::seqLength, 5.0f); sv.tick();
             // The maximum: no append place, back to step 1. A port that cannot grow wraps as well.
             r.set (ID::seqLength, (float) StepSequencer::kMaxSteps); sv.tick();
             sv.setCursor (0, StepSequencer::kMaxSteps - 1); sv.noteParked (60, -1); sv.tick();
@@ -7320,16 +7350,66 @@ namespace
             buf.clear();
             seq->processBlock (buf, 512);
             expect (seq->samplesToPatternStart() == 0 && seq->playingStep() < 0, "PERC without a kit: the clock stands");
+            const bool noDownbeatYet = seq->samplesSincePatternStart() < 0;
             seq->kitPending = true;
             seq->processBlock (buf, 512);
             expect (seq->samplesToPatternStart() == 16 * interval - 512 && seq->playingStep() == 0,
                     "PERC while its kit is fetched: the clock runs (the pattern start is one bar less 512 samples away)");
+            expect (noDownbeatYet && seq->samplesSincePatternStart() == 512,
+                    "PERC: samples since the pattern start - none before the clock ran, 512 after one block");
             seq->kitPending = false;
             seq->setSource (&kit);
             for (int done = 512; done < interval + 512; done += 512)
                 seq->processBlock (buf, 512);
             expect (seq->playingStep() == 1,
                     "PERC when the kit lands: the pattern goes on from where the silent clock is");
+        }
+        {
+            // The grace of the quantised entry (2026-12-26): a figure asked for just after the drums'
+            // downbeat enters at once, its first step shortened by what it came late.
+            using SS = StepSequencer;
+            const int grace = (int) (kSampleRate * SS::kEntryGraceSeconds);
+            expect (SS::lateEntryFor (40000, 1000, grace, 4800) == 1000      // a little late: enter now
+                    && SS::lateEntryFor (0, 0, grace, 4800) < 0              // on the downbeat: nothing to catch up
+                    && SS::lateEntryFor (40000, grace + 1, grace, 100000) < 0   // beyond the grace: wait
+                    && SS::lateEntryFor (40000, 1000, grace, 900) < 0        // later than the figure's own step: wait
+                    && SS::lateEntryFor (40000, -1, grace, 4800) < 0,        // the drums have not played yet: wait
+                    "quantised entry: late within the grace enters now, on the downbeat / beyond the grace / past a step / before the drums ran waits");
+            auto fig = std::make_unique<SS>();
+            fig->prepare (kSampleRate);
+            fig->enabled = true; fig->length = 4; fig->stepSeconds = 0.1; fig->gate = 0.5;
+            for (int i = 0; i < 4; ++i) { fig->on[(size_t) i] = true; fig->pitch[(size_t) i] = i; }
+            fig->setRoot (60);
+            const int interval = fig->stepIntervalSamples();
+            fig->setStartDelay (0);
+            fig->setLateEntry (1000);
+            std::vector<int> ons, offs;
+            int at = 0;
+            for (int b = 0; b < 3 * interval / 480; ++b, at += 480)
+            {
+                juce::MidiBuffer m;
+                fig->processBlock (480, m, 1, true);
+                for (const auto meta : m)
+                    (meta.getMessage().isNoteOn() ? ons : offs).push_back (at + meta.samplePosition);
+            }
+            const bool firstNow   = ons.size() >= 3 && ons[0] == 0;
+            const bool onTheGrid  = ons.size() >= 3 && ons[1] == interval - 1000 && ons[2] == 2 * interval - 1000;
+            const bool gateShort  = ! offs.empty() && offs[0] == interval / 2 + 1 - 1000;   // a gate of half a step ends one sample after its count
+            expect (firstNow && onTheGrid && gateShort,
+                    (juce::String ("a late entry: the first step sounds at once") + (firstNow ? "" : " (FAILED)")
+                     + ", every later step is on the grid the downbeat set" + (onTheGrid ? "" : " (FAILED)")
+                     + ", the first note ends where it would have" + (gateShort ? "" : " (FAILED)")).toRawUTF8());
+            // Without it nothing changes: the steps are a full interval apart.
+            fig->processBlock (480, *std::make_unique<juce::MidiBuffer>(), 1, false);   // released: re-armed
+            ons.clear(); at = 0;
+            for (int b = 0; b < 2 * interval / 480 + 1; ++b, at += 480)
+            {
+                juce::MidiBuffer m;
+                fig->processBlock (480, m, 1, true);
+                for (const auto meta : m)
+                    if (meta.getMessage().isNoteOn()) ons.push_back (at + meta.samplePosition);
+            }
+            expect (ons.size() >= 2 && ons[0] == 0 && ons[1] == interval, "an entry on time keeps its full first step (the late entry does not stick)");
         }
         bool allFire = true;
         for (int l = 0; l < PercSequencer::kLanes; ++l)
@@ -11248,6 +11328,27 @@ namespace
             expect (recOnB && r.p->getTransportRecordRequests (0) == recA + 1 && r.p->getTransportRecordRequests (1) == recB
                     && r.p->getPinnedRecordRequests (1) == pinB + 1,
                     "22.23 / 22.25: Record from the pinned-B keyboard counts for layer B on the pinned counter, from the follower for layer A");
+
+            // 22.25: STOP/PLAY (CC 76) on the port pinned to B asks whether B's figure runs - PERC
+            // running alone makes it Play; B's lane being written makes it Stop. Never the global Stop.
+            {
+                const float percWas = raw ("percOn");
+                r.set ("percOn", 1.0f);
+                r.p->holdPerc (false);
+                const int lp = r.p->getLanePlays (1), ls = r.p->getLaneStops (1), gs = r.p->getTransportStops();
+                const bool percRuns = r.p->transportRunning() && ! r.p->transportRunning (1);
+                cc (1, 76, 127); cc (1, 76, 0); tick();
+                const bool plays = r.p->getLanePlays (1) == lp + 1 && r.p->getLaneStops (1) == ls;
+                r.p->setSeqRecordArmed (1, true);
+                cc (1, 76, 127); cc (1, 76, 0); tick();
+                const bool stops = r.p->getLaneStops (1) == ls + 1 && r.p->getLanePlays (1) == lp + 1;
+                r.p->setSeqRecordArmed (1, false);
+                expect (percRuns && plays && stops && r.p->getTransportStops() == gs && ! r.p->isPercHeld()
+                        && r.p->getLanePlays (0) == 0 && r.p->getLaneStops (0) == 0,
+                        (juce::String ("22.25: STOP/PLAY on the port pinned to B plays B while only PERC runs") + (plays ? "" : " (FAILED)")
+                         + ", stops B while B is written" + (stops ? "" : " (FAILED)") + ", and never holds PERC").toRawUTF8());
+                r.set ("percOn", percWas);
+            }
 
             // displays: each at rest shows its slot's mark; a turn is not cut by the other knob 8
             CP::MpkRowsText rows;

@@ -57,7 +57,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 - **Drums with two keyboards on Always A / B** — no transport button reaches PERC then: use pad B3 or PERC's STOP
 - **Record, PERC marked (on this keyboard's layer)** — Shift + Pad 7: live recording from the pads (see PERC); press again to end it, PERC keeps running
 - **Record, otherwise** — Shift + Pad 7: step recording in the STEP SEQ of the keyboard's layer (Always A / B, else the layer you edit; A+B: A); the view changes to that layer
-- **Step recording** — starts on step 1 and stops the playback like Stop (keyboard on Always A or B: only that layer's figure, PERC runs on); press again or Stop to end it, Play to hear it; a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
+- **Step recording** — starts on step 1 and stops the playback like Stop (keyboard on Always A or B: only that layer's figure, PERC runs on); press again or Stop to end it, Play to hear it (a first figure, keyboard not on Always A / B: play a key); a STEP SEQ that is hidden or off is shown and switched on (its ARPEGGIATOR goes off)
 - **Tap** — Shift + Pad 8, DAW program only: tap a few times, TEMPO follows; after a 2 s pause tapping starts over
 - **Programs** — Stop, Play and Record work in the ARTURIA and the DAW program, Tap in the DAW program only
 

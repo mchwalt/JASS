@@ -2707,7 +2707,16 @@ void SynthyProcessor::laneInput (PatternLane& lane, const juce::MidiBuffer& rawM
     if (! hosted && playRoot >= 0 && ! lane.seqKeyWasHeld)   // 18.6: a DAW's grid rules
     {
         if (perc.enabled)
-            seq.setStartDelay(perc.samplesToPatternStart());
+        {
+            // Just after the downbeat (the grace): enter now, the first step shortened - not a
+            // whole pattern later. A press aimed at the one always lands a little behind it.
+            const int wait = perc.samplesToPatternStart();
+            const int late = StepSequencer::lateEntryFor (wait, perc.samplesSincePatternStart(),
+                                                          (int) (getSampleRate() * StepSequencer::kEntryGraceSeconds),
+                                                          seq.stepIntervalSamples());
+            seq.setStartDelay (late >= 0 ? 0 : wait);
+            seq.setLateEntry (late >= 0 ? late : 0);
+        }
         else
             for (const auto& other : lanes)
                 if (&other != &lane && other.seq.enabled && other.seq.playingStep() >= 0)
@@ -3133,7 +3142,9 @@ bool SynthyProcessor::growSeqLength (int lane)
         return false;
     // Writing one figure is not an edit of both layers: in the A+B view B's LEN stays (15.11).
     const juce::ScopedValueSetter<bool> noLink (linkSuspended, true);
+    param->beginChangeGesture();   // a one-shot edit a DAW can record
     param->setValueNotifyingHost (param->convertTo0to1 ((float) (len + 1)));
+    param->endChangeGesture();
     return (int) raw->load() == len + 1;
 }
 

@@ -253,6 +253,11 @@ namespace Modules
         if (step >= 0)
             if (const int len = length (toLane); ! canWrite (toLane) || (len > 0 && step >= len && ! (append && step == len)))
                 return;
+        // A ring that ends on the append place of a full page leaves the view on the page behind
+        // the figure: back to the figure's last page.
+        if (appending && step < 0 && lane == toLane)
+            if (const int len = length (lane); len > 0 && cursorStep == len && len % StepSequencer::kPageSteps == 0)
+                setPage (lane, (len - 1) / StepSequencer::kPageSteps, false);
         appending = append && step >= 0;
         if (toLane != lane)   // 21.8: one cursor - taking it into another STEP SEQ ends the old one
         {
@@ -341,8 +346,13 @@ namespace Modules
     // it to the new append place. LEN that did not rise: back to step 1, as at the maximum.
     inline bool StepSeqView::grown()
     {
-        if (! appending)
+        // The flag is checked against LEN in tick() only: LEN changed since (a preset load, the
+        // host) and a key before the next tick must not grow a figure the ring no longer ends.
+        if (! appending || cursorStep != length (lane))
+        {
+            appending = false;
             return true;
+        }
         appending = false;
         if (port.growLength != nullptr && port.growLength (lane) && length (lane) > cursorStep)
             return true;
