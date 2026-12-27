@@ -42,6 +42,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   A fresh installation no longer converts and backs up half of its demos at the first start.
 
 ### Fixed
+- **Unfolding a display no longer pushes the lowest row out of the window.** With a full rack,
+  WAVE on an oscillator or CURVE on the envelope grew the rack by up to 75 px inside a window
+  that kept its height, and the keyboard hung out at the bottom. The window now keeps the room
+  for every display unfolded: a fold moves the modules, never the window - a window that grows
+  and shrinks with every click was not an option. The price is a strip of empty room in a zone
+  whose displays are all folded. Found by the selftest's layout check (Story 9.6).
 - **LOAD MIDI / SAVE MIDI open in their own folder.** The four dialogs of STEP SEQ and PERC named
   no start folder and left the choice to Windows, which keeps one last-used folder per
   application: after a wavetable or a sample had been loaded, the MIDI dialog opened among the
@@ -61,6 +67,25 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   module is two columns wider (14); a smaller font was not an option - a rack that shrinks its
   lettering where it gets tight stops being readable at a glance. A saved layout keeps its order;
   the neighbour to the right of a SAMPLER moves on by two columns.
+- **Words that were drawn squeezed or cut have their room (Story 9.6).** The selftest now measures
+  every module frame in the views A, B and A+B, and its first run found what no acceptance list had
+  asked for. What changed, each by the rule 'more room, never a smaller font':
+  - **FOLDER and LOAD WAV are two cells wide.** At 14 columns SAMPLER's FOLDER was no longer cut,
+    but still squeezed to four fifths of its width; WAVETABLE's LOAD WAV stood on two lines. A
+    file button can now span two cells of its module, as a combo does. The other cells of the row
+    give up a few pixels each; neither module is wider.
+  - **Captions use the whole cell.** CUTOFF, GLOBAL (LFO 1-4), DETUNE, ROUND, VOICES and WIDTH
+    (OSC 1-3) and STRETCH were squeezed by 2 to 8 px although their cell had the room: a caption
+    kept 5 px of empty border left and right. The border is gone, for every module.
+  - **BITCRUSH, PITCH ENV, WAVEFOLD, CHORUS, FORMANT, REVERB and ENVELOPE - ADSR are one column
+    wider.** In A+B a module both layers use shows the A | B pair in its title bar, and at three
+    columns that cut BITCRUSH, PITCH ENV and WAVEFOLD and squeezed the others; ENVELOPE - ADSR
+    was squeezed in every view. A saved layout keeps its order; a row that was full may wrap.
+  - **The A of the A | B pair** was two pixels narrower than the B (a slot that was too small by
+    two) and drawn squeezed; both are 19 px now.
+  Left as it is, on the check's allow-list with the reason: the combos MOD and SRC of MOD MATRIX,
+  SRC of CROSS MOD and MODE of STEREO show a long chosen item squeezed or shortened in the box -
+  the open list shows every item at full width, and wider modules were not worth the columns.
 
 ## [2026.12.6] – 2026-12-26
 

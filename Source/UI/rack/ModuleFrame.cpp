@@ -17,6 +17,10 @@ namespace rack
             // Font comes from SynthyLookAndFeel::getLabelFont (the one uniform UI size);
             // no per-label size here so captions match the value boxes and combos.
             l->setInterceptsMouseClicks (false, false);
+            // No side border: a juce::Label keeps 5 px left and right, and in a narrow cell that
+            // alone squeezed CUTOFF, DETUNE, GLOBAL or STRETCH although the cell had the room
+            // (layout check, Story 9.6). The cell's own 2 px padding keeps neighbours apart.
+            l->setBorderSize ({ 1, 0, 1, 0 });
             return l;
         }
 
@@ -1096,7 +1100,7 @@ namespace rack
                         });
                 };
                 addAndMakeVisible (*btn);
-                cells.push_back ({ btn, nullptr, 1 });
+                cells.push_back ({ btn, nullptr, juce::jmax (1, fa->slots) });
             }
             else if (auto* cap = std::get_if<Caption> (&el))
             {
@@ -1395,7 +1399,9 @@ namespace rack
         // A | B (A+B view, 2026-11-23): only while shown, so every other header is untouched.
         if (layerSwitchShown && layerABtn != nullptr && layerBBtn != nullptr)
         {
-            auto slot = header.removeFromRight (40).reduced (1, 1);
+            // 42, not 40: reduced by 1 a 40 px slot held 38, so after B's 19 and the gap of 2 the
+            // A button got 17 px and its letter was drawn squeezed (layout check, Story 9.6).
+            auto slot = header.removeFromRight (42).reduced (1, 1);
             layerBBtn->setBounds (slot.removeFromRight (19));
             slot.removeFromRight (2);
             layerABtn->setBounds (slot.removeFromRight (19));

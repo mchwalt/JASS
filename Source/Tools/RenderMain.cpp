@@ -4414,6 +4414,536 @@ namespace
         }
     }
 
+    // ---- Story 9.6, Stage C: the layout is looked at -------------------------------------------------
+    // Every module frame in the views A, B and A+B with every module shown, the displays unfolded,
+    // and a frame with a row toggle (STEP SEQ's GATE) in both rows. What is measured is written down
+    // in EditorDriver.h (JUCE's stock formulas, pinned to JUCE 9.0.5).
+    // Not covered: the editor's top bar (no module frame), a list a provider gives (sets, banks,
+    // dependent lists - their names are not the descriptor's), a value box's text, the picture.
+    //
+    // The allow-list: a misfit that is accepted, each with its reason. The key is what a finding
+    // prints in square brackets. An entry that names no misfit any more fails the check as well -
+    // the list cannot outlive its reasons. The remedy for a real finding is a wider module, never a
+    // smaller font (maintainer 2026-12-27).
+    struct LayoutAllowed { const char* key; const char* reason; };
+    const std::vector<LayoutAllowed>& layoutAllowed()
+    {
+        // The four combos: the maintainer's decision of 2026-12-27 after the first run - a wider
+        // MOD MATRIX, CROSS MOD or STEREO was not worth the columns.
+        static const char* const boxOnly = "the box shows the chosen item squeezed or shortened, the open list shows every item at full width (maintainer 2026-12-27)";
+        static const std::vector<LayoutAllowed> list = {
+            { "MOD MATRIX|combo|MOD", boxOnly },   // COMPRESSOR is cut, eight more names squeezed
+            { "MOD MATRIX|combo|SRC", boxOnly },   // Mod Wheel and one more squeezed
+            { "CROSS MOD|combo|SRC",  boxOnly },   // WAVETABLE squeezed
+            { "STEREO|combo|MODE",    boxOnly },   // Kunstkopf (HRTF) is cut, one more squeezed
+        };
+        return list;
+    }
+
+    struct LayoutScan
+    {
+        enum Kind { Buttons, Labels, Combos, Geometry, Zones, kKinds };
+        std::map<juce::String, juce::StringArray> found[kKinds];   // the finding -> the views it was seen in
+        std::set<juce::String> allowedSeen;
+        int frames = 0, buttons = 0, labels = 0, combos = 0;
+        void add (Kind kind, const juce::String& key, const juce::String& detail, const juce::String& view)
+        {
+            for (const auto& a : layoutAllowed())
+                if (key == a.key) { allowedSeen.insert (key); return; }
+            found[kind]["[" + key + "] " + detail].addIfNotAlreadyThere (view);
+        }
+    };
+
+    void scanFrameLayout (rack::ModuleFrame& f, const juce::String& view, LayoutScan& scan)
+    {
+        const auto title = f.moduleTitle();
+        auto how = [] (const EditorDriver::TextFit& fit)
+        {
+            return "needs " + juce::String (fit.needed, 1) + " px, has " + juce::String (fit.available, 1) + " px - "
+                 + (fit.cut() ? "cut or on two lines" : "squeezed");
+        };
+        const auto controls = f.controlsForTest();
+
+        // Buttons, the header's and the body's: the word on one line, as written.
+        std::vector<juce::Component*> all;
+        EditorDriver::collect (f, all);
+        for (auto* c : all)
+            if (auto* b = dynamic_cast<juce::TextButton*> (c); b != nullptr && b->isShowing() && b->getButtonText().isNotEmpty())
+            {
+                ++scan.buttons;
+                if (const auto fit = EditorDriver::buttonTextFit (*b); ! fit.fits())
+                    scan.add (LayoutScan::Buttons, title + "|button|" + b->getButtonText(), how (fit), view);
+            }
+
+        // The frame's own labels: the title, the captions, the header's read-outs.
+        for (auto* c : f.getChildren())
+            if (auto* l = dynamic_cast<juce::Label*> (c); l != nullptr && l->isShowing() && l->getText().isNotEmpty())
+            {
+                ++scan.labels;
+                const auto text = l->getText();
+                if (EditorDriver::labelLines (*l) > 1)
+                {
+                    juce::StringArray words;   // a text that fills its cell wraps by design: each word has to fit a line
+                    words.addTokens (text, " \n", {});
+                    for (const auto& w : words)
+                        if (const auto fit = EditorDriver::labelTextFit (*l, w); ! fit.fits())
+                            scan.add (LayoutScan::Labels, title + "|text|" + w, how (fit), view);
+                }
+                else if (const auto fit = EditorDriver::labelTextFit (*l, text); ! fit.fits())
+                    scan.add (LayoutScan::Labels, title + (c == &f.titleForTest() ? "|title|" : "|caption|") + text, how (fit), view);
+            }
+
+        // Combos with a list of their own: every item fits the box.
+        for (const auto& ctl : controls)
+            if (auto* box = dynamic_cast<juce::ComboBox*> (ctl.widget); box != nullptr && box->isShowing() && ! ctl.listFromProvider)
+            {
+                ++scan.combos;
+                EditorDriver::TextFit worst;
+                juce::String worstItem;
+                int misfits = 0;
+                for (int i = 0; i < box->getNumItems(); ++i)
+                    if (const auto fit = EditorDriver::comboItemFit (*box, box->getItemText (i)); ! fit.fits())
+                    {
+                        ++misfits;
+                        if (fit.needed > worst.needed) { worst = fit; worstItem = box->getItemText (i); }
+                    }
+                if (misfits > 0)
+                    scan.add (LayoutScan::Combos, title + "|combo|" + ctl.caption,
+                              "item '" + worstItem + "' " + how (worst) + (misfits > 1 ? ", " + juce::String (misfits - 1) + " more too long" : juce::String()), view);
+            }
+
+        // Geometry: every part inside the frame, no two on top of each other. A cell's own parts (its
+        // caption, its knob, the switch in its corner, the other row's knob) belong together.
+        auto cellOf = [&controls] (juce::Component* c)
+        {
+            for (size_t i = 0; i < controls.size(); ++i)
+                if (c == controls[i].widget || c == controls[i].captionLabel || c == controls[i].toggle)
+                    return (int) i;
+            if (dynamic_cast<juce::Slider*> (c) != nullptr)   // the other row's knob rides on the cell's main knob
+                for (size_t i = 0; i < controls.size(); ++i)
+                    if (controls[i].widget != nullptr && c->getBounds() == controls[i].widget->getBounds())
+                        return (int) i;
+            return -1;
+        };
+        auto nameOf = [&] (juce::Component* c) -> juce::String
+        {
+            if (c == &f.titleForTest()) return "the title";
+            if (auto* l = dynamic_cast<juce::Label*> (c)) return "'" + l->getText() + "'";
+            if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->getButtonText().isNotEmpty()) return "button '" + b->getButtonText() + "'";
+            if (const int cell = cellOf (c); cell >= 0)
+                return juce::String (c == controls[(size_t) cell].toggle ? "the switch of '" : "the control of '") + controls[(size_t) cell].caption + "'";
+            return "a header part at x " + juce::String (c->getX());
+        };
+        std::vector<juce::Component*> parts;
+        for (auto* c : f.getChildren())
+            if (c->isVisible() && ! c->getBounds().isEmpty())
+                parts.push_back (c);
+        for (auto* c : parts)
+            if (! f.getLocalBounds().contains (c->getBounds()))
+                scan.add (LayoutScan::Geometry, title + "|outside|" + nameOf (c),
+                          "lies at " + c->getBounds().toString() + ", the frame is " + f.getLocalBounds().toString(), view);
+        for (size_t i = 0; i < parts.size(); ++i)
+            for (size_t j = i + 1; j < parts.size(); ++j)
+                if (parts[i]->getBounds().intersects (parts[j]->getBounds()))
+                {
+                    const int ci = cellOf (parts[i]), cj = cellOf (parts[j]);
+                    if (ci >= 0 && ci == cj)
+                        continue;
+                    scan.add (LayoutScan::Geometry, title + "|overlap|" + nameOf (parts[i]) + " + " + nameOf (parts[j]),
+                              parts[i]->getBounds().toString() + " and " + parts[j]->getBounds().toString(), view);
+                }
+    }
+
+    // Every frame inside its zone (between the zone's header band and the next one), no two frames
+    // on top of each other.
+    void scanZoneLayout (rack::Rack& theRack, const juce::String& view, LayoutScan& scan)
+    {
+        const auto bands = theRack.zoneBandsForTest();
+        const auto zones = theRack.zones();
+        if (bands.size() != zones.size())   // every module is shown, so every zone has its band
+        {
+            scan.add (LayoutScan::Zones, "RACK|bands", juce::String ((int) bands.size()) + " zone headers for " + juce::String ((int) zones.size()) + " zones", view);
+            return;
+        }
+        const auto shown = theRack.shownFramesInReadingOrder();
+        std::vector<juce::Rectangle<int>> at;
+        for (const auto& s : shown)
+        {
+            at.push_back (theRack.getLocalArea (s.frame, s.frame->getLocalBounds()));
+            int zi = -1;
+            for (size_t z = 0; z < zones.size(); ++z)
+                for (const auto& m : theRack.modulesInZone (zones[z]))
+                    if (m.id == s.entryId)
+                        zi = (int) z;
+            if (zi < 0)
+            {
+                scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|zone", "is in no zone", view);
+                continue;
+            }
+            const auto& band = bands[(size_t) zi];
+            const int bottom = zi + 1 < (int) bands.size() ? bands[(size_t) zi + 1].getY() : theRack.getHeight();
+            const juce::Rectangle<int> area (band.getX(), band.getBottom(), band.getWidth(), bottom - band.getBottom());
+            if (! area.contains (at.back()))
+                scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|zone", "lies at " + at.back().toString() + ", its zone is " + area.toString(), view);
+        }
+        for (size_t i = 0; i < shown.size(); ++i)
+            for (size_t j = i + 1; j < shown.size(); ++j)
+                if (at[i].intersects (at[j]))
+                    scan.add (LayoutScan::Zones, shown[i].frame->moduleTitle() + "|on|" + shown[j].frame->moduleTitle(),
+                              at[i].toString() + " and " + at[j].toString(), view);
+    }
+
+    void editorLayoutChecks()
+    {
+        using namespace Parameters;
+        std::cout << "The layout, measured: words in their buttons, captions in their cells, nothing on top of anything (9.6)" << std::endl;
+        LayoutScan scan;
+        int perView[3] = { 0, 0, 0 };
+        int rackHeight = 0;
+        int folds = 0;
+        {
+            EditorRig e;
+            const char* viewNames[] = { "A", "B", "A+B" };
+            for (int view = 0; view < 3; ++view)
+            {
+                setParam (e.p(), ID::layerFocus, (float) view);
+                e.tick();
+                for (auto zone : e.rack().zones())
+                    e.rack().setZoneVisible (zone, true);
+                EditorDriver::pump (150);
+                e.tick();
+                // Folded first - the look of a fresh start (in A and A+B; B's frames are folded when
+                // their view comes) - and the window's height with it: no fold may move it.
+                const juce::String foldedView = juce::String (viewNames[view]) + ", displays folded";
+                const int windowH = e.editor->getHeight();
+                bool anyFolded = false;
+                for (const auto& s : e.rack().shownFramesInReadingOrder())
+                    if (auto* fold = s.frame->collapseButtonForTest(); fold != nullptr && ! fold->getToggleState())
+                        anyFolded = true;
+                if (anyFolded)
+                {
+                    scanZoneLayout (e.rack(), foldedView, scan);
+                    for (const auto& s : e.rack().shownFramesInReadingOrder())
+                        scanFrameLayout (*s.frame, foldedView, scan);
+                }
+                for (const auto& s : e.rack().shownFramesInReadingOrder())
+                    if (auto* fold = s.frame->collapseButtonForTest(); fold != nullptr && ! fold->getToggleState())
+                    {
+                        ++folds;
+                        e.click (fold);
+                        EditorDriver::pump (60);
+                        e.tick();
+                        if (! fold->getToggleState())
+                            scan.add (LayoutScan::Geometry, s.frame->moduleTitle() + "|fold", "a click on its fold does not unfold it", viewNames[view]);
+                        if (e.editor->getHeight() != windowH)
+                            scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|window", "unfolding it moves the window's height from " + juce::String (windowH) + " to " + juce::String (e.editor->getHeight()) + " px", viewNames[view]);
+                        scanZoneLayout (e.rack(), juce::String (viewNames[view]) + ", " + s.frame->moduleTitle() + " unfolded", scan);
+                    }
+                EditorDriver::pump (150);
+                e.tick();
+
+                scanZoneLayout (e.rack(), viewNames[view], scan);
+                rackHeight = juce::jmax (rackHeight, e.rack().getHeight());
+                for (const auto& s : e.rack().shownFramesInReadingOrder())
+                {
+                    ++perView[view];
+                    ++scan.frames;
+                    scanFrameLayout (*s.frame, viewNames[view], scan);
+                    if (auto* row = s.frame->altRowButtonForTest(); row != nullptr && row->isShowing())
+                    {
+                        const bool rowWas = row->getToggleState();
+                        e.click (row);
+                        EditorDriver::pump (150);
+                        if (row->getToggleState() == rowWas)
+                            scan.add (LayoutScan::Geometry, s.frame->moduleTitle() + "|row", "a click on " + row->getButtonText() + " does not change the row", viewNames[view]);
+                        scanFrameLayout (*s.frame, juce::String (viewNames[view]) + " " + row->getButtonText() + " row", scan);
+                        e.click (row);
+                        EditorDriver::pump (150);
+                    }
+                }
+            }
+        }
+        const juce::String looked = " (" + juce::String (perView[0]) + " / " + juce::String (perView[1]) + " / " + juce::String (perView[2])
+                                  + " frames in A / B / A+B, the rack " + juce::String (rackHeight) + " px high with every module shown; " + juce::String (folds) + " displays unfolded one by one, the window's height unmoved)";
+        expect (perView[0] >= 20 && perView[1] >= 10 && perView[2] >= 20 && scan.buttons > 0 && scan.labels > 0 && scan.combos > 0 && folds >= 8,
+                (juce::String ("layout: every module is on screen in each view and has been measured") + looked).toRawUTF8());
+        auto report = [&scan] (LayoutScan::Kind kind, const juce::String& rule)
+        {
+            const auto& found = scan.found[kind];
+            for (const auto& [what, views] : found)
+                std::cout << "        " << what << " (" << views.joinIntoString (", ") << ")" << std::endl;
+            expect (found.empty(), (rule + (found.empty() ? juce::String() : " - " + juce::String ((int) found.size()) + " finding(s), listed above")).toRawUTF8());
+        };
+        report (LayoutScan::Buttons,  "layout: every button's word fits its button on one line, unsqueezed and uncut");
+        report (LayoutScan::Labels,   "layout: every title and caption fits its place, unsqueezed and uncut");
+        report (LayoutScan::Combos,   "layout: every item of a combo's own list fits its box");
+        report (LayoutScan::Geometry, "layout: every part of a frame lies inside it, no two parts on top of each other");
+        report (LayoutScan::Zones,    "layout: every frame lies inside its zone, no two frames on top of each other, folded and unfolded; no fold moves the window");
+        juce::StringArray stale, unreasoned;
+        for (const auto& a : layoutAllowed())
+        {
+            if (scan.allowedSeen.count (a.key) == 0) stale.add (a.key);
+            if (juce::String (a.reason).trim().isEmpty()) unreasoned.add (a.key);
+        }
+        expect (stale.isEmpty() && unreasoned.isEmpty(),
+                (juce::String ("layout: every allow-list entry has a reason and still names a misfit (") + juce::String ((int) layoutAllowed().size()) + " entries"
+                     + (stale.isEmpty() ? juce::String() : "; no misfit any more: " + stale.joinIntoString (", "))
+                     + (unreasoned.isEmpty() ? juce::String() : "; no reason: " + unreasoned.joinIntoString (", ")) + ")").toRawUTF8());
+    }
+
+    // ---- Story 9.6, Stage C: the controller's knobs on the marked module, through the editor ---------
+    // The processor's side of this is checked with hand-made frames (controllerChecks, mpkChecks).
+    // Here the frames are the rack's own, pushed by the editor, the mark is a press on a title bar,
+    // and the hands are on a shipped profile's controls: its device sends, a block takes the message,
+    // the poll applies it.
+    struct ControllerHands
+    {
+        using CP = ControllerProfiles;
+        EditorRig& e;
+        const CP::Profile& profile;
+        int slot = 0;
+
+        const CP::Control* find (CP::Kind kind, int moduleSlot = 0) const
+        {
+            for (const auto& c : profile.controls)
+                if (c.kind == kind && (kind != CP::Kind::Module || c.moduleSlot == moduleSlot))
+                    return &c;
+            return nullptr;
+        }
+        void send (const CP::Control& c, int value)
+        {
+            e.p().injectDeviceMidiForTest (slot, juce::MidiMessage::controllerEvent (c.channel > 0 ? c.channel : 1, c.cc, value), 0);
+            e.s.block();
+            e.p().pollControllersForTest();
+        }
+        // A knob turned as far as it goes: an endless one in two's-complement steps (the MPK in DAW
+        // mode), any other from one end of its travel to the other.
+        void turn (const CP::Control& c, bool right)
+        {
+            if (c.takeover == CP::Takeover::Relative)
+                for (int i = 0; i < 3; ++i) send (c, right ? 63 : 65);
+            else
+            {
+                send (c, right ? 0 : 127);
+                send (c, right ? 127 : 0);
+            }
+        }
+        // Shift held, knob 8 turned right until the mark's bank moves on.
+        bool nextBank (int markLayer)
+        {
+            const auto* shift = find (CP::Kind::Shift);
+            const auto* select = find (CP::Kind::Select);
+            if (shift == nullptr || select == nullptr)
+                return false;
+            const int before = e.p().getControllerSelection (markLayer).bank;
+            send (*shift, 127);
+            int at = 40;
+            for (int i = 0; i < 40 && e.p().getControllerSelection (markLayer).bank == before; ++i)
+            {
+                at = juce::jmin (127, at + 4);
+                send (*select, select->takeover == CP::Takeover::Relative ? 4 : at);
+            }
+            send (*shift, 0);
+            e.tick();
+            return e.p().getControllerSelection (markLayer).bank == before + 1;
+        }
+    };
+
+    // Knobs 1..7 on every bank of the marked frame: knob n moves the n-th control of the bank in
+    // body order - that one and no other of the bank; a dimmed control and a knob beyond the bank's
+    // controls move nothing. "" = all as it should be.
+    juce::String knobsReachFrame (EditorRig& e, ControllerHands& hands, rack::ModuleFrame& frame, int markLayer, int& knobTurns)
+    {
+        using CP = ControllerProfiles;
+        using Kind = rack::CountableControl::Kind;
+        auto& apvts = e.p().getAPVTS();
+        const auto title = frame.moduleTitle();
+        int banks = 0;
+        for (const auto& c : frame.countableControls())
+            banks = juce::jmax (banks, c.bank + 1);
+        for (int bank = 0; bank < banks; ++bank)
+        {
+            if (bank > 0 && ! hands.nextBank (markLayer))
+                return title + ": Shift + knob 8 does not reach bank " + juce::String (bank + 1);
+            if (frame.controllerBankForTest() != bank)
+                return title + ": the frame numbers bank " + juce::String (frame.controllerBankForTest() + 1) + " while the knobs are on bank " + juce::String (bank + 1);
+            for (int n = 1; n <= CP::kBankSize; ++n)
+            {
+                const auto* knob = hands.find (CP::Kind::Module, n);
+                if (knob == nullptr)
+                    return "the profile has no knob " + juce::String (n);
+                std::vector<rack::CountableControl> inBank;   // asked anew: a lane or a list may have moved the ids
+                for (const auto& c : frame.countableControls())
+                    if (c.bank == bank)
+                        inBank.push_back (c);
+                auto values = [&]
+                {
+                    std::vector<float> v;
+                    for (const auto& c : inBank)
+                        if (auto* p = apvts.getParameter (c.paramId)) v.push_back (p->getValue()); else v.push_back (-1.0f);
+                    return v;
+                };
+                const auto before = values();
+                const bool hasTarget = n <= (int) inBank.size();
+                const bool active = hasTarget && (! inBank[(size_t) n - 1].active || inBank[(size_t) n - 1].active());
+                hands.turn (*knob, false);
+                const auto left = values();
+                hands.turn (*knob, true);
+                const auto right = values();
+                ++knobTurns;
+                juce::String wrong;
+                for (size_t i = 0; i < inBank.size() && wrong.isEmpty(); ++i)
+                {
+                    const auto& c = inBank[i];
+                    const bool target = (int) i == n - 1;
+                    const bool moved = left[i] != right[i];
+                    const bool movable = before[i] >= 0.0f
+                                      && (c.kind != Kind::Combo || c.items >= 2)
+                                      && (c.kind != Kind::List || (c.listCount && c.listCount() >= 2));
+                    const juce::String where = title + ", bank " + juce::String (bank + 1) + ", knob " + juce::String (n) + ": ";
+                    if (target && active && movable && ! moved)   wrong = where + "does not move '" + c.paramId + "'";
+                    else if (target && ! active && moved)         wrong = where + "moves the dimmed '" + c.paramId + "'";
+                    else if (! target && moved)                   wrong = where + "moves '" + c.paramId + "', control " + juce::String ((int) i + 1) + " of the bank";
+                }
+                for (size_t i = 0; i < inBank.size(); ++i)        // back to where it was, for the next knob
+                    if (auto* p = apvts.getParameter (inBank[i].paramId); p != nullptr && p->getValue() != before[i])
+                        p->setValueNotifyingHost (before[i]);
+                e.tick();
+                if (wrong.isNotEmpty())
+                    return wrong;
+            }
+        }
+        return {};
+    }
+
+    void editorControllerChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using SP = SynthyProcessor;
+        std::cout << "The controller's knobs on the marked module, through the editor (9.6)" << std::endl;
+        const auto minilab = shippedProfile ("MiniLab 3");
+        const auto mpk = shippedProfile ("MPK Mini IV");
+        if (minilab.name.isEmpty() || mpk.name.isEmpty()) { expect (false, "controller knobs: the MiniLab 3 and MPK Mini IV profiles are shipped"); return; }
+
+        for (const auto* profile : { &minilab, &mpk })
+        {
+            EditorRig e ({}, profile);
+            ControllerHands hands { e, *profile, 0 };
+            juce::StringArray wrong;
+            int frames = 0, banked = 0, knobTurns = 0;
+            const auto shown = e.rack().shownFramesInReadingOrder();
+            for (const auto& s : shown)
+            {
+                if (s.frame->countableControls().empty())
+                    continue;
+                if (const auto sel = e.p().getControllerSelection (0); ! (sel.valid && sel.entryId == s.entryId))
+                    e.hands->click (s.frame->titleForTest());
+                e.tick();
+                const auto sel = e.p().getControllerSelection (0);
+                if (! (sel.valid && sel.active && sel.entryId == s.entryId && sel.bank == 0 && (s.frame->controllerMarksForTest() & 1) != 0))
+                {
+                    wrong.add (s.frame->moduleTitle() + ": a press on its title bar does not mark it");
+                    continue;
+                }
+                ++frames;
+                banked += sel.bankCount > 1 ? 1 : 0;
+                if (const auto w = knobsReachFrame (e, hands, *s.frame, 0, knobTurns); w.isNotEmpty())
+                    wrong.add (w);
+            }
+            expect (wrong.isEmpty() && frames >= 8 && banked >= 1,
+                    (profile->name + ": on every module of the default rack, marked by a press on its title bar, knob n moves the n-th control of the bank in body order and no other; Shift + knob 8 reaches the further banks ("
+                         + juce::String (frames) + " modules, " + juce::String (banked) + " with more than one bank, " + juce::String (knobTurns) + " knobs turned)"
+                         + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString ("; "))).toRawUTF8());
+        }
+
+        {
+            // Two keyboards, two marks: the MiniLab follows the selection, the MPK is pinned to B.
+            EditorRig e ({}, &minilab);
+            e.p().setDeviceRowForTest (1, &mpk, SP::kPinB, "MPK mini IV DAW Port");
+            e.s.block();
+            e.tick();
+            ControllerHands lab { e, minilab, 0 }, pinned { e, mpk, 1 };
+            const juce::String bp (Modules::kLayerBPrefix);
+            auto view = [&e] (int focus)
+            {
+                setParam (e.p(), ID::layerFocus, (float) focus);
+                e.tick();
+                EditorDriver::pump (120);
+                e.tick();
+            };
+            auto markOf = [&e] (int layer) { const auto s = e.p().getControllerSelection (layer); return s.valid && s.active ? s.entryId : juce::String ("-"); };
+            // The first control of a frame that is a knob, and the hardware knob that reaches it.
+            auto firstKnob = [] (rack::ModuleFrame* f, juce::String& id) -> int
+            {
+                if (f != nullptr)
+                {
+                    const auto controls = f->countableControls();
+                    for (size_t i = 0; i < controls.size() && i < (size_t) CP::kBankSize; ++i)
+                        if (controls[i].kind == rack::CountableControl::Kind::Knob && (! controls[i].active || controls[i].active()))
+                        {
+                            id = controls[i].paramId;
+                            return (int) i + 1;
+                        }
+                }
+                return 0;
+            };
+
+            view (1);                                              // the selection on B: a press marks for B
+            auto* filterB = e.frame (bp + "filter");
+            const bool filterBShown = filterB != nullptr && filterB->isShowing();
+            if (filterBShown) e.hands->click (filterB->titleForTest());
+            juce::String filterIdB;
+            const int filterKnob = firstKnob (filterB, filterIdB);
+            view (0);                                              // back on A: a press marks for A
+            auto* osc = e.frame ("osc1");
+            if (osc != nullptr && markOf (0) != "osc1") e.hands->click (osc->titleForTest());
+            e.tick();
+            juce::String oscId;
+            const int oscKnob = firstKnob (osc, oscId);
+            const juce::String filterIdA = filterIdB.startsWith (bp) ? filterIdB.substring (bp.length()) : juce::String();
+            const bool twoMarks = filterBShown && markOf (0) == "osc1" && markOf (1) == "filter" && osc != nullptr && (osc->controllerMarksForTest() & 1) != 0;
+
+            auto& apvts = e.p().getAPVTS();
+            auto ready = oscKnob > 0 && filterKnob > 0 && filterIdA.isNotEmpty() && apvts.getParameter (oscId) != nullptr
+                      && apvts.getParameter (filterIdA) != nullptr && apvts.getParameter (filterIdB) != nullptr;
+            // Which of the three parameters a knob's full turn moves: "100" = OSC 1's, "010" = FILTER A's, "001" = FILTER B's.
+            auto sweep = [&] (ControllerHands& h, int knobNumber)
+            {
+                const auto* knob = h.find (CP::Kind::Module, knobNumber);
+                if (! ready || knob == nullptr)
+                    return juce::String ("?");
+                const juce::String ids[] = { oscId, filterIdA, filterIdB };
+                float before[3], left[3], right[3];
+                for (int i = 0; i < 3; ++i) before[i] = apvts.getParameter (ids[i])->getValue();
+                h.turn (*knob, false);
+                for (int i = 0; i < 3; ++i) left[i] = apvts.getParameter (ids[i])->getValue();
+                h.turn (*knob, true);
+                for (int i = 0; i < 3; ++i) right[i] = apvts.getParameter (ids[i])->getValue();
+                const int focus = e.p().getLayerFocus();
+                setParam (e.p(), ID::layerFocus, 0.0f);            // put back with the selection on A: nothing mirrors
+                for (int i = 0; i < 3; ++i) apvts.getParameter (ids[i])->setValueNotifyingHost (before[i]);
+                setParam (e.p(), ID::layerFocus, (float) focus);
+                return bits ({ left[0] != right[0], left[1] != right[1], left[2] != right[2] });
+            };
+            const auto labOnA    = sweep (lab, oscKnob);           // the following keyboard: A's mark, OSC 1
+            const auto pinnedOnA = sweep (pinned, filterKnob);     // the pinned one: B's mark, FILTER B - while A is selected
+            expect (twoMarks && labOnA == "100" && pinnedOnA == "001",
+                    (juce::String ("two keyboards, two marks: with A selected the following keyboard's knob moves OSC 1 (A's mark), the pinned-B keyboard's knob FILTER on layer B (B's mark) and nothing of A")
+                         + " (marks '" + markOf (0) + "', '" + markOf (1) + "'; moved " + labOnA + ", " + pinnedOnA + ")").toRawUTF8());
+
+            view (2);                                              // A+B: linked editing must not carry the pinned knob to A
+            const auto pinnedInBoth = sweep (pinned, filterKnob);
+            view (1);                                              // the selection on B: the following keyboard is on B's mark now
+            const auto labOnB    = sweep (lab, filterKnob);
+            const auto pinnedOnB = sweep (pinned, filterKnob);
+            view (0);
+            expect (pinnedInBoth == "001" && labOnB == "001" && pinnedOnB == "001",
+                    (juce::String ("a pinned keyboard's knobs stay on its layer: in A+B the pinned-B knob moves B only; with B selected the following keyboard's knob is on B's mark too")
+                         + " (moved " + pinnedInBoth + ", " + labOnB + ", " + pinnedOnB + ")").toRawUTF8());
+        }
+    }
+
     void editorRoutingChecks()
     {
         using namespace Parameters;
@@ -12746,6 +13276,8 @@ int main (int argc, char* argv[])
         editorKeyChecks();
         editorClickChecks();
         editorDialogChecks();
+        editorLayoutChecks();
+        editorControllerChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

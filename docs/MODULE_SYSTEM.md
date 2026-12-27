@@ -188,7 +188,7 @@ ModuleSpec ──makeModuleDescriptor()──► rack::ModuleDescriptor ──Ra
 | `Combo` | `paramId, label, items` = static `StringArray` **or** provider `function<StringArray()>` (dynamic), `indexIsValue` — writes the item index straight to the param, bypassing `ComboBoxParameterAttachment` (whose `index/(numItems−1)` mapping breaks for a varying item count); such combos are re-synced param→combo by the frame timer. Spans 2 layout slots. |
 | `Toggle` | `paramId, label`. |
 | `Action` | button; `label, onClick, refreshes` (list of combo param-IDs to re-poll afterwards). |
-| `FileAction` | async `juce::FileChooser` button; `label, onChoose(File), refreshes, startFolder, wildcard`. |
+| `FileAction` | file-dialog button (asked through `UI/Dialogs.h`); `label, onChoose(File), refreshes, startFolder, wildcard, pickDirectory, rememberKey, slots` — `slots` (default 1) is the number of grid cells the button spans: a word that does not fit a one-cell button on one line takes two (`LOAD WAV`, `FOLDER`); the selftest's layout check fails a squeezed or two-line word. |
 | `Caption` | static text (named to avoid the `juce::Label` clash). |
 | `Display` | `component*` (**non-owning** — the editor owns lifetime, AD-5) + `slots` span. |
 

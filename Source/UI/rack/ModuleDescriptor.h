@@ -26,7 +26,7 @@ namespace rack
     //   (e.g. W3H1) here as ONE new case for the size-tuning pass.
     // A name ending in U{n} states the GRID HEIGHT in quarter units instead of content rows — the
     // two are separate since Story 7.4 (W28U6 = 28 columns, 2 content rows, 6 quarters = 176 px).
-    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7, W10U7 };
+    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7, W10U7, W5U7 };
     enum class ModuleType { Generator, Modulator, Processor };       // identity / colour tag
     // For live LFO rings (AD-8): the ring target IS the modulation target. Single source of truth
     // is ModTargets.h; ModTarget::Off means "no ring on this knob" (== LFOTarget::Off).
@@ -265,6 +265,10 @@ namespace rack
                                                   // SAMPLER's LOAD and FOLDER share one key.
                                                   // Shift + click opens in startFolder instead, and
                                                   // Shift + reset of the module forgets the key.
+        int slots = 1;                            // grid slots the button spans. A word that does not fit a
+                                                  // one-slot button on one line takes two (LOAD WAV, FOLDER):
+                                                  // the layout check fails a squeezed or two-line word, and
+                                                  // the font is never the remedy (Story 9.6).
     };
 
     struct Caption   // static text (AD-4 "Label"); named Caption to avoid clashing with juce::Label
@@ -564,7 +568,10 @@ namespace rack
             case SizeClass::W30U7: return { 30, 2,  7, 72, KnobSize::Small };
             case SizeClass::W20U7: return { 20, 2,  7, 40, KnobSize::Small };   // STEP SEQ, PERC (until 16.2)
             case SizeClass::W24U7: return { 24, 2,  7, 48, KnobSize::Small };   // PERC since 16.2: the 48-step grid packs denser than knobs, so it needs four columns less than STEP SEQ — and W24 pairs with ARP (W6) into one full row
-            case SizeClass::W4U7:  return {  4, 2,  7, 12, KnobSize::Small };   // ADSR (knobs + curve)
+            case SizeClass::W4U7:  return {  4, 2,  7, 12, KnobSize::Small };   // ADSR (knobs + curve) until 9.6
+            // ENVELOPE since Story 9.6: its title 'ENVELOPE - ADSR' was squeezed at four columns and cut
+            // in A+B, where the A | B pair takes its share of the title bar.
+            case SizeClass::W5U7:  return {  5, 2,  7, 12, KnobSize::Small };
             // OSC 1-3 unfolded (21.12): the knob row plus the wave view. Capacity as elementSlots counts
             // it: 9 controls (the WAVE combo counts 1 here) + the 10-slot display = 19 of 20.
             case SizeClass::W8U7:  return {  8, 2,  7, 20, KnobSize::Small };
@@ -588,6 +595,8 @@ namespace rack
             jassert (d->slots > 0);   // a Display must claim >=1 slot (default 0 is a setup bug)
             return d->slots;
         }
+        if (auto* fa = std::get_if<FileAction> (&e))
+            return juce::jmax (1, fa->slots);
         return 1;
     }
 

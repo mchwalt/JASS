@@ -316,6 +316,10 @@ namespace rack
                     p.cols = s.cols; p.units = s.heightUnits;
                 }
             relayout();
+            // The rack's height keeps the room for every display unfolded (layout), so this refit
+            // finds the height it had. It is the net below that rule: a mix of folded and unfolded
+            // displays that packs taller than all of them unfolded still gets a window that holds it.
+            if (onLayoutChanged) onLayoutChanged();
         };
         // Placement uses the GRID height (quarter units), never the content-row count — those are
         // two different numbers since Story 7.4 and conflating them is what kept a module from
@@ -448,6 +452,10 @@ namespace rack
                     p.cols = s.cols; p.units = s.heightUnits;
                 }
             relayout();
+            // The rack's height keeps the room for every display unfolded (layout), so this refit
+            // finds the height it had. It is the net below that rule: a mix of folded and unfolded
+            // displays that packs taller than all of them unfolded still gets a window that holds it.
+            if (onLayoutChanged) onLayoutChanged();
         };
         const auto spec = sizeClassSpec (f->effectiveSizeClass());
         bool alignR = false;
@@ -1190,7 +1198,13 @@ namespace rack
 
             // ...and it is as tall as the tallest packing of the three views (A, B, A+B), so every
             // zone below starts at the same y in each — only a zone's CONTENT changes on a switch.
-            const int rowsUsed = std::max ({ maxRowUsed + 1, zoneRowsIn (zone, 0), zoneRowsIn (zone, 1), zoneRowsIn (zone, 2) });
+            // ...and as tall as each view needs with every display unfolded (WAVE, CURVE): the room a
+            // fold can take is kept, so a click on a fold moves the modules and never the window
+            // (maintainer 2026-12-27: a window that pumps is a no-go). Before Story 9.6 only the fit
+            // SCALE knew the unfolded case, the height did not, and with a full rack an unfolded
+            // display pushed the lowest row out of the window.
+            const int rowsUsed = std::max ({ maxRowUsed + 1, zoneRowsIn (zone, 0), zoneRowsIn (zone, 1), zoneRowsIn (zone, 2),
+                                             zoneRowsIn (zone, 0, true), zoneRowsIn (zone, 1, true), zoneRowsIn (zone, 2, true) });
             if (rowsUsed > 0)
                 y = zoneTopY + rowsUsed * kHu + (rowsUsed - 1) * kGutter;
             y += kGutter;   // gap before the next zone
@@ -1274,7 +1288,7 @@ namespace rack
         for (const auto& p : placedB) apply (p.id, true, p.frame);
     }
 
-    int Rack::zoneRowsIn (Zone zone, int view) const
+    int Rack::zoneRowsIn (Zone zone, int view, bool unfolded) const
     {
         // The same first-fit packing as layout(), for one view's visible modules of one zone,
         // counting rows only (no bounds, no alignment shift — that is horizontal). In A+B a module
@@ -1296,7 +1310,12 @@ namespace rack
         {
             const auto* pl = placedIn (e->id, frameLayerB (*e));
             if (pl == nullptr || pl->frame == nullptr) continue;
-            const int fcols = juce::jmin (pl->cols, cols), funits = pl->units;
+            int fcols = juce::jmin (pl->cols, cols), funits = pl->units;
+            if (unfolded && pl->frame->effectiveSizeClass() != pl->frame->maxSizeClass())
+            {
+                const auto full = sizeClassSpec (pl->frame->maxSizeClass());
+                fcols = juce::jmin (full.cols, cols); funits = full.heightUnits;
+            }
             auto fits = [&] (int r, int c)
             {
                 for (int rr = r; rr < r + funits; ++rr)

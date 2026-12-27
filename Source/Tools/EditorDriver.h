@@ -167,4 +167,63 @@ namespace EditorDriver
                 return b;
         return nullptr;
     }
+
+    // ---- Stage C: does a text fit where it is drawn ------------------------------------------------
+    // The instrument's look and feel draws neither a button's word nor a label itself, so JUCE's stock
+    // code decides, and this copies what it measures with. PINNED TO JUCE 9.0.5 - an update of JUCE
+    // re-reads these three places:
+    //   LookAndFeel_V2::drawButtonText        juce_LookAndFeel_V2.cpp:271-291   font from getTextButtonFont
+    //                                         (V4: min (16, 0.6 x height)), an indent left and right of
+    //                                         min (0.6 x font height, 2 + corner / 2), then drawFittedText
+    //                                         on two lines
+    //   LookAndFeel_V2::drawLabel             juce_LookAndFeel_V2.cpp:1354-1380 the label less its border,
+    //                                         drawFittedText on as many lines as its height holds
+    //   LookAndFeel_V4::positionComboBoxText  juce_LookAndFeel_V4.cpp:951-958   a combo's text is a label
+    //                                         at (1, 1, width - 30, height - 2)
+    // drawFittedText (juce_GlyphArrangement.cpp:269-330) leaves a line alone that fits, squeezes one
+    // that does not down to a minimum scale (0.7; a label may name its own), and beyond that wraps it
+    // or cuts it.
+    struct TextFit
+    {
+        float needed = 0.0f, available = 0.0f, squeezeTo = 0.7f;
+        bool fits() const noexcept     { return needed <= available; }                  // on one line, as written
+        bool squeezed() const noexcept { return ! fits() && needed * squeezeTo < available; }
+        bool cut() const noexcept      { return ! fits() && ! squeezed(); }             // a second line, or dots
+    };
+    inline float textWidth (const juce::Font& f, const juce::String& text)
+    {
+        return juce::GlyphArrangement::getStringWidth (f, text.trim());
+    }
+    inline TextFit buttonTextFit (juce::TextButton& b)
+    {
+        const auto font = b.getLookAndFeel().getTextButtonFont (b, b.getHeight());
+        const int cornerSize = juce::jmin (b.getHeight(), b.getWidth()) / 2;
+        const int fontHeight = juce::roundToInt (font.getHeight() * 0.6f);
+        const int left  = juce::jmin (fontHeight, 2 + cornerSize / (b.isConnectedOnLeft() ? 4 : 2));
+        const int right = juce::jmin (fontHeight, 2 + cornerSize / (b.isConnectedOnRight() ? 4 : 2));
+        return { textWidth (font, b.getButtonText()), (float) (b.getWidth() - left - right),
+                 juce::Font::getDefaultMinimumHorizontalScaleFactor() };
+    }
+    // How many lines the label's height holds (a caption: one; a text that fills a cell: several).
+    inline int labelLines (juce::Label& l)
+    {
+        const auto font = l.getLookAndFeel().getLabelFont (l);
+        const auto area = l.getLookAndFeel().getLabelBorderSize (l).subtractedFrom (l.getLocalBounds());
+        return juce::jmax (1, (int) ((float) area.getHeight() / font.getHeight()));
+    }
+    inline TextFit labelTextFit (juce::Label& l, const juce::String& text)
+    {
+        const auto font = l.getLookAndFeel().getLabelFont (l);
+        const auto area = l.getLookAndFeel().getLabelBorderSize (l).subtractedFrom (l.getLocalBounds());
+        const float own = l.getMinimumHorizontalScale();
+        return { textWidth (font, text), (float) area.getWidth(),
+                 own > 0.0f ? own : juce::Font::getDefaultMinimumHorizontalScaleFactor() };
+    }
+    inline TextFit comboItemFit (juce::ComboBox& box, const juce::String& item)
+    {
+        const juce::Label stock;   // the combo's text label is a plain juce::Label: its border is the stock one
+        return { textWidth (box.getLookAndFeel().getComboBoxFont (box), item),
+                 (float) (box.getWidth() - 30 - stock.getBorderSize().getLeftAndRight()),
+                 juce::Font::getDefaultMinimumHorizontalScaleFactor() };
+    }
 }

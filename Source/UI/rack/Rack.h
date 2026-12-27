@@ -221,6 +221,15 @@ namespace rack
         struct ControllerMark { bool shown = false; juce::String entryId; bool frameB = false; juce::String bankText; int bank = 0; };
         void setControllerMarks (const ControllerMark& a, const ControllerMark& b);
 
+        // JASS_Render --selftest only (Story 9.6, Stage C): the zone header bands of the last applied
+        // layout, top to bottom - a zone's modules lie between its band and the next one.
+        std::vector<juce::Rectangle<int>> zoneBandsForTest() const
+        {
+            std::vector<juce::Rectangle<int>> out;
+            for (const auto& z : zoneBands) out.push_back (z.bounds);
+            return out;
+        }
+
         // Total stacked height the current population needs at `width` — lets the
         // editor size/verify the fixed window without scrolling (AC4). Every zone is as tall as
         // the tallest of the views A, B and A+B, so switching never resizes the window (2026-11-19).
@@ -377,7 +386,7 @@ namespace rack
         juce::var layoutToVar() const;                  // model → JSON var
         void applyLayoutVar (const juce::var& v);       // JSON var → model (by id), then re-pack (no enable coupling)
         void splitLegacyVisibility (const std::vector<juce::String>& ids);   // pre-2026-11-19 data: one flag → per layer
-        int  zoneRowsIn (Zone zone, int view) const;     // rows a view's (0 A, 1 B, 2 A+B) visible modules fill in a zone
+        int  zoneRowsIn (Zone zone, int view, bool unfolded = false) const;   // rows a view's (0 A, 1 B, 2 A+B) visible modules fill in a zone; unfolded: every display at its full footprint
         bool isDefaultLayout() const;                   // model == captured defaults?
         void writeLayoutToState();                      // persist to apvts.state (or clear when default)
         static Zone zoneFromName (const juce::String& name);   // inverse of zoneName

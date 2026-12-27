@@ -89,7 +89,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
                                                PresetIO::samplesFolder(), juce::String (SampleMapping::kAudioWildcard) + ";*.sfz",
                                                /*pickDirectory*/ false, "sampler" } },
         rack::BodyElement { rack::FileAction { "FOLDER", importSource, { setId },
-                                               PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler" } } });
+                                               PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler", /*slots*/ 2 } } });
 
     auto currentSet = [setRaw = apvts->getRawParameterValue (setId)]
     {

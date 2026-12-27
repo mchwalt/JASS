@@ -64,6 +64,31 @@ one-off console harnesses (a test `.cpp` that includes a DSP header directly,
 compiled with `cl.exe` from a VS dev prompt) are the way to isolate "user
 hears nothing" from "code broken" for DSP work.
 
+**The selftest plays the instrument (Story 9.6).** `JASS_Render --selftest`
+builds the standalone on a folder of its own (a test root in the temp
+directory — the player's `%AppData%\JASS` is listed before and after and must
+be unchanged) and puts the editor into a window that is none
+(`Source/Tools/EditorDriver.h`). On that editor it
+
+- presses keys and clicks controls through JUCE's own event path,
+- answers every file dialog and message box at the one door
+  (`Source/UI/Dialogs.h` — a chooser or box made anywhere else is rejected by
+  the PR guard),
+- measures the layout of every module frame in the views A, B and A+B: a
+  button's word on one line, captions and combo items in their place, no two
+  parts on top of each other, every frame inside its zone
+  (`editorLayoutChecks`; an accepted misfit stands on the allow-list there
+  with its reason; the remedy for a real one is a wider module, never a
+  smaller font),
+- turns the knobs of the shipped controller profiles on the marked module.
+
+**The rule that follows from it:** an acceptance point "at the instrument" in
+a story names *why the selftest cannot check it*; without that reason it is a
+selftest check. Reasons that count: the sound, the feel, the real device (pad
+lights, a display, an encoder), a real system dialog, a modal desktop panel
+(MODULES), a DAW, the picture as a whole. "It is a click" or "it is a key" is
+not a reason.
+
 ---
 
 ## 2. CMake anatomy (`CMakeLists.txt` — the only CMake file)
@@ -875,7 +900,9 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
    header-defined struct's size or a `*Specs.h` (see gotchas).
 3. Before building: make sure `JASS.exe` isn't running
    (`Get-Process JASS`) — otherwise the link fails with LNK1104.
-4. Verify in the running app (no unit tests). Parameter/spec default changes:
+4. Verify by the selftest (`JASS_Render --selftest`; what a key, a click, a
+   dialog or the layout can show belongs there, see §1) and, for sound and
+   look, in the running app. Parameter/spec default changes:
    press RESET in the app — the auto-loaded LiveState otherwise masks new
    defaults.
 5. For VST3 testing: build `JASS_VST3.vcxproj`, copy the bundle to
