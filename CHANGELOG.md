@@ -32,10 +32,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   blue while the pattern runs and dim white while it stands, both dark while PERC is off. A profile
   you edited keeps its three pads as Record pads and has no STOP/PLAY pad until you add
   `@percPlayStop` or delete the file. Standalone only, as all controller functions.
-- **Demo preset Los Ninos is saved in the current format.** It was the last demo still in format
-  10 and was converted at every load. Nothing sounds different: the sound, the figure and the beat
-  are the ones it had; the file now carries the fields added since (all at their defaults), PERC's
-  eight tracks and the rack layout it was saved with, and it opens in the A+B view.
+- **Every demo preset is saved in the current format.** Los Ninos came first (2026-12-26, with the
+  remark that it was the last one still in format 10 - it was not: eleven others were, found on
+  2026-12-27 when the selftest's own folder showed them being converted at the first start).
+  Chaos Melody, DAF Beat, FX Motion, Grain Cloud, GrandPiano, Helikopter, Kopfkino, Matrix Demo,
+  Matrix Demo 2, Matrix Showcase and Sampler Demo follow. Nothing sounds different: a render of
+  each file before and after is bit-identical. The files now carry the fields added since (all at
+  their defaults) and keep the rack layout they were saved with; Los Ninos opens in the A+B view.
+  A fresh installation no longer converts and backs up half of its demos at the first start.
 
 ### Fixed
 - **LOAD MIDI / SAVE MIDI open in their own folder.** The four dialogs of STEP SEQ and PERC named
