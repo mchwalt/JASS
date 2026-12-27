@@ -3543,6 +3543,146 @@ namespace
     // until the off-screen editor (2.5) and the views (2.6) made the state readable from outside. The
     // Rig is the DAW path: the tick skips this routing there (hence the editor's ForTest entry), and
     // PERC's live recording is refused (hence allowPercRecordingForTest for the PERC half below).
+    // Story 9.6, Stage A: the STANDALONE instrument on the selftest's own folder. The hosted Rig
+    // above is the DAW path - HOLD, PLUCK by Space, the controllers' marks and the transport
+    // requests exist standalone only. What the standalone constructor does beyond the hosted one,
+    // and what this rig makes of it:
+    //   seedFactoryProfiles      runs, into the root's Controllers
+    //   convertOldPresets        runs, on the root's presets (the seeded demos are current since
+    //                            2026-12-27; the check plants a preset of an older format)
+    //   LiveState load           runs; the rig deletes LiveState / Settings / RackLayout first, so
+    //                            every rig starts as a first start - unless `restart` asks otherwise
+    //   1.5 s LiveState timer    started by JUCE, never fires here (no loop): liveStateTimerForTest
+    //   Keyboards, marks         read from the root's Settings (empty)
+    //   rescanControllers        sees no device (no StandalonePluginHolder in JASS_Render)
+    //   controllerPoll (30 Hz)   stopped right after construction; checks poll by seam
+    //   callAsync: 2nd LiveState load, onStateReloaded, startControlChannel
+    //                            drained right after construction, so it cannot fire in the middle
+    //                            of a later check; the root has no control.json, the channel stays off
+    //   MIDI out (pad lights, MPK screen)   forbidden process-wide, see main()
+    //   destructor               the closing LiveState save, into the root
+    struct StandaloneRig
+    {
+        std::unique_ptr<SynthyProcessor> p;
+        juce::AudioBuffer<float> buf { 2, kBlock };
+        // Everything queued on the message thread up to now runs; returns when the queue is empty.
+        static void drain()
+        {
+            juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
+            juce::MessageManager::getInstance()->runDispatchLoop();
+        }
+        explicit StandaloneRig (bool restart = false)
+        {
+            if (! restart)
+                for (const char* name : { "LiveState.jass", "Settings.json", "RackLayout.json" })
+                    PresetIO::jassFolder().getChildFile (name).deleteFile();
+            // A processor takes its wrapper type from JUCE's "type of the next new plugin" (thread-local,
+            // copied in the AudioProcessor constructor) - not from PluginHostType's static, which the
+            // hosted Rig sets and which only JUCE's own wrapper code reads. Both are set back at once.
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Standalone;
+            p = std::make_unique<SynthyProcessor>();
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+            juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
+            p->stopControllerPollForTest();
+            drain();
+            p->setRateAndBufferSizeDetails (kSampleRate, kBlock);
+            p->prepareToPlay (kSampleRate, kBlock);
+        }
+        void block()
+        {
+            juce::MidiBuffer m;
+            buf.clear();
+            p->processBlock (buf, m);
+        }
+    };
+
+    void standaloneRigChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        std::cout << "The standalone rig on the selftest's own folder (9.6)" << std::endl;
+        auto versionOf = [] (const juce::File& f) { return (int) juce::JSON::parse (f.loadFileAsString()).getProperty ("FormatVersion", 1); };
+        auto presetFiles = [] { return PresetIO::presetsFolder().findChildFiles (juce::File::findFiles, false, "*.jass"); };
+        const auto backupDir = PresetIO::jassFolder().getChildFile ("PresetsBackup");
+        auto backups = [&backupDir] { return backupDir.isDirectory() ? backupDir.findChildFiles (juce::File::findFiles, false).size() : 0; };
+
+        // A standalone start converts what is older than the current format. The shipped demos are all
+        // current (a fresh installation converts nothing - checked first), so one old preset is planted.
+        int oldSeeded = 0;
+        for (const auto& f : presetFiles()) oldSeeded += versionOf (f) < PresetIO::kFormatVersion ? 1 : 0;
+        expect (! presetFiles().isEmpty() && oldSeeded == 0, "the seeded demo presets are all in the current format");
+        const auto planted = PresetIO::presetsFolder().getChildFile ("Selftest Old Format.jass");
+        planted.replaceWithText ("{ \"FormatVersion\": 10, \"Name\": \"Selftest Old Format\" }");
+        const int backupsBefore = backups();
+        {
+            StandaloneRig s;
+            int oldAfter = 0;
+            for (const auto& f : presetFiles()) oldAfter += versionOf (f) < PresetIO::kFormatVersion ? 1 : 0;
+            expect (oldAfter == 0 && versionOf (planted) == PresetIO::kFormatVersion && backups() - backupsBefore == 1
+                        && backupDir.getChildFile (planted.getFileName()).existsAsFile(),
+                    "a standalone start converts a preset of an older format and keeps a backup of it, in the test root");
+            planted.deleteFile();
+            expect (! s.p->isHostedByDaw() && s.p->getControlPort() == 0,
+                    "the rig is a standalone; no control.json in the root, the control channel stays off");
+
+            // No LiveState: the instrument is the Init patch, whatever the conversion loaded on the way.
+            Rig hosted;   // also: the wrapper type is the hosted one again for every later Rig
+            const auto& a = s.p->getParameters();
+            const auto& b = hosted.p->getParameters();
+            int differ = 0;
+            for (int i = 0; i < a.size() && i < b.size(); ++i)
+                differ += std::abs (a[i]->getValue() - b[i]->getValue()) > 1.0e-6f ? 1 : 0;
+            expect (a.size() == b.size() && differ == 0 && ! s.p->isSeqLatched() && hosted.p->isHostedByDaw(),
+                    "no LiveState: the standalone starts as the Init patch, no figure latched; a Rig built after it is hosted again");
+
+            // The LiveState timer: a changed state is saved by the next tick, into the root.
+            const auto live = PresetIO::liveStateFile();
+            const bool noneYet = ! live.existsAsFile();
+            s.p->liveStateTimerForTest();
+            const bool cleanWritesNothing = ! live.existsAsFile();
+            s.p->getAPVTS().state.setProperty ("SelftestTouch", 1, nullptr);   // any change of the state tree marks it dirty
+            s.p->liveStateTimerForTest();
+            expect (noneYet && cleanWritesNothing && live.existsAsFile() && live.isAChildOf (PresetIO::appDataRootForTest()),
+                    "the LiveState timer: nothing while the state is clean, the file in the test root after a change");
+
+            // No MIDI output, also with a profile that wants one (the pad lights' port, the MPK's screen).
+            std::vector<CP::Profile> shipped;
+            for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+            {
+                int size = 0;
+                const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+                CP::Profile pr;
+                if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", nullptr, pr))
+                    shipped.push_back (pr);
+            }
+            const CP::Profile* minilab = nullptr; const CP::Profile* mpk = nullptr;
+            for (const auto& pr : shipped) { if (pr.name == "MiniLab 3") minilab = &pr; if (pr.name == "MPK Mini IV") mpk = &pr; }
+            if (minilab != nullptr && mpk != nullptr)
+            {
+                s.p->setDeviceRowForTest (0, minilab, SynthyProcessor::kFollow, "Minilab3 MIDI");
+                s.p->setDeviceRowForTest (1, mpk, SynthyProcessor::kFollow, "MPK mini IV DAW Port");
+                for (int i = 0; i < 61; ++i) s.p->pollControllersForTest();   // 60 ticks = the retry that opens a missing port
+                expect (SynthyProcessor::midiOutForbiddenForTest() && ! s.p->padLedPortOpenForTest() && ! s.p->mpkFeedOpensForTest(),
+                        "a standalone rig with the MiniLab 3 and the MPK Mini IV on rows opens no MIDI output, after 61 polls");
+            }
+            else
+                expect (false, "standalone rig: the MiniLab 3 and MPK Mini IV profiles are shipped");
+        }
+
+        // The closing save carries the patterns (2026-12-25: the hooks were gone before the last save,
+        // a regular quit wrote empty grids), and a restart finds them.
+        {
+            { StandaloneRig s; s.p->getPatterns().perc.set (2, 5, true); s.p->getPatterns().steps[1].clear(); }
+            bool fresh = false;
+            { StandaloneRig again (true); fresh = again.p->getPatterns().perc.get (2, 5); }
+            bool cleared = true;
+            { StandaloneRig clean; cleared = ! clean.p->getPatterns().perc.get (2, 5); }
+            expect (fresh && cleared,
+                    "quit and restart: the PERC hit set before the quit is back from the root's LiveState; a rig that does not restart starts without it");
+        }
+    }
+
     void editorRoutingChecks()
     {
         using namespace Parameters;
@@ -10449,15 +10589,12 @@ namespace
                 for (const auto& row : *arr)
                     pinnedRow = pinnedRow || ((int) row["slot"] == 2 && row["layer"].toString() == "B" && (bool) row["enabled"]);
             expect (d.isArray() && d.size() >= 3 && pinnedRow, "describeDevices: the keyboard pinned to B reports layer 'B' and its slot 2");
-            // A key of its own (the player's Settings.json keeps everything else; created and gone again).
-            const bool hadFile = PresetIO::settingsFile().existsAsFile();
+            // In the selftest's own Settings.json (9.6: the test root, no longer the player's file).
             PresetIO::setSetting ("SelftestRemovedKey", "2");
             const bool written = PresetIO::getSetting ("SelftestRemovedKey") == "2";
             PresetIO::removeSetting ("SelftestRemovedKey");
             expect (written && PresetIO::getSetting ("SelftestRemovedKey").isEmpty() && PresetIO::settingsFile().existsAsFile(),
                     "removeSetting drops the key, the file stays");
-            if (! hadFile)
-                PresetIO::settingsFile().deleteFile();
             juce::ignoreUnused (ch2);
         }
     }
@@ -11730,6 +11867,7 @@ namespace
 
 int main (int argc, char* argv[])
 {
+    SynthyProcessor::midiOutForbiddenForTest() = true;   // 9.6: no selftest, render or dump opens a MIDI output
     // Story 2.5, Stage 0: every descriptor the editor hands the rack, as text, in call order. The
     // editor is built off screen on a processor no device plays (the HOSTED set: no REC, no HOLD -
     // those exist standalone only). Nothing is written to the player's JASS folder in AppData.
@@ -11817,7 +11955,27 @@ int main (int argc, char* argv[])
     if (argc >= 2 && juce::String (argv[1]) == "--selftest")
     {
         juce::ScopedJuceInitialiser_GUI juceInit;
-        PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in the player's PresetsBackup
+        // Story 9.6, Stage A: the selftest lives in a folder of its own. Set before the first
+        // processor (the stores are process statics); a fixed name, wiped at the start, so an
+        // aborted run leaves one stale copy and not one per run. The player's folder is listed
+        // before and after - built without jassFolder(), which now answers the root.
+        const auto realJass = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("JASS");
+        auto listing = [] (const juce::File& dir)
+        {
+            juce::StringArray rows;
+            if (dir.isDirectory())
+                for (const auto& f : dir.findChildFiles (juce::File::findFiles, true))
+                    rows.add (f.getRelativePathFrom (dir) + "|" + juce::String (f.getSize()) + "|" + juce::String (f.getLastModificationTime().toMilliseconds()));
+            rows.sort (false);
+            return rows;
+        };
+        const bool realExisted = realJass.isDirectory();
+        const auto realBefore  = listing (realJass);
+        const auto testRoot = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("JASS_selftest_root");
+        testRoot.deleteRecursively();
+        testRoot.createDirectory();
+        PresetIO::appDataRootForTest() = testRoot;
+        PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in PresetsBackup
         routerChecks();
         processorChecks();
         bendChecks();
@@ -11848,7 +12006,21 @@ int main (int argc, char* argv[])
         genericPathChecks();
         sequencerViewChecks();
         editorRoutingChecks();
+        standaloneRigChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
+        {
+            std::cout << "The player's AppData (9.6)" << std::endl;
+            expect (PresetIO::jassFolder().isAChildOf (testRoot), "the selftest's JASS folder is the test root's");
+            const auto realAfter = listing (realJass);
+            juce::StringArray changed;
+            for (const auto& row : realAfter)  if (! realBefore.contains (row)) changed.addIfNotAlreadyThere (row.upToFirstOccurrenceOf ("|", false, false));
+            for (const auto& row : realBefore) if (! realAfter.contains (row))  changed.addIfNotAlreadyThere (row.upToFirstOccurrenceOf ("|", false, false));
+            if (! changed.isEmpty())
+                std::cout << "        changed: " << changed.joinIntoString (", ").substring (0, 400) << "  (a running JASS saves LiveState - close it for this check)" << std::endl;
+            expect (changed.isEmpty() && realJass.isDirectory() == realExisted,
+                    "the player's JASS folder in AppData is as it was: same files, sizes and times (and still absent where it was absent)");
+            testRoot.deleteRecursively();   // the root STAYS set (a late write must never reach the player's folder); what is still open stays until the next run wipes it
+        }
         std::cout << (fails == 0 ? "selftest: all passed" : "selftest: FAILED") << std::endl;
         return fails == 0 ? 0 : 4;
     }

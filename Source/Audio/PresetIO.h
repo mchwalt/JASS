@@ -67,11 +67,28 @@ namespace PresetIO
                                         // v4 = LFO built-in target folded into matrix slots.
                                         // v3 = nested-per-module. v<3 = flat (legacy).
 
+    // Where the JASS folder lives: the user's roaming AppData - or a test root (Story 9.6).
+    // JASS_Render --selftest sets one ONCE, before the first processor exists (the sample and
+    // wavetable stores are process statics that fill from here), so a selftest run reads and writes
+    // a folder of its own and leaves the player's presets, settings and LiveState alone. Nothing
+    // else may set it: the app, a render and the VST3 always use the real folder.
+    inline juce::File& appDataRootForTest()
+    {
+        static juce::File root;
+        return root;
+    }
+
+    inline juce::File appDataRoot()
+    {
+        const auto& test = appDataRootForTest();
+        return test != juce::File() ? test
+                                    : juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+    }
+
     // App-data root: %AppData%\Roaming\JASS (renamed from "Synthy" after the C# break).
     inline juce::File jassFolder()
     {
-        auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                       .getChildFile("JASS");
+        auto dir = appDataRoot().getChildFile("JASS");
         dir.createDirectory();
         return dir;
     }
@@ -83,7 +100,7 @@ namespace PresetIO
     // left untouched as a safety copy.
     inline void migrateLegacyAppData()
     {
-        auto root   = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+        auto root   = appDataRoot();   // the same root as jassFolder(): a test root has no Synthy folder
         auto oldDir = root.getChildFile("Synthy");
         auto newDir = root.getChildFile("JASS");
         if (newDir.exists() || ! oldDir.isDirectory())

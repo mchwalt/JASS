@@ -621,6 +621,14 @@ public:
     bool padsDroppedForTest (int slot) const noexcept { return devCap[(size_t) slot].padsDropped.load(); }
     int  mpkFeedSlotForTest() const { return mpkSlot(); }
     bool mpkFeedOpensForTest() { updateMpkPort(); return mpkOut != nullptr; }
+    // Story 9.6 - the standalone rig of JASS_Render --selftest. JASS_Render sets the switch before
+    // any processor exists: no selftest, render or dump ever opens a MIDI output, also not as a
+    // standalone (the pad lights' and the MPK screen's ports are real devices on the player's desk;
+    // until 9.6 only the wrapper type kept JASS_Render out).
+    static bool& midiOutForbiddenForTest() noexcept { static bool forbidden = false; return forbidden; }
+    bool padLedPortOpenForTest() const noexcept { return padLedOut != nullptr; }
+    void liveStateTimerForTest()     { timerCallback(); }            // the 1.5 s timer's tick: nothing pumps a loop in a selftest
+    void stopControllerPollForTest() { controllerPoll.stopTimer(); } // the checks poll by pollControllersForTest
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
 
     // Story 19.1 - the control channel (standalone only; %AppData%\JASS\control.json names the port).

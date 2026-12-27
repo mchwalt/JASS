@@ -4898,8 +4898,8 @@ bool SynthyProcessor::padLightsWanted() const
 
 void SynthyProcessor::updatePadLedPort()
 {
-    if (wrapperType != wrapperType_Standalone)
-        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    if (wrapperType != wrapperType_Standalone || midiOutForbiddenForTest())
+        return;   // never MIDI out in a DAW, and never from JASS_Render (9.6: also not from its standalone rig)
     const int painter = padLedSlot();
     padLedSlotRT.store (painter);
     const auto* profile = deviceProfile (painter);
@@ -5203,8 +5203,8 @@ int SynthyProcessor::mpkSlot() const
 // input first). Opening switches the device to DAW mode and takes its screen (next paint).
 void SynthyProcessor::updateMpkPort()
 {
-    if (wrapperType != wrapperType_Standalone)
-        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    if (wrapperType != wrapperType_Standalone || midiOutForbiddenForTest())
+        return;   // never MIDI out in a DAW, and never from JASS_Render (9.6: also not from its standalone rig)
     const int slot = mpkSlot();
     const auto* profile = deviceProfile (slot);
     const auto outputs = juce::MidiOutput::getAvailableDevices();
