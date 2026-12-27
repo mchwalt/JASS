@@ -627,6 +627,8 @@ public:
     // until 9.6 only the wrapper type kept JASS_Render out).
     static bool& midiOutForbiddenForTest() noexcept { static bool forbidden = false; return forbidden; }
     bool padLedPortOpenForTest() const noexcept { return padLedOut != nullptr; }
+    bool pluckRequestedForTest() const noexcept { return pluckRequested.load(); }   // PLUCK pressed, not yet taken by a block
+    void stopLiveStateTimerForTest() { stopTimer(); }                // ...which is why the real timer is stopped: a pumped loop would let it fire in the middle of a check
     void liveStateTimerForTest()     { timerCallback(); }            // the 1.5 s timer's tick: nothing pumps a loop in a selftest
     void stopControllerPollForTest() { controllerPoll.stopTimer(); } // the checks poll by pollControllersForTest
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below

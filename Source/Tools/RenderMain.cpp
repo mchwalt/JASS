@@ -49,6 +49,7 @@
 #include "../Control/ControlChannel.h"      // Story 19.1: controlChecks
 #include "../Control/ControlCommands.h"
 #include "../UI/PluginEditor.h"          // Story 21.12: OscWaveDisplay (the wave view's feed mapping)
+#include "EditorDriver.h"                // Story 9.6: the selftest plays the editor
 
 namespace
 {
@@ -280,6 +281,14 @@ namespace
     {
         std::cout << (ok ? "  ok    " : "  FAIL  ") << what << std::endl;
         if (! ok) ++fails;
+    }
+
+    // "1011": which parts of a combined check held - printed behind its text, so a FAIL names its part.
+    juce::String bits (std::initializer_list<bool> parts)
+    {
+        juce::String out;
+        for (const bool b : parts) out << (b ? "1" : "0");
+        return out;
     }
 
     void routerChecks()
@@ -3552,7 +3561,7 @@ namespace
     //                            2026-12-27; the check plants a preset of an older format)
     //   LiveState load           runs; the rig deletes LiveState / Settings / RackLayout first, so
     //                            every rig starts as a first start - unless `restart` asks otherwise
-    //   1.5 s LiveState timer    started by JUCE, never fires here (no loop): liveStateTimerForTest
+    //   1.5 s LiveState timer    stopped right after construction (Stage B pumps the loop); checks tick by liveStateTimerForTest
     //   Keyboards, marks         read from the root's Settings (empty)
     //   rescanControllers        sees no device (no StandalonePluginHolder in JASS_Render)
     //   controllerPoll (30 Hz)   stopped right after construction; checks poll by seam
@@ -3566,11 +3575,11 @@ namespace
         std::unique_ptr<SynthyProcessor> p;
         juce::AudioBuffer<float> buf { 2, kBlock };
         // Everything queued on the message thread up to now runs; returns when the queue is empty.
-        static void drain()
-        {
-            juce::MessageManager::callAsync ([] { juce::MessageManager::getInstance()->stopDispatchLoop(); });
-            juce::MessageManager::getInstance()->runDispatchLoop();
-        }
+        // Not MessageManager's stopDispatchLoop / runDispatchLoop: after one stop JUCE posts no
+        // message ever again in this process (MessageBase::post gives up once a quit was posted) and
+        // the loop returns at once - Stage A's first drain was the only one that ran (found by
+        // Stage B's spike: no timer fired).
+        static void drain() { EditorDriver::pump(); }
         explicit StandaloneRig (bool restart = false)
         {
             if (! restart)
@@ -3585,6 +3594,7 @@ namespace
             juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
             juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
             p->stopControllerPollForTest();
+            p->stopLiveStateTimerForTest();
             drain();
             p->setRateAndBufferSizeDetails (kSampleRate, kBlock);
             p->prepareToPlay (kSampleRate, kBlock);
@@ -3638,13 +3648,20 @@ namespace
 
             // The LiveState timer: a changed state is saved by the next tick, into the root.
             const auto live = PresetIO::liveStateFile();
+            // A start leaves the state dirty (the constructor's second, posted load), so the first tick
+            // saves - the "1.5 s after the start" write the player's folder knows. From then on: nothing
+            // while the state is clean, the file after a change.
             const bool noneYet = ! live.existsAsFile();
+            s.p->liveStateTimerForTest();
+            const bool startSaves = live.existsAsFile();
+            live.deleteFile();
             s.p->liveStateTimerForTest();
             const bool cleanWritesNothing = ! live.existsAsFile();
             s.p->getAPVTS().state.setProperty ("SelftestTouch", 1, nullptr);   // any change of the state tree marks it dirty
             s.p->liveStateTimerForTest();
-            expect (noneYet && cleanWritesNothing && live.existsAsFile() && live.isAChildOf (PresetIO::appDataRootForTest()),
-                    "the LiveState timer: nothing while the state is clean, the file in the test root after a change");
+            expect (noneYet && startSaves && cleanWritesNothing && live.existsAsFile() && live.isAChildOf (PresetIO::appDataRootForTest()),
+                    (juce::String ("the LiveState timer: the first tick after a start saves, then nothing while the state is clean, the file in the test root after a change (")
+                         + bits ({ noneYet, startSaves, cleanWritesNothing }) + ")").toRawUTF8());
 
             // No MIDI output, also with a profile that wants one (the pad lights' port, the MPK's screen).
             std::vector<CP::Profile> shipped;
@@ -3680,6 +3697,720 @@ namespace
             { StandaloneRig clean; cleared = ! clean.p->getPatterns().perc.get (2, 5); }
             expect (fresh && cleared,
                     "quit and restart: the PERC hit set before the quit is back from the root's LiveState; a rig that does not restart starts without it");
+        }
+    }
+
+    // Story 9.6, Stage B: the standalone instrument with its editor in the headless window
+    // (EditorDriver.h) - mouse and keys enter at the window's peer, the machine's key state is the
+    // rig's (SynthyEditor::KeyState), dialogs and boxes are answered at the door (Dialogs.h).
+    struct EditorRig
+    {
+        struct Keys { std::set<int> down; bool shift = false; bool foreground = true; };
+        StandaloneRig s;
+        std::shared_ptr<Keys> keys = std::make_shared<Keys>();
+        std::unique_ptr<SynthyEditor> editor;
+        std::unique_ptr<EditorDriver::HeadlessWindow> window;
+        std::unique_ptr<EditorDriver::Hands> hands;
+
+        explicit EditorRig (std::initializer_list<const char*> show = {}, const ControllerProfiles::Profile* controller = nullptr)
+        {
+            if (controller != nullptr)
+                s.p->setDeviceRowForTest (0, controller, SynthyProcessor::kFollow, "Minilab3 MIDI");
+            editor = std::make_unique<SynthyEditor> (*s.p);
+            SynthyEditor::KeyState ks;
+            ks.isDown     = [k = keys] (int code) { return k->down.count (code) != 0; };
+            ks.foreground = [k = keys] { return k->foreground; };
+            ks.shift      = [k = keys] { return k->shift; };
+            editor->setKeyStateForTest (std::move (ks));
+            for (auto* id : show) editor->rackForTest()->setModuleVisible (id, true);
+            window = std::make_unique<EditorDriver::HeadlessWindow> (*editor);
+            hands  = std::make_unique<EditorDriver::Hands> (*editor);
+            EditorDriver::pump();
+        }
+        ~EditorRig() { hands.reset(); window.reset(); editor.reset(); EditorDriver::pump(); }
+
+        SynthyProcessor& p()                              { return *s.p; }
+        rack::Rack& rack()                                { return *editor->rackForTest(); }
+        rack::ModuleFrame* frame (const juce::String& id) { return rack().moduleById (id); }
+        void tick (int times = 1)                         { for (int i = 0; i < times; ++i) editor->tickForTest(); }
+
+        juce::Button* button (const juce::String& moduleId, const juce::String& text)
+        {
+            auto* f = frame (moduleId);
+            return f != nullptr ? EditorDriver::buttonByText (*f, text) : nullptr;
+        }
+        // One of the editor's own buttons (SAVE, LOAD, DELETE, RESET ...) - not a module's.
+        juce::Button* ownButton (const juce::String& text)
+        {
+            for (auto* c : editor->getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->isShowing() && b->getButtonText() == text)
+                    return b;
+            return nullptr;
+        }
+        rack::ModuleFrame::ControlForTest control (const juce::String& moduleId, const juce::String& caption)
+        {
+            if (auto* f = frame (moduleId))
+                for (const auto& c : f->controlsForTest())
+                    if (c.caption == caption && c.widget != nullptr && c.widget->isShowing())
+                        return c;
+            return {};
+        }
+        // The slider of a cell that is showing now (a step cell holds two: pitch and the GATE row's).
+        juce::Slider* slider (const juce::String& moduleId, const juce::String& caption)
+        {
+            const auto c = control (moduleId, caption);
+            return dynamic_cast<juce::Slider*> (c.widget);
+        }
+        bool click (juce::Component* c, juce::ModifierKeys mods = {})
+        {
+            if (c == nullptr || ! c->isShowing()) return false;
+            hands->click (*c, mods);
+            return true;
+        }
+        bool click (const juce::String& moduleId, const juce::String& buttonText, juce::ModifierKeys mods = {}) { return click (button (moduleId, buttonText), mods); }
+
+        // A key goes down as on a machine: its state, the window's "a key changed", the key press.
+        bool keyDown (int code, juce::juce_wchar text = 0, juce::ModifierKeys mods = {})
+        {
+            keys->down.insert (code);
+            keys->shift = mods.isShiftDown();
+            if (auto* peer = hands->peer()) peer->handleKeyUpOrDown (true);
+            return hands->key (juce::KeyPress (code, mods, text));
+        }
+        bool keyRepeat (int code, juce::juce_wchar text = 0, juce::ModifierKeys mods = {}) { return hands->key (juce::KeyPress (code, mods, text)); }
+        void keyUp (int code)
+        {
+            keys->down.erase (code);
+            keys->shift = false;
+            if (auto* peer = hands->peer()) peer->handleKeyUpOrDown (false);
+        }
+        bool tap (int code, juce::juce_wchar text = 0, juce::ModifierKeys mods = {}) { const bool used = keyDown (code, text, mods); keyUp (code); return used; }
+        // A key that fires no key press of its own (the F-keys are read from the key state).
+        void hold (int code)    { keys->down.insert (code); if (auto* peer = hands->peer()) peer->handleKeyUpOrDown (true); }
+
+        int notesHeld()
+        {
+            int n = 0;
+            for (int note = 0; note < 128; ++note) n += s.p->getKeyboardState().isNoteOnForChannels (0xffff, note) ? 1 : 0;
+            return n;
+        }
+    };
+
+    // The door's answers in a check: every request is recorded; `answer` is the next file dialog's
+    // pick (none = cancelled), `boxAnswer` the answer to an OK / Cancel box.
+    struct DoorRecorder
+    {
+        Dialogs::TestHook hook;
+        Dialogs::TestHook* previous = nullptr;
+        std::vector<Dialogs::FileRequest> files;
+        std::vector<Dialogs::BoxRequest>  boxes;
+        juce::File answer;
+        bool boxAnswer = false;
+        DoorRecorder()
+        {
+            hook.file = [this] (const Dialogs::FileRequest& r) { files.push_back (r); const auto a = answer; answer = juce::File(); return a; };
+            hook.box  = [this] (const Dialogs::BoxRequest& r)  { boxes.push_back (r); return boxAnswer; };
+            previous = Dialogs::hookForTest();
+            Dialogs::hookForTest() = &hook;
+        }
+        ~DoorRecorder() { Dialogs::hookForTest() = previous; }
+        juce::String lastKey() const       { return files.empty() ? juce::String() : files.back().key; }
+        juce::File   lastStart() const     { return files.empty() ? juce::File() : files.back().start; }
+        int          lastFlags() const     { return files.empty() ? 0 : files.back().flags; }
+        juce::String lastReason() const    { return boxes.empty() ? juce::String() : boxes.back().reason; }
+        juce::String reasons() const       { juce::StringArray r; for (const auto& b : boxes) r.add (b.reason); return r.joinIntoString (","); }
+    };
+    // What the whole selftest answers when no check stands in the door: nothing opens, the request is counted.
+    struct DoorGuard
+    {
+        Dialogs::TestHook hook;
+        juce::StringArray asked;
+        DoorGuard()
+        {
+            hook.file = [this] (const Dialogs::FileRequest& r) { asked.add ("file " + r.key); return juce::File(); };
+            hook.box  = [this] (const Dialogs::BoxRequest& r)  { asked.add ("box " + r.reason); return false; };
+            Dialogs::hookForTest() = &hook;
+        }
+        ~DoorGuard() { Dialogs::hookForTest() = nullptr; }
+    };
+
+    ControllerProfiles::Profile shippedProfile (const juce::String& name)
+    {
+        using CP = ControllerProfiles;
+        for (int i = 0; i < ControllerProfileFiles::namedResourceListSize; ++i)
+        {
+            int size = 0;
+            const char* data = ControllerProfileFiles::getNamedResource (ControllerProfileFiles::namedResourceList[i], size);
+            CP::Profile pr;
+            if (data != nullptr && CP::parseText (juce::String::fromUTF8 (data, size), "?", nullptr, pr) && pr.name == name)
+                return pr;
+        }
+        return {};
+    }
+
+    // A second of a 220 Hz sine as a 16-bit mono WAV - a sample a SAMPLER or WAVETABLE dialog can pick.
+    void writeTestWav (const juce::File& f)
+    {
+        const int rate = 44100, n = rate / 4;
+        juce::MemoryOutputStream o;
+        auto u32 = [&o] (juce::uint32 v) { o.writeInt ((int) v); };
+        auto u16 = [&o] (int v) { o.writeShort ((short) v); };
+        o.write ("RIFF", 4); u32 ((juce::uint32) (36 + n * 2)); o.write ("WAVE", 4);
+        o.write ("fmt ", 4); u32 (16); u16 (1); u16 (1); u32 ((juce::uint32) rate); u32 ((juce::uint32) rate * 2); u16 (2); u16 (16);
+        o.write ("data", 4); u32 ((juce::uint32) (n * 2));
+        for (int i = 0; i < n; ++i)
+            u16 (juce::roundToInt (12000.0 * std::sin (juce::MathConstants<double>::twoPi * 220.0 * i / rate)));
+        f.getParentDirectory().createDirectory();
+        f.replaceWithData (o.getData(), o.getDataSize());
+    }
+
+    // Keys (2.5 / 2.6 AC 7): 1 / 2, the F-keys, the computer keys' notes, Space, Enter.
+    void editorKeyChecks()
+    {
+        using namespace Parameters;
+        std::cout << "The editor's keys, pressed in a window that is none (9.6)" << std::endl;
+        {
+            EditorRig e;
+            auto focus = [&] { return e.p().getLayerFocus(); };
+            const bool startsA = focus() == 0;
+            const bool used = e.keyDown ('2', '2');
+            const bool adds = focus() == 2;                       // an unlit layer is added: A+B
+            e.keyRepeat ('2', '2'); e.keyRepeat ('2', '2');       // held: the auto-repeat is no second press
+            const bool held = focus() == 2;
+            e.keyUp ('2');
+            e.keyDown ('2', '2'); e.keyUp ('2');                  // 2, 2 quickly: B alone
+            const bool keepsB = focus() == 1;
+            juce::Thread::sleep (juce::MouseEvent::getDoubleClickTimeout() + 60);
+            e.tap ('1', '1');
+            const bool addsA = focus() == 2;
+            e.tap ('1', '1');
+            expect (startsA && used && adds && held && keepsB && addsA && focus() == 0,
+                    (juce::String ("keys 1 / 2 are LAYERS' A and B: 2 adds B, held it repeats nothing, 2 2 keeps B, 1 adds A, 1 1 keeps A")
+                         + " (" + bits ({ startsA, used, adds, held, keepsB, addsA }) + ")").toRawUTF8());
+
+            // Key 3 is KEYBOARD's SPLIT button.
+            juce::Thread::sleep (juce::MouseEvent::getDoubleClickTimeout() + 60);
+            auto mode = [&] { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (ID::layerMode)->load()); };
+            const int modeBefore = mode();
+            e.tap ('3', '3');
+            const int modeAfter = mode();
+            juce::Thread::sleep (juce::MouseEvent::getDoubleClickTimeout() + 60);   // a quick 3, 3 would be LEARN
+            e.tap ('3', '3');
+            expect (modeBefore == 0 && modeAfter == 2 && mode() == 0, "key 3 is KEYBOARD's SPLIT button: on, and off again");
+        }
+        {
+            // The F-keys are read from the machine's key state: by the window's key event and, when
+            // another window has the keys, by the tick - only while JASS is the foreground program.
+            EditorRig e;
+            DoorRecorder door;
+            // A new installation has the demos on the keys. F3's preset is loaded by a press; two quick
+            // presses ask for another one.
+            const auto own = PresetIO::presetsFolder().getChildFile ("Selftest Slot.jass");
+            PresetIO::presetsFolder().getChildFile ("Kopfkino.jass").copyFileTo (own);
+            const int f3 = juce::KeyPress::F1Key + 2;
+            e.hold (f3);
+            const auto demo = e.p().getCurrentPresetName();
+            const bool pressLoads = demo.isNotEmpty() && demo != "Init" && door.files.empty();
+            e.p().resetToDefault(); e.p().setCurrentPresetName ("Init");
+            e.tick(); e.tick();                                    // held: one load, not one per tick
+            const bool heldOnce = e.p().getCurrentPresetName() == "Init";
+            e.keyUp (f3);
+            juce::Thread::sleep (520);                             // past the double-press window
+            door.answer = own;
+            e.hold (f3); e.keyUp (f3); e.hold (f3); e.keyUp (f3);  // two presses within half a second: assign
+            const bool asks = door.lastKey() == "preset.assign" && door.lastStart() == PresetIO::presetsFolder() && door.boxes.empty();
+            e.hold (f3); e.keyUp (f3);                             // the next press loads the new one
+            const bool loads = e.p().getCurrentPresetName() == "Selftest Slot";
+            e.p().resetToDefault(); e.p().setCurrentPresetName ("Init");
+            juce::Thread::sleep (520);
+            e.keys->foreground = false;                            // another program is in front: F3 belongs to it
+            e.keys->down.insert (f3); e.tick();
+            const bool notInBackground = e.p().getCurrentPresetName() == "Init";
+            e.keys->down.erase (f3); e.tick();
+            e.keys->foreground = true;
+            e.keys->down.insert (f3); e.tick();                    // no key event (a call-out has the keys): the tick sees it
+            const bool tickSees = e.p().getCurrentPresetName() == "Selftest Slot";
+            e.keys->down.erase (f3); e.tick();
+            expect (pressLoads && heldOnce && asks && loads && notInBackground && tickSees,
+                    (juce::String ("F-keys: a press loads the key's preset, once while held; two quick presses ask which preset (door: preset.assign, the Presets folder) and the next press loads that; not from the background; the tick sees a press no key event told of")
+                         + " (" + bits ({ pressLoads, heldOnce, asks, loads, notInBackground, tickSees }) + ")").toRawUTF8());
+            const auto kopfkino = PresetIO::presetsFolder().getChildFile ("Kopfkino.jass");
+            // A preset picked from another folder is refused with a box, the slot stays as it was.
+            juce::Thread::sleep (520);
+            const auto elsewhere = PresetIO::jassFolder().getChildFile ("Elsewhere").getChildFile ("Kopfkino.jass");
+            elsewhere.getParentDirectory().createDirectory();
+            kopfkino.copyFileTo (elsewhere);
+            const int f4 = juce::KeyPress::F1Key + 3;
+            door.answer = elsewhere;
+            e.hold (f4); e.keyUp (f4); e.hold (f4); e.keyUp (f4);
+            expect (door.lastReason() == "preset.assign.outside-folder", "F-key assign: a preset from outside the Presets folder gets its box");
+        }
+        {
+            // The computer keys play; Up / Down move the octave; a held key follows.
+            EditorRig e;
+            const bool silent = e.notesHeld() == 0;
+            e.keyDown ('a', 'a');
+            int first = -1; for (int n = 0; n < 128; ++n) if (e.p().getKeyboardState().isNoteOnForChannels (0xffff, n)) first = n;
+            e.keyDown (juce::KeyPress::upKey); e.keyUp (juce::KeyPress::upKey);
+            int moved = -1; for (int n = 0; n < 128; ++n) if (e.p().getKeyboardState().isNoteOnForChannels (0xffff, n)) moved = n;
+            const int heldNow = e.notesHeld();
+            e.keyUp ('a');
+            const bool released = e.notesHeld() == 0;
+            e.tap (juce::KeyPress::downKey);
+            // A key released while another program was in front: no event - the tick's sweep ends the note.
+            e.keyDown ('s', 's');
+            const bool sSounds = e.notesHeld() == 1;
+            e.keys->down.erase ('s');
+            e.tick();
+            expect (silent && first >= 0 && first % 12 == 0 && moved == first + 12 && heldNow == 1 && released && sSounds && e.notesHeld() == 0,
+                    (juce::String ("computer keys: A plays a C, Up moves the held note an octave, release ends it, and the tick ends a note whose release no event told of")
+                         + " (first " + juce::String (first) + ", moved " + juce::String (moved) + ")").toRawUTF8());
+        }
+        {
+            // Space and Enter (2.5 AC 7): PLUCK by Space and by mouse, HOLD by Enter, both gone with KEYBOARD.
+            EditorRig e ({ "stringkarplus" });
+            setParam (e.p(), ID::karplusOn, 1.0f);
+            EditorDriver::pump();
+            const bool before = e.p().pluckRequestedForTest();
+            const bool used = e.tap (juce::KeyPress::spaceKey, ' ');
+            EditorDriver::pump (60);                               // the button's press is posted
+            const bool bySpace = e.p().pluckRequestedForTest();
+            e.s.block();                                           // a block takes the request
+            const bool taken = ! e.p().pluckRequestedForTest();
+            const bool clicked = e.click ("stringkarplus", "PLUCK");
+            expect (! before && used && bySpace && taken && clicked && e.p().pluckRequestedForTest() && e.p().isHoldOn(),
+                    "Space presses PLUCK, and so does a click on the button; with STRING on and no key held the pluck switches HOLD on (22.14)");
+        }
+        {
+            EditorRig e;
+            const bool enterUsed = e.tap (juce::KeyPress::returnKey);
+            const bool holdOn = e.p().isHoldOn();
+            e.keyDown (juce::KeyPress::returnKey); e.keyRepeat (juce::KeyPress::returnKey); e.keyRepeat (juce::KeyPress::returnKey);
+            const bool heldEnterOnce = ! e.p().isHoldOn();         // a held Enter toggles once, its repeat nothing
+            e.keyUp (juce::KeyPress::returnKey);
+            e.tap (juce::KeyPress::returnKey);
+            const bool onAgain = e.p().isHoldOn();
+            e.rack().setModuleVisible ("keyboard", false);         // the player hides KEYBOARD in MODULES
+            EditorDriver::pump();
+            e.tick();
+            const bool endsWithKeyboard = ! e.p().isHoldOn();
+            const bool enterTaken = e.tap (juce::KeyPress::returnKey);
+            e.tick();
+            expect (enterUsed && holdOn && heldEnterOnce && onAgain && endsWithKeyboard && ! e.p().isHoldOn() && e.notesHeld() == 0,
+                    (juce::String ("Enter is HOLD: on, off (a held Enter once), on - hiding KEYBOARD ends it, and Enter with KEYBOARD hidden switches nothing on")
+                         + " (" + bits ({ enterUsed, holdOn, heldEnterOnce, onAgain, endsWithKeyboard, enterTaken }) + ")").toRawUTF8());
+        }
+    }
+
+    // Clicks (2.5 / 2.6 AC 7): the controller's mark, STEP SEQ's steps and keys, PERC's ring and header.
+    void editorClickChecks()
+    {
+        using namespace Parameters;
+        std::cout << "Clicks on the rack, through JUCE's own mouse path (9.6)" << std::endl;
+        const auto minilab = shippedProfile ("MiniLab 3");
+        if (minilab.name.isEmpty()) { expect (false, "editor clicks: the MiniLab 3 profile is shipped"); return; }
+        {
+            // A press on a module marks it for the controller; its title bar unmarks it; LAYERS' A / B and
+            // the module's reset are told apart from that.
+            EditorRig e ({}, &minilab);
+            auto mark = [&] { return e.p().markedModuleSettingForTest (0); };
+            auto* osc = e.frame ("osc1");
+            const bool hasOsc = osc != nullptr && osc->isShowing();
+            if (hasOsc) e.hands->click (osc->titleForTest());
+            const auto byTitle = mark();
+            if (hasOsc) e.hands->click (osc->titleForTest());
+            const auto unmarked = mark();
+            auto* filterKnob = e.control ("osc2", "FREQ").widget;
+            const bool filterShown = e.click (filterKnob);
+            const auto byControl = mark();
+            e.click (filterKnob);
+            const auto keptByControl = mark();
+            expect (hasOsc && byTitle.startsWith ("osc1|A") && ! unmarked.startsWith ("osc1") && filterShown && byControl.startsWith ("osc2|A") && keptByControl == byControl,
+                    (juce::String ("a press on a title bar marks the module and a second one unmarks it; a press on a control marks and keeps it")
+                         + " ('" + byTitle + "', '" + unmarked + "', '" + byControl + "')").toRawUTF8());
+
+            const bool aClicked = e.click ("layers", "B");
+            const auto afterB = mark();
+            e.click ("layers", "A");
+            e.tick();
+            const bool levelClicked = e.click (e.control ("layers", "A LVL").widget);
+            expect (aClicked && afterB == byControl && mark() != afterB && levelClicked && mark().startsWith ("layers|"),
+                    (juce::String ("a click on LAYERS' A / B marks no module; a click on one of LAYERS' knobs marks LAYERS")
+                         + " ('" + afterB + "', '" + mark() + "')").toRawUTF8());
+        }
+        {
+            // STEP SEQ A: a click on a step arms the ring there and sounds it; the keys write.
+            EditorRig e ({ "stepseq" });
+            setParam (e.p(), ID::seqOn, 1.0f);
+            EditorDriver::pump (80);
+            auto& view = e.editor->stepSeqViewForTest();
+            auto& fig = e.p().getPatterns().steps[0];
+            fig.clear();
+            fig.setOn (4, true);
+            const bool noRing = view.cursor() < 0;
+            const bool clicked = e.click (e.slider ("stepseq", "3"));
+            const bool ringAndSound = view.cursor() == 2 && view.cursorLane() == 0 && e.notesHeld() == 1;
+            e.tick (26);                                           // a click's preview ends by itself (~0.8 s of ticks)
+            const bool previewEnds = e.notesHeld() == 0;
+            expect (noRing && clicked && ringAndSound && previewEnds,
+                    (juce::String ("STEP SEQ: a click on step 3 sets the ring there and sounds the step, the preview ends by itself")
+                         + " (ring " + juce::String (view.cursor()) + ")").toRawUTF8());
+
+            const bool e1 = e.tap (juce::KeyPress::returnKey);                                    // step 3 plays
+            const bool plain = fig.on (2) && ! fig.accent (2) && view.cursor() == 3;
+            e.tap (juce::KeyPress::returnKey, 0, juce::ModifierKeys::shiftModifier);             // step 4, accented
+            const bool accented = fig.on (3) && fig.accent (3) && view.cursor() == 4;
+            const bool hadFive = fig.on (4);
+            e.tap (juce::KeyPress::spaceKey, ' ');                                               // step 5 a rest
+            const bool rest = hadFive && ! fig.on (4) && view.cursor() == 5;
+            e.tap (juce::KeyPress::leftKey);
+            const bool left = view.cursor() == 4;
+            e.tap (juce::KeyPress::rightKey);
+            const bool right = view.cursor() == 5;
+            e.tap (juce::KeyPress::backspaceKey);
+            const bool back = view.cursor() == 4;
+            e.tick (40);
+            const bool holdStaysOff = ! e.p().isHoldOn();          // Enter wrote, it did not reach HOLD
+            e.tap (juce::KeyPress::escapeKey);
+            const bool ended = view.cursor() < 0;
+            e.tap (juce::KeyPress::returnKey);
+            const bool enterIsHoldAgain = e.p().isHoldOn();
+            e.tap (juce::KeyPress::returnKey);
+            expect (e1 && plain && accented && rest && left && right && back && holdStaysOff && ended && enterIsHoldAgain,
+                    (juce::String ("STEP SEQ's writing keys reach it through the editor: Enter, Shift+Enter, Space, Left, Right, Backspace, Esc - and Enter is HOLD again afterwards")
+                         + " (" + bits ({ e1, plain, accented, rest, left, right, back, holdStaysOff, ended, enterIsHoldAgain }) + ")").toRawUTF8());
+
+            // The pager, FOLLOW, the GATE row with its preview, the reset, the note names.
+            const bool next = e.click ("stepseq", ">");
+            const bool pageTwo = view.shownPage (0) == 1 && ! view.follow (0);
+            EditorDriver::pump (120);                              // the header follows the page on the frame's own tick
+            e.click ("stepseq", "<");
+            const bool pageOne = view.shownPage (0) == 0;
+            EditorDriver::pump (120);
+            e.click ("stepseq", "FOLLOW");
+            const bool follows = view.follow (0);
+            EditorDriver::pump (120);                              // the frame rebuilds its page on its own tick
+            auto* pitch = e.slider ("stepseq", "1");
+            const auto nameBefore = pitch != nullptr ? pitch->getTextFromValue (pitch->getValue()) : juce::String();
+            e.tap (juce::KeyPress::upKey);
+            const auto nameAfter = pitch != nullptr ? pitch->getTextFromValue (pitch->getValue()) : juce::String();
+            e.tap (juce::KeyPress::downKey);
+            const bool gateClicked = e.click ("stepseq", "GATE");
+            EditorDriver::pump (120);
+            auto* seq = e.frame ("stepseq");
+            const bool gateRow = seq != nullptr && seq->altRowActiveForTest();
+            // The GATE row's slider sits in the pitch slider's place (the cell keeps the pitch one as its widget).
+            juce::Slider* gate = nullptr;
+            if (seq != nullptr && pitch != nullptr)
+            {
+                std::vector<juce::Component*> all; EditorDriver::collect (*seq, all);
+                for (auto* c : all)
+                    if (auto* sl = dynamic_cast<juce::Slider*> (c); sl != nullptr && sl != pitch && sl->isShowing() && sl->getBounds() == pitch->getBounds() && sl->getParentComponent() == pitch->getParentComponent())
+                        gate = sl;
+            }
+            e.tick (40);
+            const int heldBefore = e.notesHeld();
+            const bool gatePreview = gate != nullptr && gate != pitch && e.click (gate) && e.notesHeld() == heldBefore + 1;
+            e.tick (40);
+            e.click ("stepseq", "GATE");
+            EditorDriver::pump (120);
+            e.tap (juce::KeyPress::escapeKey);
+            const bool noRingNow = view.cursor() < 0;
+            if (seq != nullptr) e.hands->click (seq->resetButtonForTest());
+            const bool plainResetArmsNothing = view.cursor() < 0;  // back to the preset: no ring (7.6 - the extra is the factory reset's)
+            if (seq != nullptr) e.hands->click (seq->resetButtonForTest(), juce::ModifierKeys (juce::ModifierKeys::shiftModifier));
+            expect (next && pageTwo && pageOne && follows && nameBefore.isNotEmpty() && nameAfter != nameBefore && gateClicked && gateRow && gatePreview
+                        && noRingNow && plainResetArmsNothing && view.cursor() == 0,
+                    (juce::String ("STEP SEQ: > and < turn the page and pause FOLLOW, FOLLOW follows again, the note names follow the octave, the GATE row shows and previews, Shift + reset sets the ring on step 1 (a plain reset none)")
+                         + " (" + bits ({ next, pageTwo, pageOne, follows }) + " '" + nameBefore + "'->'" + nameAfter + "' "
+                         + bits ({ gateClicked, gateRow, gatePreview, noRingNow }) + " ring " + juce::String (view.cursor()) + ")").toRawUTF8());
+        }
+        {
+            // STEP SEQ B: the same click in view B arms B's lane.
+            EditorRig e;
+            e.tap ('2', '2'); e.tap ('2', '2');                    // B alone
+            e.tick();
+            e.rack().setModuleVisible ("stepseq", true);
+            setParam (e.p(), juce::String (Modules::kLayerBPrefix) + ID::seqOn, 1.0f);
+            EditorDriver::pump (120);
+            auto& view = e.editor->stepSeqViewForTest();
+            const juce::String bId = juce::String (Modules::kLayerBPrefix) + "stepseq";
+            const bool clicked = e.click (e.slider (bId, "2"));
+            const bool ringOnB = view.cursor() == 1 && view.cursorLane() == 1;
+            e.tap (juce::KeyPress::returnKey);
+            expect (e.p().getLayerFocus() == 1 && clicked && ringOnB && e.p().getPatterns().steps[1].on (1) && ! e.p().getPatterns().steps[0].on (1),
+                    (juce::String ("STEP SEQ B: in view B a click on step 2 sets B's ring and Enter writes B's figure, not A's")
+                         + " (focus " + juce::String (e.p().getLayerFocus()) + ", clicked " + juce::String ((int) clicked) + ", ring " + juce::String (view.cursor()) + " lane " + juce::String (view.cursorLane()) + ")").toRawUTF8());
+        }
+        {
+            // PERC: Shift + click sets the ring, the keys write, the header's buttons, LANE.
+            EditorRig e ({ "perc" });
+            setParam (e.p(), ID::percOn, 1.0f);
+            EditorDriver::pump (80);
+            auto& view = e.editor->percViewForTest();
+            auto& pat = e.p().getPatterns().perc;
+            pat.clear();
+            auto* perc = e.frame ("perc");
+            PercGrid* grid = nullptr;
+            if (perc != nullptr) { std::vector<juce::Component*> all; EditorDriver::collect (*perc, all); for (auto* c : all) if (auto* g = dynamic_cast<PercGrid*> (c)) grid = g; }
+            if (grid == nullptr || ! grid->isShowing()) { expect (false, "PERC: the grid is on screen"); return; }
+            auto cell = [&] (int row, int step, juce::ModifierKeys mods = {}) { e.hands->click (*grid, grid->cellCentreForTest (row, step), mods); };
+
+            cell (0, 1);                                           // a plain click toggles the hit
+            const bool plainSets = pat.get (0, 1) && view.ring() < 0;
+            cell (1, 2, juce::ModifierKeys::shiftModifier);        // Shift + click: the ring, on lane 2
+            const bool ring = view.ring() == 2 && view.ringLane() == 1 && ! pat.get (1, 2);
+            e.tap (juce::KeyPress::returnKey);
+            const bool hit = pat.get (1, 2) && pat.velocity (1, 2) == 127 && view.ring() == 3;
+            e.tap (juce::KeyPress::returnKey, 0, juce::ModifierKeys::shiftModifier);
+            const bool soft = pat.velocity (1, 3) == 64 && view.ring() == 4;
+            e.tap (juce::KeyPress::leftKey);
+            const bool left = view.ring() == 3;
+            e.tap (juce::KeyPress::spaceKey, ' ');
+            const bool rest = ! pat.get (1, 3) && view.ring() == 4;
+            e.tap (juce::KeyPress::downKey);
+            const bool laneDown = view.ringLane() == 2;
+            e.tap (juce::KeyPress::upKey);
+            const bool laneUp = view.ringLane() == 1;
+            e.tap (juce::KeyPress::backspaceKey);
+            const bool back = view.ring() == 3;
+            e.tap (juce::KeyPress::escapeKey);
+            expect (plainSets && ring && hit && soft && left && rest && laneDown && laneUp && back && view.ring() < 0,
+                    (juce::String ("PERC: a click sets a hit, Shift + click the ring; Enter, Shift+Enter, Left, Space, Down, Up, Backspace and Esc reach the ring through the editor")
+                         + " (" + bits ({ plainSets, ring, hit, soft, left, rest, laneDown, laneUp, back }) + ")").toRawUTF8());
+
+            const bool stop = e.click ("perc", "STOP") && e.p().isPercHeld();
+            e.click ("perc", "STOP");
+            const bool released = ! e.p().isPercHeld();
+            const bool rec = e.click ("perc", "REC") && e.p().isPercRecording();
+            e.click ("perc", "REC");
+            const bool recOff = ! e.p().isPercRecording();
+            pat.clear(); pat.set (0, 0, true); pat.set (2, 0, true);
+            e.click ("perc", "COPY");
+            cell (0, 0);                                           // the source column
+            cell (0, 5);                                           // a target
+            e.click ("perc", "COPY");
+            const bool copied = pat.get (0, 5) && pat.get (2, 5);
+            const float lenBefore = e.p().getAPVTS().getRawParameterValue (ID::percLength)->load();
+            e.click ("perc", "x2");
+            const float lenAfter = e.p().getAPVTS().getRawParameterValue (ID::percLength)->load();
+            expect (stop && released && rec && recOff && copied && juce::approximatelyEqual (lenAfter, 2.0f * lenBefore) && pat.get (0, (int) lenBefore),
+                    (juce::String ("PERC's header: STOP holds and releases, REC records and ends, COPY copies a column, x2 doubles the pattern")
+                         + " (" + bits ({ stop, released, rec, recOff, copied }) + " LEN " + juce::String (lenBefore) + "->" + juce::String (lenAfter) + ")").toRawUTF8());
+
+            // LANE re-points NOTE, AMP and PAN at the chosen lane.
+            auto raw = [&] (const juce::String& id) { return e.p().getAPVTS().getRawParameterValue (id)->load(); };
+            setParam (e.p(), ID::percLane, 3.0f);
+            EditorDriver::pump (150);                              // the frame polls the lane on its own tick
+            auto* amp = e.slider ("perc", "AMP");
+            const float amp1 = raw ("percLevel1"), amp3 = raw ("percLevel3");
+            if (amp != nullptr) amp->setValue (amp->getMinimum() + 0.25 * (amp->getMaximum() - amp->getMinimum()), juce::sendNotificationSync);
+            EditorDriver::pump (20);
+            expect (amp != nullptr && juce::approximatelyEqual (raw ("percLevel1"), amp1) && ! juce::approximatelyEqual (raw ("percLevel3"), amp3),
+                    "PERC: with LANE on 3 the AMP knob moves lane 3's level, not lane 1's");
+        }
+        {
+            // The scope goes blank when its module is switched off (the display's state, not the picture);
+            // the MODULES panel's reset brings a hidden LAYERS back (the rack's function - the panel is a window).
+            EditorRig e;
+            auto* scopeFrame = e.frame ("oscilloscope");
+            WaveformDisplay* scope = nullptr;
+            if (scopeFrame != nullptr) { std::vector<juce::Component*> all; EditorDriver::collect (*scopeFrame, all); for (auto* c : all) if (auto* w = dynamic_cast<WaveformDisplay*> (c)) scope = w; }
+            const bool drawsOn = scope != nullptr && scope->drawsTraceForTest();
+            const bool switched = scopeFrame != nullptr && e.click (scopeFrame->enableButtonForTest());
+            const bool off = e.p().getAPVTS().getRawParameterValue (ID::scopeOn)->load() < 0.5f;
+            const bool blank = scope != nullptr && ! scope->drawsTraceForTest();
+            if (scopeFrame != nullptr) e.click (scopeFrame->enableButtonForTest());
+            expect (drawsOn && switched && off && blank && scope->drawsTraceForTest(),
+                    "OSCILLOSCOPE: a click on its switch turns it off, the display takes and draws no trace while off, and again when on");
+
+            e.rack().setModuleVisible ("layers", false);
+            EditorDriver::pump();
+            auto* layers = e.frame ("layers");
+            const bool hidden = layers != nullptr && ! layers->isVisible();
+            e.rack().resetLayout();
+            EditorDriver::pump();
+            layers = e.frame ("layers");
+            expect (hidden && layers != nullptr && layers->isVisible(), "the rack's layout reset (MODULES' RESET) brings a hidden LAYERS back");
+        }
+    }
+
+    // The one door (2.5 / 2.6 AC 7, the dialog work of 2026-12-27): every file button's folder, the
+    // way back to the default, a file's way to its effect, a bad file's box.
+    void editorDialogChecks()
+    {
+        using namespace Parameters;
+        std::cout << "File dialogs and boxes, answered at the one door (9.6)" << std::endl;
+        const auto elsewhere = PresetIO::jassFolder().getChildFile ("Elsewhere");
+        elsewhere.createDirectory();
+        const int openFiles = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+        {
+            EditorRig e ({ "sampler", "wavetable" });
+            DoorRecorder door;
+            const auto wav = elsewhere.getChildFile ("Selftest Tone.wav");
+            writeTestWav (wav);
+            const auto shift = juce::ModifierKeys (juce::ModifierKeys::shiftModifier);
+
+            // SAMPLER's LOAD: the first folder, the pick's way to a set, the folder afterwards.
+            const float setBefore = e.p().getAPVTS().getRawParameterValue (ID::samplerSet)->load();
+            door.answer = wav;
+            const bool clicked = e.click ("sampler", "LOAD");
+            const bool first = door.lastKey() == "sampler" && door.lastStart() == PresetIO::samplesFolder() && door.lastFlags() == openFiles;
+            const bool loaded = door.boxes.empty() && ! juce::approximatelyEqual (e.p().getAPVTS().getRawParameterValue (ID::samplerSet)->load(), setBefore);
+            e.click ("sampler", "LOAD");                           // cancelled
+            const bool remembered = door.lastStart() == elsewhere;
+            e.click ("sampler", "LOAD", shift);                    // Shift + click: the default, once
+            const bool shiftDefault = door.lastStart() == PresetIO::samplesFolder();
+            e.click ("sampler", "LOAD");
+            const bool notForgotten = door.lastStart() == elsewhere;
+            e.click ("sampler", "FOLDER");                         // the same memory, a folder dialog
+            const bool folderDialog = door.lastKey() == "sampler" && door.lastStart() == elsewhere
+                                   && (door.lastFlags() & juce::FileBrowserComponent::canSelectDirectories) != 0;
+            expect (clicked && first && loaded && remembered && shiftDefault && notForgotten && folderDialog,
+                    (juce::String ("SAMPLER LOAD opens in Samples, the picked file becomes the set, the next dialog opens where it picked, Shift + click opens the default once without forgetting, FOLDER shares the memory")
+                         + " (" + bits ({ clicked, first, loaded, remembered, shiftDefault, notForgotten, folderDialog }) + ")").toRawUTF8());
+
+            // The instrument's RESET leaves the folders alone; Shift + the module's reset forgets them.
+            e.click (e.ownButton ("RESET"));
+            e.click ("sampler", "LOAD");
+            const bool resetKeeps = door.lastStart() == elsewhere;
+            auto* sampler = e.frame ("sampler");
+            if (sampler != nullptr) e.hands->click (sampler->resetButtonForTest());
+            e.click ("sampler", "LOAD");
+            const bool plainResetKeeps = door.lastStart() == elsewhere;
+            if (sampler != nullptr) e.hands->click (sampler->resetButtonForTest(), shift);
+            e.click ("sampler", "LOAD");
+            expect (resetKeeps && plainResetKeeps && door.lastStart() == PresetIO::samplesFolder(),
+                    (juce::String ("the instrument's RESET and a module's plain reset leave the dialog folders alone; Shift + the module's reset forgets them")
+                         + " (" + bits ({ resetKeeps, plainResetKeeps }) + ")").toRawUTF8());
+
+            // A file that is no sample: SAMPLER says so.
+            const auto bad = elsewhere.getChildFile ("Not A Sample.wav");
+            bad.replaceWithText ("this is not audio");
+            door.boxes.clear();
+            door.answer = bad;
+            e.click ("sampler", "LOAD");
+            expect (door.lastReason() == "sampler.import.failed", (juce::String ("SAMPLER LOAD with a file that is no sample gets its box (") + door.reasons() + ")").toRawUTF8());
+
+            // WAVETABLE's LOAD WAV has a memory of its own.
+            door.answer = wav;
+            const bool wtClicked = e.click ("wavetable", "LOAD WAV");
+            const bool wtFirst = door.lastKey() == "wavetable" && door.lastStart() == PresetIO::wavetablesFolder();
+            e.click ("wavetable", "LOAD WAV");
+            expect (wtClicked && wtFirst && door.lastStart() == elsewhere,
+                    (juce::String ("WAVETABLE LOAD WAV opens in Wavetables the first time and where it picked afterwards (key '") + door.lastKey() + "')").toRawUTF8());
+        }
+        {
+            // STEP SEQ and PERC: SAVE MIDI writes the file, LOAD MIDI brings it back; each has its own folder.
+            EditorRig e ({ "stepseq", "perc" });
+            DoorRecorder door;
+            setParam (e.p(), ID::seqOn, 1.0f); setParam (e.p(), ID::percOn, 1.0f);
+            EditorDriver::pump (80);
+            auto& fig = e.p().getPatterns().steps[0];
+            auto& pat = e.p().getPatterns().perc;
+            setParam (e.p(), ID::seqSync, 5.0f);                   // 1/16: the grid a MIDI file comes back on (an 1/8 step returns as two tied 16ths)
+            fig.clear(); fig.setOn (0, true); fig.setPitch (0, 0); fig.setOn (2, true); fig.setPitch (2, 7);
+            const auto seqFile = elsewhere.getChildFile ("Selftest Figure.mid");
+            seqFile.deleteFile();
+            door.answer = seqFile;
+            const bool saveClicked = e.click ("stepseq", "SAVE MIDI");
+            const bool saveAsk = door.lastKey() == PresetIO::kStepSeqMidiChooserKey && door.lastStart() == PresetIO::midiFolder()
+                              && (door.lastFlags() & juce::FileBrowserComponent::saveMode) != 0;
+            const bool written = seqFile.existsAsFile() && door.boxes.empty();
+            fig.clear();
+            door.answer = seqFile;
+            e.click ("stepseq", "LOAD MIDI");
+            const bool loadAsk = door.lastStart() == elsewhere && (door.lastFlags() & juce::FileBrowserComponent::saveMode) == 0;
+            const bool back = fig.on (0) && fig.on (2) && fig.pitch (2) - fig.pitch (0) == 7 && door.boxes.empty();
+            e.p().stopSeqLatch();
+            expect (saveClicked && saveAsk && written && loadAsk && back,
+                    (juce::String ("STEP SEQ: SAVE MIDI opens in the MIDI folder and writes the figure, LOAD MIDI opens where it was saved and brings it back")
+                         + " (" + bits ({ saveClicked, saveAsk, written, loadAsk, back }) + " " + door.reasons() + ")").toRawUTF8());
+
+            pat.clear(); pat.set (0, 0, true); pat.set (1, 4, true);
+            const auto percFile = PresetIO::jassFolder().getChildFile ("Elsewhere2").getChildFile ("Selftest Beat.mid");
+            percFile.getParentDirectory().createDirectory();
+            percFile.deleteFile();
+            door.answer = percFile;
+            const bool percSave = e.click ("perc", "SAVE MIDI");
+            const bool apart = door.lastKey() == PresetIO::kPercMidiChooserKey && door.lastStart() == PresetIO::midiFolder();   // not STEP SEQ's folder
+            const bool percWritten = percFile.existsAsFile() && door.boxes.empty();
+            pat.clear();
+            door.answer = percFile;
+            e.click ("perc", "LOAD MIDI");
+            const bool percBack = pat.get (0, 0) && pat.get (1, 4);
+            e.click ("stepseq", "LOAD MIDI");                      // cancelled: STEP SEQ still opens in its own folder
+            const bool seqKeepsItsOwn = door.lastStart() == elsewhere;
+            e.click ("perc", "LOAD MIDI", juce::ModifierKeys (juce::ModifierKeys::shiftModifier));
+            const bool shiftDefault = door.lastStart() == PresetIO::midiFolder();
+            expect (percSave && apart && percWritten && percBack && seqKeepsItsOwn && shiftDefault,
+                    (juce::String ("PERC: SAVE MIDI and LOAD MIDI carry the beat, its dialogs have a folder apart from STEP SEQ's, Shift + click opens the MIDI folder")
+                         + " (" + bits ({ percSave, apart, percWritten, percBack, seqKeepsItsOwn, shiftDefault }) + " " + door.reasons() + ")").toRawUTF8());
+
+            // Shift + reset forgets a header dialog's folder too (the keys the module names).
+            auto* seq = e.frame ("stepseq");
+            if (seq != nullptr) e.hands->click (seq->resetButtonForTest(), juce::ModifierKeys (juce::ModifierKeys::shiftModifier));
+            e.click ("stepseq", "LOAD MIDI");
+            const bool seqForgot = door.lastStart() == PresetIO::midiFolder();
+            e.click ("perc", "LOAD MIDI");
+            expect (seqForgot && door.lastStart() == percFile.getParentDirectory(),
+                    "Shift + STEP SEQ's reset forgets STEP SEQ's MIDI folder and leaves PERC's");
+
+            // Files that are no MIDI: each module's own box, nothing changed.
+            const auto bad = elsewhere.getChildFile ("Not MIDI.mid");
+            bad.replaceWithText ("this is not a MIDI file");
+            door.boxes.clear();
+            door.answer = bad; e.click ("stepseq", "LOAD MIDI");
+            const auto seqReason = door.lastReason();
+            door.answer = bad; e.click ("perc", "LOAD MIDI");
+            fig.clear();
+            const auto emptyFile = elsewhere.getChildFile ("Empty Figure.mid");
+            emptyFile.deleteFile();
+            door.answer = emptyFile; e.click ("stepseq", "SAVE MIDI");   // nothing to export
+            expect (seqReason == "seq.midi.import.failed" && door.reasons() == "seq.midi.import.failed,perc.midi.import.failed,seq.midi.export.failed",
+                    (juce::String ("a file that is no MIDI gets STEP SEQ's box and PERC's box, an empty figure the export's (") + door.reasons() + ")").toRawUTF8());
+        }
+        {
+            // The presets' own buttons: SAVE, LOAD, DELETE.
+            EditorRig e;
+            DoorRecorder door;
+            const auto preset = PresetIO::presetsFolder().getChildFile ("Selftest Door");   // no extension: SAVE adds it
+            const auto saved = preset.withFileExtension ("jass");
+            saved.deleteFile();
+            setParam (e.p(), ID::karplusOn, 1.0f);
+            door.answer = preset;
+            const bool saveClicked = e.click (e.ownButton ("SAVE"));
+            const bool saveAsk = door.lastKey() == "preset.save" && door.lastStart() == PresetIO::presetsFolder();
+            const bool written = saved.existsAsFile() && e.p().getCurrentPresetName() == "Selftest Door";
+            e.click (e.ownButton ("RESET"));
+            const bool isInit = e.p().getAPVTS().getRawParameterValue (ID::karplusOn)->load() < 0.5f;
+            door.answer = saved;
+            e.click (e.ownButton ("LOAD"));
+            const bool loadAsk = door.lastKey() == "preset.load";
+            const bool loaded = e.p().getAPVTS().getRawParameterValue (ID::karplusOn)->load() > 0.5f && e.p().getCurrentPresetName() == "Selftest Door";
+            expect (saveClicked && saveAsk && written && isInit && loadAsk && loaded && door.boxes.empty(),
+                    (juce::String ("SAVE writes the preset (the extension added), RESET clears, LOAD brings it back - both dialogs in the Presets folder")
+                         + " (" + bits ({ saveClicked, saveAsk, written, isInit, loadAsk, loaded }) + " " + door.reasons() + ")").toRawUTF8());
+
+            const auto broken = PresetIO::presetsFolder().getChildFile ("Selftest Broken.jass");
+            broken.replaceWithText ("{ this is not a preset");
+            door.answer = broken;
+            e.click (e.ownButton ("LOAD"));
+            const auto loadReason = door.lastReason();
+            broken.deleteFile();
+            door.boxes.clear();
+            door.answer = saved; door.boxAnswer = false;           // DELETE asks first; the answer here is Cancel (OK would move a file to the player's recycle bin)
+            e.click (e.ownButton ("DELETE"));
+            const bool asksFirst = door.lastKey() == "preset.delete" && door.reasons() == "preset.delete.confirm" && door.boxes.back().asksOkCancel && saved.existsAsFile();
+            door.boxes.clear();
+            const auto outside = elsewhere.getChildFile ("Outside.jass");
+            saved.copyFileTo (outside);
+            door.answer = outside;
+            e.click (e.ownButton ("DELETE"));
+            expect (loadReason == "preset.load.failed" && asksFirst && door.reasons() == "preset.delete.outside-folder",
+                    (juce::String ("a broken preset gets its box; DELETE asks before it deletes and Cancel keeps the file; a file outside the Presets folder is refused (")
+                         + loadReason + "; " + door.reasons() + ")").toRawUTF8());
+            saved.deleteFile();
         }
     }
 
@@ -9479,6 +10210,7 @@ namespace
         auto idOf = [] (const juce::String& line) { return (int) juce::JSON::parse (line)["id"]; };
         bool twoInOne = false, crlf = false, blankSilent = false, busy = false, stillServed = false;
         bool httpClosed = false, httpSilent = false;
+        std::atomic<bool> workerDone { false };
         std::thread worker ([&]
         {
             LineClient c;
@@ -9506,9 +10238,12 @@ namespace
                 httpSilent = h.line (2000).isEmpty();
                 httpClosed = h.closed;
             }
-            juce::MessageManager::getInstance()->stopDispatchLoop();
+            workerDone = true;
         });
-        juce::MessageManager::getInstance()->runDispatchLoop();
+        // Pumped, not runDispatchLoop + stopDispatchLoop: a posted quit ends message posting for the
+        // rest of the process (9.6 - every later callAsync and every timer of the selftest was dead).
+        while (! workerDone)
+            EditorDriver::pump (5);
         worker.join();
         ch.stop();
 
@@ -11975,6 +12710,7 @@ int main (int argc, char* argv[])
         testRoot.deleteRecursively();
         testRoot.createDirectory();
         PresetIO::appDataRootForTest() = testRoot;
+        DoorGuard doorGuard;   // 9.6: no file dialog and no box opens in a selftest; one asked for outside a check that answers it is counted
         PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in PresetsBackup
         routerChecks();
         processorChecks();
@@ -12007,9 +12743,13 @@ int main (int argc, char* argv[])
         sequencerViewChecks();
         editorRoutingChecks();
         standaloneRigChecks();
+        editorKeyChecks();
+        editorClickChecks();
+        editorDialogChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
+            expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());
             expect (PresetIO::jassFolder().isAChildOf (testRoot), "the selftest's JASS folder is the test root's");
             const auto realAfter = listing (realJass);
             juce::StringArray changed;

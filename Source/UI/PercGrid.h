@@ -406,6 +406,15 @@ private:
     }
 
 
+public:
+    // JASS_Render --selftest only (9.6): the middle of a cell - shown row 0..3, step column on the
+    // shown page - in this component's coordinates, for a click.
+    juce::Point<float> cellCentreForTest (int shownRow, int stepOnPage) const
+    {
+        const auto gm = geometry();
+        return { gm.r.getX() + ((float) stepOnPage + 0.5f) * gm.cw, gm.r.getY() + ((float) shownRow + 1.5f) * gm.ch };
+    }
+private:
     // Which step column the pointer is in — ABSOLUTE (page offset applied) — or -1 (also -1 in
     // the number strip / name column).
     int stepAt (juce::Point<float> p) const

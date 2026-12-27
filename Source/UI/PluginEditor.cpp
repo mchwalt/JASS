@@ -561,16 +561,14 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // patch or just the figure (maintainer 2026-08-30 — the design's announced fallback).
     saveBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            "Save preset", PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::saveMode
                    | juce::FileBrowserComponent::canSelectFiles
                    | juce::FileBrowserComponent::warnAboutOverwriting;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.save", "Save preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;   // editor closed while the dialog was open
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             if (! f.hasFileExtension("jass")) f = f.withFileExtension("jass");
             self->savePresetFile(f);
@@ -578,14 +576,12 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     };
     loadBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            "Load preset", PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.load", "Load preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             self->loadPresetFile(f);
         });
@@ -600,20 +596,16 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     deleteBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
     deleteBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset",
-            PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.delete", currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             if (f.getParentDirectory() != PresetIO::presetsFolder())
             {
-                juce::NativeMessageBox::showMessageBoxAsync(
-                    juce::MessageBoxIconType::InfoIcon,
+                Dialogs::message ("preset.delete.outside-folder", juce::MessageBoxIconType::InfoIcon,
                     self->currentLang == "DE" ? "Ordner" : "Folder",
                     (self->currentLang == "DE"
                         ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
@@ -621,20 +613,18 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 return;
             }
             const auto name = f.getFileNameWithoutExtension();
-            juce::NativeMessageBox::showOkCancelBox(
+            Dialogs::confirm ("preset.delete.confirm",
                 juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset",
                 (self->currentLang == "DE"
                     ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c in den Papierkorb verschieben?"
                     : "Move \"" + name + "\" to the recycle bin?"),
-                nullptr,
-                juce::ModalCallbackFunction::create([self, f, name](int result)
+                [self, f, name](bool ok)
                 {
-                    if (self == nullptr || result == 0) return;   // 0 = cancel
+                    if (self == nullptr || ! ok) return;
                     if (! f.moveToTrash())
                     {
-                        juce::NativeMessageBox::showMessageBoxAsync(
-                            juce::MessageBoxIconType::WarningIcon,
+                        Dialogs::message ("preset.delete.failed", juce::MessageBoxIconType::WarningIcon,
                             self->currentLang == "DE" ? "L\xc3\xb6schen fehlgeschlagen" : "Delete failed",
                             (self->currentLang == "DE"
                                 ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c konnte nicht gel\xc3\xb6scht werden."
@@ -642,7 +632,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                         return;
                     }
                     self->clearBankSlotsFor(name);   // no F-key may keep pointing at a gone file
-                }));
+                });
         });
     };
 
@@ -1168,22 +1158,22 @@ void SynthyEditor::timerCallback()
         // The SPLIT button is lit while the split is on and reads LEARN while it waits; the caught
         // key ends the wait (processor side). Polled, so a preset load or RESET shows up too.
         syncSplitButton();
-        if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3'))
+        if (splitKeyDown && ! keyState.isDown ('3'))
             splitKeyDown = false;
-        if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey))
+        if (holdKeyDown && ! keyState.isDown (juce::KeyPress::returnKey))
             holdKeyDown = false;
-        if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey))
+        if (spaceKeyDown && ! keyState.isDown (juce::KeyPress::spaceKey))
             spaceKeyDown = false;
         for (int i = 0; i < 2; ++i)
-            if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
+            if (layerKeyDown[i] && ! keyState.isDown ('1' + i))
                 layerKeyDown[i] = false;
     }
 
     // Story 7.6: while Shift is held every module ↺ shows "factory values" (amber + dot) — the
     // modifier has no event of its own for an unfocused rack, so it is polled with the timer.
     {
-        const bool shift = juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()
-                        && juce::Process::isForegroundProcess();   // not Shift typed in another app (review)
+        const bool shift = keyState.shift()
+                        && keyState.foreground();   // not Shift typed in another app (review)
         if (shift != shiftShownOnReset && rackBody != nullptr)
         {
             shiftShownOnReset = shift;
@@ -1290,7 +1280,7 @@ void SynthyEditor::timerCallback()
         // app sends us no event, so its note would hang. Releases only — starting a note still
         // requires a real key event, otherwise typing elsewhere would play JASS. Also drop
         // everything the moment we lose the foreground, mirroring what JUCE's own focusLost did.
-        if (juce::Process::isForegroundProcess())
+        if (keyState.foreground())
             updateComputerKeys (false);
         else
             releaseComputerKeys();
@@ -1329,7 +1319,7 @@ void SynthyEditor::timerCallback()
     // can't — a MODULES call-out or a combo dropdown owns focus (its own top-level window), so key
     // events don't reach the editor. Shared fKeyDown[] state means no double-trigger with keyStateChanged;
     // it also re-arms a stuck "down" if a release event was ever missed.
-    if (juce::Process::isForegroundProcess())
+    if (keyState.foreground())
         pollPresetHotkeys();
 }
 
@@ -1345,7 +1335,7 @@ void SynthyEditor::pollPresetHotkeys()
     constexpr juce::uint32 kDoublePressMs = 500;   // two presses within this window = "double press"
     for (int i = 0; i < 12; ++i)
     {
-        const bool phys = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::F1Key + i);
+        const bool phys = keyState.isDown (juce::KeyPress::F1Key + i);
         if (phys && ! fKeyDown[i])                 // press edge
         {
             fKeyDown[i] = true;
@@ -1374,11 +1364,11 @@ bool SynthyEditor::keyStateChanged (bool /*isKeyDown*/)
     updateComputerKeys(true);  // start/stop notes for the note keys (focus implied by the event)
     // Keys 1 / 2 / 3 released: re-armed at once, so a quick tap-tap counts as a double press (the
     // 30 Hz timer alone could miss a short gap). The timer stays as the fallback.
-    if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3')) splitKeyDown = false;
-    if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey)) holdKeyDown = false;
-    if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey)) spaceKeyDown = false;
+    if (splitKeyDown && ! keyState.isDown ('3')) splitKeyDown = false;
+    if (holdKeyDown && ! keyState.isDown (juce::KeyPress::returnKey)) holdKeyDown = false;
+    if (spaceKeyDown && ! keyState.isDown (juce::KeyPress::spaceKey)) spaceKeyDown = false;
     for (int i = 0; i < 2; ++i)
-        if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
+        if (layerKeyDown[i] && ! keyState.isDown ('1' + i))
             layerKeyDown[i] = false;
     return false;              // observe only; let the event propagate normally
 }
@@ -1497,7 +1487,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     {
         out.error = "'" + f.getFileNameWithoutExtension() + "' is in an older format: load it with A once and save it, then load it into B";
         if (quiet) return out;
-        juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("preset.load.old-into-b", juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "In Layer B laden" : "Load into layer B",
             currentLang == "DE"
                 ? juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension() + juce::String::fromUTF8 ("\xe2\x80\x9c")
@@ -1536,8 +1526,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
         out.error = "'" + f.getFileNameWithoutExtension() + "' could not be loaded (corrupt or not a JASS preset)";
         if (quiet) return out;
         // Fail LOUDLY — a corrupt / non-JASS / missing file must not silently reset to defaults.
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("preset.load.failed", juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "Laden fehlgeschlagen" : "Load failed",
             (currentLang == "DE"
                 ? "\xe2\x80\x9e" + f.getFileNameWithoutExtension()
@@ -1583,8 +1572,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     {
         // Surface the conversion (AC6): the user should know a format upgrade happened
         // and that the original was backed up.
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("preset.load.migrated", juce::MessageBoxIconType::InfoIcon,
             currentLang == "DE" ? "Preset migriert" : "Preset migrated",
             (currentLang == "DE"
                 ? "Von Format v" + juce::String(res.fileVersion) + " auf v"
@@ -1614,15 +1602,12 @@ namespace
 }
 void SynthyEditor::chooseMidiImport(int lane)
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "MIDI-Figur laden" : "Load MIDI figure",
-        midiStartFolder (kSeqMidiKey), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self, lane](const juce::FileChooser& fc)
+    presetChooser.ask ({ kSeqMidiKey, currentLang == "DE" ? "MIDI-Figur laden" : "Load MIDI figure", midiStartFolder (kSeqMidiKey), "*.mid;*.midi", flags }, [self, lane](juce::File picked)
     {
         if (self == nullptr) return;
-        if (auto f = fc.getResult(); f != juce::File{})
+        if (auto f = picked; f != juce::File{})
         {
             PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
             self->importMidiFigure(f, lane);
@@ -1632,25 +1617,21 @@ void SynthyEditor::chooseMidiImport(int lane)
 
 void SynthyEditor::chooseMidiExport(int lane)
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "Figur als MIDI speichern" : "Save figure as MIDI",
-        midiStartFolder (kSeqMidiKey), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self, lane](const juce::FileChooser& fc)
+    presetChooser.ask ({ kSeqMidiKey, currentLang == "DE" ? "Figur als MIDI speichern" : "Save figure as MIDI", midiStartFolder (kSeqMidiKey), "*.mid", flags }, [self, lane](juce::File picked)
     {
         if (self == nullptr) return;
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
         PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
         // Exports the FIGURE, not the patch: preset name and clean-state stay untouched —
         // writing a .mid does not make the .jass on disk any truer.
         if (! SeqMidiIO::exportFigure(self->processor.getAPVTS(), f, lane))
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
+            Dialogs::message ("seq.midi.export.failed", juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
                 (self->currentLang == "DE"
                     ? juce::String("Die Figur enth\xc3\xa4lt keine aktiven Steps oder die Datei ist nicht schreibbar.")
@@ -1691,8 +1672,7 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
                          : juce::String("could not be read (not a MIDI file?).");
                 break;
         }
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("seq.midi.import.failed", juce::MessageBoxIconType::WarningIcon,
             de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
             "\xe2\x80\x9e" + f.getFileNameWithoutExtension() + "\xe2\x80\x9c " + why);
         return;
@@ -1705,15 +1685,12 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
 // MIDI file. Only the grid travels; kit, lane NOTE / AMP / PAN and the rest of the patch stay.
 void SynthyEditor::choosePercMidiImport()
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat",
-        midiStartFolder (kPercMidiKey), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    presetChooser.ask ({ kPercMidiKey, currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat", midiStartFolder (kPercMidiKey), "*.mid;*.midi", flags }, [self](juce::File picked)
     {
         if (self == nullptr) return;
-        if (auto f = fc.getResult(); f != juce::File{})
+        if (auto f = picked; f != juce::File{})
         {
             PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
             self->importPercMidi(f);
@@ -1723,24 +1700,20 @@ void SynthyEditor::choosePercMidiImport()
 
 void SynthyEditor::choosePercMidiExport()
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI",
-        midiStartFolder (kPercMidiKey), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    presetChooser.ask ({ kPercMidiKey, currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI", midiStartFolder (kPercMidiKey), "*.mid", flags }, [self](juce::File picked)
     {
         if (self == nullptr) return;
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
         PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
         // The beat, not the patch: preset name and clean state stay untouched (as 15.8's export).
         if (! SeqMidiIO::exportPerc(self->processor.getAPVTS(), f, self->processor.getRunningBpm()))
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
+            Dialogs::message ("perc.midi.export.failed", juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
                 (self->currentLang == "DE"
                     ? juce::String::fromUTF8("Der Beat enth\xc3\xa4lt keine Schl\xc3\xa4ge oder die Datei ist nicht schreibbar.")
@@ -1801,8 +1774,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
                          : juce::String("could not be read (not a MIDI file?).");
                 break;
         }
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("perc.midi.import.failed", juce::MessageBoxIconType::WarningIcon,
             de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
             fileName + why);
         return;
@@ -1825,8 +1797,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
                      : "Longer than 768 steps: the first " + juce::String(res.barsLoaded) + " of "
                            + juce::String(res.barsInFile) + " bars loaded.");
     if (! notes.isEmpty())
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("perc.midi.import.notes", juce::MessageBoxIconType::InfoIcon,
             de ? "MIDI-Beat geladen" : "MIDI beat loaded",
             fileName + "\n\n" + notes.joinIntoString("\n\n"));
 }
@@ -1859,8 +1830,7 @@ void SynthyEditor::triggerPresetSlot(int slot)
     {
         // The file behind this slot is gone (renamed or deleted on disk). Say so, then CLEAR the
         // assignment — pressing the key again must not repeat the error (maintainer 2026-08-18).
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("preset.slot.missing", juce::MessageBoxIconType::InfoIcon,
             currentLang == "DE" ? "Preset fehlt" : "Preset missing",
             (currentLang == "DE"
                 ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c gibt es nicht mehr \xe2\x80\x94 die Belegung von F"
@@ -1887,15 +1857,12 @@ void SynthyEditor::resetPresetBank()
 void SynthyEditor::assignPresetSlot(int slot)
 {
     if (slot < 0 || slot >= (int) presetSlots.size()) return;
-    presetChooser = std::make_unique<juce::FileChooser>(
-        (currentLang == "DE" ? "Preset auf F" : "Assign preset to F") + juce::String(slot + 1),
-        PresetIO::presetsFolder(), "*.jass");
     auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(chooserFlags, [this, self, slot](const juce::FileChooser& fc)
+    presetChooser.ask ({ "preset.assign", (currentLang == "DE" ? "Preset auf F" : "Assign preset to F") + juce::String(slot + 1), PresetIO::presetsFolder(), "*.jass", chooserFlags }, [this, self, slot](juce::File picked)
     {
         if (self == nullptr) return;   // editor closed while the dialog was open (then `this` is valid below)
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         const auto name = f.getFileNameWithoutExtension();
 
@@ -1904,8 +1871,7 @@ void SynthyEditor::assignPresetSlot(int slot)
         // reject anything outside the Presets folder and say why.
         if (f.getParentDirectory() != PresetIO::presetsFolder())
         {
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::InfoIcon,
+            Dialogs::message ("preset.assign.outside-folder", juce::MessageBoxIconType::InfoIcon,
                 currentLang == "DE" ? "Ordner" : "Folder",
                 (currentLang == "DE"
                     ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
@@ -1918,8 +1884,7 @@ void SynthyEditor::assignPresetSlot(int slot)
         for (int other = 0; other < (int) presetSlots.size(); ++other)
             if (other != slot && presetSlots[(size_t) other] == name)
             {
-                juce::NativeMessageBox::showMessageBoxAsync(
-                    juce::MessageBoxIconType::InfoIcon,
+                Dialogs::message ("preset.assign.duplicate", juce::MessageBoxIconType::InfoIcon,
                     currentLang == "DE" ? "Bereits belegt" : "Already assigned",
                     (currentLang == "DE"
                         ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c liegt bereits auf F" + juce::String(other + 1)
@@ -1986,7 +1951,7 @@ void SynthyEditor::updateComputerKeys(bool allowNoteOn)
     const bool typing = dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr;
     for (auto& k : computerKeys)
     {
-        const bool down = juce::KeyPress::isKeyCurrentlyDown (k.key.getKeyCode());
+        const bool down = keyState.isDown (k.key.getKeyCode());
         if (down && k.sounding < 0)
         {
             if (! allowNoteOn || ! keyboardPlayable || typing)

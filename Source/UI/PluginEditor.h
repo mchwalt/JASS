@@ -11,6 +11,7 @@
 #include "../Modules/PercPort.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
+#include "Dialogs.h"                  // 9.6: the one door for file dialogs and boxes
 #include "WaveformDisplay.h"
 #include "SpectrumDisplay.h"
 #include "PresetBankPanel.h"          // PRESETS quick-access bank (F1..F12)
@@ -395,8 +396,27 @@ public:
     void stepSeqTickForTest() { stepSeqPort.view.tick(); }
     bool stepSeqOnScreenForTest (int lane) const { return stepSeqPort.view.canWrite (lane); }
 
+    // Story 9.6: the ONE place the editor asks the machine about keys - is a physical key down, is
+    // JASS the foreground program, is Shift held right now. The F-keys, the computer keys' notes,
+    // the re-arming of 1 / 2 / 3 / Enter / Space and the Shift look of the reset buttons all read
+    // it. The app's answers are JUCE's (the defaults); JASS_Render --selftest feeds its own, so a
+    // check can hold F3 down without anybody touching the keyboard.
+    struct KeyState
+    {
+        std::function<bool (int keyCode)> isDown     = [] (int keyCode) { return juce::KeyPress::isKeyCurrentlyDown (keyCode); };
+        std::function<bool()>             foreground = [] { return juce::Process::isForegroundProcess(); };
+        std::function<bool()>             shift      = [] { return juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown(); };
+    };
+    void setKeyStateForTest (KeyState s) { keyState = std::move (s); }
+    // ...and the timer's tick, for a check that does not want to wait for it.
+    void tickForTest() { timerCallback(); }
+    // ...and what STEP SEQ's and PERC's views show (the ring, the page, FOLLOW) - read only.
+    const Modules::StepSeqView& stepSeqViewForTest() const noexcept { return stepSeqPort.view; }
+    const Modules::PercView&    percViewForTest() const noexcept    { return percPort.view; }
+
 private:
     SynthyProcessor& processor;
+    KeyState keyState;
     SynthyLookAndFeel lnf;
 
     // Preset save/load (shared .synthy JSON format) + delete + randomize + reset
@@ -417,7 +437,7 @@ private:
     void fitHelpContent(const juce::String& title, const juce::String& body);
     int  helpPanelWidthOnScreen() const;
     void placeHelpPanel(int wantX, int wantY);
-    std::unique_ptr<juce::FileChooser> presetChooser;
+    Dialogs::FilePicker presetChooser;   // 9.6: every dialog through the one door (Dialogs.h)
     juce::Label presetNameLabel;                 // shows the currently loaded preset
     juce::String shownLabel;                     // last text pushed to the label (change-detect)
     void setPresetName(const juce::String& name);

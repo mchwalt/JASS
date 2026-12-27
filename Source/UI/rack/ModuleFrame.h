@@ -3,6 +3,7 @@
 #include <limits>
 #include "ModuleDescriptor.h"
 #include "IconButton.h"
+#include "../Dialogs.h"   // 9.6: the one door for file dialogs and boxes
 
 namespace rack
 {
@@ -66,6 +67,28 @@ namespace rack
         // Visibly "press" this module's first Action button (shows the press animation AND
         // fires its onClick) — lets a keyboard shortcut mirror the on-screen button.
         void clickFirstAction();
+
+        // JASS_Render --selftest only (Story 9.6): this frame's controls as a player reads them - the
+        // body cells in order, each with the caption under it (a button: its text; none: empty), the
+        // widget a click or a drag goes to, and the small switch in its corner where it has one. A
+        // check finds "LEN" or "PLUCK" here; the instrument's own code names no control this way.
+        struct ControlForTest { juce::String caption; juce::Component* widget = nullptr; juce::Button* toggle = nullptr; };
+        std::vector<ControlForTest> controlsForTest() const
+        {
+            std::vector<ControlForTest> out;
+            for (const auto& c : cells)
+            {
+                juce::String text = c.caption != nullptr ? c.caption->getText() : juce::String();
+                if (auto* b = dynamic_cast<juce::Button*> (c.widget); b != nullptr && text.isEmpty())
+                    text = b->getButtonText();
+                out.push_back ({ text, c.widget, c.toggle });
+            }
+            return out;
+        }
+        juce::Component& resetButtonForTest() noexcept            { return resetBtn; }
+        juce::Component* enableButtonForTest() const noexcept     { return enableBtn.get(); }
+        juce::Component& titleForTest() noexcept                  { return titleLabel; }
+        bool altRowActiveForTest() const noexcept                 { return altRowActive; }
 
         // Fired when the header info icon is clicked (Story 6.1); carries this module's id so
         // the editor can resolve its title + help text (in the active language) and show the
@@ -191,7 +214,7 @@ namespace rack
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>>   sliderAtt;
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> comboAtt;
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>>   buttonAtt;
-        std::unique_ptr<juce::FileChooser> fileChooser;
+        Dialogs::FilePicker fileChooser;   // 9.6: through the one door (Dialogs.h)
         bool fileChooserActive = false;   // guards re-entrant FileAction clicks while a dialog is open
 
         std::atomic<float>* enableValue = nullptr;   // raw value of the enable param (nullptr => always-on)

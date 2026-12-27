@@ -1074,19 +1074,16 @@ namespace rack
                     fileChooserActive = true;
                     // Reopen where this chooser last picked; `startDir` is the first-run default and
                     // the way back to it is Shift + click.
-                    fileChooser = std::make_unique<juce::FileChooser> (pickDir ? "Select a folder" : "Select a file",
-                                                                       PresetIO::chooserWantsDefault() ? startDir
-                                                                                                       : PresetIO::lastChooserFolder (memKey, startDir),
-                                                                       wildcard);
                     juce::Component::SafePointer<ModuleFrame> self (this);
-                    fileChooser->launchAsync (
-                        juce::FileBrowserComponent::openMode
-                            | (pickDir ? juce::FileBrowserComponent::canSelectDirectories
-                                       : juce::FileBrowserComponent::canSelectFiles),
-                        [self, cb, refreshes, pickDir, memKey] (const juce::FileChooser& fc)
+                    fileChooser.ask ({ memKey, pickDir ? "Select a folder" : "Select a file",
+                                       PresetIO::chooserWantsDefault() ? startDir : PresetIO::lastChooserFolder (memKey, startDir),
+                                       wildcard,
+                                       juce::FileBrowserComponent::openMode
+                                           | (pickDir ? juce::FileBrowserComponent::canSelectDirectories
+                                                      : juce::FileBrowserComponent::canSelectFiles) },
+                        [self, cb, refreshes, pickDir, memKey] (juce::File f)
                         {
                             if (self == nullptr) return;   // frame destroyed while the dialog was open
-                            auto f = fc.getResult();
                             if (cb && (pickDir ? f.isDirectory() : f.existsAsFile()))
                             {
                                 // Remember the PARENT in both cases: for a file that is its folder,
