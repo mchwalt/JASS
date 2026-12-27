@@ -1598,20 +1598,35 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
 }
 
 // STEP SEQ's LOAD MIDI / SAVE MIDI (story 15.8): the choosers behind the module's own header
-// buttons. They start at the system's last-used folder — transcriptions live in Downloads or a
-// DAW project, never in the Presets folder.
+// buttons. Each module's pair opens where that pair last picked a file (the MIDI folder in AppData the first
+// time): passing no folder left it to Windows, whose memory is one per application - after a
+// wavetable or a sample the MIDI dialog opened in that folder (maintainer 2026-12-27).
+namespace
+{
+    constexpr const char* kSeqMidiKey  = "stepseqMidi";
+    constexpr const char* kPercMidiKey = "percMidi";
+    juce::File midiStartFolder (const char* key)
+    {
+        auto midi = PresetIO::jassFolder().getChildFile ("MIDI");   // beside Presets, Samples, Wavetables
+        midi.createDirectory();
+        return PresetIO::lastChooserFolder (key, midi);
+    }
+}
 void SynthyEditor::chooseMidiImport(int lane)
 {
     presetChooser = std::make_unique<juce::FileChooser>(
         currentLang == "DE" ? "MIDI-Figur laden" : "Load MIDI figure",
-        juce::File(), "*.mid;*.midi");
+        midiStartFolder (kSeqMidiKey), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
     presetChooser->launchAsync(flags, [self, lane](const juce::FileChooser& fc)
     {
         if (self == nullptr) return;
         if (auto f = fc.getResult(); f != juce::File{})
+        {
+            PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
             self->importMidiFigure(f, lane);
+        }
     });
 }
 
@@ -1619,7 +1634,7 @@ void SynthyEditor::chooseMidiExport(int lane)
 {
     presetChooser = std::make_unique<juce::FileChooser>(
         currentLang == "DE" ? "Figur als MIDI speichern" : "Save figure as MIDI",
-        juce::File(), "*.mid");
+        midiStartFolder (kSeqMidiKey), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
@@ -1630,6 +1645,7 @@ void SynthyEditor::chooseMidiExport(int lane)
         auto f = fc.getResult();
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
+        PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
         // Exports the FIGURE, not the patch: preset name and clean-state stay untouched —
         // writing a .mid does not make the .jass on disk any truer.
         if (! SeqMidiIO::exportFigure(self->processor.getAPVTS(), f, lane))
@@ -1691,14 +1707,17 @@ void SynthyEditor::choosePercMidiImport()
 {
     presetChooser = std::make_unique<juce::FileChooser>(
         currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat",
-        juce::File(), "*.mid;*.midi");
+        midiStartFolder (kPercMidiKey), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
     presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
     {
         if (self == nullptr) return;
         if (auto f = fc.getResult(); f != juce::File{})
+        {
+            PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
             self->importPercMidi(f);
+        }
     });
 }
 
@@ -1706,7 +1725,7 @@ void SynthyEditor::choosePercMidiExport()
 {
     presetChooser = std::make_unique<juce::FileChooser>(
         currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI",
-        juce::File(), "*.mid");
+        midiStartFolder (kPercMidiKey), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
@@ -1717,6 +1736,7 @@ void SynthyEditor::choosePercMidiExport()
         auto f = fc.getResult();
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
+        PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
         // The beat, not the patch: preset name and clean state stay untouched (as 15.8's export).
         if (! SeqMidiIO::exportPerc(self->processor.getAPVTS(), f, self->processor.getRunningBpm()))
             juce::NativeMessageBox::showMessageBoxAsync(

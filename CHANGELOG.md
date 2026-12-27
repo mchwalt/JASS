@@ -37,6 +37,15 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   are the ones it had; the file now carries the fields added since (all at their defaults), PERC's
   eight tracks and the rack layout it was saved with, and it opens in the A+B view.
 
+### Fixed
+- **LOAD MIDI / SAVE MIDI open in their own folder.** The four dialogs of STEP SEQ and PERC named
+  no start folder and left the choice to Windows, which keeps one last-used folder per
+  application: after a wavetable or a sample had been loaded, the MIDI dialog opened among the
+  wavetables. Each module's pair now opens where that pair last loaded or saved a file, as the
+  sample and wavetable dialogs do since 2026-10; the first time that is `%AppData%\JASS\MIDI`,
+  the folder beside Presets, Samples and Wavetables (created when missing). STEP SEQ and
+  PERC remember separately - figures and beats rarely share a folder.
+
 ## [2026.12.6] – 2026-12-26
 
 ### Added
