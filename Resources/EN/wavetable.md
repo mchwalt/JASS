@@ -1,6 +1,7 @@
 Wavetable (a set of waveforms you sweep through) oscillator that scans through a table of waveforms.
 
 - **BANK** (the loaded set of waveforms) — selects the table; **LOAD WAV** imports your own.
+- **Shift + LOAD WAV** — the dialog opens in the Wavetables folder instead of where you last loaded; **Shift + ↺** resets the remembered folder along with the module.
 - **POS** (which waveform in the set) — morphs through the table — sweep it for evolving timbres.
 - **FREQ** (how high or low) — pitch; greyed while CROSS MOD's RATIO sets it.
 - **VOICES** (stacked detuned copies, fatter) — adds detuned unison copies.

@@ -424,10 +424,22 @@ namespace rack
         if (hasResettableParams || desc.onReset)
         {
             resetBtn.setTint (typeColour (desc.type));
-            resetBtn.setTooltip ("Back to the loaded preset - Shift: factory values");
-            resetBtn.onClick = [this]
+            // Shift also forgets where the module's file dialogs last picked (maintainer 2026-12-27):
+            // they open in their default folder again. Here, not in doReset - the instrument's RESET
+            // runs doReset on every frame and must leave the player's folders alone.
+            std::vector<juce::String> chooserKeys = desc.chooserKeys;
+            for (const auto& el : desc.body)
+                if (auto* fa = std::get_if<FileAction> (&el); fa != nullptr && fa->rememberKey.isNotEmpty())
+                    chooserKeys.push_back (fa->rememberKey);
+            resetBtn.setTooltip (chooserKeys.empty() ? "Back to the loaded preset - Shift: factory values"
+                                                     : "Back to the loaded preset - Shift: factory values, file dialogs back in their default folder");
+            resetBtn.onClick = [this, chooserKeys]
             {
-                doReset (juce::ModifierKeys::currentModifiers.isShiftDown() ? ResetTo::Factory : ResetTo::Preset);
+                const bool factory = juce::ModifierKeys::currentModifiers.isShiftDown();
+                if (factory)
+                    for (const auto& key : chooserKeys)
+                        PresetIO::forgetChooserFolder (key);
+                doReset (factory ? ResetTo::Factory : ResetTo::Preset);
             };
             addAndMakeVisible (resetBtn);
         }
@@ -1047,6 +1059,8 @@ namespace rack
             else if (auto* fa = std::get_if<FileAction> (&el))
             {
                 auto* btn = static_cast<juce::TextButton*> (ownedWidgets.add (new juce::TextButton (fa->label)));
+                if (fa->rememberKey.isNotEmpty())
+                    btn->setTooltip ("Opens where it last picked - Shift: in the default folder");
                 auto cb        = fa->onChoose;
                 auto refreshes = fa->refreshes;
                 auto startDir  = fa->startFolder;
@@ -1058,9 +1072,11 @@ namespace rack
                     if (fileChooserActive)   // a dialog is already open — ignore re-entrant clicks
                         return;              // (prevents destroying the in-flight chooser mid-callback)
                     fileChooserActive = true;
-                    // Reopen where this chooser last picked; `startDir` is only the first-run default.
+                    // Reopen where this chooser last picked; `startDir` is the first-run default and
+                    // the way back to it is Shift + click.
                     fileChooser = std::make_unique<juce::FileChooser> (pickDir ? "Select a folder" : "Select a file",
-                                                                       PresetIO::lastChooserFolder (memKey, startDir),
+                                                                       PresetIO::chooserWantsDefault() ? startDir
+                                                                                                       : PresetIO::lastChooserFolder (memKey, startDir),
                                                                        wildcard);
                     juce::Component::SafePointer<ModuleFrame> self (this);
                     fileChooser->launchAsync (

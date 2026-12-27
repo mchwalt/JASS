@@ -45,6 +45,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sample and wavetable dialogs do since 2026-10; the first time that is `%AppData%\JASS\MIDI`,
   the folder beside Presets, Samples and Wavetables (created when missing). STEP SEQ and
   PERC remember separately - figures and beats rarely share a folder.
+- **The way back to a file dialog's default folder.** A dialog that reopens where it last picked
+  had no way back: once the SAMPLER had loaded from `D:\Samples`, the Samples folder in AppData
+  was a walk through the dialog every time. **Shift + click** on LOAD, FOLDER, LOAD WAV, LOAD MIDI
+  or SAVE MIDI opens the dialog in its default folder once (the remembered folder stays until
+  something is picked there), and **Shift + reset** of the module also forgets what its dialogs
+  remembered. The instrument's RESET leaves the folders alone - it resets a sound, not a habit.
+  The rule lives in the module frame, so every file button has it; the tooltips name it.
+- **SAMPLER's FOLDER button shows its whole word.** It read 'FOLD..': SET, LOAD, FOLDER and nine
+  controls shared twelve columns, and a button one slot wide could not hold six letters. The
+  module is two columns wider (14); a smaller font was not an option - a rack that shrinks its
+  lettering where it gets tight stops being readable at a glance. A saved layout keeps its order;
+  the neighbour to the right of a SAMPLER moves on by two columns.
 
 ## [2026.12.6] – 2026-12-26
 

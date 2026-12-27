@@ -1601,15 +1601,15 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
 // buttons. Each module's pair opens where that pair last picked a file (the MIDI folder in AppData the first
 // time): passing no folder left it to Windows, whose memory is one per application - after a
 // wavetable or a sample the MIDI dialog opened in that folder (maintainer 2026-12-27).
+// Shift + click is the way back to the MIDI folder; Shift + reset of the module forgets the folder.
 namespace
 {
-    constexpr const char* kSeqMidiKey  = "stepseqMidi";
-    constexpr const char* kPercMidiKey = "percMidi";
+    constexpr const char* kSeqMidiKey  = PresetIO::kStepSeqMidiChooserKey;
+    constexpr const char* kPercMidiKey = PresetIO::kPercMidiChooserKey;
     juce::File midiStartFolder (const char* key)
     {
-        auto midi = PresetIO::jassFolder().getChildFile ("MIDI");   // beside Presets, Samples, Wavetables
-        midi.createDirectory();
-        return PresetIO::lastChooserFolder (key, midi);
+        const auto midi = PresetIO::midiFolder();   // beside Presets, Samples, Wavetables
+        return PresetIO::chooserWantsDefault() ? midi : PresetIO::lastChooserFolder (key, midi);
     }
 }
 void SynthyEditor::chooseMidiImport(int lane)

@@ -262,7 +262,9 @@ namespace rack
                                                   // (SAMPLER multisample import, Story 12.2)
         juce::String rememberKey;                 // non-empty => the chooser reopens where this key
                                                   // last picked (persisted in Settings.json); the
-                                                  // SAMPLER's LOAD and FOLDER share one key
+                                                  // SAMPLER's LOAD and FOLDER share one key.
+                                                  // Shift + click opens in startFolder instead, and
+                                                  // Shift + reset of the module forgets the key.
     };
 
     struct Caption   // static text (AD-4 "Label"); named Caption to avoid clashing with juce::Label
@@ -396,6 +398,11 @@ namespace rack
             std::function<bool()>     isOn;
         };
         std::vector<HeaderAction> headerActions;
+
+        // Remember-keys of file dialogs the module opens OUTSIDE the body's FileActions (the header's
+        // LOAD MIDI / SAVE MIDI): Shift + reset forgets their folders too, as it does for every
+        // FileAction's `rememberKey`.
+        std::vector<juce::String> chooserKeys;
 
         // Pattern-length marker (16.2): with both set, a red line is drawn after the N-th knob
         // whose param id starts with `lenMarkerStepPrefix`, N = the current value of

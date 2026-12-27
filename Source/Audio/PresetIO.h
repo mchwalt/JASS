@@ -360,6 +360,33 @@ namespace PresetIO
             setSetting("chooser." + key, dir.getFullPathName());
     }
 
+    // The way back to the default folder (maintainer 2026-12-27): Shift + click on a file button
+    // opens its dialog in the default folder once (the callers ask `chooserWantsDefault`), and
+    // Shift + reset of the module forgets what its dialogs remembered.
+    inline void forgetChooserFolder(const juce::String& key)
+    {
+        if (key.isNotEmpty())
+            removeSetting("chooser." + key);
+    }
+
+    inline bool chooserWantsDefault()
+    {
+        return juce::ModifierKeys::currentModifiers.isShiftDown();
+    }
+
+    // The remember-keys of the MIDI dialogs, which the instrument opens for STEP SEQ and PERC: the
+    // modules name them in `ModuleDescriptor::chooserKeys`, the editor opens the dialogs with them.
+    constexpr const char* kStepSeqMidiChooserKey = "stepseqMidi";
+    constexpr const char* kPercMidiChooserKey    = "percMidi";
+
+    // Figures and beats as .mid: %AppData%\Roaming\JASS\MIDI, where both MIDI dialogs open first.
+    inline juce::File midiFolder()
+    {
+        auto dir = jassFolder().getChildFile("MIDI");
+        dir.createDirectory();
+        return dir;
+    }
+
     // First-run seeding of the shipped SAMPLER examples (embedded from Samples/*.wav + *.sfz)
     // into %AppData%\JASS\Samples. Same idempotent pattern as seedWavetables below.
     // "<Folder>__<File>" names (Story 12.2 example sets) seed into a SUBFOLDER — binary-data

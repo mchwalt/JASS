@@ -16,7 +16,7 @@ Clicking or turning a step's knob sounds it, so you can write the figure by ear.
 
 Does not run alongside its layer's ARPEGGIATOR: both take the same place as the note source, so switching one on switches the other off. The other layer is not affected.
 
-**MIDI import/export — the LOAD MIDI / SAVE MIDI buttons in this module's title bar.** LOAD MIDI opens a `.mid` transcription: velocities become accents, note lengths become gate/TIE/SLIDE, the loop's cycle is detected, and the figure latches to its most frequent note and plays. SAVE MIDI writes the figure back out. One asymmetry: a TIE that changes pitch exports as the 303's overlap and comes back as SLIDE — MIDI cannot carry the difference.
+**MIDI import/export — the LOAD MIDI / SAVE MIDI buttons in this module's title bar.** LOAD MIDI opens a `.mid` transcription: velocities become accents, note lengths become gate/TIE/SLIDE, the loop's cycle is detected, and the figure latches to its most frequent note and plays. SAVE MIDI writes the figure back out. One asymmetry: a TIE that changes pitch exports as the 303's overlap and comes back as SLIDE — MIDI cannot carry the difference. The dialogs open where you last loaded or saved, the first time in `%AppData%\JASS\MIDI`; **Shift + click** on the button opens there again, **Shift + Reset** of the module forgets the remembered folder.
 
 **In a DAW** the figure runs with the transport: PLAY starts it at step 1, STOP stands it still, PLAY again continues. A note from the track sets its root and starts it at step 1; a note that begins while another is still held only changes the root. Root and position are remembered with the project.
 

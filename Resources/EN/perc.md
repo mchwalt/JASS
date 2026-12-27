@@ -50,7 +50,7 @@ PERC never passes through the filter or the effects — those live in the voices
 
 **STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1 (so does loading a preset), and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all eight tracks — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
 
-**LOAD MIDI / SAVE MIDI (title bar).** The beat as a drum MIDI file, for a DAW or a beat library. Only the grid travels; the kit and the rest of the sound stay.
+**LOAD MIDI / SAVE MIDI (title bar).** The beat as a drum MIDI file, for a DAW or a beat library. Only the grid travels; the kit and the rest of the sound stay. The dialogs open where you last loaded or saved, the first time in `%AppData%\JASS\MIDI`; **Shift + click** on the button opens there again, **Shift + Reset** of the module forgets the remembered folder.
 
 - **LOAD** — replaces the grid, LEN and SYNC; PERC switches on and plays at once (in a DAW when the transport runs), at the current tempo. Nothing else stops.
 - **Which notes** — each track takes the notes of its NOTE; with notes on channel 10 in the file, only those.

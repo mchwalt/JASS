@@ -44,6 +44,8 @@ namespace rack
           << "  slotActivity: group=" << d.slotActivity.groupSize << " fn=" << set (d.slotActivity.isActive != nullptr) << "\n";
         for (const auto& h : d.headerActions)
             s << "  headerAction '" << h.title << "' tip='" << h.tooltip << "' fn=" << set (h.onClick != nullptr) << set (h.onToggle != nullptr) << set (h.isOn != nullptr) << "\n";
+        if (! d.chooserKeys.empty())
+            s << "  chooserKeys: " << ids (d.chooserKeys) << "\n";
         for (const auto& c : d.comboDeps)
             s << "  comboDep watch='" << c.watchParamId << "' refresh='" << c.refreshParamId << "' fn=" << set (c.onWatchChanged != nullptr) << "\n";
 

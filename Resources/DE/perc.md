@@ -50,7 +50,7 @@ PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der
 
 **STOP / COPY / x2 (Titelzeile).** **STOP** hält das Pattern an, zum Editieren: Klicks ins Raster spielen den Schlag weiter einzeln, der Playhead geht aus; nochmal STOP startet auf Schritt 1 (ebenso das Laden eines Presets), und eine laufende STEP-SEQ-Figur setzt mit diesem Downbeat neu ein. **COPY** rastet einen Kopiermodus ein: Quell-Step anklicken — die ganze Spalte über alle acht Spuren — und jeder weitere Klick stempelt sie dorthin. Rechtsklick wählt eine neue Quelle; nochmal COPY beendet. **x2** hängt das Pattern hinter sich selbst und verdoppelt LEN (bis 768): derselbe Takt nochmal, dann die Kopie variieren.
 
-**LOAD MIDI / SAVE MIDI (Titelzeile).** Der Beat als Drum-MIDI-Datei, für eine DAW oder eine Beat-Sammlung. Nur das Raster reist; das Kit und der Rest des Klangs bleiben.
+**LOAD MIDI / SAVE MIDI (Titelzeile).** Der Beat als Drum-MIDI-Datei, für eine DAW oder eine Beat-Sammlung. Nur das Raster reist; das Kit und der Rest des Klangs bleiben. Die Dialoge öffnen dort, wo zuletzt geladen oder gespeichert wurde, beim ersten Mal in `%AppData%\JASS\MIDI`; **Shift + Klick** auf den Knopf öffnet wieder dort, **Shift + Reset** des Moduls vergisst den gemerkten Ordner.
 
 - **LOAD** — ersetzt Raster, LEN und SYNC; PERC schaltet sich ein und spielt sofort (in einer DAW, sobald der Transport läuft), im aktuellen Tempo. Sonst bricht nichts ab.
 - **Welche Noten** — jede Spur nimmt die Noten ihrer NOTE; hat die Datei Noten auf Kanal 10, nur diese.
