@@ -8,7 +8,7 @@ Each slot maps to the matching function key on your keyboard.
 - Or **click** a button. An empty slot does nothing.
 - The loaded preset's name appears in the header, as usual.
 - With **B alone** lit in LAYERS a key or button loads only the sound into B (see the LAYERS help).
-- The rack shows what the preset uses: modules it leaves switched off are hidden. MASTER BUS, KEYBOARD and the displays stay. **MODULES** in the header brings any module back.
+- The rack shows what the preset uses: modules it leaves switched off are hidden. MASTER BUS, KEYBOARD and the displays stay. **MODULES** in the header brings any module back; a **double-click** on it hides every module that is switched off, at any time.
 - A rack taller than the screen scrolls: turn the wheel over a title, a zone header or free rack, or drag the bar at the right edge. Over a knob the wheel turns the knob.
 
 **Assign / change a slot**

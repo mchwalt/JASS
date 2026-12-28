@@ -980,6 +980,15 @@ namespace rack
         syncZoneHeaderToggles();
     }
 
+    void Rack::hideInactiveModules()
+    {
+        if (! hideUnusedModules()) return;
+        relayout();
+        writeLayoutToState();
+        if (onLayoutChanged) onLayoutChanged();
+        enforceHiddenDisabled();
+    }
+
     void Rack::reloadLayoutFromState (bool presetLoad)
     {
         const auto before = shownKeys();   // 7.8: before the model is replaced

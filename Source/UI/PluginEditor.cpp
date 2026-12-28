@@ -748,6 +748,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     langBox.addItem("DE", 2);
     currentLang = loadUiLanguage();
     langBox.setSelectedId(currentLang == "DE" ? 2 : 1, juce::dontSendNotification);
+    updateModulesButton();
     updateLoadButton();   // 21.13
     langBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
     langBox.onChange = [this]
@@ -755,6 +756,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         currentLang = (langBox.getSelectedId() == 2) ? "DE" : "EN";
         saveUiLanguage(currentLang);
         updateLoadButton();   // 21.13: tooltip in the new language
+        updateModulesButton();
         if (rackBody) rackBody->setGerman(currentLang == "DE");   // 7.8: a folded band's count
         // Live-update an already-open panel (module OR zone help).
         if (helpPanel && helpPanel->isVisible() && currentHelpId.isNotEmpty() && rackBody)
@@ -1064,6 +1066,13 @@ void SynthyEditor::scrollModuleIntoView(const juce::String& entryId)
         }
 }
 
+void SynthyEditor::updateModulesButton()
+{
+    modulesBtn.setTooltip(currentLang == "DE"
+        ? juce::String::fromUTF8("Module ein- und ausblenden. Doppelklick: blendet alle ausgeschalteten Module aus.")
+        : juce::String("Show and hide modules. Double-click: hides every module that is switched off."));
+}
+
 void SynthyEditor::showModulesMenu()
 {
     if (! rackBody) return;
@@ -1087,13 +1096,35 @@ void SynthyEditor::showModulesMenu()
             box.enterModalState (true, this);
         }
         void modalStateFinished (int) override {}
+        // The box tells its owner about input outside it before it closes on it (JUCE's own
+        // reaction): the second click of a double-click on MODULES arrives here.
+        struct Box final : juce::CallOutBox
+        {
+            using juce::CallOutBox::CallOutBox;
+            std::function<void()> onOutsideInput;
+            void inputAttemptWhenModal() override
+            {
+                if (auto f = onOutsideInput) f();
+                juce::CallOutBox::inputAttemptWhenModal();
+            }
+        };
         std::unique_ptr<juce::Component> content;
-        juce::CallOutBox box;
+        Box box;
     };
 
     // Keep a SafePointer to the call-out so the destructor can dismiss it before rackBody dies
     // (the panel references *rackBody).
-    modulesCallout = &(new KeepOpenCallout (std::move (panel), modulesBtn.getScreenBounds()))->box;
+    auto* callout = new KeepOpenCallout (std::move (panel), modulesBtn.getScreenBounds());
+    modulesCallout = &callout->box;
+    modulesOpenedMs = juce::Time::getMillisecondCounter();
+    juce::Component::SafePointer<SynthyEditor> self (this);
+    callout->box.onOutsideInput = [self]
+    {
+        if (self == nullptr) return;
+        const bool over = self->modulesBtn.getScreenBounds().contains (juce::Desktop::getMousePosition());
+        if (isModulesDoubleClick (self->modulesOpenedMs, juce::Time::getMillisecondCounter(), over, juce::MouseEvent::getDoubleClickTimeout()))
+            self->hideInactiveModules();
+    };
 }
 
 // Story 22.5: hand the processor what the rack shows — the selectable frames in reading order,

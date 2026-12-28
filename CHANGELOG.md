@@ -32,6 +32,17 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   Selftest-verified; whether the triangle is found without being told and a folded band reads
   as folded, not empty, is still to be judged at the instrument.
 
+- **A double-click on MODULES hides every module that is switched off.** A preset load has always
+  tidied the rack this way; after switching modules off by hand, or showing everything to look
+  around, there was no way back but hiding them one by one in the panel. The same exemptions as on
+  a load: MASTER BUS, KEYBOARD and the displays stay. Nothing sounds different - off is off - and
+  MODULES brings any module back. The maintainer's choice over a button that folds idle zones: a
+  zone in which only some modules play is tidied too, and unfolding modules that are off serves
+  nobody. No button of its own, by the maintainer's word; the button's tooltip names the gesture.
+  The first click opens the panel as before, the second closes it and tidies. The hiding is
+  selftest-verified; the double-click itself is not (the panel is a modal desktop window the
+  selftest does not open) and is still to be tried at the instrument.
+
 ### Fixed
 - **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
   Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD

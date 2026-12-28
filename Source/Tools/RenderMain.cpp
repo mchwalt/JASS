@@ -5519,6 +5519,42 @@ namespace
             }
         }
 
+        // A double-click on MODULES hides what is switched off - and nothing that plays or is exempt.
+        {
+            EditorRig e ({}, &minilab);
+            showAll (e);
+            const auto p0 = params (e);
+            auto isOn = [&e] (const juce::String& id)
+            {
+                auto* f = e.frame (id);
+                return f == nullptr || f->enableParamId().isEmpty() || e.p().getAPVTS().getRawParameterValue (f->enableParamId())->load() > 0.5f;
+            };
+            std::map<juce::String, bool> on;
+            int offBefore = 0;
+            for (auto z : e.rack().zones())
+                for (const auto& m : e.rack().modulesInZone (z))
+                    if (m.visible) { on[m.id] = isOn (m.id); offBefore += on[m.id] ? 0 : 1; }
+            e.editor->hideInactiveModules();
+            settle (e);
+            juce::StringArray wrong;
+            int hidden = 0;
+            for (auto z : e.rack().zones())
+                for (const auto& m : e.rack().modulesInZone (z))
+                {
+                    if (on.count (m.id) == 0) continue;
+                    const bool exempt = z == Zone::MasterBus || z == Zone::Input || e.rack().isVisualOnly (m.id);
+                    if (! m.visible) ++hidden;
+                    if (! m.visible && (on[m.id] || exempt)) wrong.add (m.id + " went");
+                    if (m.visible && ! on[m.id] && ! exempt) wrong.add (m.id + " stayed");
+                }
+            const bool gesture = SynthyEditor::isModulesDoubleClick (1000, 1300, true, 500) && ! SynthyEditor::isModulesDoubleClick (1000, 1300, false, 500)
+                              && ! SynthyEditor::isModulesDoubleClick (1000, 1600, true, 500);
+            expect (offBefore > 5 && hidden > 5 && wrong.isEmpty() && params (e) == p0 && gesture,
+                    (juce::String ("a double-click on MODULES hides the modules that are switched off (") + juce::String (hidden) + " of " + juce::String ((int) on.size())
+                     + " shown), none that is on, none of MASTER BUS, INPUT or the displays, and moves no parameter"
+                     + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString (", ")) + "; the second click counts on the button within the double-click time only").toRawUTF8());
+        }
+
         // 3: the sound does not know the fold.
         {
             auto render = [&] (bool folded)

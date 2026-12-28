@@ -146,6 +146,10 @@ namespace rack
         // re-enforces hidden ⇒ silent. The caller sets the params to default first
         // (processor.resetToDefault) — this adds the per-module extras on top.
         void resetAllModules();
+        // A double-click on MODULES (maintainer 2026-12-28): hide every module that is switched
+        // off - what a preset load does by itself (hideUnusedModules, the same exemptions: MASTER
+        // BUS, INPUT, the displays), on the player's word. No sound changes: off is off.
+        void hideInactiveModules();
         // Story 7.6: Shift held ⇒ every module's ↺ shows "factory" (the editor polls Shift).
         void showFactoryReset (bool factory);
         // re-apply the persisted layout from apvts.state. `presetLoad` = an explicit preset load
