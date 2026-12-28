@@ -4863,9 +4863,6 @@ namespace
             const auto slot = "modSlot" + target.substring (7).initialSectionContainingOnly ("0123456789");
             return moved.endsWith ("On") || (moved.startsWith (slot) && ! juce::CharacterFunctions::isDigit (moved[slot.length()]));
         }
-        // CHORUS: a pick of TYPE sets MIX - 1 for the Ensemble, the default for the Chorus (ChorusBind.h).
-        if (target == ID::chorusType)
-            return moved == ID::chorusMix;
         return false;
     }
 
@@ -6894,23 +6891,6 @@ namespace
         };
         auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
         expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
-        {
-            // CHORUS (21.18): a pick of TYPE sets MIX - in its own layer only.
-            auto typeA = pickOf ("chorus", ID::chorusType), typeB = pickOf ("bchorus", bp + ID::chorusType);
-            bool ok = typeA != nullptr && typeB != nullptr;
-            if (ok)
-            {
-                set (ID::chorusMix, 0.3f); set (bp + ID::chorusMix, 0.3f);
-                typeA (1);
-                ok = raw (ID::chorusMix) == 1.0f && std::abs (raw (bp + ID::chorusMix) - 0.3f) < 1.0e-6f;
-                typeA (0);
-                ok = ok && std::abs (raw (ID::chorusMix) - 0.5f) < 1.0e-6f;
-                typeB (1);
-                ok = ok && raw (bp + ID::chorusMix) == 1.0f && std::abs (raw (ID::chorusMix) - 0.5f) < 1.0e-6f;
-                set (ID::chorusMix, 0.5f); set (bp + ID::chorusMix, 0.5f);
-            }
-            expect (ok, "CHORUS A and B: a pick of TYPE Ensemble puts MIX at 1, a pick of Chorus back at its default 0.5, the other layer untouched");
-        }
         if (pickA && pickB)
         {
             auto& store = SampleBankStore::instance();
@@ -7907,7 +7887,7 @@ namespace
             expect (typeB == 0.0f, "layer B's CHORUS TYPE is its own - A on Ensemble leaves B on Chorus");
 
             // The type travels in a preset as "Chorus": { "Type": "Ensemble" } and in the DAW state;
-            // a preset without the key is a Chorus, and loading sets no MIX (the pick rule is the hand's).
+            // a preset without the key is a Chorus.
             auto rawOf = [] (SynthyProcessor& p, const juce::String& id) { return p.getAPVTS().getRawParameterValue (id)->load(); };
             const auto tmp = juce::File::createTempFile (".jass");
             r.set (ID::chorusMix, 0.37f);

@@ -4,8 +4,6 @@
 // CHORUS. Values verbatim from Parameters.h.
 namespace Modules
 {
-    void bindChorus (rack::ModuleDescriptor&, ModuleHost&);   // ChorusBind.h
-
     inline ModuleSpec chorus()
     {
         ModuleSpec m;
@@ -21,7 +19,6 @@ namespace Modules
             // 21.18: appended (the format is append-only); order == enum ChorusType. Missing in a file = Chorus.
             { "chorusType",  "Type",    "TYPE",  ParamSpec::Kind::Choice, {}, 0.0f, { "Chorus", "Ensemble" } },
         };
-        m.bind = &bindChorus;
         m.bodyOrder = { "chorusType", "chorusRate", "chorusDepth", "chorusMix" };   // TYPE first, as on PHASER and FILTER
         return m;
     }
