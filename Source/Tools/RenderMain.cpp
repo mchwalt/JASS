@@ -10188,6 +10188,7 @@ namespace
         r.run (0.3);
         r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);
         r.set (ID::percOn, 1.0f);
+        r.set (ID::percKit, 1.0f);   // a kit: with '(no kit)' the clock stands (12.8 - this check ran on the store's first set before)
         // Over `seconds`: the figure's downbeats, and how many of them the drums share.
         auto downbeats = [&r] (double seconds, int& count, int& together)
         {
@@ -10459,6 +10460,17 @@ namespace
             setParam (*viaPreset.p, ID::percLane, 5.0f);
             expect (! viaPreset.p->isPresetModified(), "selecting a lane does not mark the preset modified");
             expect (! viaPreset.p->getAPVTS().getParameter (ID::percLane)->isAutomatable(), "LANE is not automatable");
+            {
+                // 12.8: the set selectors are session-local indices - no DAW lane; their range is the store's.
+                auto& ap = viaPreset.p->getAPVTS();
+                auto* setA = ap.getParameter (ID::samplerSet); auto* setB = ap.getParameter (juce::String (Modules::kLayerBPrefix) + ID::samplerSet);
+                auto* kit  = ap.getParameter (ID::percKit);
+                expect (setA != nullptr && setB != nullptr && kit != nullptr
+                        && ! setA->isAutomatable() && ! setB->isAutomatable() && ! kit->isAutomatable()
+                        && juce::roundToInt (setA->convertFrom0to1 (1.0f)) == SampleBankStore::MaxSets - 1
+                        && juce::roundToInt (kit->convertFrom0to1 (1.0f)) == SampleBankStore::MaxSets && SampleBankStore::MaxSets == 128,
+                        "SAMPLER SET (A and B) and PERC KIT are not automatable; SET reaches entry 128, KIT kit 128 (the store's size)");
+            }
             juce::MemoryBlock mb;
             src.p->getStateInformation (mb);
             Rig viaState;

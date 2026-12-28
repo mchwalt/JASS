@@ -2434,10 +2434,12 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         // Its OWN kit, independent of the SAMPLER's set — a sampled instrument and a drum kit have
         // to coexist, which is the case this module exists for. While a preset's kit is still being
         // fetched, hand in NOTHING rather than the set the stale index points at.
-        // KIT is the store index PLUS ONE; 0 means no kit at all, and getSet(-1) yields nullptr.
+        // KIT is the store index PLUS ONE; 0 means no kit at all - asked for here, because getSet
+        // clamps its index (12.8: '(no kit)' played the store's first set).
         const int kitIdx = (int) *apvts.getRawParameterValue(ID::percKit) - 1;
         perc.setSource(percKitForTest != nullptr ? percKitForTest
                        : percKitPending.load()   ? nullptr
+                       : kitIdx < 0              ? nullptr
                                                  : SampleBankStore::instance().getSet(kitIdx));
         perc.kitPending = percKitForTest == nullptr && percKitPending.load();   // silent, but in time
         // 22.3: the pads play while the module is on - also under its STOP latch or a host's STOP.

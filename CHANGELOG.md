@@ -33,11 +33,25 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     mono and STEREO makes the width. At full MIX it sits about 3 dB under the dry sound.
 - **Demo preset String Machine (Story 21.18).** Two saws an octave apart through the Ensemble at
   full MIX, OUTPUT on Stereo-Pan - the sound the Ensemble was built for, ready to play chords on.
+- **The sample library holds 128 entries, up from 32 (Story 12.8).** The cap dated from the time a
+  set was one WAV. A library of 40 entries lost its last folders at start-up without a word - a
+  piano among them - and a preset that named one of them played whatever its stored index pointed
+  at. SAMPLER's SET and PERC's KIT follow the store's size. A full list is now noticed before a
+  set is decoded, not after.
+  - **SET and KIT are no longer offered for automation in a DAW.** A lane stored a list position,
+    and which set sits at a position depends on the Samples folder that day; with the longer list
+    an old lane would land on another set. Picking by hand, by controller and by preset is as it
+    was, and a project still stores the choice - by name.
 
 ### Changed
 
 - **CHORUS is one unit wider (W5) and TYPE is its first control**: with TYPE in front, a controller's
   knobs on CHORUS are TYPE, RATE, DEPTH, MIX - RATE, DEPTH and MIX moved from knobs 1-3 to 2-4.
+
+### Fixed
+
+- **PERC with KIT on '(no kit)' played the library's first entry.** The kit index was clamped into
+  the list instead of meaning 'nothing' (found by the review of Story 12.8).
 
 ## [2026.12.7] – 2026-12-28
 

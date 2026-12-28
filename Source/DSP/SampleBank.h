@@ -264,7 +264,13 @@ private:
 class SampleBankStore
 {
 public:
-    static constexpr int MaxSets = 32;   // set-count cap (12.1 AC3, kept)
+    // Set-count cap. 32 until Story 12.8 (a cap from the days when a set was one WAV; a library of
+    // 40 entries lost its last folders without a word). Fixed, not a growing vector: the audio
+    // thread reads the array behind the atomic count without a lock, and the store never frees.
+    // SAMPLER's SET and PERC's KIT derive their ranges from it.
+    static constexpr int MaxSets = 128;
+    bool isFull() const { return count.load (std::memory_order_acquire) >= MaxSets; }
+    static juce::String fullText() { return "the sample list is full (" + juce::String (MaxSets) + " sets)"; }
     static constexpr size_t kMaxStoreBytes = kMaxSampleStoreBytes;   // budget: see namespace const
 
     static SampleBankStore& instance()
@@ -320,6 +326,7 @@ public:
                               + "\" is already loaded — rename the file";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         auto set = SampleSet::loadFromFile (file);
         if (set == nullptr)
         {
@@ -342,6 +349,7 @@ public:
                               + "\" is already loaded — rename the folder";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
         auto set = SampleSet::loadFromEntries (dir.getFileName(),
                                                SampleMapping::entriesFromFolder (dir), err, shouldAbort);
@@ -361,6 +369,7 @@ public:
                               + "\" is already loaded — rename the .sfz";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
         auto set = SampleSet::loadFromEntries (sfzFile.getFileNameWithoutExtension(),
                                                SampleMapping::entriesFromSfz (sfzFile), err, shouldAbort);
@@ -392,7 +401,7 @@ private:
         int n = count.load (std::memory_order_acquire);
         if (n >= MaxSets)
         {
-            if (error) *error = "the sample list is full (32 sets)";
+            if (error) *error = fullText();
             return -1;
         }
         if (bytesLoaded + set->totalBytes() > kMaxStoreBytes)

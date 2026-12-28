@@ -140,7 +140,7 @@ stays within the collector's reserved storage and touches no engine. Rules, all 
   `SynthVoice::prepareToPlay`, so switching to a stereo output mode later never
   allocates.
 - **Store contract (never-free)**: `WavetableBankStore` (`MaxBanks = 64`) and
-  `SampleBankStore` (`MaxSets = 32`) are append-only slot arrays with an
+  `SampleBankStore` (`MaxSets = 128`) are append-only slot arrays with an
   atomic `count` (release/acquire). A voice caches a raw
   `WavetableBank*`/`SampleSet*` (and since Story 12.2 a `SampleZone*` picked at
   note-on) for a whole render block or longer, so entries are **never freed** —
