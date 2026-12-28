@@ -876,7 +876,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Re-fit the window height whenever the rack layout changes (show/hide, AD-12).
     if (rackBody)
     {
-        rackBody->onLayoutChanged = [this] { refitHeight(); };
+        rackBody->onLayoutChanged = [this] { refitHeight (/*mayShrink*/ true); };
+        rackBody->onHeightMayGrow = [this] { refitHeight (/*mayShrink*/ false); };
         rackBody->onModuleRevealed = [this] (const juce::String& id) { scrollModuleIntoView (id); };   // 7.7
         // Story 22.5 (standalone only, like every controller input): a touched module asks the
         // processor for the hardware knobs — it refuses while the active profile has no
@@ -1014,13 +1015,16 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     startTimerHz(30);
 }
 
-void SynthyEditor::refitHeight()
+void SynthyEditor::refitHeight (bool mayShrink)
 {
     using namespace EditorGeom;
     // Height follows the rack's visible content so the full rack always fits without scrolling.
     const int rackW = kDesignW - 2 * kMargin;
     const int rackH = rackBody ? rackBody->preferredHeight(rackW) : 800;
-    const int designH = juce::jmax(1015, rackH + kBodyTop + kBodyBottom + 2 * kMargin);
+    // The window grows with the rack at once and shrinks on a layout change only (2026-12-28):
+    // a display folded or the view switched to the lower layer leaves it as high as it is.
+    rackHeightHeld = mayShrink ? rackH : juce::jmax(rackHeightHeld, rackH);
+    const int designH = juce::jmax(1015, rackHeightHeld + kBodyTop + kBodyBottom + 2 * kMargin);
 
     // The display-fit down-scale comes from the WORST CASE — but since Story 7.3 that means every
     // module which MAY appear (Rack::maxHeight), not every module that exists. Deriving it from

@@ -554,7 +554,8 @@ namespace rack
         f.onLayerSwitch = [this, id] (bool showB)
         {
             bothPick[id] = showB;
-            relayout();   // same footprint (the two frames share a spec): only the frame swaps
+            relayout();   // same spec; the two frames' displays may be folded differently
+            if (onHeightMayGrow) onHeightMayGrow();
         };
     }
 
@@ -586,10 +587,9 @@ namespace rack
                 p.cols = s.cols; p.units = s.heightUnits;
             }
         relayout();
-        // The rack's height keeps the room for every display unfolded (layout), so this refit
-        // finds the height it had. It is the net below that rule: a mix of folded and unfolded
-        // displays that packs taller than all of them unfolded still gets a window that holds it.
-        if (onLayoutChanged) onLayoutChanged();
+        // A fold moves the rows below and the rack's height with them; the window grows for an
+        // unfold and does not shrink for a fold (onHeightMayGrow) - it does not pump.
+        if (onHeightMayGrow) onHeightMayGrow();
     }
 
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
@@ -619,8 +619,8 @@ namespace rack
         layerFocusB = view == 1;
         viewBoth    = view == 2;
         relayout();   // the same zones and order, the other view's frames and visible set (21.6 review)
-        // No onLayoutChanged: every zone is sized for the tallest view already (layout), so a
-        // switch never resizes the window.
+        // The other view may need more: the window grows for it, and does not shrink back.
+        if (onHeightMayGrow) onHeightMayGrow();
     }
 
     void Rack::pickLayer (const juce::String& id, bool layerB)
@@ -1185,16 +1185,19 @@ namespace rack
         // never overflow the window the way a preset-revealed module could — the same
         // worst-case principle PR #27 established for visibility.
         auto savedPlaced = self->placed;
-        for (auto& p : self->placed)
-            if (p.frame != nullptr && p.frame->effectiveSizeClass() != p.frame->maxSizeClass())
-            {
-                const auto s = sizeClassSpec (p.frame->maxSizeClass());
-                p.cols = s.cols; p.units = s.heightUnits;
-            }
+        auto savedPlacedB = self->placedB;
+        for (auto* list : { &self->placed, &self->placedB })
+            for (auto& p : *list)
+                if (p.frame != nullptr && p.frame->effectiveSizeClass() != p.frame->maxSizeClass())
+                {
+                    const auto s = sizeClassSpec (p.frame->maxSizeClass());
+                    p.cols = s.cols; p.units = s.heightUnits;
+                }
         self->ignoreFolds = true;   // 7.8: a click on a band must not rescale the window under the pointer
         const int h = self->layout (width, /*apply*/ false);
         self->ignoreFolds = false;
         self->placed      = std::move (savedPlaced);
+        self->placedB     = std::move (savedPlacedB);
         self->layoutModel = std::move (saved);
         return h;
     }
@@ -1426,15 +1429,13 @@ namespace rack
                 }
             }
 
-            // ...and it is as tall as the tallest packing of the three views (A, B, A+B), so every
-            // zone below starts at the same y in each — only a zone's CONTENT changes on a switch.
-            // ...and as tall as each view needs with every display unfolded (WAVE, CURVE): the room a
-            // fold can take is kept, so a click on a fold moves the modules and never the window
-            // (maintainer 2026-12-27: a window that pumps is a no-go). Before Story 9.6 only the fit
-            // SCALE knew the unfolded case, the height did not, and with a full rack an unfolded
-            // display pushed the lowest row out of the window.
-            const int rowsUsed = std::max ({ maxRowUsed + 1, zoneRowsIn (zone, 0), zoneRowsIn (zone, 1), zoneRowsIn (zone, 2),
-                                             zoneRowsIn (zone, 0, true), zoneRowsIn (zone, 1, true), zoneRowsIn (zone, 2, true) });
+            // The zone is as tall as what it shows now (maintainer 2026-12-28). Until then it kept
+            // the room of the tallest of the views A, B, A+B (2026-11-19) and of every display
+            // unfolded (2026-12-27), so that neither a view switch nor a fold click moved the
+            // window - and that room stood empty in the rack: with ADSR alone in A, MODULATION was
+            // as high as B's MOD MATRIX. The window's steadiness is the editor's now: it grows when
+            // a view or an unfold needs more and shrinks on a layout change only (onHeightMayGrow).
+            const int rowsUsed = maxRowUsed + 1;
             if (rowsUsed > 0)
                 y = zoneTopY + rowsUsed * kHu + (rowsUsed - 1) * kGutter;
             y += kGutter;   // gap before the next zone
@@ -1519,58 +1520,6 @@ namespace rack
         for (const auto& p : placedB) apply (p.id, true, p.frame);
     }
 
-    int Rack::zoneRowsIn (Zone zone, int view, bool unfolded) const
-    {
-        // The same first-fit packing as layout(), for one view's visible modules of one zone,
-        // counting rows only (no bounds, no alignment shift — that is horizontal). In A+B a module
-        // packs with the frame that view shows: A's where A shows it, else B's.
-        auto shownInView = [&] (const RackLayoutEntry& e)
-        { return view == 2 ? (shownIn (e, false) || shownIn (e, true)) : shownIn (e, view == 1); };
-        auto frameLayerB = [&] (const RackLayoutEntry& e)
-        { return view == 2 ? viewFrameIsB (e) : view == 1; };
-        std::vector<const RackLayoutEntry*> es;
-        for (const auto& e : layoutModel)
-            if (e.zone == zone && shownInView (e))
-                es.push_back (&e);
-        std::stable_sort (es.begin(), es.end(),
-                          [] (const RackLayoutEntry* a, const RackLayoutEntry* b) { return a->position < b->position; });
-        std::stable_partition (es.begin(), es.end(), [] (const RackLayoutEntry* e) { return ! e->alignRight; });
-        std::vector<std::vector<char>> occ;
-        int maxRow = -1;
-        for (const auto* e : es)
-        {
-            const auto* pl = placedIn (e->id, frameLayerB (*e));
-            if (pl == nullptr || pl->frame == nullptr) continue;
-            int fcols = juce::jmin (pl->cols, cols), funits = pl->units;
-            if (unfolded && pl->frame->effectiveSizeClass() != pl->frame->maxSizeClass())
-            {
-                const auto full = sizeClassSpec (pl->frame->maxSizeClass());
-                fcols = juce::jmin (full.cols, cols); funits = full.heightUnits;
-            }
-            auto fits = [&] (int r, int c)
-            {
-                for (int rr = r; rr < r + funits; ++rr)
-                {
-                    if (rr >= (int) occ.size()) continue;
-                    for (int cc = c; cc < c + fcols; ++cc)
-                        if (occ[(size_t) rr][(size_t) cc]) return false;
-                }
-                return true;
-            };
-            int fr = 0, fc = 0;
-            for (bool found = false; ! found; ++fr)
-                for (int c = 0; c + fcols <= cols; ++c)
-                    if (fits (fr, c)) { fc = c; found = true; break; }
-            --fr;
-            while ((int) occ.size() <= fr + funits - 1) occ.emplace_back ((size_t) cols, (char) 0);
-            for (int rr = fr; rr < fr + funits; ++rr)
-                for (int cc = fc; cc < fc + fcols; ++cc)
-                    occ[(size_t) rr][(size_t) cc] = 1;
-            maxRow = juce::jmax (maxRow, fr + funits - 1);
-        }
-        return maxRow + 1;
-    }
-
     void Rack::resized()
     {
         layout (getWidth(), /*apply*/ true);
@@ -1581,7 +1530,10 @@ namespace rack
         // A+B: a module switched on or off in one layer changes which frame the view shows
         // (viewFrameIsB) — re-pack when it does. Same footprint, so only the frames swap.
         if (viewBoth && currentViewPicks() != lastViewPicks)
+        {
             relayout();
+            if (onHeightMayGrow) onHeightMayGrow();
+        }
         // An instrument module (master bus, PERC, displays) serves both layers, and the master-bus
         // modulation sums both matrices (AD-16 D3): its rings show feedA + feedB (review 2026-11-24).
         // `focusB` no longer decides anything here; kept in the signature for the editor's call.

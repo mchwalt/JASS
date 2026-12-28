@@ -4697,9 +4697,11 @@ namespace
                     }
                 }
                 // Folded first - the look of a fresh start (in A and A+B; B's frames are folded when
-                // their view comes) - and the window's height with it: no fold may move it.
+                // their view comes) - and the window's height with it: an unfold makes the window grow
+                // where the rack needs it and never shrink (2026-12-28: a zone is as high as what
+                // it shows, the window does not pump).
                 const juce::String foldedView = juce::String (viewNames[view]) + ", displays folded";
-                const int windowH = e.editor->getHeight();
+                int windowH = e.editor->getHeight();
                 bool anyFolded = false;
                 for (const auto& s : e.rack().shownFramesInReadingOrder())
                     if (auto* fold = s.frame->collapseButtonForTest(); fold != nullptr && ! fold->getToggleState())
@@ -4719,8 +4721,10 @@ namespace
                         e.tick();
                         if (! fold->getToggleState())
                             scan.add (LayoutScan::Geometry, s.frame->moduleTitle() + "|fold", "a click on its fold does not unfold it", viewNames[view]);
-                        if (e.editor->getHeight() != windowH)
-                            scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|window", "unfolding it moves the window's height from " + juce::String (windowH) + " to " + juce::String (e.editor->getHeight()) + " px", viewNames[view]);
+                        if (const int h = e.editor->getHeight(); h < windowH || h < e.rack().preferredHeight (e.rack().getWidth()) + 96)
+                            scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|window", "unfolding it leaves the window at " + juce::String (h) + " px (it was " + juce::String (windowH)
+                                      + ", the rack needs " + juce::String (e.rack().preferredHeight (e.rack().getWidth()) + 96) + ")", viewNames[view]);
+                        windowH = e.editor->getHeight();
                         scanZoneLayout (e.rack(), juce::String (viewNames[view]) + ", " + s.frame->moduleTitle() + " unfolded", scan);
                     }
                 EditorDriver::pump (150);
@@ -4748,7 +4752,7 @@ namespace
             }
         }
         const juce::String looked = " (" + juce::String (perView[0]) + " / " + juce::String (perView[1]) + " / " + juce::String (perView[2])
-                                  + " frames in A / B / A+B, the rack " + juce::String (rackHeight) + " px high with every module shown; " + juce::String (folds) + " displays unfolded one by one, the window's height unmoved)";
+                                  + " frames in A / B / A+B, the rack " + juce::String (rackHeight) + " px high with every module shown; " + juce::String (folds) + " displays unfolded one by one, the window grown with them and never shrunk)";
         expect (missing.isEmpty() && perView[0] > 0 && scan.buttons > 0 && scan.labels > 0 && scan.combos > 0 && folds >= 8,
                 (juce::String ("layout: every module the editor builds is on screen in each view and has been measured") + looked
                      + (missing.isEmpty() ? juce::String() : " - not on screen: " + missing.joinIntoString (", "))).toRawUTF8());
@@ -4763,7 +4767,7 @@ namespace
         report (LayoutScan::Labels,   "layout: every title and caption fits its place, unsqueezed and uncut");
         report (LayoutScan::Combos,   "layout: every item of a combo's own list fits its box");
         report (LayoutScan::Geometry, "layout: every part of a frame lies inside it, no two parts on top of each other");
-        report (LayoutScan::Zones,    "layout: every frame lies inside its zone, no two frames on top of each other, folded and unfolded; no fold moves the window");
+        report (LayoutScan::Zones,    "layout: every frame lies inside its zone, no two frames on top of each other, folded and unfolded; an unfold makes the window grow with the rack, never shrink");
         juce::StringArray stale, unreasoned;
         for (const auto& a : layoutAllowed())
         {
@@ -5373,11 +5377,11 @@ namespace
                 {
                     setParam (e.p(), ID::layerFocus, focus);
                     settle (e);
-                    same = same && e.rack().isZoneFolded (Zone::Modulation) && ! anyShowing (e, Zone::Modulation) && e.rack().zoneBandsForTest() == bandsA;
+                    same = same && e.rack().isZoneFolded (Zone::Modulation) && ! anyShowing (e, Zone::Modulation) && e.rack().zoneBandsForTest().size() == bandsA.size();
                 }
                 setParam (e.p(), ID::layerFocus, 0.0f);
                 settle (e);
-                expect (same, "folded in A, MODULATION is folded in B and in A+B, and every band stands at the same y");
+                expect (same, "folded in A, MODULATION is folded in B and in A+B, its band there in each");
                 fold (e, Zone::Modulation);
             }
 
@@ -5568,6 +5572,51 @@ namespace
                      + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString (", ")) + "; no panel opens" + (noPanel ? "" : " (FAILED)")
                      + "; a zone left empty in this view is folded (" + foldedZones.joinIntoString (", ") + ")" + (emptyOpen.isEmpty() ? juce::String() : " (FAILED: " + emptyOpen.joinIntoString (", ") + ")")
                      + " and the editor is as high as what is left (" + juce::String (e.editor->getHeight()) + ")" + (refit ? "" : " (FAILED)")).toRawUTF8());
+        }
+
+        // A zone is as high as what it shows; the window grows at once and shrinks on a layout change only.
+        {
+            EditorRig e;
+            auto need = [&e, rackW] { return juce::jmax (1015, e.rack().preferredHeight (rackW) + 96); };
+            for (auto z : e.rack().zones()) e.rack().setZoneVisible (z, true);
+            settle (e);
+            // Tight: every band follows the lowest frame of the zone above it by one gutter.
+            juce::StringArray gaps;
+            const auto bands = e.rack().zoneBandsForTest();
+            for (size_t i = 1; i < bands.size(); ++i)
+            {
+                int lowest = bands[i - 1].getBottom();
+                for (const auto& f : e.rack().shownFramesInReadingOrder())
+                    if (f.frame->getY() > bands[i - 1].getY() && f.frame->getY() < bands[i].getY()) lowest = juce::jmax (lowest, f.frame->getBottom());
+                if (bands[i].getY() - lowest != rack::Rack::kGutter) gaps.add (juce::String ((int) i) + ": " + juce::String (bands[i].getY() - lowest));
+            }
+            const int h0 = e.editor->getHeight();
+            const bool fits0 = h0 == need();
+            // A display unfolded: the window grows with the rack. Folded again: it stays.
+            juce::Button* fold = nullptr;
+            for (const auto& f : e.rack().shownFramesInReadingOrder())
+                if (auto* b = f.frame->collapseButtonForTest(); b != nullptr && ! b->getToggleState() && fold == nullptr) fold = b;
+            if (fold == nullptr) { expect (false, "7.8: a folded display is there"); return; }
+            e.click (fold); settle (e);
+            const int h1 = e.editor->getHeight();
+            const bool grows = h1 == need() && h1 >= h0;
+            e.click (fold); settle (e);
+            const int h2 = e.editor->getHeight();
+            const bool stays = h2 == h1 && need() <= h2;
+            // A view switch: the window never shrinks for it, and holds what the view needs.
+            setParam (e.p(), ID::layerFocus, 1.0f); settle (e);
+            const int hB = e.editor->getHeight();
+            setParam (e.p(), ID::layerFocus, 0.0f); settle (e);
+            const bool views = hB >= h2 && hB >= need() && e.editor->getHeight() == hB;
+            // A layout change brings it down to what is left.
+            e.rack().setModuleVisible ("spectrum", false); settle (e);
+            e.rack().setModuleVisible ("oscilloscope", false); settle (e);
+            const bool shrinks = e.editor->getHeight() == need() && e.editor->getHeight() <= hB;
+            expect (gaps.isEmpty() && fits0 && grows && stays && views && shrinks,
+                    (juce::String ("a zone is as high as what it shows - every band one gutter below the zone above") + (gaps.isEmpty() ? juce::String() : " (FAILED: " + gaps.joinIntoString (", ") + ")")
+                     + "; the window grows when a display unfolds (" + juce::String (h0) + " -> " + juce::String (h1) + ")" + (fits0 && grows ? "" : " (FAILED)") + ", stays when it folds (" + juce::String (h2) + ")"
+                     + (stays ? "" : " (FAILED)") + " and through a switch to B and back (" + juce::String (hB) + ")" + (views ? "" : " (FAILED)") + ", and comes down with a layout change ("
+                     + juce::String (e.editor->getHeight()) + ")" + (shrinks ? "" : " (FAILED)")).toRawUTF8());
         }
 
         // 3: the sound does not know the fold.

@@ -216,6 +216,12 @@ namespace rack
 
         // Called after any layout mutation (show/hide) so the editor can re-fit height.
         std::function<void()> onLayoutChanged;
+        // Maintainer 2026-12-28: a zone is as high as what it shows NOW - no room is kept for the
+        // other layer's view or for a display unfolded. So a click on a display's fold and a
+        // switch of the view A / B / A+B can change the rack's height; they report here and not
+        // through onLayoutChanged: the editor lets the window grow for them and never shrink
+        // (no pumping) - it shrinks on a layout change only.
+        std::function<void()> onHeightMayGrow;
         // Story 7.7: the player has just made this module visible (MODULES panel) - after the layout
         // and after onLayoutChanged, so the editor can roll the new frame into sight.
         std::function<void (const juce::String& id)> onModuleRevealed;
@@ -255,9 +261,9 @@ namespace rack
             return out;
         }
 
-        // Total stacked height the current population needs at `width` — lets the
-        // editor size/verify the fixed window without scrolling (AC4). Every zone is as tall as
-        // the tallest of the views A, B and A+B, so switching never resizes the window (2026-11-19).
+        // Total stacked height the current population needs at `width`, in the view and with the
+        // displays as they are now (2026-12-28; until then every zone kept the room of the tallest
+        // view and of every display unfolded, which stood empty in the rack).
         int preferredHeight (int width) const;
 
         // Worst-case height: what the rack would need at `width` with EVERY module visible.
@@ -416,7 +422,6 @@ namespace rack
         juce::var layoutToVar() const;                  // model → JSON var
         void applyLayoutVar (const juce::var& v);       // JSON var → model (by id), then re-pack (no enable coupling)
         void splitLegacyVisibility (const std::vector<juce::String>& ids);   // pre-2026-11-19 data: one flag → per layer
-        int  zoneRowsIn (Zone zone, int view, bool unfolded = false) const;   // rows a view's (0 A, 1 B, 2 A+B) visible modules fill in a zone; unfolded: every display at its full footprint
         bool isDefaultLayout() const;                   // model == captured defaults?
         void writeLayoutToState();                      // persist to apvts.state (or clear when default)
         static Zone zoneFromName (const juce::String& name);   // inverse of zoneName
