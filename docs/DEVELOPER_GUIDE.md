@@ -78,9 +78,22 @@ be unchanged) and puts the editor into a window that is none
   button's word on one line, captions and combo items in their place, no two
   parts on top of each other, every frame inside its zone
   (`editorLayoutChecks`; an accepted misfit stands on the allow-list there
-  with its reason; the remedy for a real one is a wider module, never a
-  smaller font),
-- turns the knobs of the shipped controller profiles on the marked module.
+  with its reason and with what was accepted — the longest item and the number
+  of items that do not fit, so a longer item is a finding again; the remedy
+  for a real one is a wider module, never a smaller font). The frames are
+  counted against the descriptors the editor builds, not against a number: a
+  new module is measured without anyone adding it to the check,
+- turns the knobs of the shipped controller profiles on every module, shown or
+  hidden in the default rack, in view A and view B: knob *n* moves the *n*-th
+  control and no other parameter of the instrument. A coupling that is meant
+  (CROSS MOD keeps SRC and DEST apart, a MOD MATRIX slot switches its modules
+  on) is named in `knobCoupling` — a new coupling fails the check until it
+  stands there with its rule.
+
+The fit formulas copy what JUCE's stock look-and-feel measures with; a
+`static_assert` in `EditorDriver.h` pins the JUCE version, so a JUCE update
+stops the build of `JASS_Render` until the three places named there have been
+read again.
 
 **The rule that follows from it:** an acceptance point "at the instrument" in
 a story names *why the selftest cannot check it*; without that reason it is a

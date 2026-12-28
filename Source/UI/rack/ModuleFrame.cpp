@@ -1100,7 +1100,8 @@ namespace rack
                         });
                 };
                 addAndMakeVisible (*btn);
-                cells.push_back ({ btn, nullptr, juce::jmax (1, fa->slots) });
+                jassert (fa->slots >= 1 && fa->slots <= 2);   // one cell, or two for a word one cell squeezes
+                cells.push_back ({ btn, nullptr, juce::jlimit (1, 2, fa->slots) });
             }
             else if (auto* cap = std::get_if<Caption> (&el))
             {
@@ -1401,6 +1402,7 @@ namespace rack
         {
             // 42, not 40: reduced by 1 a 40 px slot held 38, so after B's 19 and the gap of 2 the
             // A button got 17 px and its letter was drawn squeezed (layout check, Story 9.6).
+            jassert (getWidth() == 0 || header.getWidth() >= 42);   // a header too narrow for the pair hands it less, silently
             auto slot = header.removeFromRight (42).reduced (1, 1);
             layerBBtn->setBounds (slot.removeFromRight (19));
             slot.removeFromRight (2);
@@ -1824,20 +1826,14 @@ namespace rack
                     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (inset), 6.0f, 2.0f);
                     inset += 3.0f;
                 }
-            const auto tb = titleLabel.getBounds();
-            int right = tb.getRight();
-            for (int m = 1; m >= 0; --m)   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
-                if (controllerBankText[(size_t) m].isNotEmpty())
-                {
-                    const int w = juce::jmin (46, juce::jmax (0, right - tb.getX()));
-                    const juce::Rectangle<int> pill (right - w, tb.getY() + 1, w, tb.getHeight() - 2);
-                    right -= w + 3;
-                    g.setColour (markColour[m]);
-                    g.fillRoundedRectangle (pill.toFloat(), 3.0f);
-                    g.setColour (juce::Colour (0xff15181d));
-                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                    g.drawFittedText (controllerBankText[(size_t) m], pill, juce::Justification::centred, 1, 0.7f);
-                }
+            for (const auto& pill : bankPills())   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
+            {
+                g.setColour (markColour[pill.mark]);
+                g.fillRoundedRectangle (pill.bounds.toFloat(), 3.0f);
+                g.setColour (juce::Colour (0xff15181d));
+                g.setFont (bankPillFont());
+                g.drawFittedText (pill.text, pill.bounds, juce::Justification::centred, 1, 0.7f);
+            }
             // The knob numbers: control n of the current bank carries the number of the hardware
             // knob that moves it, at the top-left corner of its cell — after Shift + knob 8 the
             // bank text alone did not say WHICH seven controls the knobs now reach (click test b,

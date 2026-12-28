@@ -86,7 +86,7 @@ namespace rack
                 s << "Action '" << a->label << "' fn=" << set (a->onClick != nullptr) << " refreshes=" << ids (a->refreshes);
             else if (auto* f = std::get_if<FileAction> (&el))
                 s << "FileAction '" << f->label << "' fn=" << set (f->onChoose != nullptr) << " refreshes=" << ids (f->refreshes)
-                  << " folder='" << f->startFolder.getFileName() << "' wildcard='" << f->wildcard << "' dir=" << set (f->pickDirectory) << " key='" << f->rememberKey << "'";
+                  << " folder='" << f->startFolder.getFileName() << "' wildcard='" << f->wildcard << "' dir=" << set (f->pickDirectory) << " key='" << f->rememberKey << "' slots=" << f->slots;
             else if (auto* cap = std::get_if<Caption> (&el))
                 s << "Caption '" << cap->text << "'";
             else if (auto* disp = std::get_if<Display> (&el))

@@ -469,6 +469,9 @@ namespace rack
         // Width and tooltip of that read-out. 56 px fits "704/704"; GRAIN shows a set NAME
         // ("SalamanderPiano") and asks for more (maintainer 2026-09-22: longer names were cut off).
         int          headerReadoutWidth   = 56;
+        // The longest text the read-out shows ("768/768") - the layout check measures it against the
+        // width above. Empty = the text is a name from outside (GRAIN's set), nothing to measure.
+        juce::String headerReadoutWidest;
         juce::String headerReadoutTooltip = "Playing step / LEN";
 
         // Collapsible display (story 16.2, first slice — maintainer 2026-08-31): with a title

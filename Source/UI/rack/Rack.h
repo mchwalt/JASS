@@ -327,6 +327,9 @@ namespace rack
 
         // footprint/frame lookup by id (nullptr if unknown)
         const Placed* placedById (const juce::String& id) const;
+        // A frame folded or unfolded its display (16.2): re-read its footprint in `list` (placed or
+        // placedB) and re-pack live - the rows below shift, the window stays.
+        void footprintChanged (std::vector<Placed>& list, ModuleFrame* f);
 
         // The ONE packing path (row-major first-fit, never overlaps). When apply is
         // true it sets frame bounds + zone-header bands; either way it returns the

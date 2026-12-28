@@ -99,6 +99,42 @@ namespace rack
         juce::Button* altRowButtonForTest() const noexcept         { return altRowBtn.get(); }
         int controllerMarksForTest() const noexcept               { return controllerMarks; }
         int controllerBankForTest() const noexcept                { return controllerBank; }
+        // The header labels whose text changes while the instrument plays, each with the longest
+        // text it shows (the page read-out with its playing-page dot, the position read-out as the
+        // descriptor names it) - the layout check measures these, not the text of the moment.
+        std::vector<std::pair<juce::Label*, juce::String>> headerWidestTextsForTest() const
+        {
+            std::vector<std::pair<juce::Label*, juce::String>> out;
+            if (pageLabel != nullptr)
+            {
+                const juce::String n (desc.paging.pageCount);
+                out.push_back ({ pageLabel.get(), n + "/" + n + " " + juce::String::fromUTF8 ("\xe2\x80\xa2") + n });
+            }
+            if (readoutLabel != nullptr && desc.headerReadoutWidest.isNotEmpty())
+                out.push_back ({ readoutLabel.get(), desc.headerReadoutWidest });
+            return out;
+        }
+
+        // The bank pills of the marks on this frame ("A 2/3"), as paintOverChildren draws them over
+        // the right end of the title: B's at the right, A's left of it. One place for the geometry,
+        // so the layout check measures what is painted.
+        struct BankPill { int mark = 0; juce::Rectangle<int> bounds; juce::String text; };
+        std::vector<BankPill> bankPills() const
+        {
+            std::vector<BankPill> out;
+            const auto tb = titleLabel.getBounds();
+            int right = tb.getRight();
+            for (int m = 1; m >= 0; --m)
+                if (((controllerMarks >> m) & 1) != 0 && controllerBankText[(size_t) m].isNotEmpty())
+                {
+                    const int w = juce::jmin (kBankPillW, juce::jmax (0, right - tb.getX()));
+                    out.push_back ({ m, { right - w, tb.getY() + 1, w, tb.getHeight() - 2 }, controllerBankText[(size_t) m] });
+                    right -= w + 3;
+                }
+            return out;
+        }
+        static juce::Font bankPillFont() { return juce::Font (juce::FontOptions (12.0f, juce::Font::bold)); }
+        static constexpr int kBankPillW = 46;
 
         // Fired when the header info icon is clicked (Story 6.1); carries this module's id so
         // the editor can resolve its title + help text (in the active language) and show the

@@ -108,6 +108,7 @@ void Modules::bindStepSeq (rack::ModuleDescriptor& d, ModuleHost& host)
         if (s < 0) return juce::String();
         return juce::String (s + 1) + "/" + juce::String (view->length (lane));
     };
+    d.headerReadoutWidest = juce::String (StepSequencer::kMaxSteps) + "/" + juce::String (StepSequencer::kMaxSteps);
     d.headerActions.push_back ({ "LOAD MIDI", "Import a .mid transcription as the figure - Shift: open in the MIDI folder",
                                  [port, lane] { if (port->loadMidi) port->loadMidi (lane); } });
     d.headerActions.push_back ({ "SAVE MIDI", "Export the figure as a .mid file - Shift: open in the MIDI folder",

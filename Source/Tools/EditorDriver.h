@@ -98,6 +98,13 @@ namespace EditorDriver
         }
         ~HeadlessWindow() override { removeFromDesktop(); }
         void paint (juce::Graphics&) override {}
+        // The window follows its editor's size, as the standalone's does: an editor that grew (every
+        // module shown) is not cut off at the size it started with, where no click would reach it.
+        void childBoundsChanged (juce::Component* child) override
+        {
+            if (child != nullptr && child->getBounds().getBottomRight() != getLocalBounds().getBottomRight())
+                setSize (child->getRight(), child->getBottom());
+        }
 
     protected:
         juce::ComponentPeer* createNewPeer (const juce::DesktopWindowOptions& options) override
@@ -170,7 +177,7 @@ namespace EditorDriver
 
     // ---- Stage C: does a text fit where it is drawn ------------------------------------------------
     // The instrument's look and feel draws neither a button's word nor a label itself, so JUCE's stock
-    // code decides, and this copies what it measures with. PINNED TO JUCE 9.0.5 - an update of JUCE
+    // code decides, and this copies what it measures with. PINNED TO JUCE 9.0.7 - an update of JUCE
     // re-reads these three places:
     //   LookAndFeel_V2::drawButtonText        juce_LookAndFeel_V2.cpp:271-291   font from getTextButtonFont
     //                                         (V4: min (16, 0.6 x height)), an indent left and right of
@@ -183,6 +190,8 @@ namespace EditorDriver
     // drawFittedText (juce_GlyphArrangement.cpp:269-330) leaves a line alone that fits, squeezes one
     // that does not down to a minimum scale (0.7; a label may name its own), and beyond that wraps it
     // or cuts it.
+    static_assert (JUCE_MAJOR_VERSION == 9 && JUCE_MINOR_VERSION == 0 && JUCE_BUILDNUMBER == 7,
+                   "JUCE was updated: re-read the three places named above against the fit formulas below, then move this pin");
     struct TextFit
     {
         float needed = 0.0f, available = 0.0f, squeezeTo = 0.7f;

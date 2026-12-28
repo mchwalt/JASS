@@ -307,20 +307,7 @@ namespace rack
         f->onTouched = [this, id] (bool titleBar) { if (onModuleTouched) onModuleTouched (id, false, titleBar); };   // 22.5
         // A frame with a display fold (16.2) changes size at runtime: re-read its footprint
         // and re-pack the rack live — the rows below shift, exactly what the fold promises.
-        f->onFootprintChanged = [this, f]
-        {
-            for (auto& p : placed)
-                if (p.frame == f)
-                {
-                    const auto s = sizeClassSpec (f->effectiveSizeClass());
-                    p.cols = s.cols; p.units = s.heightUnits;
-                }
-            relayout();
-            // The rack's height keeps the room for every display unfolded (layout), so this refit
-            // finds the height it had. It is the net below that rule: a mix of folded and unfolded
-            // displays that packs taller than all of them unfolded still gets a window that holds it.
-            if (onLayoutChanged) onLayoutChanged();
-        };
+        f->onFootprintChanged = [this, f] { footprintChanged (placed, f); };
         // Placement uses the GRID height (quarter units), never the content-row count — those are
         // two different numbers since Story 7.4 and conflating them is what kept a module from
         // being any height other than a multiple of 114 px. The footprint is read from the FRAME
@@ -432,6 +419,21 @@ namespace rack
         return v;
     }
 
+    void Rack::footprintChanged (std::vector<Placed>& list, ModuleFrame* f)
+    {
+        for (auto& p : list)
+            if (p.frame == f)
+            {
+                const auto s = sizeClassSpec (f->effectiveSizeClass());
+                p.cols = s.cols; p.units = s.heightUnits;
+            }
+        relayout();
+        // The rack's height keeps the room for every display unfolded (layout), so this refit
+        // finds the height it had. It is the net below that rule: a mix of folded and unfolded
+        // displays that packs taller than all of them unfolded still gets a window that holds it.
+        if (onLayoutChanged) onLayoutChanged();
+    }
+
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
     {
         desc.layerB = true;
@@ -443,20 +445,7 @@ namespace rack
             if (p.id == layerAId && p.frame != nullptr) wireLayerSwitch (*p.frame, layerAId);
         f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };
         f->onTouched = [this, layerAId] (bool titleBar) { if (onModuleTouched) onModuleTouched (layerAId, true, titleBar); };   // 22.5
-        f->onFootprintChanged = [this, f]
-        {
-            for (auto& p : placedB)
-                if (p.frame == f)
-                {
-                    const auto s = sizeClassSpec (f->effectiveSizeClass());
-                    p.cols = s.cols; p.units = s.heightUnits;
-                }
-            relayout();
-            // The rack's height keeps the room for every display unfolded (layout), so this refit
-            // finds the height it had. It is the net below that rule: a mix of folded and unfolded
-            // displays that packs taller than all of them unfolded still gets a window that holds it.
-            if (onLayoutChanged) onLayoutChanged();
-        };
+        f->onFootprintChanged = [this, f] { footprintChanged (placedB, f); };
         const auto spec = sizeClassSpec (f->effectiveSizeClass());
         bool alignR = false;
         for (const auto& p : placed)

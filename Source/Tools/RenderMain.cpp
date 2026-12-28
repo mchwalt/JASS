@@ -3651,7 +3651,13 @@ namespace
             // A start leaves the state dirty (the constructor's second, posted load), so the first tick
             // saves - the "1.5 s after the start" write the player's folder knows. From then on: nothing
             // while the state is clean, the file after a change.
+            // Seen 2026-12-27 and 12-28, about one run in four: the first tick found a clean state and
+            // wrote nothing (bits 101). The reading, not proven: what makes the state dirty arrives by
+            // a timer (the APVTS carries parameter values into the state tree every 20..500 ms), and
+            // nothing here had let that timer fire. So the loop runs first, as it does in the 1.5 s the
+            // standalone's own timer waits.
             const bool noneYet = ! live.existsAsFile();
+            EditorDriver::pump (600);
             s.p->liveStateTimerForTest();
             const bool startSaves = live.existsAsFile();
             live.deleteFile();
@@ -3712,10 +3718,11 @@ namespace
         std::unique_ptr<EditorDriver::HeadlessWindow> window;
         std::unique_ptr<EditorDriver::Hands> hands;
 
-        explicit EditorRig (std::initializer_list<const char*> show = {}, const ControllerProfiles::Profile* controller = nullptr)
+        explicit EditorRig (std::initializer_list<const char*> show = {}, const ControllerProfiles::Profile* controller = nullptr,
+                            const char* port = "Minilab3 MIDI")
         {
             if (controller != nullptr)
-                s.p->setDeviceRowForTest (0, controller, SynthyProcessor::kFollow, "Minilab3 MIDI");
+                s.p->setDeviceRowForTest (0, controller, SynthyProcessor::kFollow, port);
             editor = std::make_unique<SynthyEditor> (*s.p);
             SynthyEditor::KeyState ks;
             ks.isDown     = [k = keys] (int code) { return k->down.count (code) != 0; };
@@ -4417,25 +4424,33 @@ namespace
     // ---- Story 9.6, Stage C: the layout is looked at -------------------------------------------------
     // Every module frame in the views A, B and A+B with every module shown, the displays unfolded,
     // and a frame with a row toggle (STEP SEQ's GATE) in both rows. What is measured is written down
-    // in EditorDriver.h (JUCE's stock formulas, pinned to JUCE 9.0.5).
+    // in EditorDriver.h (JUCE's stock formulas, pinned to JUCE 9.0.7 by a static_assert).
+    // The frames are counted against the descriptors the editor hands its rack, a header read-out is
+    // measured with the longest text it shows, a part that is shown and has no room is a finding.
+    // The bank pills of the controller mark are measured where the mark is set (editorControllerChecks).
     // Not covered: the editor's top bar (no module frame), a list a provider gives (sets, banks,
-    // dependent lists - their names are not the descriptor's), a value box's text, the picture.
+    // dependent lists - their names are not the descriptor's), a read-out that shows such a name
+    // (GRAIN's set), a value box's text, a text over several lines beyond "each word fits a line",
+    // a word a button takes on later (only the word it starts with), the picture.
     //
     // The allow-list: a misfit that is accepted, each with its reason. The key is what a finding
     // prints in square brackets. An entry that names no misfit any more fails the check as well -
     // the list cannot outlive its reasons. The remedy for a real finding is a wider module, never a
     // smaller font (maintainer 2026-12-27).
-    struct LayoutAllowed { const char* key; const char* reason; };
+    // An entry accepts what was seen when it was accepted and no more: the longest item of the
+    // list and the number of items that do not fit. A longer item, or one more that does not fit,
+    // is a finding again.
+    struct LayoutAllowed { const char* key; const char* worstItem; int misfits; const char* reason; };
     const std::vector<LayoutAllowed>& layoutAllowed()
     {
         // The four combos: the maintainer's decision of 2026-12-27 after the first run - a wider
         // MOD MATRIX, CROSS MOD or STEREO was not worth the columns.
         static const char* const boxOnly = "the box shows the chosen item squeezed or shortened, the open list shows every item at full width (maintainer 2026-12-27)";
         static const std::vector<LayoutAllowed> list = {
-            { "MOD MATRIX|combo|MOD", boxOnly },   // COMPRESSOR is cut, eight more names squeezed
-            { "MOD MATRIX|combo|SRC", boxOnly },   // Mod Wheel and one more squeezed
-            { "CROSS MOD|combo|SRC",  boxOnly },   // WAVETABLE squeezed
-            { "STEREO|combo|MODE",    boxOnly },   // Kunstkopf (HRTF) is cut, one more squeezed
+            { "MOD MATRIX|combo|MOD", "COMPRESSOR",        9, boxOnly },   // COMPRESSOR is cut, eight more names squeezed
+            { "MOD MATRIX|combo|SRC", "Mod Wheel",         2, boxOnly },   // Mod Wheel and one more squeezed
+            { "CROSS MOD|combo|SRC",  "WAVETABLE",         1, boxOnly },   // WAVETABLE squeezed
+            { "STEREO|combo|MODE",    "Kunstkopf (HRTF)",  2, boxOnly },   // Kunstkopf (HRTF) is cut, one more squeezed
         };
         return list;
     }
@@ -4446,10 +4461,17 @@ namespace
         std::map<juce::String, juce::StringArray> found[kKinds];   // the finding -> the views it was seen in
         std::set<juce::String> allowedSeen;
         int frames = 0, buttons = 0, labels = 0, combos = 0;
-        void add (Kind kind, const juce::String& key, const juce::String& detail, const juce::String& view)
+        // `worstItem`, `misfits`: a combo's finding - what an allow-list entry is held against.
+        void add (Kind kind, const juce::String& key, juce::String detail, const juce::String& view, const juce::String& worstItem = {}, int misfits = 0)
         {
             for (const auto& a : layoutAllowed())
-                if (key == a.key) { allowedSeen.insert (key); return; }
+                if (key == a.key)
+                {
+                    allowedSeen.insert (key);
+                    if (worstItem == a.worstItem && misfits == a.misfits)
+                        return;
+                    detail << " - the allow-list accepted '" << a.worstItem << "' as the longest of " << a.misfits << ", found now: " << misfits;
+                }
             found[kind]["[" + key + "] " + detail].addIfNotAlreadyThere (view);
         }
     };
@@ -4492,6 +4514,11 @@ namespace
                 else if (const auto fit = EditorDriver::labelTextFit (*l, text); ! fit.fits())
                     scan.add (LayoutScan::Labels, title + (c == &f.titleForTest() ? "|title|" : "|caption|") + text, how (fit), view);
             }
+        // The header's read-outs once more, with the longest text each of them ever shows.
+        for (const auto& [label, widest] : f.headerWidestTextsForTest())
+            if (label->isShowing())
+                if (const auto fit = EditorDriver::labelTextFit (*label, widest); ! fit.fits())
+                    scan.add (LayoutScan::Labels, title + "|read-out|" + widest, how (fit), view);
 
         // Combos with a list of their own: every item fits the box.
         for (const auto& ctl : controls)
@@ -4509,7 +4536,8 @@ namespace
                     }
                 if (misfits > 0)
                     scan.add (LayoutScan::Combos, title + "|combo|" + ctl.caption,
-                              "item '" + worstItem + "' " + how (worst) + (misfits > 1 ? ", " + juce::String (misfits - 1) + " more too long" : juce::String()), view);
+                              "item '" + worstItem + "' " + how (worst) + (misfits > 1 ? ", " + juce::String (misfits - 1) + " more too long" : juce::String()), view,
+                              worstItem, misfits);
             }
 
         // Geometry: every part inside the frame, no two on top of each other. A cell's own parts (its
@@ -4536,8 +4564,13 @@ namespace
         };
         std::vector<juce::Component*> parts;
         for (auto* c : f.getChildren())
-            if (c->isVisible() && ! c->getBounds().isEmpty())
-                parts.push_back (c);
+            if (c->isVisible())
+            {
+                if (c->getBounds().isEmpty())   // shown, and squeezed to nothing
+                    scan.add (LayoutScan::Geometry, title + "|no room|" + nameOf (c), "is shown and has no room (" + c->getBounds().toString() + ")", view);
+                else
+                    parts.push_back (c);
+            }
         for (auto* c : parts)
             if (! f.getLocalBounds().contains (c->getBounds()))
                 scan.add (LayoutScan::Geometry, title + "|outside|" + nameOf (c),
@@ -4601,8 +4634,20 @@ namespace
         int perView[3] = { 0, 0, 0 };
         int rackHeight = 0;
         int folds = 0;
+        juce::StringArray missing;
         {
+            // Every descriptor the editor hands a rack: what has to be on screen is counted against
+            // this list, not against a number.
+            std::vector<std::pair<juce::String, juce::String>> layerA, layerB;   // id, title
+            rack::descriptorTap() = [&layerA, &layerB] (const rack::ModuleDescriptor& d) { (d.layerB ? layerB : layerA).push_back ({ d.id, d.title }); };
             EditorRig e;
+            rack::descriptorTap() = nullptr;
+            const juce::String bp (Modules::kLayerBPrefix);
+            auto hasB = [&layerB, &bp] (const juce::String& idA)
+            {
+                for (const auto& b : layerB) if (b.first == bp + idA) return true;
+                return false;
+            };
             const char* viewNames[] = { "A", "B", "A+B" };
             for (int view = 0; view < 3; ++view)
             {
@@ -4612,6 +4657,20 @@ namespace
                     e.rack().setZoneVisible (zone, true);
                 EditorDriver::pump (150);
                 e.tick();
+                // A: every module's own frame. B: layer B's frame of a patch module, an instrument
+                // module's only one. A+B: one of the two.
+                {
+                    std::set<juce::String> onScreen;
+                    for (const auto& s : e.rack().shownFramesInReadingOrder())
+                        onScreen.insert (s.frame->moduleId());
+                    for (const auto& [id, title] : layerA)
+                    {
+                        const bool a = onScreen.count (id) != 0, b = hasB (id) && onScreen.count (bp + id) != 0;
+                        const bool there = view == 0 ? a : view == 1 ? (hasB (id) ? b : a) : (a || b);
+                        if (! there)
+                            missing.add (title + " (" + id + ") in " + viewNames[view]);
+                    }
+                }
                 // Folded first - the look of a fresh start (in A and A+B; B's frames are folded when
                 // their view comes) - and the window's height with it: no fold may move it.
                 const juce::String foldedView = juce::String (viewNames[view]) + ", displays folded";
@@ -4665,8 +4724,9 @@ namespace
         }
         const juce::String looked = " (" + juce::String (perView[0]) + " / " + juce::String (perView[1]) + " / " + juce::String (perView[2])
                                   + " frames in A / B / A+B, the rack " + juce::String (rackHeight) + " px high with every module shown; " + juce::String (folds) + " displays unfolded one by one, the window's height unmoved)";
-        expect (perView[0] >= 20 && perView[1] >= 10 && perView[2] >= 20 && scan.buttons > 0 && scan.labels > 0 && scan.combos > 0 && folds >= 8,
-                (juce::String ("layout: every module is on screen in each view and has been measured") + looked).toRawUTF8());
+        expect (missing.isEmpty() && perView[0] > 0 && scan.buttons > 0 && scan.labels > 0 && scan.combos > 0 && folds >= 8,
+                (juce::String ("layout: every module the editor builds is on screen in each view and has been measured") + looked
+                     + (missing.isEmpty() ? juce::String() : " - not on screen: " + missing.joinIntoString (", "))).toRawUTF8());
         auto report = [&scan] (LayoutScan::Kind kind, const juce::String& rule)
         {
             const auto& found = scan.found[kind];
@@ -4695,7 +4755,11 @@ namespace
     // The processor's side of this is checked with hand-made frames (controllerChecks, mpkChecks).
     // Here the frames are the rack's own, pushed by the editor, the mark is a press on a title bar,
     // and the hands are on a shipped profile's controls: its device sends, a block takes the message,
-    // the poll applies it.
+    // the poll applies it. Every module is walked, also those the default rack hides, in view A and
+    // in view B; in A+B the mark and its pill only.
+    // Not covered: a turn's effect on what is no parameter (a pattern store, a sample store), and
+    // Shift + knob 8 on an absolute knob from where the knob stands (nextBank starts every walk at
+    // the same position).
     struct ControllerHands
     {
         using CP = ControllerProfiles;
@@ -4749,14 +4813,55 @@ namespace
         }
     };
 
+    // What a turn may move beside its own parameter: the instrument's couplings, each with the rule
+    // it follows. Both parameters lie in one layer.
+    bool knobCoupling (SynthyProcessor& p, juce::String target, juce::String moved)
+    {
+        using namespace Parameters;
+        const juce::String bp (Modules::kLayerBPrefix);
+        auto inB = [&] (const juce::String& id) { return id.startsWith (bp) && p.getAPVTS().getParameter (id.substring (bp.length())) != nullptr; };
+        if (inB (target) != inB (moved))
+            return false;
+        if (inB (target)) { target = target.substring (bp.length()); moved = moved.substring (bp.length()); }
+        // CROSS MOD keeps its two operands apart and its operands' modules switched on
+        // (SynthyProcessor::applyCrossModCoupling).
+        if (target == ID::mixSrcA || target == ID::mixSrcB)
+            return moved == ID::mixSrcA || moved == ID::mixSrcB || moved == ID::mixModeOn || moved == ID::wavetableOn
+                || moved == ID::oscOn (1) || moved == ID::oscOn (2) || moved == ID::oscOn (3);
+        // A MOD MATRIX slot switches its source's and its target's module on, and off again when the
+        // last slot lets go of it (updateMatrixModuleEnables); its lists follow one another.
+        if (target.startsWith ("modSlot"))
+        {
+            const auto slot = "modSlot" + target.substring (7).initialSectionContainingOnly ("0123456789");
+            return moved.endsWith ("On") || (moved.startsWith (slot) && ! juce::CharacterFunctions::isDigit (moved[slot.length()]));
+        }
+        return false;
+    }
+
     // Knobs 1..7 on every bank of the marked frame: knob n moves the n-th control of the bank in
-    // body order - that one and no other of the bank; a dimmed control and a knob beyond the bank's
-    // controls move nothing. "" = all as it should be.
-    juce::String knobsReachFrame (EditorRig& e, ControllerHands& hands, rack::ModuleFrame& frame, int markLayer, int& knobTurns)
+    // body order - that one and no other parameter of the whole instrument (a coupling apart, see
+    // knobCoupling), at either end of its travel; a dimmed control and a knob beyond the bank's controls move nothing. "" = all as it
+    // should be. `unseen` counts the controls that are no parameter (a step of a figure lives in
+    // the pattern store): their knob is turned and must move no parameter, the step itself is not
+    // looked at here.
+    juce::String knobsReachFrame (EditorRig& e, ControllerHands& hands, rack::ModuleFrame& frame, int markLayer, int& knobTurns, int& unseen)
     {
         using CP = ControllerProfiles;
         using Kind = rack::CountableControl::Kind;
         auto& apvts = e.p().getAPVTS();
+        const auto& all = e.p().getParameters();
+        auto values = [&all]
+        {
+            std::vector<float> v;
+            v.reserve ((size_t) all.size());
+            for (auto* p : all) v.push_back (p->getValue());
+            return v;
+        };
+        auto idOf = [&all] (int i)
+        {
+            if (auto* w = dynamic_cast<juce::AudioProcessorParameterWithID*> (all[i])) return w->paramID;
+            return "parameter " + juce::String (i);
+        };
         const auto title = frame.moduleTitle();
         int banks = 0;
         for (const auto& c : frame.countableControls())
@@ -4776,43 +4881,68 @@ namespace
                 for (const auto& c : frame.countableControls())
                     if (c.bank == bank)
                         inBank.push_back (c);
-                auto values = [&]
-                {
-                    std::vector<float> v;
-                    for (const auto& c : inBank)
-                        if (auto* p = apvts.getParameter (c.paramId)) v.push_back (p->getValue()); else v.push_back (-1.0f);
-                    return v;
-                };
-                const auto before = values();
                 const bool hasTarget = n <= (int) inBank.size();
-                const bool active = hasTarget && (! inBank[(size_t) n - 1].active || inBank[(size_t) n - 1].active());
+                const auto* c = hasTarget ? &inBank[(size_t) n - 1] : nullptr;
+                auto* targetParam = hasTarget ? apvts.getParameter (c->paramId) : nullptr;
+                const int target = targetParam != nullptr ? targetParam->getParameterIndex() : -1;
+                if (hasTarget && targetParam == nullptr)
+                    ++unseen;
+                const bool active = hasTarget && (! c->active || c->active());
+                const auto before = values();
                 hands.turn (*knob, false);
                 const auto left = values();
                 hands.turn (*knob, true);
                 const auto right = values();
                 ++knobTurns;
+                const juce::String where = title + ", bank " + juce::String (bank + 1) + ", knob " + juce::String (n) + ": ";
                 juce::String wrong;
-                for (size_t i = 0; i < inBank.size() && wrong.isEmpty(); ++i)
+                if (target >= 0)
                 {
-                    const auto& c = inBank[i];
-                    const bool target = (int) i == n - 1;
-                    const bool moved = left[i] != right[i];
-                    const bool movable = before[i] >= 0.0f
-                                      && (c.kind != Kind::Combo || c.items >= 2)
-                                      && (c.kind != Kind::List || (c.listCount && c.listCount() >= 2));
-                    const juce::String where = title + ", bank " + juce::String (bank + 1) + ", knob " + juce::String (n) + ": ";
-                    if (target && active && movable && ! moved)   wrong = where + "does not move '" + c.paramId + "'";
-                    else if (target && ! active && moved)         wrong = where + "moves the dimmed '" + c.paramId + "'";
-                    else if (! target && moved)                   wrong = where + "moves '" + c.paramId + "', control " + juce::String ((int) i + 1) + " of the bank";
+                    const bool moved = left[(size_t) target] != right[(size_t) target];
+                    const bool movable = (c->kind != Kind::Combo || c->items >= 2)
+                                      && (c->kind != Kind::List || (c->listCount && c->listCount() >= 2));
+                    if (active && movable && ! moved)   wrong = where + "does not move '" + c->paramId + "'";
+                    else if (! active && moved)         wrong = where + "moves the dimmed '" + c->paramId + "'";
                 }
-                for (size_t i = 0; i < inBank.size(); ++i)        // back to where it was, for the next knob
-                    if (auto* p = apvts.getParameter (inBank[i].paramId); p != nullptr && p->getValue() != before[i])
-                        p->setValueNotifyingHost (before[i]);
+                for (int i = 0; i < all.size() && wrong.isEmpty(); ++i)
+                    if (i != target && (left[(size_t) i] != before[(size_t) i] || right[(size_t) i] != before[(size_t) i])
+                        && ! (hasTarget && knobCoupling (e.p(), c->paramId, idOf (i))))
+                        wrong = where + "moves '" + idOf (i) + "'" + (hasTarget ? " beside '" + c->paramId + "'" : juce::String (" and has no control"));
+                for (int pass = 0; pass < 2; ++pass)              // back to where it was, for the next knob (twice: a coupling answers the first)
+                    for (int i = 0; i < all.size(); ++i)
+                        if (all[i]->getValue() != before[(size_t) i])
+                            all[i]->setValueNotifyingHost (before[(size_t) i]);
                 e.tick();
+                for (int i = 0; i < all.size() && wrong.isEmpty(); ++i)
+                    if (all[i]->getValue() != before[(size_t) i])
+                        wrong = where + "'" + idOf (i) + "' does not go back to where it was";
                 if (wrong.isNotEmpty())
                     return wrong;
             }
         }
+        return {};
+    }
+
+    // The bank pills ("A 2/3") are painted over the right end of the title: the pill's text fits the
+    // pill, and the title ends left of the leftmost pill. "" = it does.
+    juce::String bankPillMisfit (rack::ModuleFrame& f)
+    {
+        const auto pills = f.bankPills();
+        auto* titleLabel = dynamic_cast<juce::Label*> (&f.titleForTest());
+        if (pills.empty() || titleLabel == nullptr)
+            return {};
+        int leftmost = titleLabel->getRight();
+        for (const auto& pill : pills)
+        {
+            leftmost = juce::jmin (leftmost, pill.bounds.getX());
+            if (const float needs = EditorDriver::textWidth (rack::ModuleFrame::bankPillFont(), pill.text); needs > (float) pill.bounds.getWidth())
+                return f.moduleTitle() + ": the pill '" + pill.text + "' needs " + juce::String (needs, 1) + " px, has " + juce::String (pill.bounds.getWidth());
+        }
+        auto fit = EditorDriver::labelTextFit (*titleLabel, titleLabel->getText());
+        fit.available -= (float) (titleLabel->getRight() - leftmost);
+        if (! fit.fits())
+            return f.moduleTitle() + ": the title needs " + juce::String (fit.needed, 1) + " px, " + juce::String ((int) pills.size())
+                 + (pills.size() > 1 ? " pills leave " : " pill leaves ") + juce::String (fit.available, 1);
         return {};
     }
 
@@ -4828,32 +4958,91 @@ namespace
 
         for (const auto* profile : { &minilab, &mpk })
         {
-            EditorRig e ({}, profile);
+            EditorRig e ({}, profile, profile == &mpk ? "MPK mini IV DAW Port" : "Minilab3 MIDI");
             ControllerHands hands { e, *profile, 0 };
             juce::StringArray wrong;
-            int frames = 0, banked = 0, knobTurns = 0;
-            const auto shown = e.rack().shownFramesInReadingOrder();
-            for (const auto& s : shown)
+            int frames[3] = { 0, 0, 0 }, banked = 0, knobTurns = 0, unseen = 0, pills = 0, twoPills = 0;
+            const char* viewNames[] = { "A", "B", "A+B" };
+            juce::StringArray instrumentBanked;   // one frame for both layers and more than one bank: both pills can be on it
+            auto view = [&e] (int focus)
             {
-                if (s.frame->countableControls().empty())
-                    continue;
-                if (const auto sel = e.p().getControllerSelection (0); ! (sel.valid && sel.entryId == s.entryId))
-                    e.hands->click (s.frame->titleForTest());
+                setParam (e.p(), ID::layerFocus, (float) focus);
                 e.tick();
-                const auto sel = e.p().getControllerSelection (0);
-                if (! (sel.valid && sel.active && sel.entryId == s.entryId && sel.bank == 0 && (s.frame->controllerMarksForTest() & 1) != 0))
+                for (auto zone : e.rack().zones())                 // every module, also those the default rack hides
+                    e.rack().setZoneVisible (zone, true);
+                EditorDriver::pump (120);
+                e.tick();
+            };
+            auto banksOf = [] (rack::ModuleFrame& f)
+            {
+                int banks = 0;
+                for (const auto& c : f.countableControls()) banks = juce::jmax (banks, c.bank + 1);
+                return banks;
+            };
+            // A press on the title bar unless the mark is there already (a press on a marked title unmarks).
+            auto mark = [&e] (rack::ModuleFrame& f, int wanted)
+            {
+                if ((f.controllerMarksForTest() & wanted) == 0)
+                    e.hands->click (f.titleForTest());
+                e.tick();
+                return (f.controllerMarksForTest() & wanted) != 0;
+            };
+            for (int v = 0; v < 3; ++v)                            // A and B: the knobs. A+B: the mark and its pill
+            {
+                view (v);
+                for (const auto& s : e.rack().shownFramesInReadingOrder())
                 {
-                    wrong.add (s.frame->moduleTitle() + ": a press on its title bar does not mark it");
-                    continue;
+                    if (s.frame->countableControls().empty())
+                        continue;
+                    const juce::String where = s.frame->moduleTitle() + " in " + viewNames[v];
+                    const bool marked = mark (*s.frame, v == 0 ? 1 : v == 1 ? 2 : 3);
+                    const auto sel = e.p().getControllerSelection (v == 1 ? 1 : 0);
+                    if (! marked || (v < 2 && ! (sel.valid && sel.active && sel.entryId == s.entryId && sel.bank == 0)))
+                    {
+                        wrong.add (where + ": a press on its title bar does not mark it (the title lies at "
+                                       + e.editor->getLocalArea (&s.frame->titleForTest(), s.frame->titleForTest().getLocalBounds()).toString()
+                                       + " in an editor of " + e.editor->getLocalBounds().toString() + ", the window is " + e.window->getBounds().toString() + ")");
+                        continue;
+                    }
+                    ++frames[v];
+                    const int banks = banksOf (*s.frame);
+                    if (banks > 1)
+                    {
+                        ++pills;
+                        if (s.frame->bankPills().empty())
+                            wrong.add (where + ": " + juce::String (banks) + " banks and no pill in its title bar");
+                        else if (const auto w = bankPillMisfit (*s.frame); w.isNotEmpty())
+                            wrong.add (w + " (" + viewNames[v] + ")");
+                        if (v == 1 && ! s.layerB)
+                            instrumentBanked.add (s.entryId);
+                    }
+                    if (v < 2)
+                    {
+                        banked += banks > 1 ? 1 : 0;
+                        if (const auto w = knobsReachFrame (e, hands, *s.frame, v, knobTurns, unseen); w.isNotEmpty())
+                            wrong.add (w + " (" + viewNames[v] + ")");
+                    }
                 }
-                ++frames;
-                banked += sel.bankCount > 1 ? 1 : 0;
-                if (const auto w = knobsReachFrame (e, hands, *s.frame, 0, knobTurns); w.isNotEmpty())
-                    wrong.add (w);
             }
-            expect (wrong.isEmpty() && frames >= 8 && banked >= 1,
-                    (profile->name + ": on every module of the default rack, marked by a press on its title bar, knob n moves the n-th control of the bank in body order and no other; Shift + knob 8 reaches the further banks ("
-                         + juce::String (frames) + " modules, " + juce::String (banked) + " with more than one bank, " + juce::String (knobTurns) + " knobs turned)"
+            for (const auto& id : instrumentBanked)                // A's mark and B's on one frame: two pills
+            {
+                auto* f = e.frame (id);
+                if (f == nullptr) continue;
+                view (0);
+                const bool a = mark (*f, 1);
+                view (1);
+                const bool b = mark (*f, 2);
+                view (2);                                          // both marks are drawn in A+B
+                ++twoPills;
+                if (! (a && b && f->controllerMarksForTest() == 3 && f->bankPills().size() == 2))
+                    wrong.add (f->moduleTitle() + ": marked for A and for B it does not carry both pills");
+                else if (const auto w = bankPillMisfit (*f); w.isNotEmpty())
+                    wrong.add (w + " (both marks)");
+            }
+            expect (wrong.isEmpty() && frames[0] > 0 && frames[1] > 0 && frames[2] > 0 && banked >= 2 && twoPills >= 1,
+                    (profile->name + ": on every module, shown or hidden in the default rack, in A and in B, marked by a press on its title bar, knob n moves the n-th control of the bank in body order and no other parameter of the instrument; Shift + knob 8 reaches the further banks; the bank pill fits and leaves the title readable in A, B and A+B, also two of them ("
+                         + juce::String (frames[0]) + " / " + juce::String (frames[1]) + " / " + juce::String (frames[2]) + " modules in A / B / A+B, " + juce::String (banked) + " walks over more than one bank, "
+                         + juce::String (knobTurns) + " knobs turned, " + juce::String (unseen) + " of them on a control that is no parameter; " + juce::String (pills) + " pills measured, " + juce::String (twoPills) + " pairs)"
                          + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString ("; "))).toRawUTF8());
         }
 
@@ -4892,7 +5081,7 @@ namespace
             view (1);                                              // the selection on B: a press marks for B
             auto* filterB = e.frame (bp + "filter");
             const bool filterBShown = filterB != nullptr && filterB->isShowing();
-            if (filterBShown) e.hands->click (filterB->titleForTest());
+            if (filterBShown && markOf (1) != "filter") e.hands->click (filterB->titleForTest());   // a press on a marked title would unmark
             juce::String filterIdB;
             const int filterKnob = firstKnob (filterB, filterIdB);
             view (0);                                              // back on A: a press marks for A
