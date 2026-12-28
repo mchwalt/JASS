@@ -127,7 +127,7 @@ info** so nothing is hidden and every control explains itself.
 - **Comb filter** tuned to the played note: noise becomes a blown tone, a sweep
   bites
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
-- **Compressor**, **phaser / flanger**, **chorus**, **delay** (tempo sync), **reverb**
+- **Compressor**, **phaser / flanger**, **chorus / ensemble** (the string machine), **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,
   **Pseudo-stereo** (Haas widener), **Stereo-Pan**, **Binaural** and
   **Kunstkopf (HRTF)**. PAN is a matrix target, so any source can move a

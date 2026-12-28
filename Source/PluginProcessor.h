@@ -238,7 +238,9 @@ public:
     // the voices that render / that the pedal holds, the channels a new note would be held on, the
     // keyboards whose pedal is down (bit = carrier channel) and their pedalled keys.
     void injectOverflowMidiForTest (const juce::MidiMessage& m, int offset);
+    static constexpr int kPickSettleTicksForTest = 9;   // == kPickSettleTicks (static_assert below it)
     int  activeVoicesForTest (bool layerB) const             { return (layerB ? engineB : engineA).activeVoices(); }
+    std::vector<double> ensemblePhasesForTest (bool layerB) const { return (layerB ? engineB : engineA).ensemblePhasesForTest(); }   // 21.18
     int  pedalHeldVoicesForTest (bool layerB) const          { return (layerB ? engineB : engineA).pedalHeldVoices(); }
     std::uint32_t sustainedChannelsForTest (bool layerB)     { return (layerB ? engineB : engineA).sustainedChannelsForTest(); }
     std::uint32_t carrierPedalsForTest() const noexcept      { return carrierPedalMask.load(); }
@@ -1441,6 +1443,7 @@ private:
         int origin = 0, value = 0, quietTicks = 0;
     };
     static constexpr int kPickSettleTicks = 9;
+    static_assert (kPickSettleTicks == kPickSettleTicksForTest);
     std::vector<PendingPick> pendingPicks;
     void notePick (const juce::String& paramId, const std::function<void (int)>& hook, int origin, int value);
     void settlePicks();

@@ -4863,6 +4863,9 @@ namespace
             const auto slot = "modSlot" + target.substring (7).initialSectionContainingOnly ("0123456789");
             return moved.endsWith ("On") || (moved.startsWith (slot) && ! juce::CharacterFunctions::isDigit (moved[slot.length()]));
         }
+        // CHORUS: a pick of TYPE sets MIX - 1 for the Ensemble, the default for the Chorus (ChorusBind.h).
+        if (target == ID::chorusType)
+            return moved == ID::chorusMix;
         return false;
     }
 
@@ -4920,6 +4923,11 @@ namespace
                 hands.turn (*knob, false);
                 const auto left = values();
                 hands.turn (*knob, true);
+                // A list's pick rule runs once the knob rests (22.9); wait for it here, so what it
+                // moves is seen on ITS knob (and judged by knobCoupling), not on the next one.
+                if (hasTarget && c->kind == Kind::List && c->onPick)
+                    for (int i = 0; i < SynthyProcessor::kPickSettleTicksForTest + 1; ++i)
+                        e.p().pollControllersForTest();
                 const auto right = values();
                 ++knobTurns;
                 const juce::String where = title + ", bank " + juce::String (bank + 1) + ", knob " + juce::String (n) + ": ";
@@ -6886,6 +6894,23 @@ namespace
         };
         auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
         expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
+        {
+            // CHORUS (21.18): a pick of TYPE sets MIX - in its own layer only.
+            auto typeA = pickOf ("chorus", ID::chorusType), typeB = pickOf ("bchorus", bp + ID::chorusType);
+            bool ok = typeA != nullptr && typeB != nullptr;
+            if (ok)
+            {
+                set (ID::chorusMix, 0.3f); set (bp + ID::chorusMix, 0.3f);
+                typeA (1);
+                ok = raw (ID::chorusMix) == 1.0f && std::abs (raw (bp + ID::chorusMix) - 0.3f) < 1.0e-6f;
+                typeA (0);
+                ok = ok && std::abs (raw (ID::chorusMix) - 0.5f) < 1.0e-6f;
+                typeB (1);
+                ok = ok && raw (bp + ID::chorusMix) == 1.0f && std::abs (raw (ID::chorusMix) - 0.5f) < 1.0e-6f;
+                set (ID::chorusMix, 0.5f); set (bp + ID::chorusMix, 0.5f);
+            }
+            expect (ok, "CHORUS A and B: a pick of TYPE Ensemble puts MIX at 1, a pick of Chorus back at its default 0.5, the other layer untouched");
+        }
         if (pickA && pickB)
         {
             auto& store = SampleBankStore::instance();
@@ -7739,6 +7764,173 @@ namespace
     }
 
     // COMB (Story 21.17): the filter by itself, then the module in the synth.
+    // Story 21.18: CHORUS TYPE Ensemble.
+    void ensembleChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CHORUS Ensemble (Story 21.18)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi, sr = kSampleRate;
+        const int n = (int) (2.0 * sr);
+        std::vector<float> in ((size_t) n);
+        for (int i = 0; i < n; ++i)   // three partials that fit no LFO
+            in[(size_t) i] = (float) (0.3 * std::sin (2 * pi * 233.0 * i / sr) + 0.2 * std::sin (2 * pi * 1171.0 * i / sr + 0.4) + 0.1 * std::sin (2 * pi * 3907.0 * i / sr + 1.1));
+        auto run = [&] (ChorusEffect& fx)
+        {
+            std::vector<float> out ((size_t) n);
+            for (int i = 0; i < n; ++i) out[(size_t) i] = fx.process (in[(size_t) i]);
+            return out;
+        };
+        auto make = [&] (ChorusType type, int channel, int channels, double mix)
+        {
+            ChorusEffect fx;
+            fx.prepare (sr);
+            fx.enabled = true; fx.type = type; fx.channel = channel; fx.channels = channels; fx.mix = mix;
+            return fx;
+        };
+        // The listening model, written out: line k is delayed by 5 ms + 1 ms sin (2 pi (0.6 t + k/3))
+        // + 0.15 ms sin (2 pi (6 t + k/3)), read with linear interpolation.
+        auto modelLine = [&] (int k)
+        {
+            std::vector<double> y ((size_t) n);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = i / sr;
+                const double d = (0.005 + 0.001 * std::sin (2 * pi * (0.6 * t + k / 3.0)) + 0.00015 * std::sin (2 * pi * (6.0 * t + k / 3.0))) * sr;
+                const double idx = i - d, fl = std::floor (idx), fr = idx - fl;
+                const int i0 = (int) fl;
+                auto at = [&] (int j) { return j < 0 ? 0.0 : (double) in[(size_t) j]; };
+                y[(size_t) i] = at (i0) * (1.0 - fr) + at (i0 + 1) * fr;
+            }
+            return y;
+        };
+        const auto l1 = modelLine (0), l2 = modelLine (1), l3 = modelLine (2);
+        auto worst = [&] (const std::vector<float>& got, auto&& want)
+        {
+            double w = 0.0;
+            for (int i = 0; i < n; ++i) w = std::max (w, std::abs ((double) got[(size_t) i] - want (i)));
+            return w;
+        };
+        {
+            auto left = make (ChorusType::Ensemble, 0, 2, 1.0), right = make (ChorusType::Ensemble, 1, 2, 1.0), mono = make (ChorusType::Ensemble, 0, 1, 1.0);
+            const auto L = run (left), R = run (right), M = run (mono);
+            const double eL = worst (L, [&] (int i) { return 0.5 * (l1[(size_t) i] + l2[(size_t) i]); });
+            const double eR = worst (R, [&] (int i) { return 0.5 * (l2[(size_t) i] + l3[(size_t) i]); });
+            const double eM = worst (M, [&] (int i) { return (l1[(size_t) i] + l2[(size_t) i] + l3[(size_t) i]) / 3.0; });
+            const double apart = worst (L, [&] (int i) { return (double) R[(size_t) i]; });
+            expect (eL < 1.0e-5 && eR < 1.0e-5 && eM < 1.0e-5 && apart > 0.05,
+                    (juce::String ("Ensemble at RATE 1.5, DEPTH 5 ms, MIX 1 is the listening model: left = lines 1 + 2, right = lines 2 + 3, one channel = all three (worst difference ")
+                     + juce::String (std::max ({ eL, eR, eM }), 8) + "), and left differs from right (" + juce::String (apart, 3) + ")").toRawUTF8());
+            auto half = make (ChorusType::Ensemble, 0, 2, 0.5);
+            const auto H = run (half);
+            expect (worst (H, [&] (int i) { return 0.5 * in[(size_t) i] + 0.25 * (l1[(size_t) i] + l2[(size_t) i]); }) < 1.0e-5, "Ensemble: MIX is dry against wet");
+        }
+        {
+            // TYPE Chorus is the effect as it was - the old lines, written out here once more.
+            auto fx = make (ChorusType::Chorus, 0, 2, 0.5);
+            const auto got = run (fx);
+            std::vector<float> buffer ((size_t) (int) (0.05 * sr), 0.0f);
+            const int size = (int) buffer.size();
+            int w = 0; double phase = 0.0; bool same = true;
+            for (int i = 0; i < n && same; ++i)
+            {
+                buffer[(size_t) w] = in[(size_t) i];
+                const double lfo = std::sin (2.0 * pi * phase);
+                phase += 1.5 / sr; if (phase >= 1.0) phase -= 1.0;
+                const double ds = (0.005 * (1.0 + lfo) * 0.5 + 0.001) * sr;
+                const int r1 = static_cast<int> (w - ds + size * 2) % size, r2 = (r1 + 1) % size;
+                const double frac = ds - static_cast<int> (ds);
+                const float delayed = static_cast<float> (buffer[(size_t) r1] * (1.0 - frac) + buffer[(size_t) r2] * frac);
+                w = (w + 1) % size;
+                same = got[(size_t) i] == in[(size_t) i] * (1.0f - 0.5f) + delayed * 0.5f;
+            }
+            expect (same, "TYPE Chorus renders bit for bit what CHORUS rendered before it had a TYPE");
+        }
+        {
+            // A TYPE switch under a sounding signal: no step larger than either type makes by itself.
+            auto step = [&] (const std::vector<float>& x, int from, int to)
+            {
+                double s = 0.0;
+                for (int i = juce::jmax (1, from); i < to; ++i) s = std::max (s, std::abs ((double) x[(size_t) i] - x[(size_t) i - 1]));
+                return s;
+            };
+            auto a = make (ChorusType::Chorus, 0, 2, 1.0), b = make (ChorusType::Ensemble, 0, 2, 1.0), sw = make (ChorusType::Chorus, 0, 2, 1.0);
+            const auto A = run (a), B = run (b);
+            std::vector<float> S ((size_t) n);
+            const int at = n / 2, fade = (int) (0.010 * sr);
+            for (int i = 0; i < n; ++i) { if (i == at) sw.type = ChorusType::Ensemble; S[(size_t) i] = sw.process (in[(size_t) i]); }
+            const double steady = std::max (step (A, 0, n), step (B, 0, n)), got = step (S, at - 2, at + fade + 2);
+            double after = 0.0;
+            for (int i = at + fade + 2; i < n; ++i) after = std::max (after, std::abs ((double) S[(size_t) i] - B[(size_t) i]));
+            expect (got <= steady + 0.6 / fade + 1.0e-6 && after < 1.0e-5,
+                    (juce::String ("TYPE switched under a signal: the largest step in the 10 ms after it (") + juce::String (got, 4) + ") is no larger than a type's own ("
+                     + juce::String (steady, 4) + "), and after the fade it is the Ensemble (" + juce::String (after, 8) + ")").toRawUTF8());
+        }
+        {
+            // A note starts: Ensemble on an empty line, Chorus on the buffer it had.
+            auto silentAfterStart = [&] (ChorusType type)
+            {
+                auto fx = make (type, 0, 2, 1.0);
+                for (int i = 0; i < 4800; ++i) fx.process (in[(size_t) i]);
+                fx.noteStart (0.25);
+                float peak = 0.0f;
+                for (int i = 0; i < 960; ++i) peak = std::max (peak, std::abs (fx.process (0.0f)));
+                return peak;
+            };
+            expect (silentAfterStart (ChorusType::Ensemble) == 0.0f && silentAfterStart (ChorusType::Chorus) > 0.01f,
+                    "a note start empties the Ensemble's line (a stolen voice does not replay the old note); the Chorus keeps its buffer, as before");
+        }
+        {
+            // One ensemble per layer: notes started seconds apart move together; layer B has its own type.
+            Rig r;
+            r.set (ID::outputMode, (float) (int) OutputMode::StereoPan);
+            r.set (ID::chorusOn, 1.0f); r.set (ID::chorusType, 1.0f); r.set (ID::chorusMix, 1.0f);
+            r.run (0.37);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+            r.run (1.31);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 55, 0.8f) } });
+            r.run (0.73);
+            r.block ({ { 17, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.2);
+            const auto ph = r.p->ensemblePhasesForTest (false);
+            double spread = 0.0;
+            for (double a : ph) for (double b : ph) { double d = std::abs (a - b); d = std::min (d, 1.0 - d); spread = std::max (spread, d); }
+            double side = 0.0, mid = 0.0;
+            for (int i = 0; i < r.buf.getNumSamples(); ++i)
+            {
+                side += std::abs (r.buf.getSample (0, i) - r.buf.getSample (1, i));
+                mid  += std::abs (r.buf.getSample (0, i) + r.buf.getSample (1, i));
+            }
+            expect (ph.size() == 3 && spread < 0.01 && side > 0.02 * mid,
+                    (juce::String ("three notes started 1.3 s and 0.7 s apart carry one ensemble phase (") + juce::String ((int) ph.size()) + " voices, spread " + juce::String (spread, 4)
+                     + " of a cycle), and in Stereo-Pan left differs from right").toRawUTF8());
+            const float typeB = r.p->getAPVTS().getRawParameterValue (juce::String (Modules::kLayerBPrefix) + ID::chorusType)->load();
+            expect (typeB == 0.0f, "layer B's CHORUS TYPE is its own - A on Ensemble leaves B on Chorus");
+
+            // The type travels in a preset as "Chorus": { "Type": "Ensemble" } and in the DAW state;
+            // a preset without the key is a Chorus, and loading sets no MIX (the pick rule is the hand's).
+            auto rawOf = [] (SynthyProcessor& p, const juce::String& id) { return p.getAPVTS().getRawParameterValue (id)->load(); };
+            const auto tmp = juce::File::createTempFile (".jass");
+            r.set (ID::chorusMix, 0.37f);
+            PresetIO::saveToFile (r.p->getAPVTS(), tmp, "ensemble");
+            const auto json = juce::JSON::parse (tmp.loadFileAsString());
+            const auto typeText = json["LayerA"]["Chorus"]["Type"].toString();
+            juce::MemoryBlock state;
+            r.p->getStateInformation (state);
+            Rig back, daw;
+            PresetIO::loadPreset (back.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            daw.p->setStateInformation (state.getData(), (int) state.getSize());
+            expect (typeText == "Ensemble" && rawOf (*back.p, ID::chorusType) == 1.0f && std::abs (rawOf (*back.p, ID::chorusMix) - 0.37f) < 1.0e-6f
+                    && rawOf (*daw.p, ID::chorusType) == 1.0f,
+                    ("CHORUS TYPE round trip: the preset writes Chorus.Type = '" + typeText + "', loads it with MIX as stored, and the DAW state carries it").toRawUTF8());
+            if (auto* chorusObj = json["LayerA"]["Chorus"].getDynamicObject())
+                chorusObj->removeProperty ("Type");
+            tmp.replaceWithText (juce::JSON::toString (json));
+            PresetIO::loadPreset (back.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            expect (rawOf (*back.p, ID::chorusType) == 0.0f, "a preset without Chorus.Type loads as Chorus");
+            tmp.deleteFile();
+        }
+    }
+
     void combChecks()
     {
         using namespace Parameters;
@@ -14441,6 +14633,7 @@ int main (int argc, char* argv[])
         moduleSpecChecks();
         syncChecks();
         combChecks();
+        ensembleChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();

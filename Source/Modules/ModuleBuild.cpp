@@ -17,6 +17,7 @@
 #include "KarplusBind.h"
 #include "WavetableBind.h"
 #include "SamplerBind.h"
+#include "ChorusBind.h"
 #include "LayersBind.h"
 #include "PresetBankBind.h"
 #include "DisplayBind.h"

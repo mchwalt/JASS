@@ -132,6 +132,19 @@ private:
     double lastVowel = -1.0, lastReso = -1.0;   // dirty markers (force first compute)
 };
 
+// Combo order == enum order (ChorusSpecs.h).
+enum class ChorusType { Chorus, Ensemble };
+
+// CHORUS. Two types on one delay buffer:
+//   Chorus   - one line, one sine (the effect as it always was; its lines are kept verbatim, the
+//              interpolation weights included, so every preset renders as before).
+//   Ensemble - Story 21.18, the string machine: three lines around 5 ms, each moved by a slow and
+//              a fast sine (the fast one ten times the slow), the lines a third of a cycle apart.
+//              With two channels running, channel 0 plays lines 1 + 2 and channel 1 lines 2 + 3;
+//              with one channel all three. RATE 1.5 / DEPTH 5 ms / MIX 1 is the sound the
+//              maintainer picked by ear (2026-12-28, 0.6 Hz and 6 Hz, 1 ms and 0.15 ms).
+// The chain runs per voice: the Ensemble's phase is the layer's (PatchEngine), taken at note-on,
+// so all notes of a chord move together as through ONE ensemble.
 class ChorusEffect
 {
 public:
@@ -139,16 +152,47 @@ public:
     double rate = 1.5;
     double depth = 0.005;
     double mix = 0.5;
+    ChorusType type = ChorusType::Chorus;
+
+    // Ensemble: which channel this instance serves, and how many run this block (the voice says).
+    int channel = 0;
+    int channels = 1;
 
     void prepare(double sampleRate);
     float process(float input);
     void reset();
 
+    // A note starts: the layer's phase, no fade from the last note's type or channel count, and -
+    // in Ensemble only - an empty line (a stolen voice would replay the old note's last 5 ms,
+    // which at MIX 1 is all one hears there; Chorus keeps its buffer, as it always did).
+    void noteStart(double layerPhase);
+    // This strip starts to run under a sounding note (the output mode went to two channels): it
+    // takes the running strip's phase and starts with an empty line.
+    void joinFrom(const ChorusEffect& running);
+    double ensemblePhaseForTest() const noexcept { return ensPhase; }
+
+    static constexpr double kEnsembleRate   = 0.4;     // slow LFO = RATE x this (0.6 Hz at 1.5)
+    static constexpr double kEnsembleFast   = 10.0;    // fast LFO = slow x this
+    static constexpr double kEnsembleDepth  = 0.2;     // slow depth = DEPTH x this (1 ms at 5 ms)
+    static constexpr double kEnsembleFastDepth = 0.15; // fast depth = slow depth x this
+    static constexpr double kEnsembleBase   = 0.005;   // the lines' centre, seconds
+
 private:
+    float chorusOut(float input, int bufSize);     // the Chorus type, verbatim
+    float ensembleOut(float input, int bufSize);
+
     std::vector<float> buffer;
     int writePos = 0;
     double lfoPhase = 0.0;
     double sr = 44100.0;
+
+    double ensPhase = 0.0;            // slow LFO, in cycles
+    double ensPhaseNow = 0.0;         // ... at the sample in work
+    double depthSmooth = -1.0;        // < 0: take DEPTH as it is (first sample of a note)
+    double lineGain[3] { 0.0, 0.0, 0.0 };
+    double typeFade = 0.0;            // 0 Chorus .. 1 Ensemble
+    bool   snap = true;               // no fades on the next sample
+    bool   ensFresh = true;           // the Ensemble did not run on the last sample
 };
 
 class ReverbEffect

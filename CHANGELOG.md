@@ -10,6 +10,28 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+
+- **CHORUS has a TYPE: Chorus or Ensemble (Story 21.18).** The Ensemble is the effect of the string
+  machines: three short delay lines, each moved by a slow and a fast sine, a third of a cycle apart;
+  with two channels running the left plays lines 1 + 2 and the right lines 2 + 3. It was picked by
+  ear from seven listening files before a line was written - a plain saw chord through it is the
+  string sound, which is why strings need no module of their own. All notes of a layer move through
+  ONE ensemble (the effect runs per voice, so the voices take the layer's phase at note-on): a chord
+  swirls together instead of each note at its own point of the cycle.
+  - **Picking TYPE sets MIX** - all the way up for Ensemble, back to 0.5 for Chorus - so one click
+    gives the sound of the listening file (the maintainer's choice over a MIX that stays). A preset
+    load and a DAW's automation leave MIX alone.
+  - **TYPE Chorus is bit for bit the chorus as it was**: every shipped and local preset renders
+    sample-identical before and after (null test, 38 presets). A preset without the key is a Chorus.
+  - The Ensemble wants OUTPUT on Stereo-Pan; in Pseudo-Stereo one channel runs, the three lines are
+    mono and STEREO makes the width. At full MIX it sits about 3 dB under the dry sound.
+
+### Changed
+
+- **CHORUS is one unit wider (W5) and TYPE is its first control**: with TYPE in front, a controller's
+  knobs on CHORUS are TYPE, RATE, DEPTH, MIX - RATE, DEPTH and MIX moved from knobs 1-3 to 2-4.
+
 ## [2026.12.7] – 2026-12-28
 
 ### Added

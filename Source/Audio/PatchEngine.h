@@ -182,6 +182,14 @@ public:
     // A voice the block push skipped starts a note inside the block: give it the push now.
     // Called from SynthVoice::startNote on the audio thread (inside render).
     void refreshVoice (SynthVoice& voice);
+    double ensemblePhaseNow() const noexcept { return ensemblePhase; }   // 21.18
+    std::vector<double> ensemblePhasesForTest() const   // of the sounding voices, strip 0
+    {
+        std::vector<double> v;
+        for (auto* voice : voiceRoster)
+            if (voice->isVoiceActive()) v.push_back (voice->getStrips()[0].chorus.ensemblePhaseForTest());
+        return v;
+    }
 
     // ── editor / instrument reads ───────────────────────────────────────────────────────────
     float getLfoDisplayValue (int i) const   { return lfoDisplayValues[i].load(); }
@@ -209,6 +217,10 @@ private:
     std::vector<SynthVoice*> voiceRoster;
 
     double samplerMasterFrac = 0.0;   // Story 12.1: shared SAMPLER loop phase (see beginBlock)
+    // Story 21.18: the layer's ONE ensemble phase (cycles of CHORUS Ensemble's slow LFO). A string
+    // machine has one ensemble for all notes; here the effect runs per voice, so every voice takes
+    // this phase at note-on and runs on at the same rate - the chord moves together.
+    double ensemblePhase = 0.0;
 
     // Block-level values resolved in beginBlock, read again in endBlock and by refreshVoice.
     double lfoRateHz[kNumLFOs] {};

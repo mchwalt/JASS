@@ -105,6 +105,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
     for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
     for (auto& s : strips)   s.comb.reset();   // 21.17: the line holds the last note's ring at full level
+    for (auto& s : strips)   s.chorus.noteStart(engine != nullptr ? engine->ensemblePhaseNow() : 0.0);   // 21.18
     combTuneNow = comb.tune;
     // OSC DUAL (21.2): a pair that runs starts with the note - its second instance (and its panners,
     // cleared above with the rest) at the fixed start offset, no fade-in on every note.
@@ -536,8 +537,16 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
     const bool hrtfMode     = (outputMode == (int) OutputMode::Kunstkopf);   // 10.3: HRIR convolution (2-ch)
     const int nCh = (outputMode == (int) OutputMode::StereoPan || binauralMode || hrtfMode) ? kMaxOutChannels : 1;
     for (int c = combChannels; c < nCh; ++c)   // 21.17: back to two channels mid-note: no old ring
+    {
         strips[(size_t) c].comb.reset();
+        strips[(size_t) c].chorus.joinFrom(strips[0].chorus);   // 21.18: the running strip's phase, an empty line
+    }
     combChannels = nCh;
+    for (int c = 0; c < kMaxOutChannels; ++c)   // 21.18: the ensemble's lines per channel
+    {
+        strips[(size_t) c].chorus.channel  = c;
+        strips[(size_t) c].chorus.channels = nCh;
+    }
     // The DUAL B entries (21.2) are left out here: they are placed with their pair below, only while it runs.
     for (int g = 0; g < kNumBasePanGenerators; ++g)
         positionToGains(generatorPan[(size_t) g], nCh, panGains[g]);

@@ -109,6 +109,11 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
             samplerMasterFrac = 0.0;   // off/empty/silent: clock parks at START
     }
 
+    // 21.18: the ensemble's clock runs always, at the RATE knob (a voice's own RATE modulation
+    // lets that voice drift - the price of a per-voice chain).
+    ensemblePhase += (double) ctx.numSamples * (double) *p.chorusRate * ChorusEffect::kEnsembleRate / ctx.sampleRate;
+    ensemblePhase -= std::floor(ensemblePhase);
+
     blockChaosX = ctx.chaosX;
     blockChaosY = ctx.chaosY;
     blockAccent = ctx.accentDepth;

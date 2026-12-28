@@ -213,6 +213,7 @@ namespace Parameters
         constexpr const char* chorusRate  = "chorusRate";
         constexpr const char* chorusDepth = "chorusDepth";
         constexpr const char* chorusMix   = "chorusMix";
+        constexpr const char* chorusType  = "chorusType";   // 21.18: Chorus | Ensemble
 
         // LFO — indexed 1..kNumLFOs, exactly like the oscillators (oscOn(i) …). lfoOn(1)="lfo1On".
         // A new LFO = bump kNumLFOs (LFO.h) + append a ModSource; every layer loops over these.
@@ -375,7 +376,7 @@ namespace Parameters
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
         X(delayOn) X(delayFeedback) X(delayMix) X(chorusOn) X(chorusRate) X(chorusDepth) \
-        X(chorusMix) X(reverbOn) X(reverbRoom) X(reverbDamp) X(reverbMix) X(formantOn) \
+        X(chorusMix) X(chorusType) X(reverbOn) X(reverbRoom) X(reverbDamp) X(reverbMix) X(formantOn) \
         X(formantVowel) X(formantReso) X(formantMix) X(outputMode) X(subPan) X(noisePan) \
         X(karplusPan) X(wavetablePan) X(samplerPan) X(samplerSet) X(grainPan) X(noiseOn) \
         X(noiseType) X(noiseAmp) X(karplusOn) X(karplusFreq) X(karplusAmp) X(karplusDamping) \
@@ -552,6 +553,7 @@ namespace Parameters
         chorus.rate    = *p.chorusRate;
         chorus.depth   = *p.chorusDepth;
         chorus.mix     = *p.chorusMix;
+        chorus.type    = static_cast<ChorusType>(static_cast<int>(*p.chorusType));
 
         reverb.enabled  = *p.reverbOn > 0.5f;
         reverb.roomSize = *p.reverbRoom;
