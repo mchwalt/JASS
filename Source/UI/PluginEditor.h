@@ -375,6 +375,8 @@ public:
         if (auto* dw = standaloneWin.getComponent())   // detach our title-bar look before it dies
         {
             dw->removeChildComponent(&keysBtn);       // 22.20: KEYS lives in the title bar
+            for (juce::Component* sc : { (juce::Component*) &scaleDownBtn, (juce::Component*) &scaleLabel, (juce::Component*) &scaleUpBtn })
+                dw->removeChildComponent(sc);         // 7.9: so do the scale buttons
             dw->setLookAndFeel(nullptr);
         }
         setLookAndFeel(nullptr);
@@ -633,8 +635,13 @@ private:
     // Story 22.11: a small "?" beside KEYS opens the controller help page
     // (Resources/<LANG>/controller.md) in the shared HelpPanel. Shown wherever KEYS is.
     juce::TextButton controllerHelpBtn { "?" };
-    // Story 7.9: the scale buttons, header row at the right - one step of 0.6 .. 1.0 down / up,
-    // the scale in force between them.
+    // Story 7.9: the scale buttons - one step of 0.6 .. 1.0 down / up, the scale in force between
+    // them. In the standalone they sit in the window's title bar, left of minimise / close
+    // (maintainer 2026-12-28, at the instrument); in a DAW, which has no title bar of ours, in the
+    // header row at the right.
+    bool scaleInTitleBar = false;
+    int  titleBarScaleW = 0;      // the window width the three were last placed for
+    void placeTitleBarScale();
     juce::TextButton scaleDownBtn { "<<" }, scaleUpBtn { ">>" };
     juce::Label scaleLabel;
     void stepUiScale (int dir);

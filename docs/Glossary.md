@@ -69,7 +69,7 @@ trägt dafür einen `<a id="…">`-Anker — beim Ergänzen bitte beibehalten.
 | <a id="typetag" name="typetag"></a>**typeTag** | Identitäts-/Farb-Tag eines Moduls (Generator/Modulator/Processor). |
 | <a id="enableparam" name="enableparam"></a>**enableParam / enabledWhen** | Zwei Quellen für den Enable-Zustand eines Moduls: echter Bool-Parameter (Header-Toggle) bzw. abgeleitetes Prädikat (liest nur APVTS). Bei beidem gilt UND. |
 | <a id="activewhen" name="activewhen"></a>**activeWhen** | Per-Knob-Relevanz-Prädikat: dimmt einen einzelnen Knopf (z. B. PAN in Mono-Modi), ohne das Modul zu deaktivieren. |
-| <a id="auto-fit" name="auto-fit"></a>**Auto-Fit** | Fensterbreite 1920 Entwurfspixel mal Skalierung; die Höhe folgt dem sichtbaren Rack, ein zu hohes Rack rollt (AD-12). Die Skalierung ist seit Story 7.9 fest: `UiScale` aus Settings.json (Knöpfe `<<` `>>` in der Kopfzeile, 0,6 bis 1,0), ohne Eintrag ein Startwert aus der Bildschirmskalierung (150 % → 0,8). Sie hängt nie von den gezeigten Modulen ab; nur ein zu schmaler Bildschirm begrenzt sie. |
+| <a id="auto-fit" name="auto-fit"></a>**Auto-Fit** | Fensterbreite 1920 Entwurfspixel mal Skalierung; die Höhe folgt dem sichtbaren Rack, ein zu hohes Rack rollt (AD-12). Die Skalierung ist seit Story 7.9 fest: `UiScale` aus Settings.json (Knöpfe `<<` `>>` oben rechts in der Titelzeile, im DAW in der Kopfzeile; 0,6 bis 1,0), ohne Eintrag ein Startwert aus der Bildschirmskalierung (150 % → 0,8). Sie hängt nie von den gezeigten Modulen ab; nur ein zu schmaler Bildschirm begrenzt sie. |
 
 ## Preset & State
 

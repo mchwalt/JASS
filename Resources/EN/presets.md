@@ -10,7 +10,7 @@ Each slot maps to the matching function key on your keyboard.
 - With **B alone** lit in LAYERS a key or button loads only the sound into B (see the LAYERS help).
 - The rack shows what the preset uses: modules it leaves switched off are hidden. MASTER BUS, KEYBOARD and the displays stay. **MODULES** in the header brings any module back; a **double-click** on it hides every module that is switched off and folds the zones left empty.
 - A rack taller than the screen scrolls: turn the wheel over a title, a zone header or free rack, or drag the bar at the right edge. Over a knob the wheel turns the knob.
-- **<<** / **>>** in the header make everything one step smaller or larger (0.6 to 1.0). The size no longer depends on how many modules are shown.
+- **<<** / **>>** at the top right of the window (in a DAW: in the header) make everything one step smaller or larger (0.6 to 1.0). The size no longer depends on how many modules are shown.
 
 **Assign / change a slot**
 

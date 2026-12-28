@@ -59,8 +59,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   them, down to 0.667 on a 150 % display, and hiding modules blew it all up again. With every
   module shown the captions were hardly readable (maintainer, 2026-12-28) - and the mechanism has
   lost its reason since a rack taller than the screen scrolls (Story 7.7). The scale is now the
-  installation's and depends on nothing the rack shows. Two buttons in the header row, `<<` and
-  `>>` with the value between them, step it through 0.6 - 0.7 - 0.8 - 0.9 - 1.0; it is applied at
+  installation's and depends on nothing the rack shows. Two buttons, `<<` and `>>` with the value between them - in the
+  standalone's title bar, left of minimise and close (the maintainer's place, after a first try in
+  the header row; a DAW has no title bar of ours, there they stay in the header) - step it through 0.6 - 0.7 - 0.8 - 0.9 - 1.0; it is applied at
   once and kept in Settings.json (`UiScale`). In the standalone the window is moved so that the
   clicked button stays under the pointer (the window grows from its top left; the button would
   run away with every step); in a DAW the host owns the window. Without a setting the start

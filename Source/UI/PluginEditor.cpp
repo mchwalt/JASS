@@ -1029,6 +1029,12 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 {
                     dw->juce::Component::addAndMakeVisible (self->keysBtn);   // 22.20: beside Options (x 8, w 60)
                     self->keysBtn.setBounds (76, 6, 52, juce::jmax (12, dw->getTitleBarHeight() - 8));
+                    // 7.9: the scale buttons move from the header into the title bar.
+                    for (juce::Component* sc : { (juce::Component*) &self->scaleDownBtn, (juce::Component*) &self->scaleLabel, (juce::Component*) &self->scaleUpBtn })
+                        dw->juce::Component::addAndMakeVisible (*sc);
+                    self->scaleInTitleBar = true;
+                    self->titleBarScaleW = 0;
+                    self->placeTitleBarScale();
                 }
                 self->updateStandaloneTitle();
                 dw->repaint();
@@ -1112,6 +1118,26 @@ juce::Rectangle<int> SynthyEditor::helpBoundsForTest (const juce::String& module
     return helpPanel != nullptr && helpPanel->isVisible() ? helpPanel->getBoundsInParent() : juce::Rectangle<int>();
 }
 
+// At the right end of the standalone's title bar, left of its minimise / maximise / close buttons.
+// The title bar is the window's, not the editor's: it does not carry the editor's scale, and its
+// right end moves with the window's width - so this runs again whenever that changed (the tick).
+void SynthyEditor::placeTitleBarScale()
+{
+    auto* dw = standaloneWin.getComponent();
+    if (dw == nullptr || ! scaleInTitleBar || dw->getWidth() == titleBarScaleW)
+        return;
+    titleBarScaleW = dw->getWidth();
+    int right = dw->getWidth() - 8;
+    for (juce::Button* b : { dw->getMinimiseButton(), dw->getMaximiseButton(), dw->getCloseButton() })
+        if (b != nullptr && b->isVisible() && b->getX() > dw->getWidth() / 2)
+            right = juce::jmin(right, b->getX() - 10);
+    const int h = juce::jmax(12, dw->getTitleBarHeight() - 8);
+    auto sc = juce::Rectangle<int>(right - 108, 6, 108, h);
+    scaleDownBtn.setBounds(sc.removeFromLeft(32));
+    scaleUpBtn.setBounds(sc.removeFromRight(32));
+    scaleLabel.setBounds(sc);
+}
+
 double SynthyEditor::nextUiScaleStep (double inForce, int dir)
 {
     static constexpr double steps[] = { 0.6, 0.7, 0.8, 0.9, 1.0 };
@@ -1162,6 +1188,7 @@ void SynthyEditor::stepUiScale (int dir)
     PresetIO::setSetting(kUiScaleKey, juce::String(to, 1));
     if (helpPanel) helpPanel->setVisible(false);   // it is sized for the scale it was opened at
     refitHeight();
+    placeTitleBarScale();   // the window has its new width now: the buttons are at its right end again
 
     if (! processor.isHostedByDaw() && top != nullptr && top != this && top->isOnDesktop())
     {
@@ -1386,6 +1413,8 @@ void SynthyEditor::timerCallback()
             rackBody->showFactoryReset (shift);
         }
     }
+
+    placeTitleBarScale();   // 7.9: no-op unless the standalone window's width changed
 
     // Dragged onto another monitor? Re-fit: the height the display gives (and the width cap) are
     // that display's; the scale itself stands (7.9). Moving a window changes no bounds we already
@@ -3266,7 +3295,9 @@ void SynthyEditor::resized()
     {
         controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
     }
-    // 7.9: << 0.8 >> left of them. Wide enough for '0.96'.
+    // 7.9: << 0.8 >> left of them - in a DAW; the standalone has them in its title bar. Wide
+    // enough for '0.96'.
+    if (! scaleInTitleBar)
     {
         auto sc = headerRow.removeFromRight(116).reduced(4, 20);
         scaleDownBtn.setBounds(sc.removeFromLeft(32));

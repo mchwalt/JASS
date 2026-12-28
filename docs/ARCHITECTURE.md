@@ -1004,8 +1004,9 @@ hides it'. The keys' focus has a home: the screen keyboard while it shows and
 plays, else the editor itself (`keyboardHome` in the tick).
 
 **One fixed scale (Story 7.9).** The scale is the installation's: Settings.json
-`UiScale` (0.5 .. 1.0; written by the header's `<<` / `>>` buttons in steps of
-0.6 .. 1.0) or, without one, the start value `1.2 / display scale`, clamped -
+`UiScale` (0.5 .. 1.0; written by the `<<` / `>>` buttons in steps of 0.6 .. 1.0 -
+they sit in the standalone's title bar beside KEYS' counterpart at the right
+end, in a DAW in the header row) or, without one, the start value `1.2 / display scale`, clamped -
 the same physical size on every display up to the design size (0.8 at 150 %,
 1.0 at 100 %). The scale in force is `min (wish, display width / 1920)`.
 Nothing of the rack enters. It is settled at the first refit with a window on

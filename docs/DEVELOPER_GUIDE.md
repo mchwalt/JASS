@@ -442,10 +442,10 @@ suppresses the migration.
 | Right-click on the title: version info, preset-format info, 3-D animation toggle | `title-anim.txt` |
 | MODULES panel: show/hide, reorder, zone move, L/R alignment, Reset layout | [`rackLayout`](Glossary.md#racklayout) property on [`apvts.state`](Glossary.md#apvts) → LiveState/preset `RackLayout` |
 | F1–F12 preset bank (single = load, double = assign) | `PresetBanks.json` |
-| Scale buttons `<<` `>>` (header) | `Settings.json` (`UiScale`) |
+| Scale buttons `<<` `>>` (standalone: title bar, right; DAW: header) | `Settings.json` (`UiScale`) |
 | Audio/MIDI settings (standalone "Options" button — JUCE dialog): output device, sample rate, buffer, **MIDI input devices** | `JASS.settings` |
 
-The window's size follows from two things: the scale (header `<<` / `>>`,
+The window's size follows from two things: the scale (`<<` / `>>`,
 0.6 .. 1.0, Settings.json `UiScale`; without it a start value from the
 display's scale) and the visible rack's height. Width is 1920 design px times
 the scale; a rack too high for the display scrolls. The scale never depends
