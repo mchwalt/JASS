@@ -7,8 +7,29 @@ cmake_minimum_required(VERSION 3.22)
 # The CI release pipeline (Story 9.3) overrides the MICRO/date at configure time via
 # -DJASS_CALVER=YYYY.M.MICRO so release artifacts carry the exact per-merge CalVer,
 # WITHOUT committing a bump back to main. Local/dev builds use the default below.
+#
+# A local build takes the version of the latest release tag (vYYYY.MM.MICRO) at configure time.
+# Until 2026-12-28 the default was a constant that nobody bumped - the CI never commits one - so
+# every local build, and the VST3 it installs, announced a version months old (2026.8.4 here,
+# 2026.10.1 from a stale cache entry) to the title line and to the host. The constant below is
+# only the fallback for a tree without git or tags. A local build is AHEAD of the tag it names;
+# the number says 'based on that release', it does not say 'is that release'.
 if(NOT DEFINED JASS_CALVER)
-    set(JASS_CALVER "2026.8.4")
+    set(JASS_CALVER "2026.12.6")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        # Not 'git describe': the release tags sit on main's merge commits, which develop's tip
+        # does not reach - describe answered v2026.08.13 there. The highest tag by version it is.
+        execute_process(COMMAND "${GIT_EXECUTABLE}" for-each-ref --sort=-v:refname --count=1
+                                "--format=%(refname:short)" "refs/tags/v[0-9]*"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                        OUTPUT_VARIABLE JASS_GIT_TAG OUTPUT_STRIP_TRAILING_WHITESPACE
+                        ERROR_QUIET RESULT_VARIABLE JASS_GIT_RC)
+        if(JASS_GIT_RC EQUAL 0 AND JASS_GIT_TAG MATCHES "^v([0-9]+)\\.0*([0-9]+)\\.0*([0-9]+)$")
+            set(JASS_CALVER "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}")
+        endif()
+    endif()
+    message(STATUS "JASS version (local build, from the latest release tag): ${JASS_CALVER}")
 endif()
 project(JASS VERSION ${JASS_CALVER})
 

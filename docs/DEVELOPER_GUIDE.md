@@ -248,9 +248,12 @@ Two independent version numbers — don't conflate them:
      `JucePlugin_VersionString` → `JASS::versionString()`
      (`Source/Version.h`), which zero-pads the month for display.
    - **Releases never commit a version bump**: CI derives the CalVer per
-     merge and passes `-DJASS_CALVER=…` at configure time. The local default
-     in `CMakeLists.txt` only affects dev builds and is bumped occasionally to
-     stay near the released number.
+     merge and passes `-DJASS_CALVER=…` at configure time. A local build takes
+     the latest release tag (`vYYYY.MM.MICRO`, highest by version) when CMake
+     configures; the constant in `CMakeLists.txt` is only the fallback for a
+     tree without tags. So after a release: fetch the tags and reconfigure
+     (with `-UJASS_CALVER` if a `-D` was ever passed - it is sticky, see §
+     pitfalls) to see the new number in a dev build.
    - Shown in the header subtitle and the right-click title menu (which also
      shows the loaded preset's format version).
 2. **Preset [`FormatVersion`](Glossary.md#formatversion)** — an integer schema contract

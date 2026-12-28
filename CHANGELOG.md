@@ -45,6 +45,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   Selftest-verified (two clicks on the button); the feel of the 0.3 s is the maintainer's to judge.
 
 ### Fixed
+- **A local build no longer announces a version months old.** The release pipeline stamps the
+  version into the builds it publishes and commits nothing back, so the default in CMakeLists
+  stood at 2026.8.4 since August (and a stale cache entry made it 2026.10.1 on the maintainer's
+  machine): the title line of a self-built JASS and the VST3 it installs told the host that
+  number. A local build now takes the latest release tag at configure time; it names the release
+  it is based on, being ahead of it. Seen when the SoundCraft rig listed JASS as 2026.10.1.
 - **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
   Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD
   hidden in MODULES or switched off the window itself held the focus and they did nothing (only
