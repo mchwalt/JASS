@@ -3002,6 +3002,14 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
     if (xml && xml->hasTagName(apvts.state.getType()))
     {
         migrateLegacyMatrixXml(*xml);   // v4→v5: SlotNTarget → SlotNModule + SlotNParam
+        // 21.18: CHORUS TYPE defaults to the Ensemble; a project saved before the parameter existed
+        // played the Chorus and keeps it.
+        for (const juce::String id : { juce::String (Parameters::ID::chorusType), juce::String (Modules::kLayerBPrefix) + Parameters::ID::chorusType })
+            if (xml->getChildByAttribute ("id", id) == nullptr)
+            {
+                auto* el = xml->createNewChildElement ("PARAM");
+                el->setAttribute ("id", id); el->setAttribute ("value", 0.0);
+            }
         // AD-14: the patterns. A pre-18.5 project carries them as parameters (folded in here), a
         // current one as <PercPattern> / <StepPattern> elements; a state with neither is an empty
         // pattern — a DAW state is a complete snapshot, exactly like a preset.

@@ -41,6 +41,10 @@ struct ParamSpec
                                                 // (LFO RATE: "167 s" below 0.1 Hz). Set by name.
     std::function<double (const juce::String&)> valueFromText;   // its inverse for the editable box; unset =>
                                                 // the text parses as a plain number in the param's unit.
+    // What a FILE means that carries this parameter's module but not this key - when that is not
+    // the default (21.18: CHORUS TYPE defaults to Ensemble, a file from before the key is a
+    // Chorus). < 0 => the default, as everywhere else. Set by name.
+    float absentInFile = -1.0f;
 };
 
 // The DAW-facing name: "<module title> <hostName|uiLabel|persistKey>". The title prefix stays even

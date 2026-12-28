@@ -23,7 +23,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     the softer of the listening files). All the way up it is the string machine alone. A TYPE that
     moved MIX by itself was built and taken out again the same evening on the maintainer's word.
   - **TYPE Chorus is bit for bit the chorus as it was**: every shipped and local preset renders
-    sample-identical before and after (null test, 38 presets). A preset without the key is a Chorus.
+    sample-identical before and after (null test, 38 presets).
+  - **The Ensemble is the default** for a new sound (RESET, INIT) - at the instrument it was judged
+    classes better than the chorus. A preset or a DAW project from before TYPE existed says nothing
+    about it and keeps playing the Chorus; saved again, it says so.
   - The Ensemble wants OUTPUT on Stereo-Pan; in Pseudo-Stereo one channel runs, the three lines are
     mono and STEREO makes the width. At full MIX it sits about 3 dB under the dry sound.
 

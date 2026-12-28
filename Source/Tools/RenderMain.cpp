@@ -7884,7 +7884,10 @@ namespace
                     (juce::String ("three notes started 1.3 s and 0.7 s apart carry one ensemble phase (") + juce::String ((int) ph.size()) + " voices, spread " + juce::String (spread, 4)
                      + " of a cycle), and in Stereo-Pan left differs from right").toRawUTF8());
             const float typeB = r.p->getAPVTS().getRawParameterValue (juce::String (Modules::kLayerBPrefix) + ID::chorusType)->load();
-            expect (typeB == 0.0f, "layer B's CHORUS TYPE is its own - A on Ensemble leaves B on Chorus");
+            r.set (ID::chorusType, 0.0f);
+            const float typeBAfter = r.p->getAPVTS().getRawParameterValue (juce::String (Modules::kLayerBPrefix) + ID::chorusType)->load();
+            r.set (ID::chorusType, 1.0f);
+            expect (typeB == 1.0f && typeBAfter == 1.0f, "CHORUS TYPE is the Ensemble by default, in A and in B, and A's switch leaves B's alone");
 
             // The type travels in a preset as "Chorus": { "Type": "Ensemble" } and in the DAW state;
             // a preset without the key is a Chorus.
@@ -7906,7 +7909,28 @@ namespace
                 chorusObj->removeProperty ("Type");
             tmp.replaceWithText (juce::JSON::toString (json));
             PresetIO::loadPreset (back.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
-            expect (rawOf (*back.p, ID::chorusType) == 0.0f, "a preset without Chorus.Type loads as Chorus");
+            expect (rawOf (*back.p, ID::chorusType) == 0.0f, "a preset from before the key (a Chorus object without Type) loads as Chorus, though the default is the Ensemble");
+            {
+                // ... and writes it down: saved again, the file says Chorus.
+                PresetIO::saveToFile (back.p->getAPVTS(), tmp, "chorus");
+                const auto again = juce::JSON::parse (tmp.loadFileAsString());
+                // A DAW project from before the parameter: its state has no chorusType.
+                Rig old;
+                juce::MemoryBlock block;
+                old.p->getStateInformation (block);
+                auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+                int removed = 0;
+                if (xml != nullptr)
+                    for (const juce::String id : { juce::String (ID::chorusType), juce::String (Modules::kLayerBPrefix) + ID::chorusType })
+                        if (auto* el = xml->getChildByAttribute ("id", id)) { xml->removeChildElement (el, true); ++removed; }
+                juce::MemoryBlock stripped;
+                if (xml != nullptr) juce::AudioProcessor::copyXmlToBinary (*xml, stripped);
+                Rig host;
+                host.p->setStateInformation (stripped.getData(), (int) stripped.getSize());
+                expect (again["LayerA"]["Chorus"]["Type"].toString() == "Chorus" && removed == 2
+                        && rawOf (*host.p, ID::chorusType) == 0.0f && rawOf (*host.p, juce::String (Modules::kLayerBPrefix) + ID::chorusType) == 0.0f,
+                        "a Chorus is written as Type = 'Chorus'; a DAW project from before the parameter loads as Chorus in both layers");
+            }
             tmp.deleteFile();
         }
     }

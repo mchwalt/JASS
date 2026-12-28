@@ -16,9 +16,11 @@ namespace Modules
             { "chorusRate",  "Rate",    "RATE",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.1f, 5.0f, 0.01f),      1.5f, {}, {}, LFOTarget::ChorusRate },
             { "chorusDepth", "Depth",   "DEPTH", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.001f, 0.02f, 0.001f), 0.005f, {}, {}, LFOTarget::ChorusDepth },
             { "chorusMix",   "Mix",     "MIX",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f),      0.5f, {}, {}, LFOTarget::ChorusMix },
-            // 21.18: appended (the format is append-only); order == enum ChorusType. Missing in a file = Chorus.
-            { "chorusType",  "Type",    "TYPE",  ParamSpec::Kind::Choice, {}, 0.0f, { "Chorus", "Ensemble" } },
+            // 21.18: appended (the format is append-only); order == enum ChorusType. The default is the
+            // Ensemble (maintainer 2026-12-28: 'classes better'); a file from before the key is a Chorus.
+            { "chorusType",  "Type",    "TYPE",  ParamSpec::Kind::Choice, {}, 1.0f, { "Chorus", "Ensemble" } },
         };
+        m.params.back().absentInFile = 0.0f;
         m.bodyOrder = { "chorusType", "chorusRate", "chorusDepth", "chorusMix" };   // TYPE first, as on PHASER and FILTER
         return m;
     }

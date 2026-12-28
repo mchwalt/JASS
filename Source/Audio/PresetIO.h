@@ -1722,6 +1722,7 @@ namespace PresetIO
             }
 
             if (r.fileVersion < 3) applyVarFlatLegacy(a, v);   // flat legacy → apvts
+            if (r.fileVersion < 3) detail::setRaw(a, ID::chorusType, 0.0f);   // 21.18: no "Chorus" object there - a Chorus
             else                   applyVar(a, v, keepLayerB); // nested v3 → apvts
             // Version-gated like convertOldPresets (see the note there): re-running the v5 remap
             // on a v6+ file rotates the matrix param indices.

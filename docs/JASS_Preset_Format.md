@@ -99,7 +99,7 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 
 | Field | Since | Meaning |
 |---|---|---|
-| `Chorus.Type` | 2026-12-28 (Story 21.18) | `"Chorus"` or `"Ensemble"` (three delay lines, the string machine). **Absent ⇒ `"Chorus"`**, the sound of every older file; an older JASS ignores the key and plays the chorus. Per layer. |
+| `Chorus.Type` | 2026-12-28 (Story 21.18) | `"Chorus"` or `"Ensemble"` (three delay lines, the string machine). **Absent ⇒ `"Chorus"`**, the sound of every older file - although the parameter's default is `"Ensemble"` (the one key where absent is not the default: `ParamSpec::absentInFile`). An older JASS ignores the key and plays the chorus. Per layer. |
 | `CrossMod.Mode` = `"SYNC"` | 2026-12-23 (Story 21.16) | A third label beside `"RingMod"` and `"FM"`: hard sync. An older JASS does not know it and plays its default, `"RingMod"`. |
 | `CrossMod.Oversample` | 2026-12-23 (Story 21.16) | CROSS MOD's HQ switch: `true` runs SRC and DEST at 8 times the sample rate. **Absent ⇒ `false`**, the sound of every older file. Per layer. |
 | `CrossMod.Ratio` | 2026-12-22 (Story 21.15) | CROSS MOD's RATIO, by label: `"FREE"`, `"1/2"`, `"1"` … `"8"` (always a string). A number runs the SRC at DEST's frequency × that number instead of its own `Frequency`; **absent ⇒ `"FREE"`**. Per layer. |

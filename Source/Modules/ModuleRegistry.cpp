@@ -142,9 +142,14 @@ namespace Modules
                 juce::var val = obj[juce::Identifier (p.persistKey)];
                 if (val.isVoid() && p.legacyPersistKey.isNotEmpty())
                     val = obj[juce::Identifier (p.legacyPersistKey)];   // renamed key: old presets still load
-                if (val.isVoid()) continue;   // missing field => keep factory default
                 auto* param = apvts.getParameter (prefix + p.id);
                 if (param == nullptr) continue;
+                if (val.isVoid())
+                {
+                    if (p.absentInFile >= 0.0f)   // the module is in the file, the key is not: an older file
+                        param->setValueNotifyingHost (param->convertTo0to1 (p.absentInFile));
+                    continue;                     // missing field => keep factory default
+                }
                 float raw;
                 switch (p.kind)
                 {
