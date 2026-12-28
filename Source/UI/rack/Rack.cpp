@@ -526,6 +526,7 @@ namespace rack
         relayout();
         writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
+        if (visible && onModuleRevealed) onModuleRevealed (id);
     }
 
     void Rack::setModuleAlignRight (const juce::String& id, bool alignRight)

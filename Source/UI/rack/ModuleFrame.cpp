@@ -1,5 +1,6 @@
 #include "ModuleFrame.h"
 #include "../HelpTextStore.h"
+#include "../RackScroller.h"              // WheelClaim (Story 7.7)
 #include "../../DSP/ModMatrixCatalog.h"   // ModDest::oscParamSlot — per-OSC ring routing
 #include "../../Audio/PresetIO.h"         // presetBaseline01 — double-click = the preset's value
 #include "../../Audio/PatternStore.h"     // StepPattern — what a pattern cell binds to (AD-14)
@@ -257,6 +258,9 @@ namespace rack
         const bool onFrame  = e.originalComponent == this;
         const bool titleBar = within (&titleLabel) || (onFrame && e.y < kHeaderH);
         if (wheel && (onFrame || titleBar))
+            return;
+        // Story 7.7: a wheel that rolled the rack turned nothing - the mark stays where it is.
+        if (wheel && WheelClaim::heldBy (WheelClaim::Owner::rack, e))
             return;
         if (onTouched) onTouched (titleBar);
     }

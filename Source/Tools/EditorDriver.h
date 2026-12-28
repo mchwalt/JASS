@@ -139,6 +139,19 @@ namespace EditorDriver
             juce::ModifierKeys::currentModifiers = {};
         }
         void click (juce::Component& c, juce::ModifierKeys keys = {}) { click (c, c.getLocalBounds().getCentre().toFloat(), keys); }
+        // The pointer there, the wheel turned by `deltaY` (one notch of a desktop mouse is about 0.23),
+        // `afterMs` after the event before it - the wheel's claim (Story 7.7) reads the events' times.
+        void wheel (juce::Component& c, juce::Point<float> local, float deltaY, int afterMs = 1)
+        {
+            if (auto* p = peer())
+            {
+                mouse (c, local, {});
+                clock += juce::jmax (1, afterMs) - 1;
+                juce::MouseWheelDetails w;
+                w.deltaX = 0.0f; w.deltaY = deltaY; w.isReversed = false; w.isSmooth = false; w.isInertial = false;
+                p->handleMouseWheel (juce::MouseInputSource::InputSourceType::mouse, p->globalToLocal (c.localPointToGlobal (local)), ++clock, w);
+            }
+        }
         // The pointer leaves the window (ends every "mouse is over" state).
         void leave()
         {

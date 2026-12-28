@@ -56,14 +56,72 @@ namespace EditorGeom
     // elsewhere) the budget line reported a screen the window had never been on: 1732 px needed
     // against 1020 px "available", while the window sat comfortably on a screen with room to spare.
     // Falls back to the primary display before the editor has a peer (bounds still empty).
-    inline const juce::Displays::Display* displayFor (juce::Rectangle<int> screenArea)
+    //
+    // Story 7.7: answers with what the editor needs of a display - the usable area and the scale -
+    // and with the test's display when one is set (SynthyEditor::setDisplayForTest): the selftest's
+    // window sits far outside every screen, where JUCE answers with whatever display it lists last.
+    struct Screen { juce::Rectangle<float> userBounds; double scale = 1.0; };
+    inline std::optional<Screen>& screenForTest() { static std::optional<Screen> s; return s; }
+    inline std::optional<Screen> displayFor (juce::Rectangle<int> screenArea)
     {
+        if (screenForTest().has_value())
+            return screenForTest();
         const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const juce::Displays::Display* d = nullptr;
         if (! screenArea.isEmpty())
-            if (auto* d = displays.getDisplayForRect (screenArea))
-                return d;
-        return displays.getPrimaryDisplay();
+            d = displays.getDisplayForRect (screenArea);
+        if (d == nullptr)
+            d = displays.getPrimaryDisplay();
+        if (d == nullptr)
+            return {};
+        return Screen { d->userBounds.toFloat(), (double) d->scale };
     }
+
+    // The MODULES panel's budget lines (7.3), from numbers - so the selftest reads them without
+    // opening the call-out. `needWorst` is the rack with every module that may appear (the fit scale
+    // derives from it), `needShown` the rack as it stands: where THAT is more than the display gives
+    // at the scale's floor, the rack scrolls (Story 7.7) - said as what happens, no longer as an
+    // error with the advice to hide a module.
+    struct Budget { juce::String text, detail; bool over = false; };
+    inline Budget budgetText (int needWorst, int needShown, const Screen& screen, bool isDE)
+    {
+        const auto ua = screen.userBounds;
+        const double minScale = juce::jlimit (0.5, 1.0, 1.0 / juce::jmax (1.0, screen.scale));
+        const int budget = affordableRackHeight (minScale, (double) ua.getHeight());
+        const double worstH = (double) juce::jmax (1015, needWorst + kBodyTop + kBodyBottom + 2 * kMargin);
+        const double scale  = juce::jlimit (minScale, 1.0,
+                                            juce::jmin ((ua.getHeight() - kChrome) / worstH,
+                                                        ua.getWidth() / (double) kDesignW));
+        const bool over = needShown > budget;
+        // Both separators must be declared UTF-8. juce::String(const char*) takes plain ASCII,
+        // so the raw '·' and '—' in the English literals arrived as mojibake ("Ä") while the
+        // German ones, already wrapped, were fine (maintainer 2026-08-10: "Sonderzeichen!").
+        juce::String t;
+        t << "Rack " << needWorst << " / " << budget << " px"
+          << juce::String (juce::CharPointer_UTF8 (isDE ? " · Anzeige " : " · scale "))
+          << juce::String (scale, 2);
+        if (over)
+            t << juce::String (juce::CharPointer_UTF8 (isDE ? " — rollt" : " — scrolls"));
+
+        // Second line: which screen this was measured on.
+        juce::String d;
+        d << juce::roundToInt (ua.getWidth()) << juce::String (juce::CharPointer_UTF8 (" × "))
+          << juce::roundToInt (ua.getHeight())
+          << " @ " << juce::String (screen.scale * 100.0, 0) << " %";
+        return { t, d, over };
+    }
+}
+
+void SynthyEditor::setDisplayForTest (juce::Rectangle<int> userArea, double scale)
+{
+    if (userArea.isEmpty()) EditorGeom::screenForTest().reset();
+    else                    EditorGeom::screenForTest() = EditorGeom::Screen { userArea.toFloat(), scale };
+}
+
+juce::String SynthyEditor::budgetTextForTest (int needWorst, int needShown, juce::Rectangle<int> userArea, double scale, bool isDE)
+{
+    const auto b = EditorGeom::budgetText (needWorst, needShown, { userArea.toFloat(), scale }, isDE);
+    return b.text + "\n" + b.detail;
 }
 
 // --- Rack customization panel (Story 4.2) -----------------------------------
@@ -120,42 +178,15 @@ namespace
         // Returns { text, detail, overBudget } — the detail line names the DISPLAY the numbers were
         // measured on. Without it the line is a riddle when it disagrees with what one sees, and it
         // did disagree: it used to measure the primary display rather than this one.
-        struct Budget { juce::String text, detail; bool over = false; };
+        using Budget = EditorGeom::Budget;
         Budget budgetLine() const
         {
             using namespace EditorGeom;
-            auto* disp = displayFor (getScreenBounds());
-            if (disp == nullptr)
+            const auto screen = displayFor (getScreenBounds());
+            if (! screen.has_value())
                 return {};
-            const auto ua = disp->userBounds;
-            const double minScale = juce::jlimit (0.5, 1.0, 1.0 / juce::jmax (1.0, (double) disp->scale));
-            const int need   = rack.maxHeight (kDesignW - 2 * kMargin);
-            const int budget = affordableRackHeight (minScale, (double) ua.getHeight());
-            const double worstH = (double) juce::jmax (1015, need + kBodyTop + kBodyBottom + 2 * kMargin);
-            const double scale  = juce::jlimit (minScale, 1.0,
-                                                juce::jmin ((ua.getHeight() - kChrome) / worstH,
-                                                            ua.getWidth() / (double) kDesignW));
-            const bool over = need > budget;
-            // Both separators must be declared UTF-8. juce::String(const char*) takes plain ASCII,
-            // so the raw '·' and '—' in the English literals arrived as mojibake ("Ä") while the
-            // German ones, already wrapped, were fine (maintainer 2026-08-10: "Sonderzeichen!").
-            juce::String t;
-            t << "Rack " << need << " / " << budget << " px"
-              << juce::String (juce::CharPointer_UTF8 (isDE ? " · Anzeige " : " · scale "))
-              << juce::String (scale, 2);
-            if (over)
-                t << juce::String (juce::CharPointer_UTF8 (isDE ? " — zu hoch!" : " — over budget!"));
-
-            // Second line: which screen this was measured on. The warning above had to shrink to
-            // fit the 300 px panel, so the advice moves down here where there is room for it.
-            juce::String d;
-            d << juce::roundToInt (ua.getWidth()) << juce::String (juce::CharPointer_UTF8 (" × "))
-              << juce::roundToInt (ua.getHeight())
-              << " @ " << juce::String (disp->scale * 100.0, 0) << " %";
-            if (over)
-                d << juce::String (juce::CharPointer_UTF8 (isDE ? " · Modul ausblenden"
-                                                                : " · hide a module"));
-            return { t, d, over };
+            const int rackW = kDesignW - 2 * kMargin;
+            return budgetText (rack.maxHeight (rackW), rack.preferredHeight (rackW), *screen, isDE);
         }
 
         void paint (juce::Graphics& g) override
@@ -826,6 +857,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     if (rackBody)
     {
         rackBody->onLayoutChanged = [this] { refitHeight(); };
+        rackBody->onModuleRevealed = [this] (const juce::String& id) { scrollModuleIntoView (id); };   // 7.7
         // Story 22.5 (standalone only, like every controller input): a touched module asks the
         // processor for the hardware knobs — it refuses while the active profile has no
         // "@module" / "@select" entry — and every applied layout reports the frames on screen.
@@ -973,7 +1005,13 @@ void SynthyEditor::refitHeight()
     // Measured on the display the WINDOW IS ON, not the primary one — those are the same thing only
     // on a single-monitor desk. On the maintainer's (JASS on a 5120x2160 at 150 %, primary elsewhere)
     // the scale was being derived from a screen the window had never touched.
-    if (auto* disp = EditorGeom::displayFor(getScreenBounds()))
+    //
+    // Story 7.7: where the floor is reached and the rack is still too high, the editor stops at what
+    // the display gives and the rack rolls inside its clip (RackScroller) - until then the lowest
+    // rows hung out of the screen with nothing to bring them back. Before the editor has a peer the
+    // display is the primary one (displayFor); the tick corrects it once the window is somewhere.
+    int maxH = designH;
+    if (const auto disp = EditorGeom::displayFor(getScreenBounds()))
     {
         const auto ua = disp->userBounds;        // excludes the taskbar
         lastFitDisplay = ua;                     // so the timer can spot a move to another screen
@@ -984,13 +1022,32 @@ void SynthyEditor::refitHeight()
         const double sH = (ua.getHeight() - kChrome) / (double) worstH;
         const double sW =  ua.getWidth()             / (double) kDesignW;
         fitScale = juce::jlimit(minScale, 1.0, juce::jmin(sH, sW));
+        maxH = juce::jmax(400, (int) std::floor((ua.getHeight() - kChrome) / fitScale));
     }
     else if (fitScale <= 0.0)
         fitScale = 1.0;
 
     setTransform(fitScale < 0.999 ? juce::AffineTransform::scale((float) fitScale)
                                   : juce::AffineTransform());
-    setSize(kDesignW, designH);
+    setSize(kDesignW, juce::jmin(designH, maxH));
+    // On EVERY call: a setSize to the same capped height calls no resized(), and the rack that has
+    // just gained a module would keep its old height and the bar its old range.
+    if (rackScroller)
+        rackScroller->setContentHeight(rackH);
+}
+
+// Story 7.7: what the instrument brings on screen, or the player has just made visible, is rolled
+// into view - the least that shows the frame whole.
+void SynthyEditor::scrollModuleIntoView(const juce::String& entryId)
+{
+    if (rackBody == nullptr || rackScroller == nullptr || ! rackScroller->scrolls())
+        return;
+    for (const auto& shown : rackBody->shownFramesInReadingOrder())
+        if (shown.frame != nullptr && shown.entryId == entryId)
+        {
+            rackScroller->showArea(shown.frame->getBounds().expanded(0, 4));
+            return;
+        }
 }
 
 void SynthyEditor::showModulesMenu()
@@ -1105,6 +1162,14 @@ void SynthyEditor::syncControllerMark()
             m.bankText = juce::String (l == 0 ? "A " : "B ") + juce::String (sel.bank + 1) + "/" + juce::String (sel.bankCount);
     }
     rackBody->setControllerMarks (marks[0], marks[1]);
+    // 7.7: a mark that moved to another module (knob 8, a touch) is followed when it is out of sight.
+    for (int l = 0; l < 2; ++l)
+    {
+        const juce::String at = marks[l].shown ? marks[l].entryId + (marks[l].frameB ? "|B" : "|A") : juce::String();
+        if (at.isNotEmpty() && at != controllerMarkAt[l])
+            scrollModuleIntoView (marks[l].entryId);
+        controllerMarkAt[l] = at;
+    }
 }
 
 void SynthyEditor::timerCallback()
@@ -1187,7 +1252,7 @@ void SynthyEditor::timerCallback()
     // check itself is two comparisons; refitHeight (which re-measures the rack) runs only on a
     // real change.
     if (lastFitDisplayScale > 0.0)
-        if (auto* disp = EditorGeom::displayFor (getScreenBounds()))
+        if (const auto disp = EditorGeom::displayFor (getScreenBounds()))
             if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale)
                 refitHeight();
 
@@ -2922,6 +2987,8 @@ void SynthyEditor::serveModulePorts()
         rackBody->revealAfterLayerLoad();   // on means shown, in the layer it is on in
         rackBody->pickLayer (stepSeqPort.moduleId, lane == 1);
     };
+    // 7.7: Record on a STEP SEQ that is shown but rolled out of sight brings it back.
+    stepSeqPort.intoView        = [this] { scrollModuleIntoView (stepSeqPort.moduleId); };
     percPort.apvts              = &processor.getAPVTS();
     percPort.pattern            = &processor.getPatterns().perc;
     percPort.playingStep        = [this] { return processor.getPercStep(); };
@@ -2932,7 +2999,12 @@ void SynthyEditor::serveModulePorts()
     percPort.isHeld             = [this] { return processor.isPercHeld(); };
     // 22.26: PERC switched on by its Record or STOP/PLAY pad - on means shown, here and now: a module
     // that is on but hidden is switched off again by the next enforceHiddenDisabled.
-    percPort.bringOnScreen      = [this] { if (rackBody != nullptr) rackBody->revealAfterLayerLoad(); };
+    percPort.bringOnScreen      = [this]
+    {
+        if (rackBody == nullptr) return;
+        rackBody->revealAfterLayerLoad();
+        scrollModuleIntoView (percPort.moduleId);   // 7.7: shown, but perhaps rolled out of sight
+    };
     percPort.loadMidi           = [this] { choosePercMidiImport(); };
     percPort.saveMidi           = [this] { choosePercMidiExport(); };
     // ... and a ring or an accepted recording ends STEP SEQ's cursor.
@@ -2993,7 +3065,10 @@ void SynthyEditor::buildRack()
     loadPresetBank();
 
     // Added LAST so the opaque rack covers the legacy body; the header chrome stays live.
-    addAndMakeVisible(*rackBody);
+    // 7.7: inside its clip, which rolls it when it is taller than the display allows.
+    rackScroller = std::make_unique<RackScroller>();
+    rackScroller->setContent(*rackBody);
+    addAndMakeVisible(*rackScroller);
 }
 
 void SynthyEditor::resized()
@@ -3043,6 +3118,9 @@ void SynthyEditor::resized()
     {
         auto rb = getLocalBounds().reduced(12);
         rb.removeFromTop(64 + 8);    // header row + gap (mirrors the header band above)
-        rackBody->setBounds(rb);
+        // 7.7: the rack sits in its clip; the clip reaches into the right margin, where its bar is,
+        // so the rack keeps its width whether it rolls or not.
+        if (rackScroller)
+            rackScroller->setBounds(rb.withRight(rb.getRight() + RackScroller::kBarW));
     }
 }

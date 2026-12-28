@@ -194,6 +194,9 @@ namespace rack
 
         // Called after any layout mutation (show/hide) so the editor can re-fit height.
         std::function<void()> onLayoutChanged;
+        // Story 7.7: the player has just made this module visible (MODULES panel) - after the layout
+        // and after onLayoutChanged, so the editor can roll the new frame into sight.
+        std::function<void (const juce::String& id)> onModuleRevealed;
 
         // Called when a module's header info icon is clicked (Story 6.1); carries the module
         // id so the editor can resolve title + help text and show the shared HelpPanel.

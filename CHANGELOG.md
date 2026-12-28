@@ -11,6 +11,26 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 ## [Unreleased]
 
 ### Changed
+- **A rack taller than the screen scrolls (Story 7.7).** The editor is scaled down to fit the
+  display, but never below 1 : 1 in physical pixels - below that the rack stops being readable. A
+  rack that needs more than that hung out of the screen at the bottom, and nothing brought the
+  lowest rows back: with every module shown, VISUALIZATION and KEYBOARD were out of reach
+  (maintainer at the instrument, 2026-12-28). The window now stops at the display's height and the
+  rack rolls under the top row, which stays; a rack that fits looks and behaves as before.
+  The wheel keeps its meaning over a knob - it turns the knob - and rolls the rack over everything
+  that takes no wheel: free rack, a zone header, a title, a caption, a button, a combo. One gesture
+  has one meaning: a roll that slides a knob under the pointer does not turn it, the wheel belongs
+  to the rack for 350 ms after each roll, and to the knobs for as long after a knob was turned.
+  The rack follows what the instrument brings on screen: a module just made visible in MODULES, a
+  STEP SEQ or PERC whose Record pad was pressed, the controller's mark when knob 8 moves it. The bar
+  lies in the window's right margin, so no module moves or shrinks when it appears. Deliberately
+  not done by scaling further down (0.65 is the limit of readability) and not by a stock viewport,
+  which would have taken the Up / Down keys from the octave shift and PERC's ring.
+  The MODULES panel's budget line says 'scrolls' where it said 'over budget - hide a module'.
+  Two things change beside it: a rolling wheel no longer moves the controller's mark, and a
+  disabled knob (MASTER locked in a DAW) no longer turns under the wheel.
+  Selftest-verified (the selftest gives the editor a display and a wheel); the feel of the wheel
+  on the real device and the look of the bar are still to be judged at the instrument.
 - **Function pads have one function each (Story 22.26).** Bank B on the MiniLab 3 and the MPK Mini
   IV: pad 1 / 2 Record for STEP SEQ A / B, pad 3 Record for PERC, pad 4 PERC STOP/PLAY.
   Until now each of three pads stepped its module through a cycle - stopped, recording, playing,

@@ -17,6 +17,7 @@
 #include "PresetBankPanel.h"          // PRESETS quick-access bank (F1..F12)
 #include "rack/SynthyLookAndFeel.h"   // the single shared look (AD-7), moved into rack/
 #include "rack/Rack.h"
+#include "RackScroller.h"             // 7.7: the rack's clip - a rack taller than the screen rolls
 #include "HelpPanel.h"                // movable per-module help panel (Story 6.1)
 #include "PercGrid.h"                 // PERC step field + instrument names (Story 16.1)
 #include "PitchModWheels.h"           // KEYBOARD's pitch + mod wheels (Story 22.2 addendum)
@@ -391,6 +392,13 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    // Story 7.7: the rack's clip, and the display the editor fits itself to - set BEFORE an editor is
+    // built (an empty area gives the machine's displays back). The budget lines of the MODULES panel
+    // as text ("first\nsecond"), from numbers.
+    RackScroller* rackScrollerForTest() noexcept { return rackScroller.get(); }
+    double fitScaleForTest() const noexcept { return fitScale; }
+    static void setDisplayForTest (juce::Rectangle<int> userArea, double scale);
+    static juce::String budgetTextForTest (int needWorst, int needShown, juce::Rectangle<int> userArea, double scale, bool isDE);
     // ...and STEP SEQ's own tick (the end of writing when the module is switched) and whether a
     // layer's STEP SEQ is the one on screen.
     void stepSeqTickForTest() { stepSeqPort.view.tick(); }
@@ -570,7 +578,10 @@ private:
     Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
     Modules::PercPort percPort;
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
+    std::unique_ptr<RackScroller> rackScroller;    // 7.7: the rack's clip; declared before the rack, so it outlives it
     std::unique_ptr<rack::Rack> rackBody;
+    juce::String controllerMarkAt[2];              // 7.7: where each layer's mark was last drawn (entry + frame)
+    void scrollModuleIntoView (const juce::String& entryId);
     bool shiftShownOnReset = false;   // 7.6: last Shift state shown on the module ↺ icons
     void buildRack();           // the rack, its two layer hosts, the modules' descriptors handed on - nothing of a module
     void serveModulePorts();    // the instrument's side of the ports the modules declare

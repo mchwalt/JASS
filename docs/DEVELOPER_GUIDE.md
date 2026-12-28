@@ -88,7 +88,13 @@ be unchanged) and puts the editor into a window that is none
   control and no other parameter of the instrument. A coupling that is meant
   (CROSS MOD keeps SRC and DEST apart, a MOD MATRIX slot switches its modules
   on) is named in `knobCoupling` — a new coupling fails the check until it
-  stands there with its rule.
+  stands there with its rule,
+- gives the editor its display (`SynthyEditor::setDisplayForTest`, Story 7.7):
+  a roomy one for every check, so that no result depends on the runner's
+  screen, and a low one where the rack is to scroll (`RigDisplay` in
+  `editorScrollChecks`). The rig's `click` refuses a control the rack's clip
+  cuts off — "showing" is not "in sight" — and `Hands::wheel` turns the wheel
+  with the event's own time, which the wheel's claim reads.
 
 The fit formulas copy what JUCE's stock look-and-feel measures with; a
 `static_assert` in `EditorDriver.h` pins the JUCE version, so a JUCE update

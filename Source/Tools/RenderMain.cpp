@@ -3768,9 +3768,17 @@ namespace
             const auto c = control (moduleId, caption);
             return dynamic_cast<juce::Slider*> (c.widget);
         }
+        // Story 7.7: what the rack's clip cuts off cannot be clicked - "showing" is not "in sight".
+        bool inSight (juce::Component& c, juce::Point<int> local)
+        {
+            auto* clip = editor->rackScrollerForTest();
+            if (clip == nullptr || ! clip->isParentOf (&c)) return true;
+            return clip->clip().contains (clip->getLocalPoint (&c, local));
+        }
+        bool inSight (juce::Component& c) { return inSight (c, c.getLocalBounds().getCentre()); }
         bool click (juce::Component* c, juce::ModifierKeys mods = {})
         {
-            if (c == nullptr || ! c->isShowing()) return false;
+            if (c == nullptr || ! c->isShowing() || ! inSight (*c)) return false;
             hands->click (*c, mods);
             return true;
         }
@@ -4944,6 +4952,248 @@ namespace
             return f.moduleTitle() + ": the title needs " + juce::String (fit.needed, 1) + " px, " + juce::String ((int) pills.size())
                  + (pills.size() > 1 ? " pills leave " : " pill leaves ") + juce::String (fit.available, 1);
         return {};
+    }
+
+    // Story 7.7: a rack taller than the screen scrolls.
+    struct RigDisplay
+    {
+        static juce::Rectangle<int> roomy() { return { 0, 0, 3840, 3000 }; }   // every module fits at 1 : 1
+        RigDisplay (juce::Rectangle<int> area, double scale) { SynthyEditor::setDisplayForTest (area, scale); }
+        ~RigDisplay() { SynthyEditor::setDisplayForTest (roomy(), 1.0); }
+    };
+
+    void editorScrollChecks()
+    {
+        std::cout << "A rack taller than the screen scrolls (7.7)" << std::endl;
+        using CP = ControllerProfiles;
+        const int rackW = 1896;
+        auto showAll = [] (EditorRig& e)
+        {
+            for (auto zone : e.rack().zones()) e.rack().setZoneVisible (zone, true);
+            EditorDriver::pump (120);
+            e.tick();
+        };
+        {
+            // A rack that fits: nothing of the scroller is seen.
+            EditorRig e;
+            showAll (e);
+            auto* clip = e.editor->rackScrollerForTest();
+            const int want = e.rack().preferredHeight (rackW);
+            const bool ok = clip != nullptr && ! clip->barShown() && ! clip->scrolls() && clip->offset() == 0
+                         && e.editor->getHeight() == juce::jmax (1015, want + 96)
+                         && clip->getBounds() == juce::Rectangle<int> (12, 84, rackW + 12, e.editor->getHeight() - 96)
+                         && e.rack().getBounds() == juce::Rectangle<int> (0, 0, rackW, juce::jmax (want, clip->getHeight()));
+            expect (ok, (juce::String ("a rack that fits: the editor is as high as its rack (") + juce::String (e.editor->getHeight()) + " for a rack of "
+                         + juce::String (want) + "), the rack at 12 / 84 and 1896 wide, no bar, nothing rolled").toRawUTF8());
+        }
+        {
+            // The maintainer's display: 2560 x 1392 usable at 150 % - the scale's floor is 0.667.
+            const juce::Rectangle<int> screen { 0, 0, 2560, 1392 };
+            RigDisplay small (screen, 1.5);
+            const auto minilab = shippedProfile ("MiniLab 3");
+            EditorRig e ({}, &minilab);
+            showAll (e);
+            auto* clip = e.editor->rackScrollerForTest();
+            if (clip == nullptr) { expect (false, "7.7: the editor has a clip for its rack"); return; }
+            auto params = [&e]
+            {
+                std::vector<float> v;
+                for (auto* p : e.p().getParameters()) v.push_back (p->getValue());
+                return v;
+            };
+            const int want = e.rack().preferredHeight (rackW);
+            const double scale = e.editor->fitScaleForTest();
+            const double onScreen = e.editor->getHeight() * scale;
+            auto* keyboard = e.frame ("keyboard");
+            const auto topRow = [&e] { juce::String s; for (auto* c : e.editor->getChildren()) if (c != e.editor->rackScrollerForTest()) s << c->getBounds().toString() << ";"; return s; };
+            const auto topBefore = topRow();
+            clip->setOffset (1 << 20);
+            const bool atEnd = clip->offset() == clip->maxOffset() && keyboard != nullptr && keyboard->isShowing()
+                            && keyboard->getBottom() - clip->offset() <= clip->getHeight() && e.inSight (*keyboard);
+            const bool capped = std::abs (scale - 1.0 / 1.5) < 0.001 && onScreen <= screen.getHeight() - 90.0 + 0.5
+                             && clip->barShown() && clip->maxOffset() == want - clip->getHeight() && e.rack().getHeight() == want
+                             && e.rack().getWidth() == rackW;
+            expect (capped && atEnd && topBefore == topRow(),
+                    (juce::String ("every module shown on 2560 x 1392 at 150 %: the editor stops at the display (") + juce::String (onScreen, 0) + " of "
+                     + juce::String (screen.getHeight() - 90) + " px, rack " + juce::String (want) + ", " + juce::String (clip->maxOffset())
+                     + " to roll), the bar shows and takes no width, the end of the range shows KEYBOARD whole"
+                     + (atEnd ? "" : " (FAILED)") + ", the top row stays").toRawUTF8());
+
+            // Clicks: out of sight is refused, rolled into sight it lands.
+            clip->setOffset (0);
+            auto* hold = e.button ("keyboard", "HOLD");
+            const bool refused = hold != nullptr && ! e.click (hold);
+            const bool holdBefore = e.p().isHoldOn();
+            clip->setOffset (1 << 20);
+            const bool lands = e.click (hold) && e.p().isHoldOn() != holdBefore;
+            if (e.p().isHoldOn()) e.click (hold);
+            expect (refused && lands, "a control below the fold is out of the hand's reach; rolled into sight it takes the click at its new place");
+
+            // The wheel. A knob high in the rack, a zone header, and a knob the roll brings under the pointer.
+            clip->setOffset (0);
+            auto* knob = e.slider ("osc1", "AMP");
+            const auto bands = e.rack().zoneBandsForTest();
+            if (knob == nullptr || bands.size() < 3 || ! e.inSight (*knob)) { expect (false, "7.7: OSC 1's AMP and three zone headers are there"); return; }
+            const auto mid = knob->getLocalBounds().getCentre().toFloat();
+            const auto band = bands[1].getCentre().toFloat().withX ((float) bands[1].getX() + 60.0f);
+            auto p0 = params();
+            const double k0 = knob->getValue();
+            e.hands->wheel (*knob, mid, -0.23f, 1000);
+            const bool knobTurns = knob->getValue() != k0 && clip->offset() == 0;
+            const double k1 = knob->getValue();
+            e.hands->wheel (e.rack(), band, -0.23f, 100);          // within the knob's claim: nothing
+            const bool knobHolds = clip->offset() == 0 && knob->getValue() == k1;
+            p0 = params();
+            e.hands->wheel (e.rack(), band, -0.23f, 1000);
+            const int rolled = clip->offset();
+            const bool rolls = rolled > 0 && params() == p0;
+            e.hands->wheel (*knob, mid, -0.23f, 50);               // the same roll, now over a knob: it rolls on
+            const bool claim = clip->offset() > rolled && knob->getValue() == k1 && params() == p0;
+            const int rolled2 = clip->offset();
+            e.hands->wheel (*knob, mid, -0.23f, 500);              // a new gesture: the knob's
+            const bool knobAgain = knob->getValue() != k1 && clip->offset() == rolled2;
+            knob->setEnabled (false);
+            const double k2 = knob->getValue();
+            e.hands->wheel (*knob, mid, -0.23f, 1000);
+            const bool disabledPasses = knob->getValue() == k2 && clip->offset() > rolled2;
+            knob->setEnabled (true);
+            expect (knobTurns && knobHolds && rolls && claim && knobAgain && disabledPasses,
+                    (juce::String ("the wheel: over a knob it turns the knob") + (knobTurns ? "" : " (FAILED)") + ", a header 100 ms later rolls nothing" + (knobHolds ? "" : " (FAILED)")
+                     + "; over a zone header it rolls the rack and moves no parameter" + (rolls ? "" : " (FAILED)") + ", 50 ms later over a knob it still rolls" + (claim ? "" : " (FAILED)")
+                     + ", 500 ms later the knob turns" + (knobAgain ? "" : " (FAILED)") + "; a disabled knob passes the wheel up" + (disabledPasses ? "" : " (FAILED)")).toRawUTF8());
+
+            // The mark and the wheel: a roll over a caption marks nothing, a wheel on a knob does.
+            clip->setOffset (0);
+            EditorDriver::pump (50); e.tick();
+            auto markOf = [&e] { const auto sel = e.p().getControllerSelection (0); return sel.valid ? sel.entryId : juce::String(); };
+            auto* osc1 = e.frame ("osc1"); auto* osc2 = e.frame ("osc2");
+            if (osc1 == nullptr || osc2 == nullptr) { expect (false, "7.7: OSC 1 and OSC 2 are there"); return; }
+            if (markOf() != "osc1") e.hands->click (osc1->titleForTest());   // a press on a marked title would unmark it
+            e.tick();
+            const bool marked1 = markOf() == "osc1";
+            juce::Component* caption = nullptr;
+            {
+                std::vector<juce::Component*> all; EditorDriver::collect (*osc2, all);
+                for (auto* c : all)
+                    if (auto* l = dynamic_cast<juce::Label*> (c); l != nullptr && l->isShowing() && l != &osc2->titleForTest() && l->getText().isNotEmpty()
+                                                                  && l->findParentComponentOfClass<juce::Slider>() == nullptr)   // not a knob's own value box
+                    { caption = l; break; }
+            }
+            const int before = clip->offset();
+            if (caption != nullptr) e.hands->wheel (*caption, caption->getLocalBounds().getCentre().toFloat(), -0.23f, 1000);
+            e.tick();
+            // One notch is one roll: a combo listens to its own label and hands the same event up twice.
+            const bool rollNoMark = caption != nullptr && clip->offset() == before + juce::roundToInt (0.23f * RackScroller::kWheelStep) && markOf() == "osc1";
+            const juce::String rollSaw = juce::String (caption != nullptr ? static_cast<juce::Label*> (caption)->getText() : juce::String ("no caption"))
+                                       + ", rolled " + juce::String (clip->offset() - before) + ", mark " + markOf();
+            clip->setOffset (0);
+            auto* knob2 = e.slider ("osc2", "AMP");
+            if (knob2 != nullptr) e.hands->wheel (*knob2, knob2->getLocalBounds().getCentre().toFloat(), -0.23f, 1000);
+            e.tick();
+            const bool knobMarks = markOf() == "osc2";
+            expect (marked1 && rollNoMark && knobMarks,
+                    (juce::String ("the controller mark: a roll over a caption of OSC 2 leaves it on OSC 1") + (rollNoMark ? "" : " (FAILED)")
+                     + ", a wheel on OSC 2's knob moves it there" + (knobMarks ? "" : " (FAILED)") + " (over '" + rollSaw + "'; mark now at " + markOf() + ")").toRawUTF8());
+
+            // Following: knob 8 moves the mark to a frame out of sight.
+            ControllerHands hands { e, minilab, 0 };
+            clip->setOffset (1 << 20);
+            const auto* select = hands.find (CP::Kind::Select);
+            auto markFrame = [&e, &markOf]() -> rack::ModuleFrame*
+            {
+                for (const auto& s : e.rack().shownFramesInReadingOrder())
+                    if (s.entryId == markOf()) return s.frame;
+                return nullptr;
+            };
+            auto whole = [clip] (rack::ModuleFrame* f)
+            {
+                return f != nullptr && (f->getY() >= clip->offset() || f->getHeight() >= clip->getHeight())
+                    && (f->getBottom() <= clip->offset() + clip->getHeight() || f->getHeight() >= clip->getHeight());
+            };
+            const bool outOfSight = ! whole (markFrame());
+            const auto markWas = markOf();
+            for (int i = 0, at = 40; select != nullptr && i < 40 && markOf() == markWas; ++i)
+            {
+                at = juce::jmin (127, at + 4);
+                hands.send (*select, select->takeover == CP::Takeover::Relative ? 4 : at);
+            }
+            e.tick();
+            const bool markMoved = markOf() != markWas && markOf().isNotEmpty();
+            const bool markFollowed = whole (markFrame());
+            expect (outOfSight && markMoved && markFollowed,
+                    (juce::String ("knob 8 moves the mark to a module the rack was rolled away from: the rack rolls it into sight (mark at ") + markOf()
+                     + (markMoved ? "" : ", not moved") + ")").toRawUTF8());
+
+            // Following: a module just made visible, and STEP SEQ's Record.
+            e.rack().setModuleVisible ("spectrum", false);
+            EditorDriver::pump (50); e.tick();
+            clip->setOffset (0);
+            e.rack().setModuleVisible ("spectrum", true);
+            EditorDriver::pump (50); e.tick();
+            const bool revealed = whole (e.frame ("spectrum")) && clip->offset() > 0;
+            expect (revealed, "following: a module made visible below the fold comes into sight");
+
+            // At the cap a row more: the range grows with the rack, KEYBOARD is still reached.
+            e.rack().setZoneVisible (rack::Rack::Zone::Visualization, false);
+            EditorDriver::pump (50); e.tick();
+            const int rangeLess = clip->maxOffset(), heightLess = e.editor->getHeight();
+            e.rack().setZoneVisible (rack::Rack::Zone::Visualization, true);
+            EditorDriver::pump (50); e.tick();
+            clip->setOffset (1 << 20);
+            const bool grows = clip->maxOffset() > rangeLess && e.editor->getHeight() == heightLess
+                            && e.rack().getHeight() == e.rack().preferredHeight (rackW) && keyboard->getBottom() - clip->offset() <= clip->getHeight();
+            expect (grows, (juce::String ("at the cap a module more grows the range (") + juce::String (rangeLess) + " -> " + juce::String (clip->maxOffset())
+                            + "), not the editor, and KEYBOARD is still reached").toRawUTF8());
+
+            // Keys: with the bar showing, Up still shifts the octave (a Viewport would take it).
+            auto sounding = [&e] { int n = -1; for (int i = 0; i < 128; ++i) if (e.p().getKeyboardState().isNoteOnForChannels (0xffff, i)) n = i; return n; };
+            e.keyDown ('a', 'a');
+            const int low = sounding();
+            e.keyDown (juce::KeyPress::upKey); e.keyUp (juce::KeyPress::upKey);
+            const int high = sounding();
+            e.keyUp ('a');
+            e.tap (juce::KeyPress::downKey);
+            expect (clip->barShown() && low >= 0 && high == low + 12,
+                    (juce::String ("with the bar showing, Up still moves the octave (") + juce::String (low) + " -> " + juce::String (high) + ")").toRawUTF8());
+        }
+        {
+            // Following, on a low display (everything of the rack is out of sight from one end or the
+            // other): Record for a STEP SEQ that is shown but rolled away brings it back.
+            RigDisplay low ({ 0, 0, 2560, 800 }, 1.5);
+            const auto minilab = shippedProfile ("MiniLab 3");
+            EditorRig e ({}, &minilab);
+            showAll (e);
+            auto* clip = e.editor->rackScrollerForTest();
+            auto* seq = e.frame ("stepseq");
+            if (clip == nullptr || seq == nullptr) { expect (false, "7.7: STEP SEQ and the clip are there"); return; }
+            auto whole = [clip] (rack::ModuleFrame* f)
+            { return f->getY() >= clip->offset() && f->getBottom() <= clip->offset() + clip->getHeight(); };
+            clip->setOffset (seq->getY() > clip->getHeight() ? 0 : (1 << 20));
+            const bool seqAway = ! whole (seq) && seq->isShowing();
+            e.p().injectDeviceMidiForTest (0, juce::MidiMessage::noteOn (10, 44, (juce::uint8) 127), 0);
+            e.s.block();
+            e.p().injectDeviceMidiForTest (0, juce::MidiMessage::noteOff (10, 44), 0);
+            e.s.block();
+            e.p().pollControllersForTest();
+            e.tick();
+            const bool recording = e.editor->stepSeqViewForTest().cursor() >= 0;
+            const bool seqBack = whole (seq);
+            expect (seqAway && recording && seqBack,
+                    (juce::String ("following: Record for a STEP SEQ rolled out of sight") + (seqAway ? "" : " (it was in sight)") + " records" + (recording ? "" : " (FAILED)")
+                     + " and brings it back" + (seqBack ? "" : " (FAILED)") + " (clip " + juce::String (clip->getHeight()) + " px)").toRawUTF8());
+        }
+        {
+            // The MODULES panel's budget lines, from numbers.
+            const juce::Rectangle<int> screen { 0, 0, 2560, 1392 };
+            const auto over = SynthyEditor::budgetTextForTest (2572, 2572, screen, 1.5, false);
+            const auto overDE = SynthyEditor::budgetTextForTest (2572, 2572, screen, 1.5, true);
+            const auto worstOnly = SynthyEditor::budgetTextForTest (2572, 1500, screen, 1.5, false);
+            const auto fits = SynthyEditor::budgetTextForTest (1500, 1500, screen, 1.5, false);
+            expect (over.contains ("scrolls") && ! over.contains ("over budget") && ! over.contains ("hide a module") && overDE.contains ("rollt")
+                        && ! worstOnly.contains ("scrolls") && ! fits.contains ("scrolls") && over.contains ("Rack 2572 / 1857 px"),
+                    (juce::String ("the budget line says 'scrolls' / 'rollt' where the rack as shown is too high, and nothing where it fits: ")
+                     + over.replace ("\n", " | ")).toRawUTF8());
+        }
     }
 
     void editorControllerChecks()
@@ -13429,6 +13679,7 @@ int main (int argc, char* argv[])
         testRoot.deleteRecursively();
         testRoot.createDirectory();
         PresetIO::appDataRootForTest() = testRoot;
+        SynthyEditor::setDisplayForTest (RigDisplay::roomy(), 1.0);   // 7.7: no editor fits itself to the runner's screen
         DoorGuard doorGuard;   // 9.6: no file dialog and no box opens in a selftest; one asked for outside a check that answers it is counted
         PresetIO::backupsSuspended() = true;   // the old-format files loaded here are temp files - no copies in PresetsBackup
         routerChecks();
@@ -13467,6 +13718,7 @@ int main (int argc, char* argv[])
         editorDialogChecks();
         editorLayoutChecks();
         editorControllerChecks();
+        editorScrollChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

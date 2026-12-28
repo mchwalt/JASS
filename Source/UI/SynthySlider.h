@@ -1,5 +1,6 @@
 #pragma once
 #include <JuceHeader.h>
+#include "RackScroller.h"   // WheelClaim (Story 7.7)
 
 // Every module uses ONE knob diameter (Small) so the whole UI is consistent
 // and the compact half-height modules fit. The LookAndFeel caps each knob's
@@ -126,6 +127,15 @@ public:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
+        // Story 7.7: a disabled knob turns nothing and hands the wheel up (it used to turn - the
+        // stock Slider's own isEnabled check was lost with this override); and while a roll of the
+        // rack holds the wheel, a knob that slides under the pointer is not turned.
+        if (! isEnabled() || WheelClaim::heldBy (WheelClaim::Owner::rack, e))
+        {
+            juce::Component::mouseWheelMove (e, wheel);
+            return;
+        }
+        WheelClaim::claim (WheelClaim::Owner::knob, e);
         const double range    = getMaximum() - getMinimum();
         const double interval = getInterval();
         if (range <= 0.0) { juce::Slider::mouseWheelMove(e, wheel); return; }

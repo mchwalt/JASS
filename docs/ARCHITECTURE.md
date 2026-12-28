@@ -973,6 +973,19 @@ design width **1920 px** (`kDesignW`); the height auto-fits the visible rack
 (`refitHeight()`), with a display-fit down-scale transform on small screens
 (AD-12).
 
+Where that scale has reached its floor and the rack is still too high, the
+editor stops at what the display gives and the rack rolls inside its clip
+(`UI/RackScroller.h`, Story 7.7): a clip, one scroll bar in the editor's right
+margin and a y offset - deliberately no `juce::Viewport`, which takes Up /
+Down while its bar shows. The rack keeps its width and its full height;
+`refitHeight()` sets that height on every call. `WheelClaim` (same header)
+gives one wheel gesture one meaning: the event that rolled the rack claims the
+wheel for the rack for 350 ms, the event that turned a knob claims it for
+knobs (`SynthySlider::mouseWheelMove`, `ModuleFrame::touched`). What the
+instrument brings on screen is rolled into sight by
+`SynthyEditor::scrollModuleIntoView` (`Rack::onModuleRevealed`, the Record
+hooks of STEP SEQ and PERC, the controller's mark).
+
 That scale comes from the worst case — `Rack::maxHeight()` — but since Story
 7.3 the worst case is every module that **may appear** (visible now, or
 visible in the descriptor defaults), not every module that exists. Revealing
@@ -1116,7 +1129,7 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
 | AD-9 | Cross-module coupling **only** through shared APVTS |
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
-| AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels |
+| AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels; a rack still too high at the floor scrolls (7.7) |
 | AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is to become a family of single-purpose sound modules (rough plan, not scheduled), named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
