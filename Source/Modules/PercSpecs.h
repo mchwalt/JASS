@@ -120,7 +120,7 @@ namespace Modules
         // fires at that strength (velocity / 127 of the lane's AMP, as the pad hit sounded), off,
         // every step at full level as before. Default off and appended last: every preset and
         // pattern sounds as it did. Saved with presets ("Velocity"). The editor places the toggle.
-        m.params.push_back ({ "percVel", "Velocity", "VEL", ParamSpec::Kind::Bool, {}, 0.0f });
+        m.params.push_back ({ "percVel", "Velocity", "VELOCITY", ParamSpec::Kind::Bool, {}, 0.0f });
 
         // The grid itself is NOT here (AD-14, Story 18.5). Its 4 x 768 cells (four lanes then) were Bool params
         // from 16.1 to 18.4 — registered in three append-only blocks (1..32, 33..48, 49..768) so

@@ -14,7 +14,7 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "sampler"; m.title = "SAMPLER"; m.persistObject = "Sampler"; m.enableParamId = "samplerOn";
-        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W12H1;
+        m.type = rack::ModuleType::Generator; m.zone = rack::Zone::Generators; m.size = rack::SizeClass::W14H1;   // SET + LOAD + FOLDER + 9: at W12 the one-slot FOLDER read "FOLD.." (maintainer 2026-12-27)
         m.defaultVisible = false;   // hidden until switched on (2026-10-03)
         m.params = {
             { "samplerOn",    "Enabled", "",      ParamSpec::Kind::Bool, {}, 0.0f },

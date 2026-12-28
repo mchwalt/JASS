@@ -1,6 +1,7 @@
 #pragma once
 #include "BindTools.h"
 #include "../DSP/SampleBank.h"
+#include "../UI/Dialogs.h"       // 9.6: the import error goes through the one door
 #include "../DSP/ChannelStrip.h"   // OutputMode
 #include "../Audio/PresetIO.h"     // importSamplerSource, samplesFolder, the pending-restore hook
 
@@ -78,7 +79,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
             pickRule (idx);   // importing an instrument is a user gesture too
         }
         else
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+            Dialogs::messageInApp ("sampler.import.failed", juce::MessageBoxIconType::WarningIcon,
                 "SAMPLER", "Could not load \"" + f.getFileName() + "\": " + err);
     };
 
@@ -88,7 +89,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
                                                PresetIO::samplesFolder(), juce::String (SampleMapping::kAudioWildcard) + ";*.sfz",
                                                /*pickDirectory*/ false, "sampler" } },
         rack::BodyElement { rack::FileAction { "FOLDER", importSource, { setId },
-                                               PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler" } } });
+                                               PresetIO::samplesFolder(), "*", /*pickDirectory*/ true, "sampler", /*slots*/ 2 } } });
 
     auto currentSet = [setRaw = apvts->getRawParameterValue (setId)]
     {

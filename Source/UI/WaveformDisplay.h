@@ -185,6 +185,8 @@ public:
     // display freezes + blanks its trace (so the module enabler truly switches it off,
     // not just dims). Polled read-only, like EnvelopeDisplay reads its params.
     void setEnableSource(std::atomic<float>* p) { enableSrc = p; }
+    // JASS_Render --selftest only (9.6): whether the display takes and draws a trace right now.
+    bool drawsTraceForTest() const { return isOn(); }
 
 private:
     bool isOn() const { return enableSrc == nullptr || enableSrc->load() >= 0.5f; }

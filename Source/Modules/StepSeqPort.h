@@ -134,6 +134,7 @@ namespace Modules
         // 15.12: show that layer's STEP SEQ - the layer view, in the A+B view the module's A | B, and
         // a module that is on but not shown. The rack's and the layer selection's, hence here.
         std::function<void (int lane)>   bringOnScreen;
+        std::function<void()>            intoView;        // 7.7: the frame, shown but rolled out of sight, comes into the clip
         juce::String moduleId;   // the rack entry both layers' STEP SEQ share; set by the bind
 
         // --- the module's side
@@ -231,6 +232,8 @@ namespace Modules
         }
         if (isOn (l))
             setCursor (l, 0);   // refused where the frame did not come (15.10)
+        if (port.intoView != nullptr)
+            port.intoView();    // 7.7: on screen is not yet in sight - the rack may be rolled elsewhere
     }
 
     inline bool StepSeqView::canAppend (int len) const

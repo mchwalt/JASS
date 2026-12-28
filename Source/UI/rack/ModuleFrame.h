@@ -3,6 +3,7 @@
 #include <limits>
 #include "ModuleDescriptor.h"
 #include "IconButton.h"
+#include "../Dialogs.h"   // 9.6: the one door for file dialogs and boxes
 
 namespace rack
 {
@@ -67,14 +68,83 @@ namespace rack
         // fires its onClick) — lets a keyboard shortcut mirror the on-screen button.
         void clickFirstAction();
 
+        // JASS_Render --selftest only (Story 9.6): this frame's controls as a player reads them - the
+        // body cells in order, each with the caption under it (a button: its text; none: empty), the
+        // widget a click or a drag goes to, and the small switch in its corner where it has one. A
+        // check finds "LEN" or "PLUCK" here; the instrument's own code names no control this way.
+        struct ControlForTest { juce::String caption; juce::Component* widget = nullptr; juce::Button* toggle = nullptr;
+                                juce::Label* captionLabel = nullptr;   // Stage C: the caption as a component (its width is the cell's)
+                                bool listFromProvider = false; };      // Stage C: a combo whose items a provider gives (sets, banks, files)
+        std::vector<ControlForTest> controlsForTest() const
+        {
+            std::vector<ControlForTest> out;
+            for (const auto& c : cells)
+            {
+                juce::String text = c.caption != nullptr ? c.caption->getText() : juce::String();
+                if (auto* b = dynamic_cast<juce::Button*> (c.widget); b != nullptr && text.isEmpty())
+                    text = b->getButtonText();
+                bool provided = false;
+                for (const auto& d : dynCombos) provided = provided || d.box == c.widget;
+                out.push_back ({ text, c.widget, c.toggle, c.caption, provided });
+            }
+            return out;
+        }
+        juce::Component& resetButtonForTest() noexcept            { return resetBtn; }
+        juce::Component* enableButtonForTest() const noexcept     { return enableBtn.get(); }
+        juce::Component& titleForTest() noexcept                  { return titleLabel; }
+        bool altRowActiveForTest() const noexcept                 { return altRowActive; }
+        // Stage C (the layout check): the two header latches that change what a frame shows - the
+        // display fold and the row toggle - and the marks the frame carries (bit 0 = A's, bit 1 = B's).
+        juce::Button* collapseButtonForTest() const noexcept       { return collapseBtn.get(); }
+        juce::Button* altRowButtonForTest() const noexcept         { return altRowBtn.get(); }
+        int controllerMarksForTest() const noexcept               { return controllerMarks; }
+        int controllerBankForTest() const noexcept                { return controllerBank; }
+        // The header labels whose text changes while the instrument plays, each with the longest
+        // text it shows (the page read-out with its playing-page dot, the position read-out as the
+        // descriptor names it) - the layout check measures these, not the text of the moment.
+        std::vector<std::pair<juce::Label*, juce::String>> headerWidestTextsForTest() const
+        {
+            std::vector<std::pair<juce::Label*, juce::String>> out;
+            if (pageLabel != nullptr)
+            {
+                const juce::String n (desc.paging.pageCount);
+                out.push_back ({ pageLabel.get(), n + "/" + n + " " + juce::String::fromUTF8 ("\xe2\x80\xa2") + n });
+            }
+            if (readoutLabel != nullptr && desc.headerReadoutWidest.isNotEmpty())
+                out.push_back ({ readoutLabel.get(), desc.headerReadoutWidest });
+            return out;
+        }
+
+        // The bank pills of the marks on this frame ("A 2/3"), as paintOverChildren draws them over
+        // the right end of the title: B's at the right, A's left of it. One place for the geometry,
+        // so the layout check measures what is painted.
+        struct BankPill { int mark = 0; juce::Rectangle<int> bounds; juce::String text; };
+        std::vector<BankPill> bankPills() const
+        {
+            std::vector<BankPill> out;
+            const auto tb = titleLabel.getBounds();
+            int right = tb.getRight();
+            for (int m = 1; m >= 0; --m)
+                if (((controllerMarks >> m) & 1) != 0 && controllerBankText[(size_t) m].isNotEmpty())
+                {
+                    const int w = juce::jmin (kBankPillW, juce::jmax (0, right - tb.getX()));
+                    out.push_back ({ m, { right - w, tb.getY() + 1, w, tb.getHeight() - 2 }, controllerBankText[(size_t) m] });
+                    right -= w + 3;
+                }
+            return out;
+        }
+        static juce::Font bankPillFont() { return juce::Font (juce::FontOptions (12.0f, juce::Font::bold)); }
+        static constexpr int kBankPillW = 46;
+
         // Fired when the header info icon is clicked (Story 6.1); carries this module's id so
         // the editor can resolve its title + help text (in the active language) and show the
         // shared HelpPanel. Only present/shown when HelpTextStore has an entry for the id.
         std::function<void(const juce::String& id)> onHelp;
 
         // Collapsible display (16.2): what the module measures RIGHT NOW (collapsed or full),
-        // and its worst case (always the full size — the rack's height budget uses this so
-        // expanding never overflows the window). onFootprintChanged tells the Rack to re-read
+        // and its worst case (always the full size — the rack keeps that room in every zone's
+        // height, Rack::layout, so expanding moves modules and never the window, and the fit
+        // scale uses it too). onFootprintChanged tells the Rack to re-read
         // the footprint and re-pack live — the "andere Module verschieben sich" the maintainer
         // asked for.
         SizeClass effectiveSizeClass() const noexcept
@@ -191,7 +261,7 @@ namespace rack
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>>   sliderAtt;
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>> comboAtt;
         std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>>   buttonAtt;
-        std::unique_ptr<juce::FileChooser> fileChooser;
+        Dialogs::FilePicker fileChooser;   // 9.6: through the one door (Dialogs.h)
         bool fileChooserActive = false;   // guards re-entrant FileAction clicks while a dialog is open
 
         std::atomic<float>* enableValue = nullptr;   // raw value of the enable param (nullptr => always-on)

@@ -67,11 +67,28 @@ namespace PresetIO
                                         // v4 = LFO built-in target folded into matrix slots.
                                         // v3 = nested-per-module. v<3 = flat (legacy).
 
+    // Where the JASS folder lives: the user's roaming AppData - or a test root (Story 9.6).
+    // JASS_Render --selftest sets one ONCE, before the first processor exists (the sample and
+    // wavetable stores are process statics that fill from here), so a selftest run reads and writes
+    // a folder of its own and leaves the player's presets, settings and LiveState alone. Nothing
+    // else may set it: the app, a render and the VST3 always use the real folder.
+    inline juce::File& appDataRootForTest()
+    {
+        static juce::File root;
+        return root;
+    }
+
+    inline juce::File appDataRoot()
+    {
+        const auto& test = appDataRootForTest();
+        return test != juce::File() ? test
+                                    : juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+    }
+
     // App-data root: %AppData%\Roaming\JASS (renamed from "Synthy" after the C# break).
     inline juce::File jassFolder()
     {
-        auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                       .getChildFile("JASS");
+        auto dir = appDataRoot().getChildFile("JASS");
         dir.createDirectory();
         return dir;
     }
@@ -83,7 +100,7 @@ namespace PresetIO
     // left untouched as a safety copy.
     inline void migrateLegacyAppData()
     {
-        auto root   = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+        auto root   = appDataRoot();   // the same root as jassFolder(): a test root has no Synthy folder
         auto oldDir = root.getChildFile("Synthy");
         auto newDir = root.getChildFile("JASS");
         if (newDir.exists() || ! oldDir.isDirectory())
@@ -268,7 +285,15 @@ namespace PresetIO
         if (writesSuspended()) return;
         juce::var v;
         if (settingsFile().existsAsFile())
-            v = juce::JSON::parse(settingsFile().loadFileAsString());
+        {
+            const auto text = settingsFile().loadFileAsString();
+            v = juce::JSON::parse(text);
+            // Story 7.9: a file that is there and does not parse is left alone. It used to be
+            // replaced by a fresh object - one slip of a hand in the file (a decimal comma) cost
+            // every other key at the next write, the keyboards among them.
+            if (v.getDynamicObject() == nullptr && text.trim().isNotEmpty())
+                return;
+        }
         if (v.getDynamicObject() == nullptr)
             v = juce::var(new juce::DynamicObject());
         v.getDynamicObject()->setProperty(key, value);
@@ -358,6 +383,33 @@ namespace PresetIO
     {
         if (key.isNotEmpty() && dir.isDirectory())
             setSetting("chooser." + key, dir.getFullPathName());
+    }
+
+    // The way back to the default folder (maintainer 2026-12-27): Shift + click on a file button
+    // opens its dialog in the default folder once (the callers ask `chooserWantsDefault`), and
+    // Shift + reset of the module forgets what its dialogs remembered.
+    inline void forgetChooserFolder(const juce::String& key)
+    {
+        if (key.isNotEmpty())
+            removeSetting("chooser." + key);
+    }
+
+    inline bool chooserWantsDefault()
+    {
+        return juce::ModifierKeys::currentModifiers.isShiftDown();
+    }
+
+    // The remember-keys of the MIDI dialogs, which the instrument opens for STEP SEQ and PERC: the
+    // modules name them in `ModuleDescriptor::chooserKeys`, the editor opens the dialogs with them.
+    constexpr const char* kStepSeqMidiChooserKey = "stepseqMidi";
+    constexpr const char* kPercMidiChooserKey    = "percMidi";
+
+    // Figures and beats as .mid: %AppData%\Roaming\JASS\MIDI, where both MIDI dialogs open first.
+    inline juce::File midiFolder()
+    {
+        auto dir = jassFolder().getChildFile("MIDI");
+        dir.createDirectory();
+        return dir;
     }
 
     // First-run seeding of the shipped SAMPLER examples (embedded from Samples/*.wav + *.sfz)

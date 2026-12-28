@@ -44,6 +44,8 @@ namespace rack
           << "  slotActivity: group=" << d.slotActivity.groupSize << " fn=" << set (d.slotActivity.isActive != nullptr) << "\n";
         for (const auto& h : d.headerActions)
             s << "  headerAction '" << h.title << "' tip='" << h.tooltip << "' fn=" << set (h.onClick != nullptr) << set (h.onToggle != nullptr) << set (h.isOn != nullptr) << "\n";
+        if (! d.chooserKeys.empty())
+            s << "  chooserKeys: " << ids (d.chooserKeys) << "\n";
         for (const auto& c : d.comboDeps)
             s << "  comboDep watch='" << c.watchParamId << "' refresh='" << c.refreshParamId << "' fn=" << set (c.onWatchChanged != nullptr) << "\n";
 
@@ -84,7 +86,7 @@ namespace rack
                 s << "Action '" << a->label << "' fn=" << set (a->onClick != nullptr) << " refreshes=" << ids (a->refreshes);
             else if (auto* f = std::get_if<FileAction> (&el))
                 s << "FileAction '" << f->label << "' fn=" << set (f->onChoose != nullptr) << " refreshes=" << ids (f->refreshes)
-                  << " folder='" << f->startFolder.getFileName() << "' wildcard='" << f->wildcard << "' dir=" << set (f->pickDirectory) << " key='" << f->rememberKey << "'";
+                  << " folder='" << f->startFolder.getFileName() << "' wildcard='" << f->wildcard << "' dir=" << set (f->pickDirectory) << " key='" << f->rememberKey << "' slots=" << f->slots;
             else if (auto* cap = std::get_if<Caption> (&el))
                 s << "Caption '" << cap->text << "'";
             else if (auto* disp = std::get_if<Display> (&el))

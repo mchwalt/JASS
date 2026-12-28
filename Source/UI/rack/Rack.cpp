@@ -35,6 +35,42 @@ namespace rack
             }
             return {};
         }
+
+        juce::Font zoneTitleFont() { return juce::Font (juce::FontOptions (15.0f, juce::Font::bold)); }
+        juce::Font zoneCountFont() { return juce::Font (juce::FontOptions (13.0f)); }
+
+        // Story 7.8: chevron and zone title as ONE button at the band's left end. The chevron is a
+        // path (a font glyph would be tofu in the shipped font): down = open, right = folded.
+        // Disabled (INPUT without a keyboard device) the chevron dims, the title stays readable.
+        class ZoneFoldButton : public juce::Button
+        {
+        public:
+            static constexpr int kChevronW = 18, kPadR = 6;
+            ZoneFoldButton (const juce::String& title, juce::Colour c) : juce::Button (title), tint (c)
+            {
+                setButtonText (title);
+                setWantsKeyboardFocus (false);
+            }
+            int idealWidth() const
+            { return kChevronW + juce::GlyphArrangement::getStringWidthInt (zoneTitleFont(), getButtonText()) + kPadR; }
+            void paintButton (juce::Graphics& g, bool over, bool down) override
+            {
+                juce::Colour c = tint;
+                if (isEnabled() && down)      c = c.brighter (0.35f);
+                else if (isEnabled() && over) c = c.brighter (0.18f);
+                const float cx = 7.0f, cy = (float) getHeight() * 0.5f, s = 4.5f;
+                juce::Path p;
+                if (getToggleState()) p.addTriangle (cx - s * 0.6f, cy - s, cx - s * 0.6f, cy + s, cx + s * 0.8f, cy);   // folded: points right
+                else                  p.addTriangle (cx - s, cy - s * 0.6f, cx + s, cy - s * 0.6f, cx, cy + s * 0.8f);   // open: points down
+                g.setColour (c.withAlpha (isEnabled() ? 1.0f : 0.3f));
+                g.fillPath (p);
+                g.setColour (c);
+                g.setFont (zoneTitleFont());
+                g.drawText (getButtonText(), getLocalBounds().withTrimmedLeft (kChevronW), juce::Justification::centredLeft, false);
+            }
+        private:
+            juce::Colour tint;
+        };
     }
 
     Rack::Rack (juce::AudioProcessorValueTreeState& a, int columns, std::vector<Zone> zones)
@@ -104,7 +140,127 @@ namespace rack
                 addAndMakeVisible (*zh.infoBtn);
             }
 
+            // 7.8: the fold button (chevron + title) and the count a folded band shows.
+            zh.foldBtn = std::make_unique<ZoneFoldButton> (zoneText (zone), tint);
+            zh.foldBtn->setClickingTogglesState (false);
+            zh.foldBtn->onClick = [this, zone] { setZoneFolded (zone, ! foldWished (zone)); };
+            addAndMakeVisible (*zh.foldBtn);
+            zh.countLbl = std::make_unique<juce::Label>();
+            zh.countLbl->setFont (zoneCountFont());
+            zh.countLbl->setColour (juce::Label::textColourId, tint.withAlpha (0.75f));
+            zh.countLbl->setBorderSize ({});
+            zh.countLbl->setMinimumHorizontalScale (1.0f);
+            zh.countLbl->setInterceptsMouseClicks (false, false);
+            addChildComponent (*zh.countLbl);
+
             zoneHeaders.push_back (std::move (zh));
+        }
+    }
+
+    // --- Story 7.8: fold -------------------------------------------------------------
+
+    juce::Button* Rack::zoneFoldButton (Zone zone)
+    {
+        if (auto* zh = zoneHeaderFor (zone)) return zh->foldBtn.get();
+        return nullptr;
+    }
+
+    juce::Label* Rack::zoneCountLabel (Zone zone)
+    {
+        if (auto* zh = zoneHeaderFor (zone)) return zh->countLbl.get();
+        return nullptr;
+    }
+
+    void Rack::setGerman (bool de)
+    {
+        if (german == de) return;
+        german = de;
+        relayout();
+    }
+
+    int Rack::shownCountIn (Zone zone) const
+    {
+        int n = 0;
+        for (const auto& e : layoutModel)
+            if (e.zone == zone && shown (e)) ++n;
+        return n;
+    }
+
+    void Rack::setZoneFolded (Zone zone, bool folded)
+    {
+        if (folded == foldWished (zone)) return;
+        if (folded && zone == Zone::Input && ! inputFoldable) return;   // nothing else to play on
+        if (folded) foldWish.insert (zone); else foldWish.erase (zone);
+        relayout();
+        if (onLayoutChanged) onLayoutChanged();
+        if (onFoldChanged) onFoldChanged();
+    }
+
+    void Rack::unfoldZoneOf (const juce::String& id)
+    {
+        for (const auto& e : layoutModel)
+            if (e.id == id) { setZoneFolded (e.zone, false); return; }
+    }
+
+    void Rack::setInputFoldable (bool foldable)
+    {
+        if (inputFoldable == foldable) return;
+        inputFoldable = foldable;
+        relayout();   // the button's state; with a wish for INPUT the zone itself
+        if (foldWished (Zone::Input) && onLayoutChanged) onLayoutChanged();
+    }
+
+    juce::String Rack::foldedZonesText() const
+    {
+        juce::StringArray names;
+        for (auto zone : zoneOrder)
+            if (foldWished (zone)) names.add (zoneName (zone));
+        return names.joinIntoString (",");
+    }
+
+    void Rack::setFoldedZonesText (const juce::String& names)
+    {
+        std::set<Zone> wish;
+        for (const auto& n : juce::StringArray::fromTokens (names, ",", {}))
+            for (auto zone : zoneOrder)
+                if (zoneName (zone) == n.trim()) wish.insert (zone);
+        if (wish == foldWish) return;
+        foldWish = std::move (wish);
+        relayout();
+        if (onLayoutChanged) onLayoutChanged();
+    }
+
+    std::set<juce::String> Rack::shownKeys() const
+    {
+        std::set<juce::String> keys;
+        for (const auto& e : layoutModel)
+            for (const bool layerB : { false, true })
+                if ((! layerB || hasLayerB (e.id)) && shownIn (e, layerB))
+                    keys.insert (e.id + (layerB ? "|B|" : "|A|") + zoneName (e.zone));
+        return keys;
+    }
+
+    bool Rack::unfoldNewlyShown (const std::set<juce::String>& before)
+    {
+        bool changed = false;
+        for (const auto& e : layoutModel)
+            for (const bool layerB : { false, true })
+                if ((! layerB || hasLayerB (e.id)) && shownIn (e, layerB) && foldWished (e.zone)
+                    && before.count (e.id + (layerB ? "|B|" : "|A|") + zoneName (e.zone)) == 0)
+                { foldWish.erase (e.zone); changed = true; }
+        return changed;
+    }
+
+    void Rack::revealAfterLayerLoad()
+    {
+        const auto before = shownKeys();
+        if (revealEnabledModules())
+        {
+            const bool unfolded = unfoldNewlyShown (before);   // 7.8: on means SEEN
+            relayout();
+            writeLayoutToState();
+            if (onLayoutChanged) onLayoutChanged();
+            if (unfolded && onFoldChanged) onFoldChanged();
         }
     }
 
@@ -248,6 +404,7 @@ namespace rack
         // on). Using getDefaultValue() blindly would silence OSC/most generators (their declared
         // default is 0), which is exactly the "reset turns everything off" bug. Knobs untouched.
         if (auto* zh = zoneHeaderFor (zone)) zh->bypassSnapshot.clear();   // drop any stashed bypass
+        const bool unfolded = foldWish.erase (zone) > 0;                   // 7.8: the group's default is open
         // Both layers (21.6 review): each layer's frame gets its factory (Init) enable where the
         // module is shown in that layer.
         for (const auto& e : layoutModel)
@@ -274,6 +431,7 @@ namespace rack
         enforceHiddenDisabled();     // factory-hidden modules must stay silent (invariant)
         syncZoneHeaderToggles();
         if (onLayoutChanged) onLayoutChanged();
+        if (unfolded && onFoldChanged) onFoldChanged();
     }
 
     void Rack::syncZoneHeaderToggles()
@@ -307,16 +465,7 @@ namespace rack
         f->onTouched = [this, id] (bool titleBar) { if (onModuleTouched) onModuleTouched (id, false, titleBar); };   // 22.5
         // A frame with a display fold (16.2) changes size at runtime: re-read its footprint
         // and re-pack the rack live — the rows below shift, exactly what the fold promises.
-        f->onFootprintChanged = [this, f]
-        {
-            for (auto& p : placed)
-                if (p.frame == f)
-                {
-                    const auto s = sizeClassSpec (f->effectiveSizeClass());
-                    p.cols = s.cols; p.units = s.heightUnits;
-                }
-            relayout();
-        };
+        f->onFootprintChanged = [this, f] { footprintChanged (placed, f); };
         // Placement uses the GRID height (quarter units), never the content-row count — those are
         // two different numbers since Story 7.4 and conflating them is what kept a module from
         // being any height other than a multiple of 114 px. The footprint is read from the FRAME
@@ -405,7 +554,8 @@ namespace rack
         f.onLayerSwitch = [this, id] (bool showB)
         {
             bothPick[id] = showB;
-            relayout();   // same footprint (the two frames share a spec): only the frame swaps
+            relayout();   // same spec; the two frames' displays may be folded differently
+            if (onHeightChanged) onHeightChanged();
         };
     }
 
@@ -428,6 +578,19 @@ namespace rack
         return v;
     }
 
+    void Rack::footprintChanged (std::vector<Placed>& list, ModuleFrame* f)
+    {
+        for (auto& p : list)
+            if (p.frame == f)
+            {
+                const auto s = sizeClassSpec (f->effectiveSizeClass());
+                p.cols = s.cols; p.units = s.heightUnits;
+            }
+        relayout();
+        // A fold moves the rows below and the rack's height with them, and the window follows.
+        if (onHeightChanged) onHeightChanged();
+    }
+
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
     {
         desc.layerB = true;
@@ -439,16 +602,7 @@ namespace rack
             if (p.id == layerAId && p.frame != nullptr) wireLayerSwitch (*p.frame, layerAId);
         f->onHelp = [this] (const juce::String& mid) { if (onModuleHelp) onModuleHelp (mid); };
         f->onTouched = [this, layerAId] (bool titleBar) { if (onModuleTouched) onModuleTouched (layerAId, true, titleBar); };   // 22.5
-        f->onFootprintChanged = [this, f]
-        {
-            for (auto& p : placedB)
-                if (p.frame == f)
-                {
-                    const auto s = sizeClassSpec (f->effectiveSizeClass());
-                    p.cols = s.cols; p.units = s.heightUnits;
-                }
-            relayout();
-        };
+        f->onFootprintChanged = [this, f] { footprintChanged (placedB, f); };
         const auto spec = sizeClassSpec (f->effectiveSizeClass());
         bool alignR = false;
         for (const auto& p : placed)
@@ -464,8 +618,8 @@ namespace rack
         layerFocusB = view == 1;
         viewBoth    = view == 2;
         relayout();   // the same zones and order, the other view's frames and visible set (21.6 review)
-        // No onLayoutChanged: every zone is sized for the tallest view already (layout), so a
-        // switch never resizes the window.
+        // The other view may need more or less: the window follows.
+        if (onHeightChanged) onHeightChanged();
     }
 
     void Rack::pickLayer (const juce::String& id, bool layerB)
@@ -518,6 +672,7 @@ namespace rack
         // Interactive toggle: flip visibility AND couple the enable (hide ⇒ disable,
         // show ⇒ enable once). Order is owned by the list, so position is kept.
         bool changed = false;
+        const auto before = shownKeys();
         for (auto& e : layoutModel)
             if (e.id == id && shown (e) != visible)
             {
@@ -525,10 +680,13 @@ namespace rack
                 changed = true;
             }
         if (! changed) return;
+        const bool unfolded = unfoldNewlyShown (before);   // 7.8
         driveEnable (id, visible);   // the edited layer's enable
         relayout();
         writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
+        if (unfolded && onFoldChanged) onFoldChanged();
+        if (visible && onModuleRevealed) onModuleRevealed (id);
     }
 
     void Rack::setModuleAlignRight (const juce::String& id, bool alignRight)
@@ -555,13 +713,16 @@ namespace rack
             return next.back().second;
         };
 
+        const auto before = shownKeys();
         for (const auto& [id, zone] : ordered)
             for (auto& e : layoutModel)
                 if (e.id == id) { e.zone = zone; e.position = counterFor (zone)++; break; }
 
+        const bool unfolded = unfoldNewlyShown (before);   // 7.8: a shown module dragged into a folded zone
         relayout();
         writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
+        if (unfolded && onFoldChanged) onFoldChanged();
     }
 
     // --- Layout persistence (Story 4.3, AD-11) --------------------------------------
@@ -761,14 +922,17 @@ namespace rack
             apvts.state.setProperty (prop, juce::JSON::toString (layoutToVar()), nullptr);
     }
 
-    void Rack::resetLayout()
+    void Rack::resetLayout (bool unfold)
     {
         layoutModel = defaultLayout;   // the player's default (RackLayout.json; descriptor seed)
         revealEnabledModules();        // on ⇒ visible outranks the file (first rule of the rack)
+        const bool unfolded = unfold && ! foldWish.empty();
+        if (unfolded) foldWish.clear();   // 7.8: the default rack is open
         relayout();
         writeLayoutToState();          // now default ⇒ clears the property
         enforceHiddenDisabled();       // factory-hidden modules must be silent (invariant)
         if (onLayoutChanged) onLayoutChanged();
+        if (unfolded && onFoldChanged) onFoldChanged();
     }
 
     bool Rack::showPinned (std::vector<RackLayoutEntry>& entries) const
@@ -794,6 +958,7 @@ namespace rack
         // root), and the extras (WAVETABLE drops user banks, the scope its time-base, PRESETS
         // its F-key bank). Enables are not touched by doReset — the caller's resetToDefault
         // has already put them at Init (OSC 1..3 on).
+        const auto before = shownKeys();
         for (auto* f : frames)
             if (f != nullptr)
                 f->doReset();
@@ -804,16 +969,39 @@ namespace rack
         const bool pinnedShown = showPinned (layoutModel);
         if (revealEnabledModules() || pinnedShown)
         {
+            const bool unfolded = unfoldNewlyShown (before);   // 7.8: what Init switches on is seen
             relayout();
             writeLayoutToState();
             if (onLayoutChanged) onLayoutChanged();
+            if (unfolded && onFoldChanged) onFoldChanged();
         }
         enforceHiddenDisabled();
         syncZoneHeaderToggles();
     }
 
+    void Rack::hideInactiveModules()
+    {
+        const bool hid = hideUnusedModules();
+        bool folded = false;
+        for (auto zone : zoneOrder)
+        {
+            if (foldWished (zone) || shownCountIn (zone) > 0 || (zone == Zone::Input && ! inputFoldable)) continue;
+            bool band = false;
+            for (const auto& e : layoutModel)
+                band = band || (e.zone == zone && (shownIn (e, false) || shownIn (e, true)));
+            if (band) { foldWish.insert (zone); folded = true; }
+        }
+        if (! hid && ! folded) return;
+        relayout();
+        if (hid) writeLayoutToState();
+        if (onLayoutChanged) onLayoutChanged();
+        if (hid) enforceHiddenDisabled();
+        if (folded && onFoldChanged) onFoldChanged();
+    }
+
     void Rack::reloadLayoutFromState (bool presetLoad)
     {
+        const auto before = shownKeys();   // 7.8: before the model is replaced
         const auto s = apvts.state.getProperty (juce::Identifier (kLayoutStateProp)).toString();
         if (s.isNotEmpty())
             applyLayoutVar (juce::JSON::parse (s));
@@ -838,6 +1026,15 @@ namespace rack
             relayout();
             writeLayoutToState();
             if (onLayoutChanged) onLayoutChanged();
+        }
+        // 7.8: a module the load shows in a folded zone that was not shown before unfolds it - the
+        // preset's own layout counts as well as the reveal. An explicit load only: the start-up
+        // restore and a host's hand-over bring the bench as left, folds included.
+        if (presetLoad && unfoldNewlyShown (before))
+        {
+            relayout();
+            if (onLayoutChanged) onLayoutChanged();
+            if (onFoldChanged) onFoldChanged();
         }
         enforceHiddenDisabled();   // any STILL-hidden module ⇒ silent (invariant)
     }
@@ -904,6 +1101,7 @@ namespace rack
         // derived in layout() — emptying a zone makes its header disappear automatically.
         // Each member's enable is coupled too (hide ⇒ disable, show ⇒ enable once).
         bool changed = false;
+        const auto before = shownKeys();
         for (auto& e : layoutModel)
             if (e.zone == zone && shown (e) != visible)
             {
@@ -912,9 +1110,11 @@ namespace rack
                 changed = true;
             }
         if (! changed) return;
+        const bool unfolded = unfoldNewlyShown (before);   // 7.8
         relayout();
         writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
+        if (unfolded && onFoldChanged) onFoldChanged();
     }
 
     bool Rack::isModuleVisible (const juce::String& id) const
@@ -948,52 +1148,8 @@ namespace rack
     {
         // layout() does not mutate when apply == false, but it is non-const (it writes
         // member scratch only when applying) — measure via a const_cast-free copy path.
-        // Every zone is as tall as the tallest of the views A, B and A+B (layout), so the height
-        // is the same in each (maintainer 2026-11-19: switching must not resize the window).
+        // The height of the view and the displays as they are now (2026-12-28).
         return const_cast<Rack*> (this)->layout (width, /*apply*/ false);
-    }
-
-    int Rack::maxHeight (int width) const
-    {
-        // What the rack needs at `width` for every module that MAY appear — which is NOT every
-        // module that exists (Story 7.3). The set is "visible now, OR visible in the descriptor
-        // defaults":
-        //   · a preset revealing a module it enables (revealEnabledModules) can only ever add to
-        //     the visible set, so the measurement never oscillates while switching presets — the
-        //     property PR #27 was built for;
-        //   · a module the user hid in the MODULES panel drops out and gives its height BACK.
-        //     Before 7.3 this measured everything unconditionally, so hiding a module bought
-        //     exactly nothing while the fit scale sat at its readable floor.
-        // Measure with apply == false so nothing on screen moves; the model is restored either way.
-        // A VISUAL-ONLY module (scope, spectrum) is the exception: it cannot be revealed behind the
-        // user's back — revealEnabledModules skips it — so what it frees, it frees for good. Before
-        // this, hiding either of them changed the worst case by nothing at all, while the panel's
-        // own over-budget advice said "hide a module" (maintainer measured it: 1732 px, unmoved).
-        auto* self  = const_cast<Rack*> (this);
-        auto  saved = self->layoutModel;
-        for (auto& e : self->layoutModel)
-        {
-            // Worst case over BOTH layers (21.6 review): the rack must fit whichever is edited.
-            if (hasLayerB (e.id)) e.visible = e.visible || e.visibleB;
-            if (! e.visible && ! isVisualOnly (e.id))
-                for (const auto& d : defaultLayout)
-                    if (d.id == e.id) { e.visible = d.visible || d.visibleB; break; }
-            e.visibleB = e.visible;
-        }
-        // A folded display (16.2) measures at its EXPANDED footprint, so unfolding it can
-        // never overflow the window the way a preset-revealed module could — the same
-        // worst-case principle PR #27 established for visibility.
-        auto savedPlaced = self->placed;
-        for (auto& p : self->placed)
-            if (p.frame != nullptr && p.frame->effectiveSizeClass() != p.frame->maxSizeClass())
-            {
-                const auto s = sizeClassSpec (p.frame->maxSizeClass());
-                p.cols = s.cols; p.units = s.heightUnits;
-            }
-        const int h = self->layout (width, /*apply*/ false);
-        self->placed      = std::move (savedPlaced);
-        self->layoutModel = std::move (saved);
-        return h;
     }
 
     int Rack::layout (int width, bool apply)
@@ -1008,6 +1164,8 @@ namespace rack
                 if (zh.enableBtn) zh.enableBtn->setVisible (false);
                 if (zh.resetBtn)  zh.resetBtn->setVisible (false);
                 if (zh.infoBtn)   zh.infoBtn->setVisible (false);
+                if (zh.foldBtn)   zh.foldBtn->setVisible (false);
+                if (zh.countLbl)  zh.countLbl->setVisible (false);
             }
         }
 
@@ -1076,11 +1234,43 @@ namespace rack
                         cx -= gap;
                     }
                     band.lineEndX = cx - 2;   // separator stops just left of the cluster
+
+                    // 7.8: chevron + title at the left end, on a folded band the count after it.
+                    if (zh->foldBtn != nullptr)
+                    {
+                        const bool folded = isZoneFolded (zone);
+                        const bool can    = zone != Zone::Input || inputFoldable;
+                        auto* fb = static_cast<ZoneFoldButton*> (zh->foldBtn.get());
+                        int lx = gridLeft + fb->idealWidth();
+                        fb->setBounds (gridLeft, y, fb->idealWidth(), kZoneHeaderH);
+                        fb->setToggleState (folded, juce::dontSendNotification);
+                        fb->setEnabled (can);
+                        fb->setTooltip (! can ? (german ? juce::String::fromUTF8 ("Einklappen braucht ein angeschlossenes MIDI-Keyboard")
+                                                        : juce::String ("Folding needs a connected MIDI keyboard"))
+                                              : folded ? (german ? "Zone aufklappen" : "Unfold this zone")
+                                                       : (german ? "Zone einklappen - die Module spielen weiter" : "Fold this zone - its modules keep playing"));
+                        fb->setVisible (true);
+                        if (folded && zh->countLbl != nullptr)
+                        {
+                            const int n = shownCountIn (zone);
+                            const auto text = juce::String (n) + (german ? (n == 1 ? " Modul" : " Module") : (n == 1 ? " module" : " modules"));
+                            const int lw = juce::GlyphArrangement::getStringWidthInt (zoneCountFont(), text) + 4;
+                            zh->countLbl->setText (text, juce::dontSendNotification);
+                            zh->countLbl->setBounds (lx + 4, y, lw, kZoneHeaderH);
+                            zh->countLbl->setVisible (true);
+                            lx += 4 + lw;
+                        }
+                        band.lineStartX = juce::jmax (band.lineStartX, lx + 8);
+                    }
                 }
 
                 zoneBands.push_back (band);
             }
             y += kZoneHeaderH + kGutter;
+
+            // 7.8: a folded zone is its band - no frames, no rows.
+            if (isZoneFolded (zone))
+                continue;
 
             // --- pack this zone's frames into the cols-wide grid (row-major first-fit) ---
             const int zoneTopY = y;
@@ -1188,9 +1378,14 @@ namespace rack
                 }
             }
 
-            // ...and it is as tall as the tallest packing of the three views (A, B, A+B), so every
-            // zone below starts at the same y in each — only a zone's CONTENT changes on a switch.
-            const int rowsUsed = std::max ({ maxRowUsed + 1, zoneRowsIn (zone, 0), zoneRowsIn (zone, 1), zoneRowsIn (zone, 2) });
+            // The zone is as tall as what it shows now (maintainer 2026-12-28). Until then it kept
+            // the room of the tallest of the views A, B, A+B (2026-11-19) and of every display
+            // unfolded (2026-12-27), so that neither a view switch nor a fold click moved the
+            // window - and that room stood empty in the rack: with ADSR alone in A, MODULATION was
+            // as high as B's MOD MATRIX. The window follows the rack (onHeightChanged): a window
+            // that only grew left black room under KEYBOARD, which the maintainer liked less than
+            // a window that moves with a fold.
+            const int rowsUsed = maxRowUsed + 1;
             if (rowsUsed > 0)
                 y = zoneTopY + rowsUsed * kHu + (rowsUsed - 1) * kGutter;
             y += kGutter;   // gap before the next zone
@@ -1221,6 +1416,7 @@ namespace rack
                 if (zh.enableBtn != nullptr && zh.enableBtn->isVisible()) zh.enableBtn->toFront (false);
                 if (zh.resetBtn  != nullptr && zh.resetBtn->isVisible())  zh.resetBtn->toFront (false);
                 if (zh.infoBtn   != nullptr && zh.infoBtn->isVisible())   zh.infoBtn->toFront (false);
+                if (zh.foldBtn   != nullptr && zh.foldBtn->isVisible())   zh.foldBtn->toFront (false);
             }
 
             // 22.5: what is on screen may have changed — the editor passes the list on to the
@@ -1253,7 +1449,7 @@ namespace rack
         std::vector<ShownFrame> out;
         for (const auto& e : layoutModel)
             for (const bool b : { false, true })
-                if ((! b || hasLayerB (e.id)) && shownIn (e, b))
+                if ((! b || hasLayerB (e.id)) && shownIn (e, b) && ! isZoneFolded (e.zone))   // 7.8: a folded zone is out of reach, not 'the other view's'
                     if (const auto* p = placedIn (e.id, b); p != nullptr && p->frame != nullptr && ! p->frame->isVisible())
                         out.push_back ({ e.id, b, p->frame });
         return out;
@@ -1274,53 +1470,6 @@ namespace rack
         for (const auto& p : placedB) apply (p.id, true, p.frame);
     }
 
-    int Rack::zoneRowsIn (Zone zone, int view) const
-    {
-        // The same first-fit packing as layout(), for one view's visible modules of one zone,
-        // counting rows only (no bounds, no alignment shift — that is horizontal). In A+B a module
-        // packs with the frame that view shows: A's where A shows it, else B's.
-        auto shownInView = [&] (const RackLayoutEntry& e)
-        { return view == 2 ? (shownIn (e, false) || shownIn (e, true)) : shownIn (e, view == 1); };
-        auto frameLayerB = [&] (const RackLayoutEntry& e)
-        { return view == 2 ? viewFrameIsB (e) : view == 1; };
-        std::vector<const RackLayoutEntry*> es;
-        for (const auto& e : layoutModel)
-            if (e.zone == zone && shownInView (e))
-                es.push_back (&e);
-        std::stable_sort (es.begin(), es.end(),
-                          [] (const RackLayoutEntry* a, const RackLayoutEntry* b) { return a->position < b->position; });
-        std::stable_partition (es.begin(), es.end(), [] (const RackLayoutEntry* e) { return ! e->alignRight; });
-        std::vector<std::vector<char>> occ;
-        int maxRow = -1;
-        for (const auto* e : es)
-        {
-            const auto* pl = placedIn (e->id, frameLayerB (*e));
-            if (pl == nullptr || pl->frame == nullptr) continue;
-            const int fcols = juce::jmin (pl->cols, cols), funits = pl->units;
-            auto fits = [&] (int r, int c)
-            {
-                for (int rr = r; rr < r + funits; ++rr)
-                {
-                    if (rr >= (int) occ.size()) continue;
-                    for (int cc = c; cc < c + fcols; ++cc)
-                        if (occ[(size_t) rr][(size_t) cc]) return false;
-                }
-                return true;
-            };
-            int fr = 0, fc = 0;
-            for (bool found = false; ! found; ++fr)
-                for (int c = 0; c + fcols <= cols; ++c)
-                    if (fits (fr, c)) { fc = c; found = true; break; }
-            --fr;
-            while ((int) occ.size() <= fr + funits - 1) occ.emplace_back ((size_t) cols, (char) 0);
-            for (int rr = fr; rr < fr + funits; ++rr)
-                for (int cc = fc; cc < fc + fcols; ++cc)
-                    occ[(size_t) rr][(size_t) cc] = 1;
-            maxRow = juce::jmax (maxRow, fr + funits - 1);
-        }
-        return maxRow + 1;
-    }
-
     void Rack::resized()
     {
         layout (getWidth(), /*apply*/ true);
@@ -1331,7 +1480,10 @@ namespace rack
         // A+B: a module switched on or off in one layer changes which frame the view shows
         // (viewFrameIsB) — re-pack when it does. Same footprint, so only the frames swap.
         if (viewBoth && currentViewPicks() != lastViewPicks)
+        {
             relayout();
+            if (onHeightChanged) onHeightChanged();
+        }
         // An instrument module (master bus, PERC, displays) serves both layers, and the master-bus
         // modulation sums both matrices (AD-16 D3): its rings show feedA + feedB (review 2026-11-24).
         // `focusB` no longer decides anything here; kept in the signature for the editor's call.
@@ -1372,10 +1524,7 @@ namespace rack
             const auto b = z.bounds;
             const auto col = typeColour (z.tag);
 
-            g.setColour (col);
-            g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
-            g.drawText (z.text, b.withWidth (kZoneLabelW), juce::Justification::centredLeft);
-
+            // The title is the fold button's (7.8).
             // Separator line runs from just right of the title to just left of the right-edge
             // control cluster (enable/reset/info), so it never runs under any of them.
             const int lineX0 = juce::jmax (z.lineStartX, b.getX() + kZoneLabelW);

@@ -74,3 +74,9 @@ are easy to get wrong; the full picture is in [`docs/`](docs/) — start with
   PR (`.github/workflows/ci.yml`); beyond that, verification means: it builds,
   the app runs, and the maintainer confirms what they see and hear. Say so
   plainly when a change is only build- or selftest-verified.
+- **An acceptance point "at the instrument" names why the selftest cannot
+  check it** (Story 9.6) — sound, feel, the real device, a real system dialog,
+  a modal desktop panel, a DAW, the picture. Without that reason it is a
+  selftest check: keys, clicks, dialogs, boxes, the layout and the controller
+  knobs are played by `JASS_Render --selftest`
+  ([`DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md) §1).

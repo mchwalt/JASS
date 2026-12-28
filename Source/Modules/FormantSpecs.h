@@ -9,7 +9,7 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "formant"; m.title = "FORMANT"; m.persistObject = "Formant"; m.enableParamId = "formantOn";
-        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W3H1;
+        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W4H1;   // W3 until Story 9.6: in A+B the A | B pair squeezed or cut the title
         m.defaultVisible = false;   // Story 7.3: used by no preset — see SubSpecs.h for the reasoning
         // Defaults tuned so the vowel effect is instantly recognisable when enabled (user 2026-07-19):
         // VOWEL 0.5 = "I"/"ee" (bright, distinct formants), RESO 0.7 (pronounced), MIX 0.8 (mostly

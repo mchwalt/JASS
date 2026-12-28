@@ -26,7 +26,7 @@ namespace rack
     //   (e.g. W3H1) here as ONE new case for the size-tuning pass.
     // A name ending in U{n} states the GRID HEIGHT in quarter units instead of content rows — the
     // two are separate since Story 7.4 (W28U6 = 28 columns, 2 content rows, 6 quarters = 176 px).
-    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7, W10U7 };
+    enum class SizeClass  { W2H1, W3H1, W4H1, W4H2, W5H1, W6H1, W7H1, W8H1, W8H2, W9H2, W9H3, W12H2, W16H2, W24H1, W24H2, W10H1, W12H1, W13H1, W14H1, W30H1, W30H2, W28H2, W20H2, W28U6, W28U7, W20U7, W4U7, W30U7, W24U7, W8U7, W10U7, W5U7 };
     enum class ModuleType { Generator, Modulator, Processor };       // identity / colour tag
     // For live LFO rings (AD-8): the ring target IS the modulation target. Single source of truth
     // is ModTargets.h; ModTarget::Off means "no ring on this knob" (== LFOTarget::Off).
@@ -262,7 +262,13 @@ namespace rack
                                                   // (SAMPLER multisample import, Story 12.2)
         juce::String rememberKey;                 // non-empty => the chooser reopens where this key
                                                   // last picked (persisted in Settings.json); the
-                                                  // SAMPLER's LOAD and FOLDER share one key
+                                                  // SAMPLER's LOAD and FOLDER share one key.
+                                                  // Shift + click opens in startFolder instead, and
+                                                  // Shift + reset of the module forgets the key.
+        int slots = 1;                            // grid slots the button spans. A word that does not fit a
+                                                  // one-slot button on one line takes two (LOAD WAV, FOLDER):
+                                                  // the layout check fails a squeezed or two-line word, and
+                                                  // the font is never the remedy (Story 9.6).
     };
 
     struct Caption   // static text (AD-4 "Label"); named Caption to avoid clashing with juce::Label
@@ -358,11 +364,9 @@ namespace rack
         // A module that only DRAWS — the OSCILLOSCOPE and the SPECTRUM. Their enable param freezes
         // and blanks a picture; nothing about them can be heard. That makes hiding them a decision
         // the rack may simply BELIEVE, which for every other module it must not:
-        //   · Rack::maxHeight counts a hidden module anyway when it is factory-visible, because a
-        //     preset enabling it would reveal it again and the window would resize (PR #27). A
-        //     visual-only module is exempt: hiding it gives its height back for real.
-        //   · revealEnabledModules therefore must NOT bring it back — otherwise the height it just
-        //     freed returns on the next preset and the measurement oscillates.
+        //   · revealEnabledModules must NOT bring it back — the height it freed would return on
+        //     the next preset. (Until Story 7.9 the window's scale was measured over every module
+        //     that may appear, Rack::maxHeight, and a visual-only module was exempt from that.)
         // The narrow scope is deliberate. Applying "hidden stays hidden" to a module that makes
         // sound would let a preset load without a part of its patch, which is a far worse trade
         // than a scope one has to switch on again by hand.
@@ -396,6 +400,11 @@ namespace rack
             std::function<bool()>     isOn;
         };
         std::vector<HeaderAction> headerActions;
+
+        // Remember-keys of file dialogs the module opens OUTSIDE the body's FileActions (the header's
+        // LOAD MIDI / SAVE MIDI): Shift + reset forgets their folders too, as it does for every
+        // FileAction's `rememberKey`.
+        std::vector<juce::String> chooserKeys;
 
         // Pattern-length marker (16.2): with both set, a red line is drawn after the N-th knob
         // whose param id starts with `lenMarkerStepPrefix`, N = the current value of
@@ -458,6 +467,9 @@ namespace rack
         // Width and tooltip of that read-out. 56 px fits "704/704"; GRAIN shows a set NAME
         // ("SalamanderPiano") and asks for more (maintainer 2026-09-22: longer names were cut off).
         int          headerReadoutWidth   = 56;
+        // The longest text the read-out shows ("768/768") - the layout check measures it against the
+        // width above. Empty = the text is a name from outside (GRAIN's set), nothing to measure.
+        juce::String headerReadoutWidest;
         juce::String headerReadoutTooltip = "Playing step / LEN";
 
         // Collapsible display (story 16.2, first slice — maintainer 2026-08-31): with a title
@@ -557,7 +569,10 @@ namespace rack
             case SizeClass::W30U7: return { 30, 2,  7, 72, KnobSize::Small };
             case SizeClass::W20U7: return { 20, 2,  7, 40, KnobSize::Small };   // STEP SEQ, PERC (until 16.2)
             case SizeClass::W24U7: return { 24, 2,  7, 48, KnobSize::Small };   // PERC since 16.2: the 48-step grid packs denser than knobs, so it needs four columns less than STEP SEQ — and W24 pairs with ARP (W6) into one full row
-            case SizeClass::W4U7:  return {  4, 2,  7, 12, KnobSize::Small };   // ADSR (knobs + curve)
+            case SizeClass::W4U7:  return {  4, 2,  7, 12, KnobSize::Small };   // ADSR (knobs + curve) until 9.6
+            // ENVELOPE since Story 9.6: its title 'ENVELOPE - ADSR' was squeezed at four columns and cut
+            // in A+B, where the A | B pair takes its share of the title bar.
+            case SizeClass::W5U7:  return {  5, 2,  7, 12, KnobSize::Small };
             // OSC 1-3 unfolded (21.12): the knob row plus the wave view. Capacity as elementSlots counts
             // it: 9 controls (the WAVE combo counts 1 here) + the 10-slot display = 19 of 20.
             case SizeClass::W8U7:  return {  8, 2,  7, 20, KnobSize::Small };
@@ -581,6 +596,8 @@ namespace rack
             jassert (d->slots > 0);   // a Display must claim >=1 slot (default 0 is a setup bug)
             return d->slots;
         }
+        if (auto* fa = std::get_if<FileAction> (&e))
+            return juce::jmax (1, fa->slots);
         return 1;
     }
 

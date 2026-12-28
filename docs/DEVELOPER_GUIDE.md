@@ -64,6 +64,53 @@ one-off console harnesses (a test `.cpp` that includes a DSP header directly,
 compiled with `cl.exe` from a VS dev prompt) are the way to isolate "user
 hears nothing" from "code broken" for DSP work.
 
+**The selftest plays the instrument (Story 9.6).** `JASS_Render --selftest`
+builds the standalone on a folder of its own (a test root in the temp
+directory — the player's `%AppData%\JASS` is listed before and after and must
+be unchanged) and puts the editor into a window that is none
+(`Source/Tools/EditorDriver.h`). On that editor it
+
+- presses keys and clicks controls through JUCE's own event path,
+- answers every file dialog and message box at the one door
+  (`Source/UI/Dialogs.h` — a chooser or box made anywhere else is rejected by
+  the PR guard),
+- measures the layout of every module frame in the views A, B and A+B: a
+  button's word on one line, captions and combo items in their place, no two
+  parts on top of each other, every frame inside its zone
+  (`editorLayoutChecks`; an accepted misfit stands on the allow-list there
+  with its reason and with what was accepted — the longest item and the number
+  of items that do not fit, so a longer item is a finding again; the remedy
+  for a real one is a wider module, never a smaller font). The frames are
+  counted against the descriptors the editor builds, not against a number: a
+  new module is measured without anyone adding it to the check,
+- turns the knobs of the shipped controller profiles on every module, shown or
+  hidden in the default rack, in view A and view B: knob *n* moves the *n*-th
+  control and no other parameter of the instrument. A coupling that is meant
+  (CROSS MOD keeps SRC and DEST apart, a MOD MATRIX slot switches its modules
+  on) is named in `knobCoupling` — a new coupling fails the check until it
+  stands there with its rule,
+- gives the editor its display (`SynthyEditor::setDisplayForTest`, Story 7.7):
+  a roomy one for every check, so that no result depends on the runner's
+  screen, and a low one where the rack is to scroll (`RigDisplay` in
+  `editorScrollChecks`). The rig's `click` refuses a control the rack's clip
+  cuts off — "showing" is not "in sight" — and `Hands::wheel` turns the wheel
+  with the event's own time, which the wheel's claim reads,
+- folds every zone by its title and reads what follows (`editorFoldChecks`,
+  Story 7.8); `EditorRig::rebuildEditor` closes the window and opens it again
+  on the same instrument, for what an editor reads when it is built.
+
+The fit formulas copy what JUCE's stock look-and-feel measures with; a
+`static_assert` in `EditorDriver.h` pins the JUCE version, so a JUCE update
+stops the build of `JASS_Render` until the three places named there have been
+read again.
+
+**The rule that follows from it:** an acceptance point "at the instrument" in
+a story names *why the selftest cannot check it*; without that reason it is a
+selftest check. Reasons that count: the sound, the feel, the real device (pad
+lights, a display, an encoder), a real system dialog, a modal desktop panel
+(MODULES), a DAW, the picture as a whole. "It is a click" or "it is a key" is
+not a reason.
+
 ---
 
 ## 2. CMake anatomy (`CMakeLists.txt` — the only CMake file)
@@ -201,9 +248,12 @@ Two independent version numbers — don't conflate them:
      `JucePlugin_VersionString` → `JASS::versionString()`
      (`Source/Version.h`), which zero-pads the month for display.
    - **Releases never commit a version bump**: CI derives the CalVer per
-     merge and passes `-DJASS_CALVER=…` at configure time. The local default
-     in `CMakeLists.txt` only affects dev builds and is bumped occasionally to
-     stay near the released number.
+     merge and passes `-DJASS_CALVER=…` at configure time. A local build takes
+     the latest release tag (`vYYYY.MM.MICRO`, highest by version) when CMake
+     configures; the constant in `CMakeLists.txt` is only the fallback for a
+     tree without tags. So after a release: fetch the tags and reconfigure
+     (with `-UJASS_CALVER` if a `-D` was ever passed - it is sticky, see §
+     pitfalls) to see the new number in a dev build.
    - Shown in the header subtitle and the right-click title menu (which also
      shows the loaded preset's format version).
 2. **Preset [`FormatVersion`](Glossary.md#formatversion)** — an integer schema contract
@@ -395,13 +445,15 @@ suppresses the migration.
 | Right-click on the title: version info, preset-format info, 3-D animation toggle | `title-anim.txt` |
 | MODULES panel: show/hide, reorder, zone move, L/R alignment, Reset layout | [`rackLayout`](Glossary.md#racklayout) property on [`apvts.state`](Glossary.md#apvts) → LiveState/preset `RackLayout` |
 | F1–F12 preset bank (single = load, double = assign) | `PresetBanks.json` |
+| Scale buttons `<<` `>>` (standalone: title bar, right; DAW: header) | `Settings.json` (`UiScale`) |
 | Audio/MIDI settings (standalone "Options" button — JUCE dialog): output device, sample rate, buffer, **MIDI input devices** | `JASS.settings` |
 
-Window size is *not* user-configurable: width fixed 1920 px, height auto-fits
-the visible rack, auto-downscale on small displays — with a floor of 1:1
-physical pixels (`1.0 / display->scale`), because below that the rack stops
-being readable. Rack height is therefore a budget; the MODULES panel shows
-what the current module selection costs against it.
+The window's size follows from two things: the scale (`<<` / `>>`,
+0.6 .. 1.0, Settings.json `UiScale`; without it a start value from the
+display's scale) and the visible rack's height. Width is 1920 design px times
+the scale; a rack too high for the display scrolls. The scale never depends
+on what the rack shows (Story 7.9). The MODULES panel shows what the current
+selection costs against the display's room.
 
 ### 7.3 Test-reset
 
@@ -700,7 +752,7 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   - `beat --lanes 36,38,42,46,39,37,45,49 kick=X...X...X...X... ohh=..X...X...X...X. snare=....X..2....X...`
     - rows (all the same length) keyed by instrument (GM names as the NOTE
     knob reads them, short words, `laneN`, a note number) onto the kit's
-    lanes; digits 1..9 are velocities (heard with PERC VEL on). For a loaded
+    lanes; digits 1..9 are velocities (heard with PERC VELOCITY on). For a loaded
     kit read `percNote1..8` (`param_list percNote`) and pass them as `--lanes`
     (exactly eight notes); without it the GM default kit is assumed and the
     result says `"kit": "default"`. An instrument no lane plays is an error
@@ -856,7 +908,7 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
 | Constant | Value | Location |
 |---|---|---|
 | `kDesignW` (fixed width) | 1920 px | `UI/PluginEditor.cpp` |
-| Auto-fit scale clamp | 0.5…1.0 | `UI/PluginEditor.cpp` |
+| UI scale (`UiScale`) | 0.5…1.0, buttons 0.6…1.0 | `UI/PluginEditor.cpp` |
 | `Rack::kDefaultCols` / `kHu` / `kGutter` | 30 / 114 px / 10 | `UI/rack/Rack.h` |
 | `kZoneHeaderH` / `kZoneLabelW` | 28 / 172 | `UI/rack/Rack.h` |
 | `KnobSize::Small` (the standard knob) | 46 px | `UI/SynthySlider.h` |
@@ -875,7 +927,9 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
    header-defined struct's size or a `*Specs.h` (see gotchas).
 3. Before building: make sure `JASS.exe` isn't running
    (`Get-Process JASS`) — otherwise the link fails with LNK1104.
-4. Verify in the running app (no unit tests). Parameter/spec default changes:
+4. Verify by the selftest (`JASS_Render --selftest`; what a key, a click, a
+   dialog or the layout can show belongs there, see §1) and, for sound and
+   look, in the running app. Parameter/spec default changes:
    press RESET in the app — the auto-loaded LiveState otherwise masks new
    defaults.
 5. For VST3 testing: build `JASS_VST3.vcxproj`, copy the bundle to

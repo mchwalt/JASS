@@ -34,7 +34,7 @@ void Modules::bindWavetable (rack::ModuleDescriptor& d, ModuleHost& host)
             },
             { bankId },                                   // refresh the BANK combo after load
             PresetIO::wavetablesFolder(), "*.wav",
-            /*pickDirectory*/ false, "wavetable" });
+            /*pickDirectory*/ false, "wavetable", /*slots*/ 2 });
 
     if (auto* k = bindTools::knob (d, host.id (P::wavetableFreq)))
         k->activeWhen = rack::activeRules::wavetableFreqActive (*apvts, host.layerPrefix());

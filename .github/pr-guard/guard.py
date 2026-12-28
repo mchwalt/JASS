@@ -48,6 +48,10 @@ MODULE_ASSEMBLY_RE = re.compile(
 MODULE_REACH_RE = re.compile(r'\bmoduleById\s*\(\s*"')
 TRAILING_COMMENT_RE = re.compile(r'\s//.*$')   # a name in a trailing comment is no code (an include path has no " //")
 MODULE_HOMES = ("Source/Modules/", "Source/UI/rack/", "Source/Tools/")
+# Story 9.6: every file dialog and message box goes through the one door (Source/UI/Dialogs.h), so
+# a selftest can answer it and no system window opens in a test run.
+DIALOG_RE = re.compile(r"\bjuce::(FileChooser|NativeMessageBox|AlertWindow)\b")
+DIALOG_DOOR = "Source/UI/Dialogs.h"
 FORMAT_BUMP_RE = re.compile(r"kFormatVersion\s*=")
 FORMAT_GATE_RE = re.compile(r"\b(fileVersion|ver)\s*<")
 # P-PROC-2 escape hatch: a line that is exactly the statement - not the phrase anywhere (the PR
@@ -334,6 +338,16 @@ def run_checks(base, head, title, body):
                 add(VIOLATION, "P-UI-1", f"{p}:{n}",
                     "adds a popup / right-click menu - use a visible control")
 
+    # The one door (9.6): no file dialog or message box made outside Dialogs.h (added lines only).
+    for p, lines in sorted(added.items()):
+        if not p.startswith("Source/") or p == DIALOG_DOOR:
+            continue
+        for n, t in lines:
+            if not is_comment(t) and DIALOG_RE.search(TRAILING_COMMENT_RE.sub("", t)):
+                add(VIOLATION, "one door", f"{p}:{n}",
+                    "opens a file dialog or a message box directly - ask for it through "
+                    "Source/UI/Dialogs.h (a selftest answers it there)")
+
     # P-MOD-4: no module descriptor assembled outside the module files (added lines only).
     for p, lines in sorted(added.items()):
         if not p.startswith("Source/") or p.startswith(MODULE_HOMES):
@@ -460,6 +474,10 @@ def self_check():
         (TITLE_RE, "Feature: x", False), (TITLE_RE, "feat(ui) x", False),
         (POPUP_RE, "juce::PopupMenu m;", True), (POPUP_RE, "if (e.mods.isPopupMenu())", True),
         (POPUP_RE, "MyPopupMenuish x;", False),
+        (DIALOG_RE, "juce::NativeMessageBox::showMessageBoxAsync (icon, title, text);", True),
+        (DIALOG_RE, "chooser = std::make_unique<juce::FileChooser> (title, start, wildcard);", True),
+        (DIALOG_RE, "juce::AlertWindow::showMessageBoxAsync (icon, title, text);", True),
+        (DIALOG_RE, "Dialogs::FilePicker presetChooser;", False),
         (FORMAT_BUMP_RE, "constexpr int kFormatVersion = 13;", True),
         (FORMAT_GATE_RE, "if (r.fileVersion < 13) migrate(a);", True),
         (FORMAT_GATE_RE, "if (ver < 13) migrate(a);", True),
@@ -591,6 +609,16 @@ def fixture_check():
         commit("feat(ui): popup")
         expect("juce::PopupMenu -> P-UI-1 at line 2", "popup",
                [(VIOLATION, "P-UI-1", "Source/Engine.cpp:2")])
+
+        branch("dialog")
+        write("Source/Engine.cpp", 'juce::NativeMessageBox::showMessageBoxAsync (icon, "t", "x");\n'
+                                   '// juce::AlertWindow in a comment\nint y = 0;   // not juce::FileChooser\n'
+                                   'auto c = std::make_unique<juce::FileChooser> ("t");\n', "a")
+        write("Source/UI/Dialogs.h", "chooser = std::make_unique<juce::FileChooser> (title, start, wildcard);\n")
+        changelog_unreleased()
+        commit("feat(ui): a box of its own")
+        expect("a message box and a file chooser outside Dialogs.h -> one door, twice; Dialogs.h itself is the door",
+               "dialog", [(VIOLATION, "one door", "Source/Engine.cpp:2"), (VIOLATION, "one door", "Source/Engine.cpp:5")])
 
         branch("assembly")
         write("Source/Engine.cpp", '#include "Modules/FilterSpecs.h"\nauto d = makeModuleDescriptor (m);\n'

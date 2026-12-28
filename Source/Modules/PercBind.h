@@ -81,11 +81,12 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
                                  "Double the pattern: steps 1..LEN repeat behind themselves, LEN doubles",
                                  [view] { view->doublePattern(); }, {} });
     d.headerActions.push_back ({ "LOAD MIDI",
-                                 "Load a drum .mid as the beat (notes go to the lanes with that NOTE; the kit stays)",
+                                 "Load a drum .mid as the beat (notes go to the lanes with that NOTE; the kit stays) - Shift: open in the MIDI folder",
                                  [port] { if (port->loadMidi) port->loadMidi(); } });
     d.headerActions.push_back ({ "SAVE MIDI",
-                                 "Save the beat as a drum .mid (channel 10, the lanes' NOTEs)",
+                                 "Save the beat as a drum .mid (channel 10, the lanes' NOTEs) - Shift: open in the MIDI folder",
                                  [port] { if (port->saveMidi) port->saveMidi(); } });
+    d.chooserKeys = { PresetIO::kPercMidiChooserKey };
 
     // KIT: item 0 is "(no kit)", so a fresh PERC points at nothing instead of at whatever sample sits
     // at index 0 (maintainer 2026-08-11).

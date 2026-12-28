@@ -184,7 +184,7 @@ encodes the parameter as a small int precisely to avoid constructing a
 | `pluckRequested` | PLUCK button → `exchange(false)` on the audio thread |
 | `holdSides[2]` | KEYBOARD's HOLD (Stories 22.14-22.18): the main side (the one HOLD; with SPLIT the keys from the split up, on A) and the left side (SPLIT or a pinned keyboard only: the keys below the split and those of keyboards pinned to B, on B). 22.20: a key of a keyboard pinned to A goes to the main side and sounds on A; the main side's drone is A's then (`holdPinnedA`), its following keys keep the old rule (`holdKeysAreB`). Each `on` (atomic) is written from the message thread (switches, Enter, PLUCK, preset latch, hidden KEYBOARD), the control thread (render step-aside and restore) and the audio thread (a step preview, KEYBOARD off, SPLIT off for the left side, a running figure on the side's layer); `chordLo/Hi` (atomics, the side's last chord) are written by the audio thread and restored by the render while processing is suspended. Not atomic, audio thread only: per side `droneOn` / `droneB` / `droneNotes`, `latched` / `playerDown` / `chordBuild` / `latchB` / `latchLayers` / `pendingRelease` (the keys HOLD keeps, the side's keys down - `KeySet`s over the 1152 key ids (22.20; a held key's note-off goes out on its kind's channel) - the chord being played, their layer, keys a preset load may have spared; `latched` is also read by the render under the callback lock); `holdSplit` / `holdSplitNote` (read once per block, shared with the router), `holdDroneBThisBlock`; the router sends each drone note to its side's layer (`droneBLo/Hi`). `droneForTest` is the selftest's standalone gate, set before any block runs |
 | `liveDirty`, `fixingMixSrc`, `matrixEnablesDirty`, `crossModDirty`, `pendingCrossModCode` | flags described above |
-| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[3]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
+| `devicePads[9]` (`InputPads`: `drumChannel`, `byNote`, `oneBank`, `rollsReset`, `fnPadOfNote[128]`), `fnPadHits[4]`, `padLedRepaint`, `padLedMode` | per input (Story 22.20: [0] the no-device path, fixed GM channel 10 by position; [1 + slot] a keyboard, published from its profile by `publishDevice` on the message thread): the pads' channel and map, the function pads' notes and the bank split; the function-pad presses since the last poll (shared) and the painting keyboard's program-change report (audio thread counts / sets; Stories 22.3 / 22.7, [§3.6](#36-controller-input-story-221)) |
 | `padLaneShown` | the last pad hit's PERC lane, from any input, for the poll to select (Story 22.3, [§3.6](#36-controller-input-story-221)) |
 | `devCap[8]` (`DeviceCapture`: `ccValue[11 × 128]`, `ccSlotValue[2 × 11 × 128]`, `ccDirty[2 × 11 × 2]`, `ccRelative`, `ccPresses`, `shiftCc[4]`, `shiftHeld`, `tapCc[4]`, `forgetPositions`; 22.22: `ccTwos[2 × 11 × 128]`, `mpkDisplay`, `padsDropped`, `mpkMode`, `mpkResend`, `mpkQuery`), `tapTimes[16]` / `tapWritten` | per keyboard slot (Story 22.20): the latest MIDI CC value per channel 1..11, the same per Shift state (not held / held) with a dirty bit per CC, the summed relative steps, the button presses since the last poll and that keyboard's Shift; the stamped tap-tempo presses are one shared ring (Stories 22.1 / 22.5 / 22.6, [§3.6](#36-controller-input-story-221)); 22.21: `shiftPeers[8]` - per slot the slots whose profiles name the same `device` (written by `publishShiftPeers` on the message thread, read at capture); the held / not-held CC slot follows `shiftHeldFor` (own or a peer's Shift) |
 
@@ -369,8 +369,9 @@ message-thread, checked by `JASS_Render --selftest`.
   keys (HOLD-latched included) and pads and recentres the bend / wheel it moved
   last (`bendMover` / `wheelMover`), then acknowledges. With no pinned slot B
   takes A's bend and wheel, bit-exact as before.
-- **Function pads and pad lights (Story 22.7).** A profile's top-level
-  `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc`; a bad
+- **Function pads and pad lights (Stories 22.7, 22.26).** A profile's top-level
+  `"pads": [{name, note, target}]` (targets `@seqA`, `@seqB`, `@perc` - the
+  three Record pads - and `@percPlayStop`; a bad
   entry is skipped) makes those drum-channel notes function pads, and a profile
   with any (and a `drumChannel`; without one there are neither function pads nor
   lights) plays PERC from bank A only (`padLane (note, oneBank)`: 44-51 are
@@ -380,15 +381,31 @@ message-thread, checked by `JASS_Render --selftest`.
   note-ons in `fnPadHits` (audio thread). The poll adds them into
   `fnPadRequests`, which the editor compares with what it last saw
   (`applyTransportRequests` → `stepFunctionPad`), because the STEP SEQ write
-  cursor is editor state. Each press reads the module's actual state
+  cursor is editor state. Each pad has ONE function (22.26, maintainer
+  2026-12-26; 22.7's cycle stopped → recording → playing → stopped is gone - it
+  could not say in which state a PERC switched on by its pad should wake up).
+  A press reads the module's actual state
   (`getFunctionPadState`: off / recording = `recordArmed` or `percRecording` /
-  playing = `PatternLane::sounding()` or PERC not held / stopped) and steps
-  on through the pure `ControllerProfiles::padAction`: STEP SEQ stopped → write
-  cursor on step 1 of that lane; recording → cursor away and the lane latched
-  on `seqPlayRoot` (its running root, else `resumeRoot`, else the editor's
-  pitch reference); playing → `stopSeqLatch (lane)`, which stops that lane
-  only and keeps its `resumeRoot`. PERC: `setPercRecording (true / false)`,
-  then `holdPerc (true)`. `"padLeds": "minilab3"` opens the one MIDI output
+  playing = `PatternLane::sounding()` or PERC not held / stopped; PERC's two
+  pads read the one PERC) and the pure
+  `ControllerProfiles::padAction (target, state)` decides. A Record pad
+  toggles: recording → it ends and the module plays (STEP SEQ: the lane latched
+  on `seqPlayRoot` - its running root, else `resumeRoot`, else the editor's
+  pitch reference; PERC: `setPercRecording (false)`, the pattern runs on);
+  anything else → record (STEP SEQ: `stopSeqLatch (lane)` and
+  `StepSeqView::record`, 15.12; PERC: `PercView::record`). `@percPlayStop` is
+  one STOP/PLAY button, as the MPK Mini IV's (two pads, Stop and Play, were
+  built first and withdrawn the same evening): the pattern runs →
+  `holdPerc (true)`; it stands or PERC is off → `PercView::play`. No pad stops
+  a figure. `PercView::switchOn` sets `percOn` and calls the port's
+  `bringOnScreen` (`Rack::revealAfterLayerLoad`) in the same call: a module
+  that is on but hidden is switched off by the next `enforceHiddenDisabled`,
+  and the engine then ends the recording; `Rack::setModuleVisible` would
+  restore the switch's default, which is off. Presses of one tick act in the
+  targets' order, not the order pressed. The lights: `padColour (target,
+  state)` - a STEP SEQ pad its figure's state, PERC's Record pad red while it
+  records, its STOP/PLAY pad blue while the pattern runs (also while it
+  records) and dim white while it stands. `"padLeds": "minilab3"` opens the one MIDI output
   JASS has (`padLedOut`, standalone only): on every re-pick
   `updatePadLedPort` looks for the output whose name holds the profile's
   `match` (preferring the one named like an enabled input; which port and why
@@ -952,34 +969,65 @@ of them). Without it the notes cut off at note-off.
 
 `SynthyEditor` = header band (SAVE/LOAD/RANDOM/RESET, preset name, spinning
 3-D title, language combo, MODULES button) + the `rack::Rack` body. Fixed
-design width **1920 px** (`kDesignW`); the height auto-fits the visible rack
-(`refitHeight()`), with a display-fit down-scale transform on small screens
-(AD-12).
+design width **1920 px** (`kDesignW`); the height follows the visible rack
+(`refitHeight()`); the whole editor carries one fixed scale as a transform
+(AD-12, Story 7.9).
 
-That scale comes from the worst case — `Rack::maxHeight()` — but since Story
-7.3 the worst case is every module that **may appear** (visible now, or
-visible in the descriptor defaults), not every module that exists. Revealing
-a module (a preset enabling one) only ever *adds* to the visible set, so
-preset switching still cannot make the window jump, which is what the
-measure-the-worst-case rule was introduced for; but hiding a module now gives
-its height *back*, which the old "count everything" rule never did.
+Where that scale has reached its floor and the rack is still too high, the
+editor stops at what the display gives and the rack rolls inside its clip
+(`UI/RackScroller.h`, Story 7.7): a clip, one scroll bar in the editor's right
+margin and a y offset - deliberately no `juce::Viewport`, which takes Up /
+Down while its bar shows. The rack keeps its width and its full height;
+`refitHeight()` sets that height on every call. `WheelClaim` (same header)
+gives one wheel gesture one meaning: the event that rolled the rack claims the
+wheel for the rack for 350 ms, the event that turned a knob claims it for
+knobs (`SynthySlider::mouseWheelMove`, `ModuleFrame::touched`). What the
+instrument brings on screen is rolled into sight by
+`SynthyEditor::scrollModuleIntoView` (`Rack::onModuleRevealed`, the Record
+hooks of STEP SEQ and PERC, the controller's mark).
 
-The floor is **derived, not a constant**: `1.0 / display->scale`, i.e. never
-render smaller than 1:1 in physical pixels. On a desktop at 150 % that is
-0.667 — measured as exactly the point where the rack stops being readable.
+A zone folds to its header (Story 7.8): the zone's title is a button
+(`Rack::zoneFoldButton`), and `Rack::layout` lays out no frame of a folded
+zone. The fold is the player's *wish* per zone (`foldWish`); it shows while the
+zone has a band and - INPUT only - while a keyboard device is there
+(`setInputFoldable`, polled by the editor's tick from
+`SynthyProcessor::anyKeyboardDevice`; hosted: always). It is not layout: the
+model, the state and the presets do not know it, and it is persisted by the editor in
+Settings.json (`FoldedZones`) whenever `Rack::onFoldChanged` fires. Every path
+that can show a module measures 'newly shown in a folded zone' against a
+snapshot (`shownKeys` / `unfoldNewlyShown`) and drops the wish - except the
+start-up restore and a host's state hand-over (`reloadLayoutFromState (false)`).
+A folded frame is not visible, so everything that reads 'the frame shows'
+rests by itself (the controller's frame list, HOLD, a STEP SEQ cursor); it is
+kept out of 22.23's view-hidden list, which means 'the other layer's view
+hides it'. The keys' focus has a home: the screen keyboard while it shows and
+plays, else the editor itself (`keyboardHome` in the tick).
 
-Rack height is a **budget**, not something the scale can keep absorbing: it
-already sits at that floor. The MODULES panel therefore shows what the
-current selection costs (`Rack 1608 / 1929 px · scale 0.79`) so revealing a
-module is a visible trade rather than type that silently shrinks.
+**One fixed scale (Story 7.9).** The scale is the installation's: Settings.json
+`UiScale` (0.5 .. 1.0; written by the `<<` / `>>` buttons in steps of 0.6 .. 1.0 -
+they sit in the standalone's title bar beside KEYS' counterpart at the right
+end, in a DAW in the header row) or, without one, the start value `1.2 / display scale`, clamped -
+the same physical size on every display up to the design size (0.8 at 150 %,
+1.0 at 100 %). The scale in force is `min (wish, display width / 1920)`.
+Nothing of the rack enters. It is settled at the first refit with a window on
+a display and then stands: a move to another display changes the height the
+display gives and the width cap, not the wish; a click on a scale button is
+the one thing that moves it (and, in the standalone, moves the window so the
+button stays under the pointer). Until 7.9 the scale was derived from the
+height of every module that may appear (`Rack::maxHeight`, gone), with a floor
+of 1 : 1 physical pixels - every module made visible shrank the type. A rack
+too high for the display at the fixed scale scrolls (7.7). The editor's floor
+is 640 design px, what the help panel needs.
+
+The MODULES panel shows what the current selection costs against what the
+display gives at that scale (`Rack 1608 / 1531 px · scale 0.80 — scrolls`).
 
 The **[Rack](Glossary.md#rack)** owns all placement (AD-2): a proportional
 **30-column** grid (`kDefaultCols`) × rack-unit rows (`kHu = 114 px`). The
 grid went 24 → 30 with Story 7.3, hand in hand with the design width
 1520 → 1920: that keeps a column at ~53 px, so **no module changed physical
 size** — size classes are absolute column counts — while six more columns per
-row pack the rack two rows shorter (measured: 1980 → 1608 px, scale 0.65 →
-0.79). Height was the scarce dimension; width was idle. Only the full-width
+row pack the rack two rows shorter (measured: 1980 → 1608 px). Height was the scarce dimension; width was idle. Only the full-width
 modules had to follow, `W24 → W30` (MOD MATRIX, KEYBOARD).
 [Zones](Glossary.md#zone) (append-only enum, persisted by name):
 `Generators, Modulation, Processing, Visualization,
@@ -1043,7 +1091,7 @@ clicks and be draggable); a small `MarkdownRenderer` supports paragraphs,
 headings, bullets, bold/italic/code. The UI language is a global app setting
 (`ui-language.txt`).
 
-The panel **opts out of the editor's display-fit scale** so its text keeps its
+The panel **opts out of the editor's scale** so its text keeps its
 true size (at 0.65 the 14 pt body type rendered at ~9 pt). Two things follow
 from that, both easy to get wrong: JUCE transforms a component's *whole*
 bounds — position included — so the wanted position must be fed in as its
@@ -1099,7 +1147,7 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
 | AD-9 | Cross-module coupling **only** through shared APVTS |
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
-| AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels |
+| AD-12 | Width fixed (1920 px), height follows the visible rack; one fixed scale - the installation's `UiScale` or the display's start value, capped by the display's width, never derived from the rack (7.9); a rack too high at that scale scrolls (7.7) |
 | AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is to become a family of single-purpose sound modules (rough plan, not scheduled), named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |
@@ -1380,7 +1428,9 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
      B's frame; a module both use shows the frame of the layer it is on in, or the player's
      **A | B** header pick (`viewFrameIsB`, `bothPick`, cleared on a preset load and on leaving
      A+B); a module switched on or off re-picks (re-pack on a change of the pick set). Every
-     zone is as tall as the tallest of the three views, so switching never moves a header. In
+     zone is as tall as what the current view shows (2026-12-28; until then as the tallest of
+     the three views, which stood empty in the rack) - a switch reports `onHeightChanged`, and
+     the window follows the rack (`refitHeight`); the same holds for a display's fold. In
      A+B a knob on an A frame moves B too, a module's on/off acts on the layer on screen; the
      rings of instrument modules sum both layers. (The original plan:) The header gets **A | B**
      (lit, B tinted so it is always visible which layer is edited), B ON, LAYER/SPLIT and the

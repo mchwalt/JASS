@@ -1,6 +1,7 @@
 Wavetable-Oszillator (Sammlung von Wellenformen zum Durchfahren), der durch eine Tabelle von Wellenformen fährt.
 
 - **BANK** (die geladene Wellenform-Sammlung) — wählt die Tabelle; **LOAD WAV** importiert eine eigene.
+- **Shift + LOAD WAV** — der Dialog öffnet im Wavetables-Ordner statt dort, wo zuletzt geladen wurde; **Shift + ↺** setzt mit dem Modul auch den gemerkten Ordner zurück.
 - **POS** (welche Wellenform in der Sammlung) — morpht durch die Tabelle — durchfahren für lebendige Klangverläufe.
 - **FREQ** — Tonhöhe; ausgegraut, solange RATIO in CROSS MOD sie bestimmt.
 - **VOICES** (gestapelte verstimmte Kopien, fetter) — ergänzt verstimmte Unisono-Kopien.

@@ -56,15 +56,29 @@ namespace rack
         void pickLayer (const juce::String& id, bool layerB);
         int  layerView() const noexcept { return viewBoth ? 2 : (layerFocusB ? 1 : 0); }
         // After a load into B: what layer B now uses must be visible in B ("on ⇒ visible").
-        void revealAfterLayerLoad()
-        {
-            if (revealEnabledModules())
-            {
-                relayout();
-                writeLayoutToState();
-                if (onLayoutChanged) onLayoutChanged();
-            }
-        }
+        void revealAfterLayerLoad();
+
+        // --- Story 7.8: a zone folds to its header ------------------------------------
+        // A click on a zone's title (chevron + title are one button) folds the zone to its band:
+        // its frames are not laid out and not showing, the band keeps enable / reset / info. The
+        // layout model, every parameter and the preset are untouched - a folded module stays on
+        // and sounds. What reads 'the frame is showing' rests: the controller's knobs, a STEP SEQ
+        // cursor, HOLD. The fold is the player's WISH per zone; it shows while the zone has a band
+        // and - INPUT only - while a keyboard device is there (setInputFoldable). A module that
+        // newly appears in a folded zone (made visible, dragged in, revealed by a preset load or
+        // by Record) unfolds it; the start-up restore of a state does not.
+        bool isZoneFolded (Zone zone) const noexcept
+        { return foldWish.count (zone) != 0 && (zone != Zone::Input || inputFoldable); }
+        bool foldWished (Zone zone) const noexcept { return foldWish.count (zone) != 0; }
+        void setZoneFolded (Zone zone, bool folded);          // the click; refused for INPUT without a device
+        void unfoldZoneOf (const juce::String& id);            // Record: the module has to be seen
+        void setInputFoldable (bool foldable);                 // a keyboard device is there (the editor polls)
+        juce::String foldedZonesText() const;                  // the wishes, zone names comma-separated (Settings.json)
+        void setFoldedZonesText (const juce::String& names);   // at build; reports nothing back
+        std::function<void()> onFoldChanged;                   // a wish changed: the editor persists it
+        void setGerman (bool de);                              // the folded band's count and the button's tooltip
+        juce::Button* zoneFoldButton (Zone zone);
+        juce::Label*  zoneCountLabel (Zone zone);
 
         void resized() override;            // THE placement + zone-header layout site
         void paint (juce::Graphics&) override;
@@ -110,7 +124,9 @@ namespace rack
         // compiler); the descriptor flags only seed that file on first run. Touches NO knob. A
         // module that is ON stays visible whatever the file says ("on ⇒ visible" is the first
         // rule) — so to keep a module out of the stock rack, Init must leave it off (MOD MATRIX).
-        void resetLayout();
+        // `unfold`: the player's Reset layout opens every zone; the start without a LiveState runs
+        // the same reset and leaves the folds (an installation setting, 7.8).
+        void resetLayout (bool unfold = true);
 
         // --- The default layout as data (2026-10-03) ----------------------------------
         // The descriptor defaults captured at build are the SEED. The editor hands in the file's
@@ -130,6 +146,12 @@ namespace rack
         // re-enforces hidden ⇒ silent. The caller sets the params to default first
         // (processor.resetToDefault) — this adds the per-module extras on top.
         void resetAllModules();
+        // A double-click on MODULES (maintainer 2026-12-28): hide every module that is switched
+        // off - what a preset load does by itself (hideUnusedModules, the same exemptions: MASTER
+        // BUS, INPUT, the displays), on the player's word. No sound changes: off is off.
+        // A zone that then shows no module in this view (its band stands for the other layer's
+        // modules, with their room) is folded to its band - the rack is as high as what is left.
+        void hideInactiveModules();
         // Story 7.6: Shift held ⇒ every module's ↺ shows "factory" (the editor polls Shift).
         void showFactoryReset (bool factory);
         // re-apply the persisted layout from apvts.state. `presetLoad` = an explicit preset load
@@ -194,6 +216,15 @@ namespace rack
 
         // Called after any layout mutation (show/hide) so the editor can re-fit height.
         std::function<void()> onLayoutChanged;
+        // Maintainer 2026-12-28: a zone is as high as what it shows NOW - no room is kept for the
+        // other layer's view or for a display unfolded. So a click on a display's fold and a
+        // switch of the view A / B / A+B can change the rack's height; they report here (no
+        // layout changed), and the window follows the rack both ways - empty room under KEYBOARD
+        // was the maintainer's fault report against a window that only grew.
+        std::function<void()> onHeightChanged;
+        // Story 7.7: the player has just made this module visible (MODULES panel) - after the layout
+        // and after onLayoutChanged, so the editor can roll the new frame into sight.
+        std::function<void (const juce::String& id)> onModuleRevealed;
 
         // Called when a module's header info icon is clicked (Story 6.1); carries the module
         // id so the editor can resolve title + help text and show the shared HelpPanel.
@@ -221,16 +252,19 @@ namespace rack
         struct ControllerMark { bool shown = false; juce::String entryId; bool frameB = false; juce::String bankText; int bank = 0; };
         void setControllerMarks (const ControllerMark& a, const ControllerMark& b);
 
-        // Total stacked height the current population needs at `width` — lets the
-        // editor size/verify the fixed window without scrolling (AC4). Every zone is as tall as
-        // the tallest of the views A, B and A+B, so switching never resizes the window (2026-11-19).
-        int preferredHeight (int width) const;
+        // JASS_Render --selftest only (Story 9.6, Stage C): the zone header bands of the last applied
+        // layout, top to bottom - a zone's modules lie between its band and the next one.
+        std::vector<juce::Rectangle<int>> zoneBandsForTest() const
+        {
+            std::vector<juce::Rectangle<int>> out;
+            for (const auto& z : zoneBands) out.push_back (z.bounds);
+            return out;
+        }
 
-        // Worst-case height: what the rack would need at `width` with EVERY module visible.
-        // The editor derives its ONE display-fit scale from this (AD-12), so revealing modules
-        // — e.g. loading a preset that enables more of them — never resizes the window.
-        // Pure measurement: the layout model is restored before returning.
-        int maxHeight (int width) const;
+        // Total stacked height the current population needs at `width`, in the view and with the
+        // displays as they are now (2026-12-28; until then every zone kept the room of the tallest
+        // view and of every display unfolded, which stood empty in the rack).
+        int preferredHeight (int width) const;
 
         // Does this module only draw (see ModuleDescriptor::visualOnly)? Such a module may be
         // hidden for good: it is exempt from the worst-case measurement and from auto-reveal.
@@ -243,10 +277,9 @@ namespace rack
                                                   // design width 1520 → 1920: that keeps the column
                                                   // at ~53 px, so every module keeps its physical
                                                   // size, but six more columns per row pack the
-                                                  // rack two rows shorter. Height is the scarce
-                                                  // dimension (the display-fit scale was at its
-                                                  // readable floor); width was idle. MEASURED:
-                                                  // 1980 px → 1608 px, fit scale 0.65 → 0.79.
+                                                  // rack two rows shorter. Height was the scarce
+                                                  // dimension; width was idle. MEASURED:
+                                                  // 1980 px → 1608 px.
         static constexpr int kGutter      = 10;   // uniform gutter between cells
         static constexpr int kHu          = 21;   // one QUARTER rack unit (Story 7.4). The raster was
                                                   // a whole 114 px row — sized so a 1-unit body fits
@@ -304,6 +337,8 @@ namespace rack
             std::unique_ptr<juce::ToggleButton> enableBtn;
             std::unique_ptr<IconButton>         resetBtn;
             std::unique_ptr<IconButton>         infoBtn;
+            std::unique_ptr<juce::Button>       foldBtn;    // 7.8: chevron + zone title
+            std::unique_ptr<juce::Label>        countLbl;   // 7.8: '7 modules' on a folded band
             // "Mute with memory": when the group is bypassed we stash each member's enable value
             // here, so re-enabling restores exactly the members that were on (empty => not
             // bypassed / nothing remembered; enable then falls back to turning the group on).
@@ -318,6 +353,9 @@ namespace rack
 
         // footprint/frame lookup by id (nullptr if unknown)
         const Placed* placedById (const juce::String& id) const;
+        // A frame folded or unfolded its display (16.2): re-read its footprint in `list` (placed or
+        // placedB) and re-pack live - the rows below shift, the window stays.
+        void footprintChanged (std::vector<Placed>& list, ModuleFrame* f);
 
         // The ONE packing path (row-major first-fit, never overlaps). When apply is
         // true it sets frame bounds + zone-header bands; either way it returns the
@@ -377,7 +415,6 @@ namespace rack
         juce::var layoutToVar() const;                  // model → JSON var
         void applyLayoutVar (const juce::var& v);       // JSON var → model (by id), then re-pack (no enable coupling)
         void splitLegacyVisibility (const std::vector<juce::String>& ids);   // pre-2026-11-19 data: one flag → per layer
-        int  zoneRowsIn (Zone zone, int view) const;     // rows a view's (0 A, 1 B, 2 A+B) visible modules fill in a zone
         bool isDefaultLayout() const;                   // model == captured defaults?
         void writeLayoutToState();                      // persist to apvts.state (or clear when default)
         static Zone zoneFromName (const juce::String& name);   // inverse of zoneName
@@ -412,6 +449,15 @@ namespace rack
         std::vector<RackLayoutEntry> layoutModel;  // AD-10 single source of truth for placement
         std::vector<RackLayoutEntry> defaultLayout;// descriptor defaults, captured at build (for reset + isDefault)
         std::vector<ZoneBand> zoneBands;           // computed in layout(), drawn in paint()
+
+        // 7.8
+        std::set<Zone> foldWish;                   // the zones the player folded
+        bool inputFoldable = true;                 // INPUT's wish shows only with a keyboard device
+        bool german        = false;
+        // What is shown, per layer and zone - 'newly shown in a folded zone' is measured against it.
+        std::set<juce::String> shownKeys() const;
+        bool unfoldNewlyShown (const std::set<juce::String>& before);   // true: a wish was dropped (re-pack + report)
+        int  shownCountIn (Zone zone) const;       // the zone's modules in this view
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Rack)
     };

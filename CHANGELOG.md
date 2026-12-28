@@ -10,6 +10,201 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.7] – 2026-12-28
+
+### Added
+- **A zone folds to its header (Story 7.8).** A click on a zone's title - it carries a small
+  triangle now - folds the whole zone to its band, a second click opens it. Scrolling (7.7) makes
+  every row reachable, but a player who works in two zones still rolled past the ones between
+  every time, and hiding their modules is no answer: a hidden module is switched off. A folded
+  zone keeps playing - no parameter, no layout and no preset changes; the band names how many
+  modules it holds and keeps its enable, reset and info buttons.
+  What the instrument ties to a module being on screen rests while its zone is folded: the
+  controller's mark is not drawn and knob 8 walks past the zone, a STEP SEQ cursor ends. A module
+  that newly appears in a folded zone opens it - made visible in MODULES, dragged in, switched on
+  by a preset load, by RESET or by a Record pad - because 'on means visible' is the rack's first
+  rule; a preset that brings nothing new leaves the folds alone. The fold changes the rack's
+  height, never the window's scale.
+  INPUT folds too, but only while a MIDI keyboard is connected (in a DAW always: the track is the
+  keyboard) - otherwise nothing would be left to play on; without one its triangle is dimmed.
+  Folding INPUT ends HOLD, as hiding KEYBOARD does. A keyboard that is unplugged opens INPUT.
+  The folds are kept across restarts (Settings.json, the installation's - not in a preset or a
+  DAW project); Reset layout and a zone's reset open them.
+  Selftest-verified; whether the triangle is found without being told and a folded band reads
+  as folded, not empty, is still to be judged at the instrument.
+
+- **A double-click on MODULES hides every module that is switched off.** A preset load has always
+  tidied the rack this way; after switching modules off by hand, or showing everything to look
+  around, there was no way back but hiding them one by one in the panel. The same exemptions as on
+  a load: MASTER BUS, KEYBOARD and the displays stay. Nothing sounds different - off is off - and
+  MODULES brings any module back. The maintainer's choice over a button that folds idle zones: a
+  zone in which only some modules play is tidied too, and unfolding modules that are off serves
+  nobody. No button of its own, by the maintainer's word; the button's tooltip names the gesture.
+  No panel opens for a double-click: a click on MODULES waits 0.3 s for a second one, so the
+  panel now opens that much later than it did. A zone that is then empty in the view being
+  looked at - its band stays because the other layer still has a module there, with that
+  module's room - is folded to its band, so the rack and the window are as high as what is left.
+  Selftest-verified (two clicks on the button); the feel of the 0.3 s is the maintainer's to judge.
+
+### Changed
+- **PERC's VEL switch is spelled out: VELOCITY.** The maintainer read the three letters right and
+  still had to ask whether they meant it (2026-12-28) - a caption that needs confirming is too
+  short. Nothing else changes: the parameter, presets and the controller keep their names.
+- **One fixed scale: the rack no longer shrinks with what it shows (Story 7.9).** The window was
+  scaled so that the rack fitted the display's height, from the height of every module that may
+  appear: each module made visible shrank every knob and caption and the window's width with
+  them, down to 0.667 on a 150 % display, and hiding modules blew it all up again. With every
+  module shown the captions were hardly readable (maintainer, 2026-12-28) - and the mechanism has
+  lost its reason since a rack taller than the screen scrolls (Story 7.7). The scale is now the
+  installation's and depends on nothing the rack shows. Two buttons, `<<` and `>>` with the value between them - in the
+  standalone's title bar, left of minimise and close (the maintainer's place, after a first try in
+  the header row; a DAW has no title bar of ours, there they stay in the header) - step it through 0.6 - 0.7 - 0.8 - 0.9 - 1.0; it is applied at
+  once and kept in Settings.json (`UiScale`). In the standalone the window is moved so that the
+  clicked button stays under the pointer (the window grows from its top left; the button would
+  run away with every step); in a DAW the host owns the window. Without a setting the start
+  value keeps the physical size the same on every display, up to the design size: 0.8 at 150 %,
+  1.0 at 100 % - a plain 0.8 would have been smaller on a 100 % display than the 0.975 physical
+  once found to be the limit of readability. Once settled the scale stays when the window is
+  dragged to another display; only a display too narrow for the window caps it.
+  The price: a display gives less rack at a fixed scale - 1531 px at 0.8 on 2560 x 1392, where
+  shrinking to the old floor gave 1857 - so racks in between scroll where they shrank. `<<` is the
+  way out.
+  With it: the window's floor goes from 1015 to 640 design px (1015 was the canvas of the first
+  layout and left black room under a tidy rack; 640 is what the help panel needs); the MODULES
+  panel's budget line sets the rack as shown against the display's room at the scale in force;
+  and a Settings.json that does not parse is no longer replaced by a fresh one at the next write
+  - one slip of a hand in that file used to cost every other setting, the keyboards among them.
+  Selftest-verified; the size on the real screen, the window's place at start-up on a desk with
+  displays of different scale, and the VST3 in a host are to be judged at the instrument.
+- **A zone is as high as what it shows.** Every zone kept the room of the tallest of the views
+  A, B and A+B (since 2026-11-19, so that switching the view never moved the window) and of
+  every display unfolded (since 2026-12-27, so that a fold click never did). That room stood
+  empty in the rack: with only ADSR shown in layer A, MODULATION was as high as layer B's MOD
+  MATRIX, and GENERATORS carried a blank strip under its oscillators - seen by the maintainer
+  after tidying the rack with the new double-click on MODULES, which could not help it. The
+  zones are packed for the view and the displays as they are now, and the window is as high as
+  the rack: it follows a display's fold and a switch of the view both ways. A first version let
+  the window only grow for those and shrink on a layout change - that left black room under
+  KEYBOARD after a display was folded again, which the maintainer judged worse than a window
+  that moves with the click (2026-12-28, at the instrument). The zone headers below a zone now
+  move when the view is switched. Selftest-verified.
+- **A rack taller than the screen scrolls (Story 7.7).** The editor is scaled down to fit the
+  display, but never below 1 : 1 in physical pixels - below that the rack stops being readable. A
+  rack that needs more than that hung out of the screen at the bottom, and nothing brought the
+  lowest rows back: with every module shown, VISUALIZATION and KEYBOARD were out of reach
+  (maintainer at the instrument, 2026-12-28). The window now stops at the display's height and the
+  rack rolls under the top row, which stays; a rack that fits looks and behaves as before.
+  The wheel keeps its meaning over a knob - it turns the knob - and rolls the rack over everything
+  that takes no wheel: free rack, a zone header, a title, a caption, a button, a combo. One gesture
+  has one meaning: a roll that slides a knob under the pointer does not turn it, the wheel belongs
+  to the rack for 350 ms after each roll, and to the knobs for as long after a knob was turned.
+  The rack follows what the instrument brings on screen: a module just made visible in MODULES, a
+  STEP SEQ or PERC whose Record pad was pressed, the controller's mark when knob 8 moves it. The bar
+  lies in the window's right margin, so no module moves or shrinks when it appears. Deliberately
+  not done by scaling further down and not by a stock viewport,
+  which would have taken the Up / Down keys from the octave shift and PERC's ring.
+  The MODULES panel's budget line says 'scrolls' where it said 'over budget - hide a module'.
+  Two things change beside it: a rolling wheel no longer moves the controller's mark, and a
+  disabled knob (MASTER locked in a DAW) no longer turns under the wheel.
+  Selftest-verified (the selftest gives the editor a display and a wheel); the feel of the wheel
+  on the real device and the look of the bar are still to be judged at the instrument.
+- **Function pads have one function each (Story 22.26).** Bank B on the MiniLab 3 and the MPK Mini
+  IV: pad 1 / 2 Record for STEP SEQ A / B, pad 3 Record for PERC, pad 4 PERC STOP/PLAY.
+  Until now each of three pads stepped its module through a cycle - stopped, recording, playing,
+  stopped - and a PERC that was off stayed off: its pad did nothing, while the STEP SEQ pads
+  switch their module on since 15.12. Making PERC follow could not be answered inside a cycle: a
+  PERC switched on by its pad would have to wake up stopped, playing or recording, and its recording
+  is live - the pattern runs and every hit is written. With one function per pad the pad that was
+  pressed says it. PERC's Record pad, and its STOP/PLAY pad, switch a PERC that is off on and bring
+  a hidden one on screen. A Record pad toggles: a second press ends the recording and the module
+  plays - the figure on its root, PERC runs on. STOP/PLAY is one button, as on the MPK Mini IV: it
+  stops a pattern that runs (and ends a recording) and starts one that stands - two pads for that
+  were one too many. It also closes a gap: with one keyboard per layer (Always A / B) no transport
+  button reached the drums.
+  The price: no pad stops a figure any more. A keyboard on Always A / B stops its layer's figure
+  with its own Stop; a single keyboard that follows the view stops both figures and the drums with
+  Stop, both figures with SPACE. PERC started while a figure runs comes in on the figure's next
+  step, and the figure starts over there with it (the existing rule of PERC's STOP). Lights on the
+  MiniLab: pads 1 / 2 show their figure's state as before; pad 3 is red while PERC records, pad 4
+  blue while the pattern runs and dim white while it stands, both dark while PERC is off. A profile
+  you edited keeps its three pads as Record pads and has no STOP/PLAY pad until you add
+  `@percPlayStop` or delete the file. Standalone only, as all controller functions.
+- **Every demo preset is saved in the current format.** Los Ninos came first (2026-12-26, with the
+  remark that it was the last one still in format 10 - it was not: eleven others were, found on
+  2026-12-27 when the selftest's own folder showed them being converted at the first start).
+  Chaos Melody, DAF Beat, FX Motion, Grain Cloud, GrandPiano, Helikopter, Kopfkino, Matrix Demo,
+  Matrix Demo 2, Matrix Showcase and Sampler Demo follow. Nothing sounds different: a render of
+  each file before and after is bit-identical. The files now carry the fields added since (all at
+  their defaults) and keep the rack layout they were saved with; Los Ninos opens in the A+B view.
+  A fresh installation no longer converts and backs up half of its demos at the first start.
+
+### Fixed
+- **A local build no longer announces a version months old.** The release pipeline stamps the
+  version into the builds it publishes and commits nothing back, so the default in CMakeLists
+  stood at 2026.8.4 since August (and a stale cache entry made it 2026.10.1 on the maintainer's
+  machine): the title line of a self-built JASS and the VST3 it installs told the host that
+  number. A local build now takes the latest release tag at configure time; it names the release
+  it is based on, being ahead of it. Seen when the SoundCraft rig listed JASS as 2026.10.1.
+- **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
+  Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD
+  hidden in MODULES or switched off the window itself held the focus and they did nothing (only
+  the F-keys, which are polled, went on working). Found while INPUT learned to fold: the editor
+  now holds the key focus whenever the screen keyboard cannot. Note keys still need KEYBOARD
+  switched on. Selftest-verified for the folded INPUT.
+- **German dialog texts show their umlauts and quotation marks.** With the language set to DE,
+  the title and question of DELETE read 'Preset lÃ¶schen' and the preset's name stood between
+  garbled marks; the same in the boxes for a preset that cannot be loaded or deleted, a MIDI file
+  that cannot be imported or exported, a preset outside the Presets folder and an F-key whose
+  preset is gone - the English texts of two of them had a garbled dash. Seventeen texts were
+  handed over as raw bytes and read as Latin-1; they are read as UTF-8 now, as every other text of
+  the editor already was. Seen by the maintainer at the instrument (2026-12-28): the selftest
+  answers these boxes in English and does not read their wording.
+- **Unfolding a display no longer pushes the lowest row out of the window.** With a full rack,
+  WAVE on an oscillator or CURVE on the envelope grew the rack by up to 75 px inside a window
+  that kept its height, and the keyboard hung out at the bottom. The window now follows the
+  rack: it grows when a display unfolds and comes back when it folds (see 'A zone is as high as
+  what it shows' above; the first fix kept the room for every display unfolded inside each
+  zone, which stood empty).
+  Found by the selftest's layout check (Story 9.6).
+- **LOAD MIDI / SAVE MIDI open in their own folder.** The four dialogs of STEP SEQ and PERC named
+  no start folder and left the choice to Windows, which keeps one last-used folder per
+  application: after a wavetable or a sample had been loaded, the MIDI dialog opened among the
+  wavetables. Each module's pair now opens where that pair last loaded or saved a file, as the
+  sample and wavetable dialogs do since 2026-10; the first time that is `%AppData%\JASS\MIDI`,
+  the folder beside Presets, Samples and Wavetables (created when missing). STEP SEQ and
+  PERC remember separately - figures and beats rarely share a folder.
+- **The way back to a file dialog's default folder.** A dialog that reopens where it last picked
+  had no way back: once the SAMPLER had loaded from `D:\Samples`, the Samples folder in AppData
+  was a walk through the dialog every time. **Shift + click** on LOAD, FOLDER, LOAD WAV, LOAD MIDI
+  or SAVE MIDI opens the dialog in its default folder once (the remembered folder stays until
+  something is picked there), and **Shift + reset** of the module also forgets what its dialogs
+  remembered. The instrument's RESET leaves the folders alone - it resets a sound, not a habit.
+  The rule lives in the module frame, so every file button has it; the tooltips name it.
+- **SAMPLER's FOLDER button shows its whole word.** It read 'FOLD..': SET, LOAD, FOLDER and nine
+  controls shared twelve columns, and a button one slot wide could not hold six letters. The
+  module is two columns wider (14); a smaller font was not an option - a rack that shrinks its
+  lettering where it gets tight stops being readable at a glance. A saved layout keeps its order;
+  the neighbour to the right of a SAMPLER moves on by two columns.
+- **Words that were drawn squeezed or cut have their room (Story 9.6).** The selftest now measures
+  every module frame in the views A, B and A+B, and its first run found what no acceptance list had
+  asked for. What changed, each by the rule 'more room, never a smaller font':
+  - **FOLDER and LOAD WAV are two cells wide.** At 14 columns SAMPLER's FOLDER was no longer cut,
+    but still squeezed to four fifths of its width; WAVETABLE's LOAD WAV stood on two lines. A
+    file button can now span two cells of its module, as a combo does. The other cells of the row
+    give up a few pixels each; neither module is wider.
+  - **Captions use the whole cell.** CUTOFF, GLOBAL (LFO 1-4), DETUNE, ROUND, VOICES and WIDTH
+    (OSC 1-3) and STRETCH were squeezed by 2 to 8 px although their cell had the room: a caption
+    kept 5 px of empty border left and right. The border is gone, for every module.
+  - **BITCRUSH, PITCH ENV, WAVEFOLD, CHORUS, FORMANT, REVERB and ENVELOPE - ADSR are one column
+    wider.** In A+B a module both layers use shows the A | B pair in its title bar, and at three
+    columns that cut BITCRUSH, PITCH ENV and WAVEFOLD and squeezed the others; ENVELOPE - ADSR
+    was squeezed in every view. A saved layout keeps its order; a row that was full may wrap.
+  - **The A of the A | B pair** was two pixels narrower than the B (a slot that was too small by
+    two) and drawn squeezed; both are 19 px now.
+  Left as it is, on the check's allow-list with the reason: the combos MOD and SRC of MOD MATRIX,
+  SRC of CROSS MOD and MODE of STEREO show a long chosen item squeezed or shortened in the box -
+  the open list shows every item at full width, and wider modules were not worth the columns.
+
 ## [2026.12.6] – 2026-12-26
 
 ### Added

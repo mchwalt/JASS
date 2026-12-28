@@ -13,7 +13,7 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "envelopeadsr"; m.title = "ENVELOPE - ADSR"; m.persistObject = "Adsr"; m.enableParamId = "adsrOn";
-        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W4U7;   // 207 px: one knob row plus the curve
+        m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W5U7;   // 207 px: one knob row plus the curve
         // Snappier defaults (user 2026-07-19): fast attack, short release so a released note
         // stops promptly instead of ringing ~1 s. (Longer values still available on the knobs.)
         m.params = {
@@ -23,7 +23,7 @@ namespace Modules
             { "sustain",  "Sustain", "SUS", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.7f },
             { "release",  "Release", "REL", ParamSpec::Kind::Float, timeRange, 0.25f },
         };
-        m.collapseTitle = "CURVE"; m.collapsedSize = rack::SizeClass::W4H1; m.startCollapsed = true;   // the curve behind the CURVE latch
+        m.collapseTitle = "CURVE"; m.collapsedSize = rack::SizeClass::W5H1; m.startCollapsed = true;   // the curve behind the CURVE latch
         m.bind = &bindAdsr;
         return m;
     }

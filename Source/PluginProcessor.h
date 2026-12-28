@@ -196,6 +196,14 @@ public:
         int slot = -1;
     };
     std::vector<KeyboardInfo> getKeyboards() const;
+    // Story 7.8: a keyboard device plays through a slot now (message thread) - INPUT may fold.
+    bool anyKeyboardDevice() const
+    {
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+                return true;
+        return false;
+    }
     void setKeyboardRow (const juce::String& name, const juce::String& profile, int layer);   // message thread; applies at once, persists
     void removeKeyboardRow (const juce::String& name);                                        // an absent device's row only
     bool keyboardsOverflow() const noexcept { return deviceOverflowCount > 0; }               // more than kMaxDevices inputs on
@@ -344,7 +352,7 @@ public:
         for (const auto& l : lanes)
             stopSeqLatch (l.index);
     }
-    // 22.7: one lane only (a function pad stops its layer; the other one keeps running).
+    // 22.7: one lane only (a Record pad and a pinned keyboard's Stop stop their layer; the other one keeps running).
     void stopSeqLatch (int lane)
     {
         auto& l = lanes[(size_t) lane];
@@ -461,12 +469,13 @@ public:
     int getLanePlays (int lane) const noexcept          { return transportLanePlays[(size_t) (lane & 1)].load(); }
     int getPinnedRecordRequests (int lane) const noexcept { return transportRecordPinned[(size_t) (lane & 1)].load(); }
 
-    // Story 22.7 — function pads (standalone; the active profile's "pads"). The state a pad shows
-    // and steps on from (message thread): Off = module switched off, Recording = STEP SEQ write
-    // cursor in that lane / PERC live recording, Playing = the figure latched / PERC not held.
+    // Story 22.7 / 22.26 — function pads (standalone; the active profile's "pads"). The state of a
+    // pad's module, which its light shows and its press is decided from (message thread): Off =
+    // module switched off, Recording = STEP SEQ write cursor in that lane / PERC live recording,
+    // Playing = the figure latched / PERC not held. PERC's two pads answer the same state.
     ControllerProfiles::PadState getFunctionPadState (ControllerProfiles::PadTarget target) const;
     // Presses per target (ControllerProfiles::PadTarget as int), counted on the audio thread and
-    // added up by the poll; the editor compares with what it last saw and steps the cycle.
+    // added up by the poll; the editor compares with what it last saw and acts (stepFunctionPad).
     int getFunctionPadRequests (int target) const noexcept { return fnPadRequests[(size_t) target]; }
 
     // Current LFO oscillation value (-1..+1, already scaled by depth) for the
@@ -620,6 +629,16 @@ public:
     bool padsDroppedForTest (int slot) const noexcept { return devCap[(size_t) slot].padsDropped.load(); }
     int  mpkFeedSlotForTest() const { return mpkSlot(); }
     bool mpkFeedOpensForTest() { updateMpkPort(); return mpkOut != nullptr; }
+    // Story 9.6 - the standalone rig of JASS_Render --selftest. JASS_Render sets the switch before
+    // any processor exists: no selftest, render or dump ever opens a MIDI output, also not as a
+    // standalone (the pad lights' and the MPK screen's ports are real devices on the player's desk;
+    // until 9.6 only the wrapper type kept JASS_Render out).
+    static bool& midiOutForbiddenForTest() noexcept { static bool forbidden = false; return forbidden; }
+    bool padLedPortOpenForTest() const noexcept { return padLedOut != nullptr; }
+    bool pluckRequestedForTest() const noexcept { return pluckRequested.load(); }   // PLUCK pressed, not yet taken by a block
+    void stopLiveStateTimerForTest() { stopTimer(); }                // ...which is why the real timer is stopped: a pumped loop would let it fire in the middle of a check
+    void liveStateTimerForTest()     { timerCallback(); }            // the 1.5 s timer's tick: nothing pumps a loop in a selftest
+    void stopControllerPollForTest() { controllerPoll.stopTimer(); } // the checks poll by pollControllersForTest
     static constexpr int kDisplayTurnTicksForTest = 45;   // 22.13: the turn view's ticks (~1.5 s); kDisplayTurnTicks below
 
     // Story 19.1 - the control channel (standalone only; %AppData%\JASS\control.json names the port).

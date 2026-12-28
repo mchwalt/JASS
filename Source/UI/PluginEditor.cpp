@@ -26,8 +26,8 @@ static constexpr const char* kControllerHelpTitle = "CONTROLLER";
 // --- Editor geometry (shared by refitHeight and the MODULES panel's budget line) -------------
 // The design width went 1520 → 1920 with Story 7.3, hand in hand with the 24 → 30 column grid:
 // together they keep the column at ~53 px, so no module changed physical size — the rack simply
-// packs two rows shorter. Height is the scarce dimension (the fit scale was at its readable floor);
-// width was idle, 1520 designed against 3413 available.
+// packs two rows shorter. Height was the scarce dimension then (a scale fitted the rack to the
+// display's height; since Story 7.9 the scale is fixed and a high rack scrolls).
 // AD-16 (Story 21.6): a parameter id for layer `pre` ("" = A, "b" = B). Only patch-module params
 // exist per layer; an instrument param (STEREO's outputMode, the sequencers, …) is the same for both.
 static juce::String lid (const juce::String& pre, const juce::String& id)
@@ -43,27 +43,96 @@ namespace EditorGeom
     constexpr int kMargin     = 12;   // getLocalBounds().reduced(12)
     constexpr double kChrome  = 90.0; // title bar + a little breathing room
 
-    // Rack height that still fits on this display at `scale`, i.e. the budget the MODULES panel
-    // reports against. Inverse of the sH computation in refitHeight.
+    // Rack height that fits on this display at `scale` - the budget the MODULES panel reports
+    // against, and where the rack begins to scroll.
     inline int affordableRackHeight (double scale, double screenH)
     {
         return (int) ((screenH - kChrome) / juce::jmax (0.01, scale)) - kBodyTop - kBodyBottom - 2 * kMargin;
     }
 
-    // The display a given on-screen rectangle sits on — NOT the primary one. Both the fit scale and
+    // The display a given on-screen rectangle sits on — NOT the primary one. Both the editor's fit and
     // the MODULES budget line asked for getPrimaryDisplay(), which is only the same thing on a
     // single-monitor desk. On the maintainer's (JASS on a 5120x2160 at 150 %, a smaller primary
     // elsewhere) the budget line reported a screen the window had never been on: 1732 px needed
     // against 1020 px "available", while the window sat comfortably on a screen with room to spare.
     // Falls back to the primary display before the editor has a peer (bounds still empty).
-    inline const juce::Displays::Display* displayFor (juce::Rectangle<int> screenArea)
+    //
+    // Story 7.7: answers with what the editor needs of a display - the usable area and the scale -
+    // and with the test's display when one is set (SynthyEditor::setDisplayForTest): the selftest's
+    // window sits far outside every screen, where JUCE answers with whatever display it lists last.
+    struct Screen { juce::Rectangle<float> userBounds; double scale = 1.0; };
+    inline std::optional<Screen>& screenForTest() { static std::optional<Screen> s; return s; }
+    inline std::optional<Screen> displayFor (juce::Rectangle<int> screenArea)
     {
+        if (screenForTest().has_value())
+            return screenForTest();
         const auto& displays = juce::Desktop::getInstance().getDisplays();
+        const juce::Displays::Display* d = nullptr;
         if (! screenArea.isEmpty())
-            if (auto* d = displays.getDisplayForRect (screenArea))
-                return d;
-        return displays.getPrimaryDisplay();
+            d = displays.getDisplayForRect (screenArea);
+        if (d == nullptr)
+            d = displays.getPrimaryDisplay();
+        if (d == nullptr)
+            return {};
+        return Screen { d->userBounds.toFloat(), (double) d->scale };
     }
+
+    // The MODULES panel's budget lines (7.3), from numbers - so the selftest reads them without
+    // opening the call-out. Story 7.9: what the rack needs NOW against what the display gives at
+    // the editor's scale (handed in - the panel is a desktop call-out and must not work out one of
+    // its own); where it is more, the rack scrolls (7.7). The worst case over every module that
+    // may appear is gone with the scale that was derived from it.
+    struct Budget { juce::String text, detail; bool over = false; };
+    inline Budget budgetText (int need, double scale, const Screen& screen, bool isDE)
+    {
+        const auto ua = screen.userBounds;
+        const int budget = affordableRackHeight (scale, (double) ua.getHeight());
+        const bool over = need > budget;
+        // Both separators must be declared UTF-8. juce::String(const char*) takes plain ASCII,
+        // so the raw '·' and '—' in the English literals arrived as mojibake ("Ä") while the
+        // German ones, already wrapped, were fine (maintainer 2026-08-10: "Sonderzeichen!").
+        juce::String t;
+        t << "Rack " << need << " / " << budget << " px"
+          << juce::String (juce::CharPointer_UTF8 (isDE ? " · Anzeige " : " · scale "))
+          << juce::String (scale, 2);
+        if (over)
+            t << juce::String (juce::CharPointer_UTF8 (isDE ? " — rollt" : " — scrolls"));
+
+        // Second line: which screen this was measured on.
+        juce::String d;
+        d << juce::roundToInt (ua.getWidth()) << juce::String (juce::CharPointer_UTF8 (" × "))
+          << juce::roundToInt (ua.getHeight())
+          << " @ " << juce::String (screen.scale * 100.0, 0) << " %";
+        return { t, d, over };
+    }
+}
+
+void SynthyEditor::setDisplayForTest (juce::Rectangle<int> userArea, double scale)
+{
+    if (userArea.isEmpty()) EditorGeom::screenForTest().reset();
+    else                    EditorGeom::screenForTest() = EditorGeom::Screen { userArea.toFloat(), scale };
+}
+
+double SynthyEditor::readUiScale (const juce::String& text)
+{
+    const auto t = text.trim().replaceCharacter (',', '.');
+    if (t.isEmpty() || ! t.containsOnly ("0123456789.")) return 0.0;
+    const double v = t.getDoubleValue();
+    return v > 0.0 ? juce::jlimit (0.5, 1.0, v) : 0.0;
+}
+
+// The same physical size on every display, up to the design size: 0.8 at 150 % (the maintainer's
+// pick on the maintainer's screen), 1.0 at 100 % - a plain 0.8 there would be smaller than the
+// 0.975 physical once named as the limit of readability (2026-08-09).
+double SynthyEditor::startUiScale (double displayScale)
+{
+    return juce::jlimit (0.5, 1.0, 1.2 / juce::jmax (0.1, displayScale));
+}
+
+juce::String SynthyEditor::budgetTextForTest (int need, double editorScale, juce::Rectangle<int> userArea, double displayScale, bool isDE)
+{
+    const auto b = EditorGeom::budgetText (need, editorScale, { userArea.toFloat(), displayScale }, isDE);
+    return b.text + "\n" + b.detail;
 }
 
 // --- Rack customization panel (Story 4.2) -----------------------------------
@@ -78,8 +147,8 @@ namespace
                                private juce::Timer
     {
     public:
-        explicit RackCustomizePanel (rack::Rack& r, const juce::String& lang = "EN")
-            : rack (r), isDE (lang == "DE")
+        explicit RackCustomizePanel (rack::Rack& r, const juce::String& lang, double scale)
+            : rack (r), isDE (lang == "DE"), editorScale (scale)
         {
             rebuildRows();
             addAndMakeVisible (resetBtn);
@@ -114,48 +183,20 @@ namespace
 
         int listHeight() const { return juce::jmax (kRowH, (int) rows.size() * kRowH); }
 
-        // Story 7.3: rack height is a BUDGET, not something the fit scale can keep absorbing —
-        // it already sits at its readable floor. Show what the current selection costs, so hiding
-        // or revealing a module is a visible trade instead of type that silently gets smaller.
+        // Story 7.3 / 7.9: what the current selection costs against what the display gives at the
+        // editor's scale - beyond that the rack scrolls.
         // Returns { text, detail, overBudget } — the detail line names the DISPLAY the numbers were
         // measured on. Without it the line is a riddle when it disagrees with what one sees, and it
         // did disagree: it used to measure the primary display rather than this one.
-        struct Budget { juce::String text, detail; bool over = false; };
+        using Budget = EditorGeom::Budget;
         Budget budgetLine() const
         {
             using namespace EditorGeom;
-            auto* disp = displayFor (getScreenBounds());
-            if (disp == nullptr)
+            const auto screen = displayFor (getScreenBounds());
+            if (! screen.has_value())
                 return {};
-            const auto ua = disp->userBounds;
-            const double minScale = juce::jlimit (0.5, 1.0, 1.0 / juce::jmax (1.0, (double) disp->scale));
-            const int need   = rack.maxHeight (kDesignW - 2 * kMargin);
-            const int budget = affordableRackHeight (minScale, (double) ua.getHeight());
-            const double worstH = (double) juce::jmax (1015, need + kBodyTop + kBodyBottom + 2 * kMargin);
-            const double scale  = juce::jlimit (minScale, 1.0,
-                                                juce::jmin ((ua.getHeight() - kChrome) / worstH,
-                                                            ua.getWidth() / (double) kDesignW));
-            const bool over = need > budget;
-            // Both separators must be declared UTF-8. juce::String(const char*) takes plain ASCII,
-            // so the raw '·' and '—' in the English literals arrived as mojibake ("Ä") while the
-            // German ones, already wrapped, were fine (maintainer 2026-08-10: "Sonderzeichen!").
-            juce::String t;
-            t << "Rack " << need << " / " << budget << " px"
-              << juce::String (juce::CharPointer_UTF8 (isDE ? " · Anzeige " : " · scale "))
-              << juce::String (scale, 2);
-            if (over)
-                t << juce::String (juce::CharPointer_UTF8 (isDE ? " — zu hoch!" : " — over budget!"));
-
-            // Second line: which screen this was measured on. The warning above had to shrink to
-            // fit the 300 px panel, so the advice moves down here where there is room for it.
-            juce::String d;
-            d << juce::roundToInt (ua.getWidth()) << juce::String (juce::CharPointer_UTF8 (" × "))
-              << juce::roundToInt (ua.getHeight())
-              << " @ " << juce::String (disp->scale * 100.0, 0) << " %";
-            if (over)
-                d << juce::String (juce::CharPointer_UTF8 (isDE ? " · Modul ausblenden"
-                                                                : " · hide a module"));
-            return { t, d, over };
+            const int rackW = kDesignW - 2 * kMargin;
+            return budgetText (rack.preferredHeight (rackW), editorScale, *screen, isDE);
         }
 
         void paint (juce::Graphics& g) override
@@ -395,6 +436,7 @@ namespace
 
         rack::Rack& rack;
         const bool  isDE = false;   // budget-line language (the panel is built per language)
+        const double editorScale = 1.0;   // 7.9: the editor's scale, handed in
         std::vector<Row> rows;
         juce::TextButton resetBtn { "Reset layout" };
         juce::TextButton saveDefaultBtn { "Save as default" };
@@ -561,16 +603,14 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // patch or just the figure (maintainer 2026-08-30 — the design's announced fallback).
     saveBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            "Save preset", PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::saveMode
                    | juce::FileBrowserComponent::canSelectFiles
                    | juce::FileBrowserComponent::warnAboutOverwriting;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.save", "Save preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;   // editor closed while the dialog was open
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             if (! f.hasFileExtension("jass")) f = f.withFileExtension("jass");
             self->savePresetFile(f);
@@ -578,14 +618,12 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     };
     loadBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            "Load preset", PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.load", "Load preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             self->loadPresetFile(f);
         });
@@ -600,49 +638,43 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     deleteBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
     deleteBtn.onClick = [this]
     {
-        presetChooser = std::make_unique<juce::FileChooser>(
-            currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset",
-            PresetIO::presetsFolder(), "*.jass");
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+        presetChooser.ask ({ "preset.delete", currentLang == "DE" ? juce::String::fromUTF8 ("Preset l\xc3\xb6schen") : "Delete preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;
-            auto f = fc.getResult();
+            auto f = picked;
             if (f == juce::File{}) return;
             if (f.getParentDirectory() != PresetIO::presetsFolder())
             {
-                juce::NativeMessageBox::showMessageBoxAsync(
-                    juce::MessageBoxIconType::InfoIcon,
+                Dialogs::message ("preset.delete.outside-folder", juce::MessageBoxIconType::InfoIcon,
                     self->currentLang == "DE" ? "Ordner" : "Folder",
                     (self->currentLang == "DE"
-                        ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
+                        ? juce::String::fromUTF8 ("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
                         : juce::String("Please choose a preset from the Presets folder.")));
                 return;
             }
             const auto name = f.getFileNameWithoutExtension();
-            juce::NativeMessageBox::showOkCancelBox(
+            Dialogs::confirm ("preset.delete.confirm",
                 juce::MessageBoxIconType::WarningIcon,
-                self->currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset",
+                self->currentLang == "DE" ? juce::String::fromUTF8 ("Preset l\xc3\xb6schen") : "Delete preset",
                 (self->currentLang == "DE"
-                    ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c in den Papierkorb verschieben?"
+                    ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c in den Papierkorb verschieben?")
                     : "Move \"" + name + "\" to the recycle bin?"),
-                nullptr,
-                juce::ModalCallbackFunction::create([self, f, name](int result)
+                [self, f, name](bool ok)
                 {
-                    if (self == nullptr || result == 0) return;   // 0 = cancel
+                    if (self == nullptr || ! ok) return;
                     if (! f.moveToTrash())
                     {
-                        juce::NativeMessageBox::showMessageBoxAsync(
-                            juce::MessageBoxIconType::WarningIcon,
-                            self->currentLang == "DE" ? "L\xc3\xb6schen fehlgeschlagen" : "Delete failed",
+                        Dialogs::message ("preset.delete.failed", juce::MessageBoxIconType::WarningIcon,
+                            self->currentLang == "DE" ? juce::String::fromUTF8 ("L\xc3\xb6schen fehlgeschlagen") : "Delete failed",
                             (self->currentLang == "DE"
-                                ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c konnte nicht gel\xc3\xb6scht werden."
+                                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c konnte nicht gel\xc3\xb6scht werden.")
                                 : "\"" + name + "\" could not be deleted."));
                         return;
                     }
                     self->clearBankSlotsFor(name);   // no F-key may keep pointing at a gone file
-                }));
+                });
         });
     };
 
@@ -719,7 +751,24 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Show/hide MODULES menu (Story 4.2): opens a popup of zones + modules to toggle.
     addAndMakeVisible(modulesBtn);
     modulesBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
-    modulesBtn.onClick = [this] { showModulesMenu(); };
+    modulesBtn.onClick = [this]
+    {
+        const int token = ++modulesClickToken;
+        if (modulesClickPending)
+        {
+            modulesClickPending = false;   // the second click: tidy, no panel
+            hideInactiveModules();
+            return;
+        }
+        modulesClickPending = true;
+        juce::Component::SafePointer<SynthyEditor> self (this);
+        juce::Timer::callAfterDelay (kModulesDoubleClickMs, [self, token]
+        {
+            if (self == nullptr || ! self->modulesClickPending || self->modulesClickToken != token) return;
+            self->modulesClickPending = false;
+            self->showModulesMenu();
+        });
+    };
 
     // Online-help language selector (Story 6.1): switches the language of the per-module help
     // panels. Persisted as a global app setting (not per-preset). EN is the base/fallback.
@@ -727,6 +776,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     langBox.addItem("DE", 2);
     currentLang = loadUiLanguage();
     langBox.setSelectedId(currentLang == "DE" ? 2 : 1, juce::dontSendNotification);
+    updateModulesButton();
     updateLoadButton();   // 21.13
     langBox.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff334155));
     langBox.onChange = [this]
@@ -734,6 +784,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         currentLang = (langBox.getSelectedId() == 2) ? "DE" : "EN";
         saveUiLanguage(currentLang);
         updateLoadButton();   // 21.13: tooltip in the new language
+        updateModulesButton();
+        if (rackBody) rackBody->setGerman(currentLang == "DE");   // 7.8: a folded band's count
         // Live-update an already-open panel (module OR zone help).
         if (helpPanel && helpPanel->isVisible() && currentHelpId.isNotEmpty() && rackBody)
         {
@@ -763,6 +815,20 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     keysBtn.onClick = [this] { showKeysDialog(); };
     // It sits in the JUCE standalone's title bar, right of Options (set up once, like the audio /
     // MIDI settings beside it - maintainer 2026-12-13); added to the window below, not the header.
+
+    // Story 7.9: the scale buttons. Created before dropFocus below - they never take the keys.
+    for (auto* b : { &scaleDownBtn, &scaleUpBtn })
+    {
+        b->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
+        b->setWantsKeyboardFocus(false);
+        addAndMakeVisible(*b);
+    }
+    scaleDownBtn.onClick = [this] { stepUiScale(-1); };
+    scaleUpBtn.onClick   = [this] { stepUiScale(+1); };
+    scaleLabel.setJustificationType(juce::Justification::centred);
+    scaleLabel.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1));
+    scaleLabel.setInterceptsMouseClicks(false, false);
+    addAndMakeVisible(scaleLabel);
 
     // Story 22.11: the controller's own help page, opened beside the button it belongs to.
     controllerHelpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
@@ -836,6 +902,8 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     if (rackBody)
     {
         rackBody->onLayoutChanged = [this] { refitHeight(); };
+        rackBody->onHeightChanged = [this] { refitHeight(); };   // a display's fold, a view switch
+        rackBody->onModuleRevealed = [this] (const juce::String& id) { scrollModuleIntoView (id); };   // 7.7
         // Story 22.5 (standalone only, like every controller input): a touched module asks the
         // processor for the hardware knobs — it refuses while the active profile has no
         // "@module" / "@select" entry — and every applied layout reports the frames on screen.
@@ -888,6 +956,19 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         rackBody->onDefaultLayoutChanged = [](const juce::var& v) { PresetIO::saveRackLayout(v); };
         rackBody->reloadLayoutFromState();   // apply the layout in the state so far (Story 4.3) — at
                                              // this point the wrapper's; the LiveState's follows below
+        // Story 7.8: the folded zones are the installation's (Settings.json "FoldedZones"), not a
+        // preset's or a state's. They are the player's WISHES: a zone without a band keeps its
+        // wish, INPUT's shows only while a keyboard device is there (the tick follows the
+        // devices; in a DAW the track is the keyboard). Written whenever a wish changes - the
+        // click, and the unfolds the instrument does itself.
+        rackBody->setGerman(currentLang == "DE");
+        inputFoldable = processor.isHostedByDaw() || processor.anyKeyboardDevice();
+        rackBody->setInputFoldable(inputFoldable);
+        rackBody->setFoldedZonesText(PresetIO::getSetting(kFoldedZonesKey));
+        rackBody->onFoldChanged = [this]
+        {
+            if (rackBody) PresetIO::setSetting(kFoldedZonesKey, rackBody->foldedZonesText());
+        };
         // The state can be replaced behind our back after we exist: the standalone re-loads the
         // LiveState once more, asynchronously (the processor's constructor explains why), and a
         // host may hand the project state over AFTER it reopened our window (Bitwig). Follow it:
@@ -897,7 +978,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         processor.onStateReloaded = [this] (bool fromScratch)
         {
             if (rackBody == nullptr) return;
-            if (fromScratch) rackBody->resetLayout();
+            if (fromScratch) rackBody->resetLayout(/*unfold*/ false);   // 7.8: no Reset layout by the player
             else             rackBody->reloadLayoutFromState();
         };
     }
@@ -948,6 +1029,12 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 {
                     dw->juce::Component::addAndMakeVisible (self->keysBtn);   // 22.20: beside Options (x 8, w 60)
                     self->keysBtn.setBounds (76, 6, 52, juce::jmax (12, dw->getTitleBarHeight() - 8));
+                    // 7.9: the scale buttons move from the header into the title bar.
+                    for (juce::Component* sc : { (juce::Component*) &self->scaleDownBtn, (juce::Component*) &self->scaleLabel, (juce::Component*) &self->scaleUpBtn })
+                        dw->juce::Component::addAndMakeVisible (*sc);
+                    self->scaleInTitleBar = true;
+                    self->titleBarScaleW = 0;
+                    self->placeTitleBarScale();
                 }
                 self->updateStandaloneTitle();
                 dw->repaint();
@@ -962,53 +1049,181 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
 void SynthyEditor::refitHeight()
 {
     using namespace EditorGeom;
-    // Height follows the rack's visible content so the full rack always fits without scrolling.
     const int rackW = kDesignW - 2 * kMargin;
     const int rackH = rackBody ? rackBody->preferredHeight(rackW) : 800;
-    const int designH = juce::jmax(1015, rackH + kBodyTop + kBodyBottom + 2 * kMargin);
+    // The floor is what the help panel needs (a child of the editor, clipped by it). It was 1015,
+    // the fixed canvas of the two-tower layout of 2026-06, and left black room under a low rack.
+    const int designH = juce::jmax(kMinDesignH, rackH + kBodyTop + kBodyBottom + 2 * kMargin);
 
-    // The display-fit down-scale comes from the WORST CASE — but since Story 7.3 that means every
-    // module which MAY appear (Rack::maxHeight), not every module that exists. Deriving it from
-    // what is on screen right now made the editor grow and shrink on every preset change (a preset
-    // reveals the modules it enables): visibly jumpy, which is what PR #27 fixed. Measuring the
-    // may-appear set keeps that property — revealing only ever ADDS to the visible set, so preset
-    // switching cannot oscillate — while giving the height back when the user hides a module, which
-    // the old "count everything" rule never did.
+    // Story 7.9 - ONE FIXED SCALE. The scale is the installation's (Settings.json, UiScale; the
+    // scale buttons in the header write it) or, without one, the start value of the display. It
+    // depends on nothing the rack shows. Until 7.9 it was derived from the height of every module
+    // that may appear, down to a floor of 1 : 1 physical pixels: each module made visible shrank
+    // every knob and caption and the window's width with them, and with every module shown the
+    // captions were hardly readable (maintainer 2026-12-28). That mechanism was there to keep the
+    // whole rack on the display; since Story 7.7 a rack that is too high scrolls.
     //
-    // The floor is DERIVED, not a magic number: never render smaller than 1:1 in physical pixels.
-    // On a desktop at 150 % that is 1/1.5 = 0.667 — and 0.65 is exactly where the maintainer says
-    // the rack stops being readable (2026-08-09). At 100 % it is 1.0, at 125 % it is 0.8. Below
-    // this JASS would be smaller than an unscaled UI, which is not a trade worth making.
-    //
-    // Measured on the display the WINDOW IS ON, not the primary one — those are the same thing only
-    // on a single-monitor desk. On the maintainer's (JASS on a 5120x2160 at 150 %, primary elsewhere)
-    // the scale was being derived from a screen the window had never touched.
-    if (auto* disp = EditorGeom::displayFor(getScreenBounds()))
+    // Fixed once: settled at the first refit with a window on a display, and a move to another
+    // display leaves it (only the width cap and the height cap follow the display) - a start value
+    // that followed the display would resize the window mid-drag, and can flip between two
+    // displays at the tick's rate. Before the editor has a peer the primary display answers
+    // (displayFor); the tick settles it once the window is somewhere.
+    int maxH = designH;
+    if (const auto disp = EditorGeom::displayFor(getScreenBounds()))
     {
         const auto ua = disp->userBounds;        // excludes the taskbar
         lastFitDisplay = ua;                     // so the timer can spot a move to another screen
         lastFitDisplayScale = disp->scale;
-        const double minScale = juce::jlimit(0.5, 1.0, 1.0 / juce::jmax(1.0, (double) disp->scale));
-        const int worstRackH = rackBody ? rackBody->maxHeight(rackW) : rackH;
-        const int worstH = juce::jmax(1015, worstRackH + kBodyTop + kBodyBottom + 2 * kMargin);
-        const double sH = (ua.getHeight() - kChrome) / (double) worstH;
-        const double sW =  ua.getWidth()             / (double) kDesignW;
-        fitScale = juce::jlimit(minScale, 1.0, juce::jmin(sH, sW));
+        if (! uiScaleSettled)
+        {
+            const double fromFile = readUiScale(PresetIO::getSetting(kUiScaleKey));
+            uiScaleWish = fromFile > 0.0 ? fromFile : startUiScale(disp->scale);
+            uiScaleSettled = getPeer() != nullptr || EditorGeom::screenForTest().has_value();
+        }
+        // The width cap only keeps the window inside a display narrower than the design at this
+        // scale (the window's 1 px border comes on top, as it always did).
+        fitScale = juce::jmin(uiScaleWish, ua.getWidth() / (double) kDesignW);
+        maxH = juce::jmax(400, (int) std::floor((ua.getHeight() - kChrome) / fitScale));
     }
     else if (fitScale <= 0.0)
-        fitScale = 1.0;
+        fitScale = uiScaleWish > 0.0 ? uiScaleWish : 1.0;
 
     setTransform(fitScale < 0.999 ? juce::AffineTransform::scale((float) fitScale)
                                   : juce::AffineTransform());
-    setSize(kDesignW, designH);
+    updateScaleButtons();   // on every refit: the tick's (another display) moves the cap too
+    setSize(kDesignW, juce::jmin(designH, maxH));
+    // On EVERY call: a setSize to the same capped height calls no resized(), and the rack that has
+    // just gained a module would keep its old height and the bar its old range.
+    if (rackScroller)
+        rackScroller->setContentHeight(rackH);
+}
+
+// Story 7.7: what the instrument brings on screen, or the player has just made visible, is rolled
+// into view - the least that shows the frame whole.
+void SynthyEditor::scrollModuleIntoView(const juce::String& entryId)
+{
+    if (rackBody == nullptr || rackScroller == nullptr || ! rackScroller->scrolls())
+        return;
+    for (const auto& shown : rackBody->shownFramesInReadingOrder())
+        if (shown.frame != nullptr && shown.entryId == entryId)
+        {
+            rackScroller->showArea(shown.frame->getBounds().expanded(0, 4));
+            return;
+        }
+}
+
+juce::Rectangle<int> SynthyEditor::helpBoundsForTest (const juce::String& moduleId)
+{
+    showModuleHelp(moduleId);
+    return helpPanel != nullptr && helpPanel->isVisible() ? helpPanel->getBoundsInParent() : juce::Rectangle<int>();
+}
+
+// At the right end of the standalone's title bar, left of its minimise / maximise / close buttons.
+// The title bar is the window's, not the editor's: it does not carry the editor's scale, and its
+// right end moves with the window's width - so this runs again whenever that changed (the tick).
+void SynthyEditor::placeTitleBarScale()
+{
+    auto* dw = standaloneWin.getComponent();
+    if (dw == nullptr || ! scaleInTitleBar || dw->getWidth() == titleBarScaleW)
+        return;
+    titleBarScaleW = dw->getWidth();
+    int right = dw->getWidth() - 8;
+    for (juce::Button* b : { dw->getMinimiseButton(), dw->getMaximiseButton(), dw->getCloseButton() })
+        if (b != nullptr && b->isVisible() && b->getX() > dw->getWidth() / 2)
+            right = juce::jmin(right, b->getX() - 10);
+    const int h = juce::jmax(12, dw->getTitleBarHeight() - 8);
+    auto sc = juce::Rectangle<int>(right - 108, 6, 108, h);
+    scaleDownBtn.setBounds(sc.removeFromLeft(32));
+    scaleUpBtn.setBounds(sc.removeFromRight(32));
+    scaleLabel.setBounds(sc);
+}
+
+double SynthyEditor::nextUiScaleStep (double inForce, int dir)
+{
+    static constexpr double steps[] = { 0.6, 0.7, 0.8, 0.9, 1.0 };
+    double found = 0.0;
+    for (const double st : steps)
+    {
+        if (dir < 0 && st < inForce - 0.001) found = st;                       // the last one below
+        if (dir > 0 && st > inForce + 0.001 && found == 0.0) found = st;       // the first one above
+    }
+    return found;
+}
+
+// The readout shows the scale IN FORCE (what the eye sees, and what a click steps from) - on a
+// display narrower than the wish that is the width's, not the wish.
+void SynthyEditor::updateScaleButtons()
+{
+    const double s = fitScale > 0.0 ? fitScale : 1.0;
+    const bool tenth = std::abs(s * 10.0 - std::round(s * 10.0)) < 0.005;
+    scaleLabel.setText(juce::String(s, tenth ? 1 : 2), juce::dontSendNotification);
+    const double up = nextUiScaleStep(s, +1);
+    const bool roomUp = lastFitDisplay.getWidth() <= 0.0f || up * EditorGeom::kDesignW <= lastFitDisplay.getWidth() + 0.5;
+    scaleDownBtn.setEnabled(nextUiScaleStep(s, -1) > 0.0);
+    scaleUpBtn.setEnabled(up > 0.0 && roomUp);
+    const bool de = currentLang == "DE";
+    scaleDownBtn.setTooltip(de ? juce::String::fromUTF8("Anzeige eine Stufe kleiner (0.6 bis 1.0). Ein hohes Rack rollt.")
+                               : juce::String("One step smaller (0.6 to 1.0). A high rack scrolls."));
+    scaleUpBtn.setTooltip(de ? juce::String::fromUTF8("Anzeige eine Stufe gr\xc3\xb6\xc3\x9f" "er (0.6 bis 1.0), soweit der Bildschirm breit genug ist.")
+                             : juce::String("One step larger (0.6 to 1.0), as far as the display is wide enough."));
+}
+
+// A click is the one thing that moves the scale after it is settled. It is written to
+// Settings.json (where the file parses), applied at once, and in the standalone the window is
+// moved so that the clicked button stays under the pointer - the window grows from its top left,
+// and a button at the right end would run 165 px away with every step. In a DAW the host owns the
+// window; there the button moves.
+void SynthyEditor::stepUiScale (int dir)
+{
+    const double to = nextUiScaleStep(fitScale, dir);
+    auto& btn = dir < 0 ? scaleDownBtn : scaleUpBtn;
+    if (to <= 0.0 || ! btn.isEnabled())
+        return;
+    const auto before = btn.getScreenBounds().getCentre();
+    auto* top = getTopLevelComponent();
+    const auto topBefore = top != nullptr ? top->getScreenBounds() : juce::Rectangle<int>();
+
+    uiScaleWish = to;
+    uiScaleSettled = true;
+    PresetIO::setSetting(kUiScaleKey, juce::String(to, 1));
+    if (helpPanel) helpPanel->setVisible(false);   // it is sized for the scale it was opened at
+    refitHeight();
+    placeTitleBarScale();   // the window has its new width now: the buttons are at its right end again
+
+    if (! processor.isHostedByDaw() && top != nullptr && top != this && top->isOnDesktop())
+    {
+        const auto after = btn.getScreenBounds().getCentre();
+        auto b = top->getScreenBounds().translated(before.x - after.x, before.y - after.y);
+        // A window that stood wholly on its display stays on it (and so on the display its width
+        // cap came from); the title bar never leaves the top.
+        if (const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect(topBefore))
+        {
+            const auto ua = d->userBounds.toNearestInt();
+            if (ua.contains(topBefore))
+            {
+                if (b.getWidth() <= ua.getWidth())
+                    b.setX(juce::jlimit(ua.getX(), ua.getRight() - b.getWidth(), b.getX()));
+                b.setY(juce::jmax(ua.getY(), b.getY()));
+            }
+        }
+        top->setTopLeftPosition(b.getPosition());
+    }
+}
+
+void SynthyEditor::updateModulesButton()
+{
+    updateScaleButtons();   // its tooltips follow the language too
+    modulesBtn.setTooltip(currentLang == "DE"
+        ? juce::String::fromUTF8("Module ein- und ausblenden. Doppelklick: blendet alle ausgeschalteten Module aus.")
+        : juce::String("Show and hide modules. Double-click: hides every module that is switched off."));
 }
 
 void SynthyEditor::showModulesMenu()
 {
     if (! rackBody) return;
     // The reorderable customization list (Story 4.2) in a call-out anchored to the button.
-    // Parent = nullptr (desktop) so the editor's auto-fit transform doesn't skew mouse coords.
-    auto panel = std::make_unique<RackCustomizePanel>(*rackBody, currentLang);
+    // Parent = nullptr (desktop) so the editor's scale transform doesn't skew mouse coords.
+    auto panel = std::make_unique<RackCustomizePanel>(*rackBody, currentLang, fitScale > 0.0 ? fitScale : 1.0);
 
     // NOT CallOutBox::launchAsynchronously: its private callback runs a 200 ms timer that dismisses
     // the box as soon as JASS is no longer the foreground process (juce_CallOutBox.cpp ~line 78).
@@ -1115,6 +1330,14 @@ void SynthyEditor::syncControllerMark()
             m.bankText = juce::String (l == 0 ? "A " : "B ") + juce::String (sel.bank + 1) + "/" + juce::String (sel.bankCount);
     }
     rackBody->setControllerMarks (marks[0], marks[1]);
+    // 7.7: a mark that moved to another module (knob 8, a touch) is followed when it is out of sight.
+    for (int l = 0; l < 2; ++l)
+    {
+        const juce::String at = marks[l].shown ? marks[l].entryId + (marks[l].frameB ? "|B" : "|A") : juce::String();
+        if (at.isNotEmpty() && at != controllerMarkAt[l])
+            scrollModuleIntoView (marks[l].entryId);
+        controllerMarkAt[l] = at;
+    }
 }
 
 void SynthyEditor::timerCallback()
@@ -1168,22 +1391,22 @@ void SynthyEditor::timerCallback()
         // The SPLIT button is lit while the split is on and reads LEARN while it waits; the caught
         // key ends the wait (processor side). Polled, so a preset load or RESET shows up too.
         syncSplitButton();
-        if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3'))
+        if (splitKeyDown && ! keyState.isDown ('3'))
             splitKeyDown = false;
-        if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey))
+        if (holdKeyDown && ! keyState.isDown (juce::KeyPress::returnKey))
             holdKeyDown = false;
-        if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey))
+        if (spaceKeyDown && ! keyState.isDown (juce::KeyPress::spaceKey))
             spaceKeyDown = false;
         for (int i = 0; i < 2; ++i)
-            if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
+            if (layerKeyDown[i] && ! keyState.isDown ('1' + i))
                 layerKeyDown[i] = false;
     }
 
     // Story 7.6: while Shift is held every module ↺ shows "factory values" (amber + dot) — the
     // modifier has no event of its own for an unfocused rack, so it is polled with the timer.
     {
-        const bool shift = juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()
-                        && juce::Process::isForegroundProcess();   // not Shift typed in another app (review)
+        const bool shift = keyState.shift()
+                        && keyState.foreground();   // not Shift typed in another app (review)
         if (shift != shiftShownOnReset && rackBody != nullptr)
         {
             shiftShownOnReset = shift;
@@ -1191,14 +1414,15 @@ void SynthyEditor::timerCallback()
         }
     }
 
-    // Dragged onto another monitor? Re-fit. Moving a window changes no bounds we already watch, so
-    // without this the rack keeps the previous screen's scale — on a desk that mixes a 5120x2160 at
-    // 150 % with a smaller display, that is the difference between fitting and being cut off. The
-    // check itself is two comparisons; refitHeight (which re-measures the rack) runs only on a
-    // real change.
+    placeTitleBarScale();   // 7.9: no-op unless the standalone window's width changed
+
+    // Dragged onto another monitor? Re-fit: the height the display gives (and the width cap) are
+    // that display's; the scale itself stands (7.9). Moving a window changes no bounds we already
+    // watch. The check is two comparisons; refitHeight runs only on a real change - and once to
+    // settle the scale when the window has arrived on its display.
     if (lastFitDisplayScale > 0.0)
-        if (auto* disp = EditorGeom::displayFor (getScreenBounds()))
-            if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale)
+        if (const auto disp = EditorGeom::displayFor (getScreenBounds()))
+            if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale || (! uiScaleSettled && getPeer() != nullptr))
                 refitHeight();
 
     const double ratioA = processor.getNoteRatio (false), ratioB = processor.getNoteRatio (true);
@@ -1256,6 +1480,18 @@ void SynthyEditor::timerCallback()
     }
     }
 
+    // Story 7.8: INPUT folds only while something else can be played on. A device that goes opens
+    // INPUT for good (the wish is dropped); one that comes finds the wish of an earlier sitting
+    // and folds - unless HOLD is on: a fold ends HOLD, and that is the player's to do.
+    if (rackBody && ! processor.isHostedByDaw())
+        if (const bool foldable = processor.anyKeyboardDevice(); foldable != inputFoldable)
+        {
+            inputFoldable = foldable;
+            if (! foldable || processor.isHoldOn() || processor.isHoldLeftOn())
+                rackBody->setZoneFolded(rack::Rack::Zone::Input, false);
+            rackBody->setInputFoldable(foldable);
+        }
+
     // Enforce the KEYBOARD module's enable on its INPUT: JUCE's MidiKeyboardComponent ignores
     // the enabled flag (it never reads isEnabled), so a disabled module would otherwise still
     // be playable. When keyboardOn is off, block mouse clicks and drop keyboard focus (computer
@@ -1280,6 +1516,22 @@ void SynthyEditor::timerCallback()
                     keyboard->giveAwayKeyboardFocus();
             }
         }
+        // 7.8: the keys need a focused component below the editor's key handlers. The screen
+        // keyboard is that home while it shows and plays; hidden (MODULES), folded (INPUT) or
+        // switched off it cannot hold the focus, the window took it, and 1 / 2 / 3, Space, Up /
+        // Down and the note keys were dead. The editor is the home then. On the edge only, and
+        // never from under a value box or a modal.
+        if (const bool kbHome = keyboard->isShowing() && keyboardPlayable; kbHome != keyboardHome && isShowing())
+        {
+            keyboardHome = kbHome;
+            setWantsKeyboardFocus (! kbHome);
+            if (juce::Component::getCurrentlyModalComponent() == nullptr
+                && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+            {
+                if (kbHome) keyboard->grabKeyboardFocus();
+                else        grabKeyboardFocus();
+            }
+        }
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
         // (KEYBOARD switched off ends HOLD in the processor.)
         if (processor.isHoldOn() || processor.isHoldLeftOn())   // 22.18: both sides
@@ -1290,7 +1542,7 @@ void SynthyEditor::timerCallback()
         // app sends us no event, so its note would hang. Releases only — starting a note still
         // requires a real key event, otherwise typing elsewhere would play JASS. Also drop
         // everything the moment we lose the foreground, mirroring what JUCE's own focusLost did.
-        if (juce::Process::isForegroundProcess())
+        if (keyState.foreground())
             updateComputerKeys (false);
         else
             releaseComputerKeys();
@@ -1310,9 +1562,12 @@ void SynthyEditor::timerCallback()
         // on-screen keyboard so playing resumes without an extra click — but NOT while the user
         // is typing in a value box (a TextEditor has focus then). Edge-triggered on modal-close.
         const bool modalOpen = juce::Component::getCurrentlyModalComponent() != nullptr;
-        if (keyboardPlayable && modalWasOpen && ! modalOpen
+        if (modalWasOpen && ! modalOpen
             && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
-            keyboard->grabKeyboardFocus();
+        {
+            if (keyboardHome)      keyboard->grabKeyboardFocus();
+            else if (isShowing())  grabKeyboardFocus();   // 7.8: the editor is the keys' home
+        }
         modalWasOpen = modalOpen;
     }
 
@@ -1329,7 +1584,7 @@ void SynthyEditor::timerCallback()
     // can't — a MODULES call-out or a combo dropdown owns focus (its own top-level window), so key
     // events don't reach the editor. Shared fKeyDown[] state means no double-trigger with keyStateChanged;
     // it also re-arms a stuck "down" if a release event was ever missed.
-    if (juce::Process::isForegroundProcess())
+    if (keyState.foreground())
         pollPresetHotkeys();
 }
 
@@ -1345,7 +1600,7 @@ void SynthyEditor::pollPresetHotkeys()
     constexpr juce::uint32 kDoublePressMs = 500;   // two presses within this window = "double press"
     for (int i = 0; i < 12; ++i)
     {
-        const bool phys = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::F1Key + i);
+        const bool phys = keyState.isDown (juce::KeyPress::F1Key + i);
         if (phys && ! fKeyDown[i])                 // press edge
         {
             fKeyDown[i] = true;
@@ -1374,11 +1629,11 @@ bool SynthyEditor::keyStateChanged (bool /*isKeyDown*/)
     updateComputerKeys(true);  // start/stop notes for the note keys (focus implied by the event)
     // Keys 1 / 2 / 3 released: re-armed at once, so a quick tap-tap counts as a double press (the
     // 30 Hz timer alone could miss a short gap). The timer stays as the fallback.
-    if (splitKeyDown && ! juce::KeyPress::isKeyCurrentlyDown ('3')) splitKeyDown = false;
-    if (holdKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::returnKey)) holdKeyDown = false;
-    if (spaceKeyDown && ! juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey)) spaceKeyDown = false;
+    if (splitKeyDown && ! keyState.isDown ('3')) splitKeyDown = false;
+    if (holdKeyDown && ! keyState.isDown (juce::KeyPress::returnKey)) holdKeyDown = false;
+    if (spaceKeyDown && ! keyState.isDown (juce::KeyPress::spaceKey)) spaceKeyDown = false;
     for (int i = 0; i < 2; ++i)
-        if (layerKeyDown[i] && ! juce::KeyPress::isKeyCurrentlyDown ('1' + i))
+        if (layerKeyDown[i] && ! keyState.isDown ('1' + i))
             layerKeyDown[i] = false;
     return false;              // observe only; let the event propagate normally
 }
@@ -1497,7 +1752,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     {
         out.error = "'" + f.getFileNameWithoutExtension() + "' is in an older format: load it with A once and save it, then load it into B";
         if (quiet) return out;
-        juce::NativeMessageBox::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("preset.load.old-into-b", juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "In Layer B laden" : "Load into layer B",
             currentLang == "DE"
                 ? juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension() + juce::String::fromUTF8 ("\xe2\x80\x9c")
@@ -1536,12 +1791,11 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
         out.error = "'" + f.getFileNameWithoutExtension() + "' could not be loaded (corrupt or not a JASS preset)";
         if (quiet) return out;
         // Fail LOUDLY — a corrupt / non-JASS / missing file must not silently reset to defaults.
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("preset.load.failed", juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "Laden fehlgeschlagen" : "Load failed",
             (currentLang == "DE"
-                ? "\xe2\x80\x9e" + f.getFileNameWithoutExtension()
-                      + "\xe2\x80\x9c konnte nicht geladen werden (defekt oder kein JASS-Preset)."
+                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension()
+                      + juce::String::fromUTF8 ("\xe2\x80\x9c konnte nicht geladen werden (defekt oder kein JASS-Preset).")
                 : "\"" + f.getFileNameWithoutExtension()
                       + "\" could not be loaded (corrupt or not a JASS preset)."));
         return out;
@@ -1583,8 +1837,7 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
     {
         // Surface the conversion (AC6): the user should know a format upgrade happened
         // and that the original was backed up.
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("preset.load.migrated", juce::MessageBoxIconType::InfoIcon,
             currentLang == "DE" ? "Preset migriert" : "Preset migrated",
             (currentLang == "DE"
                 ? "Von Format v" + juce::String(res.fileVersion) + " auf v"
@@ -1598,46 +1851,55 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
 }
 
 // STEP SEQ's LOAD MIDI / SAVE MIDI (story 15.8): the choosers behind the module's own header
-// buttons. They start at the system's last-used folder — transcriptions live in Downloads or a
-// DAW project, never in the Presets folder.
+// buttons. Each module's pair opens where that pair last picked a file (the MIDI folder in AppData the first
+// time): passing no folder left it to Windows, whose memory is one per application - after a
+// wavetable or a sample the MIDI dialog opened in that folder (maintainer 2026-12-27).
+// Shift + click is the way back to the MIDI folder; Shift + reset of the module forgets the folder.
+namespace
+{
+    constexpr const char* kSeqMidiKey  = PresetIO::kStepSeqMidiChooserKey;
+    constexpr const char* kPercMidiKey = PresetIO::kPercMidiChooserKey;
+    juce::File midiStartFolder (const char* key)
+    {
+        const auto midi = PresetIO::midiFolder();   // beside Presets, Samples, Wavetables
+        return PresetIO::chooserWantsDefault() ? midi : PresetIO::lastChooserFolder (key, midi);
+    }
+}
 void SynthyEditor::chooseMidiImport(int lane)
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "MIDI-Figur laden" : "Load MIDI figure",
-        juce::File(), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self, lane](const juce::FileChooser& fc)
+    presetChooser.ask ({ kSeqMidiKey, currentLang == "DE" ? "MIDI-Figur laden" : "Load MIDI figure", midiStartFolder (kSeqMidiKey), "*.mid;*.midi", flags }, [self, lane](juce::File picked)
     {
         if (self == nullptr) return;
-        if (auto f = fc.getResult(); f != juce::File{})
+        if (auto f = picked; f != juce::File{})
+        {
+            PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
             self->importMidiFigure(f, lane);
+        }
     });
 }
 
 void SynthyEditor::chooseMidiExport(int lane)
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "Figur als MIDI speichern" : "Save figure as MIDI",
-        juce::File(), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self, lane](const juce::FileChooser& fc)
+    presetChooser.ask ({ kSeqMidiKey, currentLang == "DE" ? "Figur als MIDI speichern" : "Save figure as MIDI", midiStartFolder (kSeqMidiKey), "*.mid", flags }, [self, lane](juce::File picked)
     {
         if (self == nullptr) return;
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
+        PresetIO::rememberChooserFolder (kSeqMidiKey, f.getParentDirectory());
         // Exports the FIGURE, not the patch: preset name and clean-state stay untouched —
         // writing a .mid does not make the .jass on disk any truer.
         if (! SeqMidiIO::exportFigure(self->processor.getAPVTS(), f, lane))
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
+            Dialogs::message ("seq.midi.export.failed", juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
                 (self->currentLang == "DE"
-                    ? juce::String("Die Figur enth\xc3\xa4lt keine aktiven Steps oder die Datei ist nicht schreibbar.")
+                    ? juce::String::fromUTF8 ("Die Figur enth\xc3\xa4lt keine aktiven Steps oder die Datei ist nicht schreibbar.")
                     : juce::String("The figure has no active steps, or the file is not writable.")));
     });
 }
@@ -1655,11 +1917,11 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
         switch (res.error)
         {
             case SeqMidiIO::Error::smpteTime:
-                why = de ? juce::String("verwendet SMPTE-Zeitformat \xe2\x80\x93 nicht unterst\xc3\xbctzt.")
-                         : juce::String("uses SMPTE time format \xe2\x80\x93 not supported.");
+                why = de ? juce::String::fromUTF8 ("verwendet SMPTE-Zeitformat \xe2\x80\x93 nicht unterst\xc3\xbctzt.")
+                         : juce::String::fromUTF8 ("uses SMPTE time format \xe2\x80\x93 not supported.");
                 break;
             case SeqMidiIO::Error::noNotes:
-                why = de ? juce::String("enth\xc3\xa4lt keine Noten.")
+                why = de ? juce::String::fromUTF8 ("enth\xc3\xa4lt keine Noten.")
                          : juce::String("contains no notes.");
                 break;
             case SeqMidiIO::Error::notQuantized:
@@ -1675,10 +1937,9 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
                          : juce::String("could not be read (not a MIDI file?).");
                 break;
         }
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("seq.midi.import.failed", juce::MessageBoxIconType::WarningIcon,
             de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
-            "\xe2\x80\x9e" + f.getFileNameWithoutExtension() + "\xe2\x80\x9c " + why);
+            juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension() + juce::String::fromUTF8 ("\xe2\x80\x9c ") + why);
         return;
     }
     // Same hygiene as a preset load: an armed write cursor belongs to the figure that is gone.
@@ -1689,38 +1950,35 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
 // MIDI file. Only the grid travels; kit, lane NOTE / AMP / PAN and the rest of the patch stay.
 void SynthyEditor::choosePercMidiImport()
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat",
-        juce::File(), "*.mid;*.midi");
     auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    presetChooser.ask ({ kPercMidiKey, currentLang == "DE" ? "MIDI-Beat laden" : "Load MIDI beat", midiStartFolder (kPercMidiKey), "*.mid;*.midi", flags }, [self](juce::File picked)
     {
         if (self == nullptr) return;
-        if (auto f = fc.getResult(); f != juce::File{})
+        if (auto f = picked; f != juce::File{})
+        {
+            PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
             self->importPercMidi(f);
+        }
     });
 }
 
 void SynthyEditor::choosePercMidiExport()
 {
-    presetChooser = std::make_unique<juce::FileChooser>(
-        currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI",
-        juce::File(), "*.mid");
     auto flags = juce::FileBrowserComponent::saveMode
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(flags, [self](const juce::FileChooser& fc)
+    presetChooser.ask ({ kPercMidiKey, currentLang == "DE" ? "Beat als MIDI speichern" : "Save beat as MIDI", midiStartFolder (kPercMidiKey), "*.mid", flags }, [self](juce::File picked)
     {
         if (self == nullptr) return;
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         if (! f.hasFileExtension("mid;midi")) f = f.withFileExtension("mid");
+        PresetIO::rememberChooserFolder (kPercMidiKey, f.getParentDirectory());
         // The beat, not the patch: preset name and clean state stay untouched (as 15.8's export).
         if (! SeqMidiIO::exportPerc(self->processor.getAPVTS(), f, self->processor.getRunningBpm()))
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
+            Dialogs::message ("perc.midi.export.failed", juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
                 (self->currentLang == "DE"
                     ? juce::String::fromUTF8("Der Beat enth\xc3\xa4lt keine Schl\xc3\xa4ge oder die Datei ist nicht schreibbar.")
@@ -1781,8 +2039,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
                          : juce::String("could not be read (not a MIDI file?).");
                 break;
         }
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::WarningIcon,
+        Dialogs::message ("perc.midi.import.failed", juce::MessageBoxIconType::WarningIcon,
             de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
             fileName + why);
         return;
@@ -1805,8 +2062,7 @@ void SynthyEditor::importPercMidi(const juce::File& f)
                      : "Longer than 768 steps: the first " + juce::String(res.barsLoaded) + " of "
                            + juce::String(res.barsInFile) + " bars loaded.");
     if (! notes.isEmpty())
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("perc.midi.import.notes", juce::MessageBoxIconType::InfoIcon,
             de ? "MIDI-Beat geladen" : "MIDI beat loaded",
             fileName + "\n\n" + notes.joinIntoString("\n\n"));
 }
@@ -1839,13 +2095,12 @@ void SynthyEditor::triggerPresetSlot(int slot)
     {
         // The file behind this slot is gone (renamed or deleted on disk). Say so, then CLEAR the
         // assignment — pressing the key again must not repeat the error (maintainer 2026-08-18).
-        juce::NativeMessageBox::showMessageBoxAsync(
-            juce::MessageBoxIconType::InfoIcon,
+        Dialogs::message ("preset.slot.missing", juce::MessageBoxIconType::InfoIcon,
             currentLang == "DE" ? "Preset fehlt" : "Preset missing",
             (currentLang == "DE"
-                ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c gibt es nicht mehr \xe2\x80\x94 die Belegung von F"
+                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c gibt es nicht mehr \xe2\x80\x94 die Belegung von F")
                       + juce::String(slot + 1) + " wird entfernt."
-                : "\"" + name + "\" no longer exists \xe2\x80\x94 clearing the F"
+                : "\"" + name + juce::String::fromUTF8 ("\" no longer exists \xe2\x80\x94 clearing the F")
                       + juce::String(slot + 1) + " assignment."));
         clearBankSlotsFor(name);
         return;
@@ -1867,15 +2122,12 @@ void SynthyEditor::resetPresetBank()
 void SynthyEditor::assignPresetSlot(int slot)
 {
     if (slot < 0 || slot >= (int) presetSlots.size()) return;
-    presetChooser = std::make_unique<juce::FileChooser>(
-        (currentLang == "DE" ? "Preset auf F" : "Assign preset to F") + juce::String(slot + 1),
-        PresetIO::presetsFolder(), "*.jass");
     auto chooserFlags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
     juce::Component::SafePointer<SynthyEditor> self (this);
-    presetChooser->launchAsync(chooserFlags, [this, self, slot](const juce::FileChooser& fc)
+    presetChooser.ask ({ "preset.assign", (currentLang == "DE" ? "Preset auf F" : "Assign preset to F") + juce::String(slot + 1), PresetIO::presetsFolder(), "*.jass", chooserFlags }, [this, self, slot](juce::File picked)
     {
         if (self == nullptr) return;   // editor closed while the dialog was open (then `this` is valid below)
-        auto f = fc.getResult();
+        auto f = picked;
         if (f == juce::File{}) return;
         const auto name = f.getFileNameWithoutExtension();
 
@@ -1884,11 +2136,10 @@ void SynthyEditor::assignPresetSlot(int slot)
         // reject anything outside the Presets folder and say why.
         if (f.getParentDirectory() != PresetIO::presetsFolder())
         {
-            juce::NativeMessageBox::showMessageBoxAsync(
-                juce::MessageBoxIconType::InfoIcon,
+            Dialogs::message ("preset.assign.outside-folder", juce::MessageBoxIconType::InfoIcon,
                 currentLang == "DE" ? "Ordner" : "Folder",
                 (currentLang == "DE"
-                    ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
+                    ? juce::String::fromUTF8 ("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
                     : juce::String("Please choose a preset from the Presets folder.")));
             return;
         }
@@ -1898,11 +2149,10 @@ void SynthyEditor::assignPresetSlot(int slot)
         for (int other = 0; other < (int) presetSlots.size(); ++other)
             if (other != slot && presetSlots[(size_t) other] == name)
             {
-                juce::NativeMessageBox::showMessageBoxAsync(
-                    juce::MessageBoxIconType::InfoIcon,
+                Dialogs::message ("preset.assign.duplicate", juce::MessageBoxIconType::InfoIcon,
                     currentLang == "DE" ? "Bereits belegt" : "Already assigned",
                     (currentLang == "DE"
-                        ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c liegt bereits auf F" + juce::String(other + 1)
+                        ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c liegt bereits auf F") + juce::String(other + 1)
                               + ".\nBitte diese Taste zuerst neu belegen."
                         : "\"" + name + "\" is already on F" + juce::String(other + 1)
                               + ".\nReassign that key first."));
@@ -1966,7 +2216,7 @@ void SynthyEditor::updateComputerKeys(bool allowNoteOn)
     const bool typing = dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr;
     for (auto& k : computerKeys)
     {
-        const bool down = juce::KeyPress::isKeyCurrentlyDown (k.key.getKeyCode());
+        const bool down = keyState.isDown (k.key.getKeyCode());
         if (down && k.sounding < 0)
         {
             if (! allowNoteOn || ! keyboardPlayable || typing)
@@ -2012,13 +2262,15 @@ void SynthyEditor::retuneSoundingComputerKeys()
 void SynthyEditor::applyTransportRequests()
 {
     // 22.7: function pads first, one press at a time - each reads the state the one before left.
+    // Pads of one tick act in the targets' order, not in the order they were pressed (22.26: PERC's
+    // Record and STOP/PLAY inside one tick - Record first).
     for (int t = 0; t < ControllerProfiles::kPadTargets; ++t)
     {
         const int requests = processor.getFunctionPadRequests (t);
         int& seen = padRequestSeen[(size_t) t];
         if (seen >= 0)
-            // At most one full cycle (3 presses) per tick: a burst beyond that is a bounce or a
-            // backlog, and a module must never race through record / play / stop unseen.
+            // At most 3 presses per tick: a burst beyond that is a bounce or a backlog, and a
+            // module must never race through record / play / record unseen.
             for (int n = juce::jmin (requests - seen, 3); n > 0; --n)
                 stepFunctionPad ((ControllerProfiles::PadTarget) t);
         seen = requests;
@@ -2113,39 +2365,36 @@ void SynthyEditor::applyTransportRequests()
     }
 }
 
-// Story 22.7: one function-pad press. It reads the module's ACTUAL state - a change by mouse, keys
-// or Shift + pads counts - and moves on: stopped -> recording -> playing -> stopped. Switched off:
-// PERC nothing, a STEP SEQ records (15.12). STEP SEQ acts on its own layer only (the other one and PERC keep running); one recording
-// at a time stays (the ports' writingStarted, see serveModulePorts, ends the other).
+// Story 22.7 / 22.26: one function-pad press. Each pad has one function (maintainer 2026-12-26,
+// no cycle any more); what the press does is decided from the module's ACTUAL state - a change by
+// mouse, keys or Shift + pads counts (ControllerProfiles::padAction). A Record pad toggles: a
+// module that is hidden or off is shown and switched on and records (15.12; PERC since 22.26), the
+// second press ends the recording and the module plays. PERC's STOP/PLAY pad is its transport -
+// with one keyboard per layer no transport button reaches the drums (22.25). A STEP SEQ pad acts
+// on its own layer only; one recording at a time stays (the ports' writingStarted, see
+// serveModulePorts, ends the other).
 void SynthyEditor::stepFunctionPad(ControllerProfiles::PadTarget target)
 {
     using CP = ControllerProfiles;
-    const auto padState = processor.getFunctionPadState(target);
-    auto action = CP::padAction(padState);
-    // 15.12 (maintainer 2026-12-26): the pad of a STEP SEQ that is switched off records, as Record
-    // does - the module is shown and switched on. PERC's pad stays as it was.
-    if (target != CP::PadTarget::Perc && padState == CP::PadState::Off)
-        action = CP::PadAction::Record;
+    const auto action = CP::padAction(target, processor.getFunctionPadState(target));
     if (action == CP::PadAction::None)
         return;
-    if (target == CP::PadTarget::Perc)
+    const int lane = CP::padSeqLane(target);
+    if (lane < 0)   // PERC's two pads
     {
-        if      (action == CP::PadAction::Record) percPort.view.setRecording (true);    // the pattern runs (22.10)
-        else if (action == CP::PadAction::Play)   percPort.view.setRecording (false);   // recording ends, PERC runs on
-        else                                      processor.holdPerc(true);  // the STOP latch
+        if      (action == CP::PadAction::Record) percPort.view.record();   // on, on screen, the pattern runs (22.10)
+        else if (action == CP::PadAction::Play)   percPort.view.play();     // on, on screen; a recording ends, PERC runs on
+        else                                      processor.holdPerc(true); // the STOP latch
         return;
     }
-    const int lane = target == CP::PadTarget::SeqB ? 1 : 0;
     if (action == CP::PadAction::Record)
     {
-        processor.stopSeqLatch(lane);   // it stands already ("stopped"); its root stays remembered
+        processor.stopSeqLatch(lane);   // the figure stops for its recording; its root stays remembered
         stepSeqPort.view.record (lane);                // step recording from step 1, its STEP SEQ on screen (15.12)
         processor.stopSeqLatch(lane);   // ...and nothing a held key latched while it was switched on (review)
     }
     else if (action == CP::PadAction::Play)
-        playSeqLane (lane);
-    else
-        processor.stopSeqLatch(lane);   // root remembered for Play
+        playSeqLane (lane);             // the recording ends and the figure plays what was written
 }
 
 // The root it runs on, else the one it stopped on, else the one the keys were written against - so
@@ -2477,13 +2726,12 @@ void SpinningTitle3D::paint(juce::Graphics& g)
                subArea.toNearestInt(), juce::Justification::centred);
 }
 
-// The editor carries a display-fit down-scale (AD-12) that shrinks EVERY child — on a 1440 px
-// display that is 0.65, which renders the panel's 14 pt body type at about 9 pt: help you need
-// reading glasses for. The panel is a plain overlay, so it can simply cancel the transform and
+// The editor carries one scale (AD-12, Story 7.9) that shrinks EVERY child — at 0.65 the panel's
+// 14 pt body type renders at about 9 pt: help you need reading glasses for. The panel is a plain overlay, so it can simply cancel the transform and
 // draw at true pixel size. Both helpers below exist so the two callers agree on the size the
 // panel actually occupies on screen (kWidth is its UNSCALED width).
 // Fill the panel and pick the geometry it is shown at. Text size stays at full magnification —
-// readability is the whole point of opting out of the auto-fit scale. What varies is the shape:
+// readability is the whole point of opting out of the editor's scale. What varies is the shape:
 // a long text (MOD MATRIX, KEYBOARD) is first given a WIDER panel, since fewer wrapped lines
 // make it shorter and this design has width to spare. Whatever is still too tall for the window
 // scrolls inside the panel, so nothing is ever cut off at the bottom.
@@ -2936,8 +3184,11 @@ void SynthyEditor::serveModulePorts()
             }
         rackBody->setLayerView (processor.getLayerFocus());
         rackBody->revealAfterLayerLoad();   // on means shown, in the layer it is on in
+        rackBody->unfoldZoneOf (stepSeqPort.moduleId);   // 7.8: no writing out of sight
         rackBody->pickLayer (stepSeqPort.moduleId, lane == 1);
     };
+    // 7.7: Record on a STEP SEQ that is shown but rolled out of sight brings it back.
+    stepSeqPort.intoView        = [this] { scrollModuleIntoView (stepSeqPort.moduleId); };
     percPort.apvts              = &processor.getAPVTS();
     percPort.pattern            = &processor.getPatterns().perc;
     percPort.playingStep        = [this] { return processor.getPercStep(); };
@@ -2946,6 +3197,15 @@ void SynthyEditor::serveModulePorts()
     percPort.setRecording       = [this] (bool on) { return processor.setPercRecording (on); };
     percPort.hold               = [this] (bool on) { processor.holdPerc (on); };
     percPort.isHeld             = [this] { return processor.isPercHeld(); };
+    // 22.26: PERC switched on by its Record or STOP/PLAY pad - on means shown, here and now: a module
+    // that is on but hidden is switched off again by the next enforceHiddenDisabled.
+    percPort.bringOnScreen      = [this]
+    {
+        if (rackBody == nullptr) return;
+        rackBody->revealAfterLayerLoad();
+        rackBody->unfoldZoneOf (percPort.moduleId);   // 7.8
+        scrollModuleIntoView (percPort.moduleId);   // 7.7: shown, but perhaps rolled out of sight
+    };
     percPort.loadMidi           = [this] { choosePercMidiImport(); };
     percPort.saveMidi           = [this] { choosePercMidiExport(); };
     // ... and a ring or an accepted recording ends STEP SEQ's cursor.
@@ -3006,7 +3266,10 @@ void SynthyEditor::buildRack()
     loadPresetBank();
 
     // Added LAST so the opaque rack covers the legacy body; the header chrome stays live.
-    addAndMakeVisible(*rackBody);
+    // 7.7: inside its clip, which rolls it when it is taller than the display allows.
+    rackScroller = std::make_unique<RackScroller>();
+    rackScroller->setContent(*rackBody);
+    addAndMakeVisible(*rackScroller);
 }
 
 void SynthyEditor::resized()
@@ -3030,6 +3293,15 @@ void SynthyEditor::resized()
     if (! processor.isHostedByDaw())
     {
         controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
+    }
+    // 7.9: << 0.8 >> left of them - in a DAW; the standalone has them in its title bar. Wide
+    // enough for '0.96'.
+    if (! scaleInTitleBar)
+    {
+        auto sc = headerRow.removeFromRight(116).reduced(4, 20);
+        scaleDownBtn.setBounds(sc.removeFromLeft(32));
+        scaleUpBtn.setBounds(sc.removeFromRight(32));
+        scaleLabel.setBounds(sc);
     }
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the
     // current-preset name belong together (the preset name is about what was loaded/saved).
@@ -3056,6 +3328,9 @@ void SynthyEditor::resized()
     {
         auto rb = getLocalBounds().reduced(12);
         rb.removeFromTop(64 + 8);    // header row + gap (mirrors the header band above)
-        rackBody->setBounds(rb);
+        // 7.7: the rack sits in its clip; the clip reaches into the right margin, where its bar is,
+        // so the rack keeps its width whether it rolls or not.
+        if (rackScroller)
+            rackScroller->setBounds(rb.withRight(rb.getRight() + RackScroller::kBarW));
     }
 }

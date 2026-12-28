@@ -11,11 +11,13 @@
 #include "../Modules/PercPort.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
+#include "Dialogs.h"                  // 9.6: the one door for file dialogs and boxes
 #include "WaveformDisplay.h"
 #include "SpectrumDisplay.h"
 #include "PresetBankPanel.h"          // PRESETS quick-access bank (F1..F12)
 #include "rack/SynthyLookAndFeel.h"   // the single shared look (AD-7), moved into rack/
 #include "rack/Rack.h"
+#include "RackScroller.h"             // 7.7: the rack's clip - a rack taller than the screen rolls
 #include "HelpPanel.h"                // movable per-module help panel (Story 6.1)
 #include "PercGrid.h"                 // PERC step field + instrument names (Story 16.1)
 #include "PitchModWheels.h"           // KEYBOARD's pitch + mod wheels (Story 22.2 addendum)
@@ -373,6 +375,8 @@ public:
         if (auto* dw = standaloneWin.getComponent())   // detach our title-bar look before it dies
         {
             dw->removeChildComponent(&keysBtn);       // 22.20: KEYS lives in the title bar
+            for (juce::Component* sc : { (juce::Component*) &scaleDownBtn, (juce::Component*) &scaleLabel, (juce::Component*) &scaleUpBtn })
+                dw->removeChildComponent(sc);         // 7.9: so do the scale buttons
             dw->setLookAndFeel(nullptr);
         }
         setLookAndFeel(nullptr);
@@ -390,22 +394,80 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    // A double-click on MODULES hides every module that is switched off; the panel must not open
+    // for it (maintainer 2026-12-28). So a click waits kModulesDoubleClickMs for a second one:
+    // none comes - the panel opens; one comes - the rack is tidied and no panel is seen.
+    static constexpr int kModulesDoubleClickMs = 300;
+    void hideInactiveModules() { if (rackBody) rackBody->hideInactiveModules(); }
+    bool modulesPanelOpenForTest() const noexcept { return modulesCallout != nullptr; }
+    // Story 7.7: the rack's clip, and the display the editor fits itself to - set BEFORE an editor is
+    // built (an empty area gives the machine's displays back). The budget lines of the MODULES panel
+    // as text ("first\nsecond"), from numbers.
+    RackScroller* rackScrollerForTest() noexcept { return rackScroller.get(); }
+    double fitScaleForTest() const noexcept { return fitScale; }
+    static void setDisplayForTest (juce::Rectangle<int> userArea, double scale);
+    static juce::String budgetTextForTest (int need, double editorScale, juce::Rectangle<int> userArea, double displayScale, bool isDE);
+    // Story 7.9: the editor's floor (design px) - what the help panel, a child of the editor, needs.
+    static constexpr int kMinDesignH = 640;
+    // UiScale as it stands in Settings.json: a number or a string, a decimal comma allowed;
+    // clamped to 0.5 .. 1.0; 0 = missing or no number. And a display's start value.
+    static double readUiScale (const juce::String& text);
+    static double startUiScale (double displayScale);
+    // The step below (dir < 0) / above the scale in force; 0 where there is none.
+    static double nextUiScaleStep (double inForce, int dir);
+    juce::String scaleReadoutForTest() const { return scaleLabel.getText(); }
+    // The header row's controls (not the wordmark behind them), and a module's help as it opens.
+    std::vector<juce::Component*> headerControlsForTest()
+    {
+        return { &saveBtn, &loadBtn, &deleteBtn, &randomBtn, &resetBtn, &presetNameLabel, &scaleDownBtn, &scaleLabel, &scaleUpBtn,
+                 &controllerHelpBtn, &langBox, &modulesBtn };
+    }
+    juce::Rectangle<int> helpBoundsForTest (const juce::String& moduleId);
     // ...and STEP SEQ's own tick (the end of writing when the module is switched) and whether a
     // layer's STEP SEQ is the one on screen.
     void stepSeqTickForTest() { stepSeqPort.view.tick(); }
     bool stepSeqOnScreenForTest (int lane) const { return stepSeqPort.view.canWrite (lane); }
 
+    // Story 9.6: the ONE place the editor asks the machine about keys - is a physical key down, is
+    // JASS the foreground program, is Shift held right now. The F-keys, the computer keys' notes,
+    // the re-arming of 1 / 2 / 3 / Enter / Space and the Shift look of the reset buttons all read
+    // it. The app's answers are JUCE's (the defaults); JASS_Render --selftest feeds its own, so a
+    // check can hold F3 down without anybody touching the keyboard.
+    struct KeyState
+    {
+        std::function<bool (int keyCode)> isDown     = [] (int keyCode) { return juce::KeyPress::isKeyCurrentlyDown (keyCode); };
+        std::function<bool()>             foreground = [] { return juce::Process::isForegroundProcess(); };
+        std::function<bool()>             shift      = [] { return juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown(); };
+    };
+    void setKeyStateForTest (KeyState s) { keyState = std::move (s); }
+    // ...and the timer's tick, for a check that does not want to wait for it.
+    void tickForTest() { timerCallback(); }
+    // ...and what STEP SEQ's and PERC's views show (the ring, the page, FOLLOW) - read only.
+    const Modules::StepSeqView& stepSeqViewForTest() const noexcept { return stepSeqPort.view; }
+    const Modules::PercView&    percViewForTest() const noexcept    { return percPort.view; }
+
 private:
     SynthyProcessor& processor;
+    KeyState keyState;
     SynthyLookAndFeel lnf;
 
     // Preset save/load (shared .synthy JSON format) + delete + randomize + reset
     juce::TextButton saveBtn { "SAVE" }, loadBtn { "LOAD" }, randomBtn { "RANDOM" }, resetBtn { "RESET" };
     juce::TextButton deleteBtn { "DELETE" };   // delete a preset FILE (to the recycle bin, confirmed)
     juce::TextButton modulesBtn { "MODULES" };   // show/hide menu (Story 4.2)
+    bool modulesClickPending = false;            // a click on MODULES waits for its second
+    int  modulesClickToken = 0;
+    void updateModulesButton();                  // the tooltip names the double-click
     void showModulesMenu();
     void refitHeight();   // recompute window height from the rack's visible content (AD-12)
-    double fitScale = 0.0;   // the ONE display-fit scale (0 = not computed yet); see refitHeight()
+    double fitScale = 0.0;   // the ONE scale of the editor (0 = not computed yet); see refitHeight()
+    // Story 7.9: the scale the installation wants - Settings.json's UiScale, or the start value of
+    // the display the editor first stood on. It depends on nothing the rack shows, and once it
+    // is settled a move to another display does not change it; fitScale is this, capped by the
+    // display's width.
+    double uiScaleWish = 0.0;
+    bool   uiScaleSettled = false;
+    static constexpr const char* kUiScaleKey = "UiScale";   // Settings.json
     // The screen the current fit was measured on. Dragging the window to a monitor of a different
     // size or scaling has to re-fit — nothing else triggers refitHeight() when only the position
     // changes, and the window would keep the other screen's scale.
@@ -417,7 +479,7 @@ private:
     void fitHelpContent(const juce::String& title, const juce::String& body);
     int  helpPanelWidthOnScreen() const;
     void placeHelpPanel(int wantX, int wantY);
-    std::unique_ptr<juce::FileChooser> presetChooser;
+    Dialogs::FilePicker presetChooser;   // 9.6: every dialog through the one door (Dialogs.h)
     juce::Label presetNameLabel;                 // shows the currently loaded preset
     juce::String shownLabel;                     // last text pushed to the label (change-detect)
     void setPresetName(const juce::String& name);
@@ -500,7 +562,9 @@ private:
     void applyTransportRequests();
     // Story 22.7: function-pad presses per target as last seen (-1 = not read yet), and one press:
     // its module steps on from the state it is in (stopped -> recording -> playing -> stopped).
-    std::array<int, ControllerProfiles::kPadTargets> padRequestSeen { -1, -1, -1 };
+    // -1 = not seen yet. Filled, never a brace list: a target added later would start at 0 and the
+    // first tick would act on presses counted before this editor existed (22.26).
+    std::array<int, ControllerProfiles::kPadTargets> padRequestSeen = [] { std::array<int, ControllerProfiles::kPadTargets> a {}; a.fill (-1); return a; }();
     void stepFunctionPad (ControllerProfiles::PadTarget target);
 
     int controllerPercLane = -1;             // 16.4: PERC's LANE when the controller frames were last pushed
@@ -510,6 +574,9 @@ private:
     void handleNoteOn  (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     bool keyboardPlayable = true;   // mirrors keyboardOn: false => dimmed AND input-blocked
+    bool keyboardHome = true;       // 7.8: the screen keyboard holds the key focus (else the editor does)
+    bool inputFoldable = false;     // 7.8: a keyboard device is there (in a DAW: always)
+    static constexpr const char* kFoldedZonesKey = "FoldedZones";   // Settings.json
     bool modalWasOpen = false;      // edge-detect: a modal popup (e.g. MODULES) closing => refocus keyboard
 
     // Layout bounds for paint() — the centred title band.
@@ -548,7 +615,10 @@ private:
     Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
     Modules::PercPort percPort;
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
+    std::unique_ptr<RackScroller> rackScroller;    // 7.7: the rack's clip; declared before the rack, so it outlives it
     std::unique_ptr<rack::Rack> rackBody;
+    juce::String controllerMarkAt[2];              // 7.7: where each layer's mark was last drawn (entry + frame)
+    void scrollModuleIntoView (const juce::String& entryId);
     bool shiftShownOnReset = false;   // 7.6: last Shift state shown on the module ↺ icons
     void buildRack();           // the rack, its two layer hosts, the modules' descriptors handed on - nothing of a module
     void serveModulePorts();    // the instrument's side of the ports the modules declare
@@ -565,6 +635,17 @@ private:
     // Story 22.11: a small "?" beside KEYS opens the controller help page
     // (Resources/<LANG>/controller.md) in the shared HelpPanel. Shown wherever KEYS is.
     juce::TextButton controllerHelpBtn { "?" };
+    // Story 7.9: the scale buttons - one step of 0.6 .. 1.0 down / up, the scale in force between
+    // them. In the standalone they sit in the window's title bar, left of minimise / close
+    // (maintainer 2026-12-28, at the instrument); in a DAW, which has no title bar of ours, in the
+    // header row at the right.
+    bool scaleInTitleBar = false;
+    int  titleBarScaleW = 0;      // the window width the three were last placed for
+    void placeTitleBarScale();
+    juce::TextButton scaleDownBtn { "<<" }, scaleUpBtn { ">>" };
+    juce::Label scaleLabel;
+    void stepUiScale (int dir);
+    void updateScaleButtons();
     bool keyboardChannelsSet = false;   // the on-screen keyboard shows the device carriers (standalone)
     void showControllerHelp();
     // Story 22.5: the knobs follow the selected module. The processor owns the selection; the

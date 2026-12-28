@@ -1,5 +1,6 @@
 #include "ModuleFrame.h"
 #include "../HelpTextStore.h"
+#include "../RackScroller.h"              // WheelClaim (Story 7.7)
 #include "../../DSP/ModMatrixCatalog.h"   // ModDest::oscParamSlot — per-OSC ring routing
 #include "../../Audio/PresetIO.h"         // presetBaseline01 — double-click = the preset's value
 #include "../../Audio/PatternStore.h"     // StepPattern — what a pattern cell binds to (AD-14)
@@ -17,6 +18,10 @@ namespace rack
             // Font comes from SynthyLookAndFeel::getLabelFont (the one uniform UI size);
             // no per-label size here so captions match the value boxes and combos.
             l->setInterceptsMouseClicks (false, false);
+            // No side border: a juce::Label keeps 5 px left and right, and in a narrow cell that
+            // alone squeezed CUTOFF, DETUNE, GLOBAL or STRETCH although the cell had the room
+            // (layout check, Story 9.6). The cell's own 2 px padding keeps neighbours apart.
+            l->setBorderSize ({ 1, 0, 1, 0 });
             return l;
         }
 
@@ -254,6 +259,9 @@ namespace rack
         const bool titleBar = within (&titleLabel) || (onFrame && e.y < kHeaderH);
         if (wheel && (onFrame || titleBar))
             return;
+        // Story 7.7: a wheel that rolled the rack turned nothing - the mark stays where it is.
+        if (wheel && WheelClaim::heldBy (WheelClaim::Owner::rack, e))
+            return;
         if (onTouched) onTouched (titleBar);
     }
 
@@ -424,10 +432,22 @@ namespace rack
         if (hasResettableParams || desc.onReset)
         {
             resetBtn.setTint (typeColour (desc.type));
-            resetBtn.setTooltip ("Back to the loaded preset - Shift: factory values");
-            resetBtn.onClick = [this]
+            // Shift also forgets where the module's file dialogs last picked (maintainer 2026-12-27):
+            // they open in their default folder again. Here, not in doReset - the instrument's RESET
+            // runs doReset on every frame and must leave the player's folders alone.
+            std::vector<juce::String> chooserKeys = desc.chooserKeys;
+            for (const auto& el : desc.body)
+                if (auto* fa = std::get_if<FileAction> (&el); fa != nullptr && fa->rememberKey.isNotEmpty())
+                    chooserKeys.push_back (fa->rememberKey);
+            resetBtn.setTooltip (chooserKeys.empty() ? "Back to the loaded preset - Shift: factory values"
+                                                     : "Back to the loaded preset - Shift: factory values, file dialogs back in their default folder");
+            resetBtn.onClick = [this, chooserKeys]
             {
-                doReset (juce::ModifierKeys::currentModifiers.isShiftDown() ? ResetTo::Factory : ResetTo::Preset);
+                const bool factory = juce::ModifierKeys::currentModifiers.isShiftDown();
+                if (factory)
+                    for (const auto& key : chooserKeys)
+                        PresetIO::forgetChooserFolder (key);
+                doReset (factory ? ResetTo::Factory : ResetTo::Preset);
             };
             addAndMakeVisible (resetBtn);
         }
@@ -1047,6 +1067,8 @@ namespace rack
             else if (auto* fa = std::get_if<FileAction> (&el))
             {
                 auto* btn = static_cast<juce::TextButton*> (ownedWidgets.add (new juce::TextButton (fa->label)));
+                if (fa->rememberKey.isNotEmpty())
+                    btn->setTooltip ("Opens where it last picked - Shift: in the default folder");
                 auto cb        = fa->onChoose;
                 auto refreshes = fa->refreshes;
                 auto startDir  = fa->startFolder;
@@ -1058,19 +1080,18 @@ namespace rack
                     if (fileChooserActive)   // a dialog is already open — ignore re-entrant clicks
                         return;              // (prevents destroying the in-flight chooser mid-callback)
                     fileChooserActive = true;
-                    // Reopen where this chooser last picked; `startDir` is only the first-run default.
-                    fileChooser = std::make_unique<juce::FileChooser> (pickDir ? "Select a folder" : "Select a file",
-                                                                       PresetIO::lastChooserFolder (memKey, startDir),
-                                                                       wildcard);
+                    // Reopen where this chooser last picked; `startDir` is the first-run default and
+                    // the way back to it is Shift + click.
                     juce::Component::SafePointer<ModuleFrame> self (this);
-                    fileChooser->launchAsync (
-                        juce::FileBrowserComponent::openMode
-                            | (pickDir ? juce::FileBrowserComponent::canSelectDirectories
-                                       : juce::FileBrowserComponent::canSelectFiles),
-                        [self, cb, refreshes, pickDir, memKey] (const juce::FileChooser& fc)
+                    fileChooser.ask ({ memKey, pickDir ? "Select a folder" : "Select a file",
+                                       PresetIO::chooserWantsDefault() ? startDir : PresetIO::lastChooserFolder (memKey, startDir),
+                                       wildcard,
+                                       juce::FileBrowserComponent::openMode
+                                           | (pickDir ? juce::FileBrowserComponent::canSelectDirectories
+                                                      : juce::FileBrowserComponent::canSelectFiles) },
+                        [self, cb, refreshes, pickDir, memKey] (juce::File f)
                         {
                             if (self == nullptr) return;   // frame destroyed while the dialog was open
-                            auto f = fc.getResult();
                             if (cb && (pickDir ? f.isDirectory() : f.existsAsFile()))
                             {
                                 // Remember the PARENT in both cases: for a file that is its folder,
@@ -1083,7 +1104,8 @@ namespace rack
                         });
                 };
                 addAndMakeVisible (*btn);
-                cells.push_back ({ btn, nullptr, 1 });
+                jassert (fa->slots >= 1 && fa->slots <= 2);   // one cell, or two for a word one cell squeezes
+                cells.push_back ({ btn, nullptr, juce::jlimit (1, 2, fa->slots) });
             }
             else if (auto* cap = std::get_if<Caption> (&el))
             {
@@ -1382,7 +1404,10 @@ namespace rack
         // A | B (A+B view, 2026-11-23): only while shown, so every other header is untouched.
         if (layerSwitchShown && layerABtn != nullptr && layerBBtn != nullptr)
         {
-            auto slot = header.removeFromRight (40).reduced (1, 1);
+            // 42, not 40: reduced by 1 a 40 px slot held 38, so after B's 19 and the gap of 2 the
+            // A button got 17 px and its letter was drawn squeezed (layout check, Story 9.6).
+            jassert (getWidth() == 0 || header.getWidth() >= 42);   // a header too narrow for the pair hands it less, silently
+            auto slot = header.removeFromRight (42).reduced (1, 1);
             layerBBtn->setBounds (slot.removeFromRight (19));
             slot.removeFromRight (2);
             layerABtn->setBounds (slot.removeFromRight (19));
@@ -1805,20 +1830,14 @@ namespace rack
                     g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (inset), 6.0f, 2.0f);
                     inset += 3.0f;
                 }
-            const auto tb = titleLabel.getBounds();
-            int right = tb.getRight();
-            for (int m = 1; m >= 0; --m)   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
-                if (controllerBankText[(size_t) m].isNotEmpty())
-                {
-                    const int w = juce::jmin (46, juce::jmax (0, right - tb.getX()));
-                    const juce::Rectangle<int> pill (right - w, tb.getY() + 1, w, tb.getHeight() - 2);
-                    right -= w + 3;
-                    g.setColour (markColour[m]);
-                    g.fillRoundedRectangle (pill.toFloat(), 3.0f);
-                    g.setColour (juce::Colour (0xff15181d));
-                    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-                    g.drawFittedText (controllerBankText[(size_t) m], pill, juce::Justification::centred, 1, 0.7f);
-                }
+            for (const auto& pill : bankPills())   // from the right: B's, then A's left of it ("A 2/3" "B 1/2")
+            {
+                g.setColour (markColour[pill.mark]);
+                g.fillRoundedRectangle (pill.bounds.toFloat(), 3.0f);
+                g.setColour (juce::Colour (0xff15181d));
+                g.setFont (bankPillFont());
+                g.drawFittedText (pill.text, pill.bounds, juce::Justification::centred, 1, 0.7f);
+            }
             // The knob numbers: control n of the current bank carries the number of the hardware
             // knob that moves it, at the top-left corner of its cell — after Shift + knob 8 the
             // bank text alone did not say WHICH seven controls the knobs now reach (click test b,

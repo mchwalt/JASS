@@ -4861,9 +4861,11 @@ bool SynthyProcessor::transportRunning() const
 ControllerProfiles::PadState SynthyProcessor::getFunctionPadState (ControllerProfiles::PadTarget target) const
 {
     using CP = ControllerProfiles;
-    if (target == CP::PadTarget::Perc)
+    // 22.26: PERC's two pads read the one PERC; a target is never guessed onto a lane.
+    const int lane = CP::padSeqLane (target);
+    if (lane < 0)
         return CP::padState (*apvts.getRawParameterValue (Parameters::ID::percOn) > 0.5f, percRecording.load(), ! percHeld.load());
-    const auto& l = lanes[target == CP::PadTarget::SeqB ? 1 : 0];
+    const auto& l = lanes[(size_t) lane];
     return CP::padState (l.seqActive(), l.recordArmed.load(), l.sounding());
 }
 
@@ -4896,8 +4898,8 @@ bool SynthyProcessor::padLightsWanted() const
 
 void SynthyProcessor::updatePadLedPort()
 {
-    if (wrapperType != wrapperType_Standalone)
-        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    if (wrapperType != wrapperType_Standalone || midiOutForbiddenForTest())
+        return;   // never MIDI out in a DAW, and never from JASS_Render (9.6: also not from its standalone rig)
     const int painter = padLedSlot();
     padLedSlotRT.store (painter);
     const auto* profile = deviceProfile (painter);
@@ -5201,8 +5203,8 @@ int SynthyProcessor::mpkSlot() const
 // input first). Opening switches the device to DAW mode and takes its screen (next paint).
 void SynthyProcessor::updateMpkPort()
 {
-    if (wrapperType != wrapperType_Standalone)
-        return;   // never MIDI out in a DAW (and not in JASS_Render)
+    if (wrapperType != wrapperType_Standalone || midiOutForbiddenForTest())
+        return;   // never MIDI out in a DAW, and never from JASS_Render (9.6: also not from its standalone rig)
     const int slot = mpkSlot();
     const auto* profile = deviceProfile (slot);
     const auto outputs = juce::MidiOutput::getAvailableDevices();
