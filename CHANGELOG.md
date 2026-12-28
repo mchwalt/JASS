@@ -22,8 +22,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   that newly appears in a folded zone opens it - made visible in MODULES, dragged in, switched on
   by a preset load, by RESET or by a Record pad - because 'on means visible' is the rack's first
   rule; a preset that brings nothing new leaves the folds alone. The fold changes the rack's
-  height, never the window's scale: a click on a band must not rescale the window under the
-  pointer.
+  height, never the window's scale.
   INPUT folds too, but only while a MIDI keyboard is connected (in a DAW always: the track is the
   keyboard) - otherwise nothing would be left to play on; without one its triangle is dimmed.
   Folding INPUT ends HOLD, as hiding KEYBOARD does. A keyboard that is unplugged opens INPUT.
@@ -54,6 +53,31 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   switched on. Selftest-verified for the folded INPUT.
 
 ### Changed
+- **One fixed scale: the rack no longer shrinks with what it shows (Story 7.9).** The window was
+  scaled so that the rack fitted the display's height, from the height of every module that may
+  appear: each module made visible shrank every knob and caption and the window's width with
+  them, down to 0.667 on a 150 % display, and hiding modules blew it all up again. With every
+  module shown the captions were hardly readable (maintainer, 2026-12-28) - and the mechanism has
+  lost its reason since a rack taller than the screen scrolls (Story 7.7). The scale is now the
+  installation's and depends on nothing the rack shows. Two buttons in the header row, `<<` and
+  `>>` with the value between them, step it through 0.6 - 0.7 - 0.8 - 0.9 - 1.0; it is applied at
+  once and kept in Settings.json (`UiScale`). In the standalone the window is moved so that the
+  clicked button stays under the pointer (the window grows from its top left; the button would
+  run away with every step); in a DAW the host owns the window. Without a setting the start
+  value keeps the physical size the same on every display, up to the design size: 0.8 at 150 %,
+  1.0 at 100 % - a plain 0.8 would have been smaller on a 100 % display than the 0.975 physical
+  once found to be the limit of readability. Once settled the scale stays when the window is
+  dragged to another display; only a display too narrow for the window caps it.
+  The price: a display gives less rack at a fixed scale - 1531 px at 0.8 on 2560 x 1392, where
+  shrinking to the old floor gave 1857 - so racks in between scroll where they shrank. `<<` is the
+  way out.
+  With it: the window's floor goes from 1015 to 640 design px (1015 was the canvas of the first
+  layout and left black room under a tidy rack; 640 is what the help panel needs); the MODULES
+  panel's budget line sets the rack as shown against the display's room at the scale in force;
+  and a Settings.json that does not parse is no longer replaced by a fresh one at the next write
+  - one slip of a hand in that file used to cost every other setting, the keyboards among them.
+  Selftest-verified; the size on the real screen, the window's place at start-up on a desk with
+  displays of different scale, and the VST3 in a host are to be judged at the instrument.
 - **A zone is as high as what it shows.** Every zone kept the room of the tallest of the views
   A, B and A+B (since 2026-11-19, so that switching the view never moved the window) and of
   every display unfolded (since 2026-12-27, so that a fold click never did). That room stood
@@ -79,7 +103,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   The rack follows what the instrument brings on screen: a module just made visible in MODULES, a
   STEP SEQ or PERC whose Record pad was pressed, the controller's mark when knob 8 moves it. The bar
   lies in the window's right margin, so no module moves or shrinks when it appears. Deliberately
-  not done by scaling further down (0.65 is the limit of readability) and not by a stock viewport,
+  not done by scaling further down and not by a stock viewport,
   which would have taken the Up / Down keys from the octave shift and PERC's ring.
   The MODULES panel's budget line says 'scrolls' where it said 'over budget - hide a module'.
   Two things change beside it: a rolling wheel no longer moves the controller's mark, and a

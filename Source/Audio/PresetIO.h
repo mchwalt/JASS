@@ -285,7 +285,15 @@ namespace PresetIO
         if (writesSuspended()) return;
         juce::var v;
         if (settingsFile().existsAsFile())
-            v = juce::JSON::parse(settingsFile().loadFileAsString());
+        {
+            const auto text = settingsFile().loadFileAsString();
+            v = juce::JSON::parse(text);
+            // Story 7.9: a file that is there and does not parse is left alone. It used to be
+            // replaced by a fresh object - one slip of a hand in the file (a decimal comma) cost
+            // every other key at the next write, the keyboards among them.
+            if (v.getDynamicObject() == nullptr && text.trim().isNotEmpty())
+                return;
+        }
         if (v.getDynamicObject() == nullptr)
             v = juce::var(new juce::DynamicObject());
         v.getDynamicObject()->setProperty(key, value);

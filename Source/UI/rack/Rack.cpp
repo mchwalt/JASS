@@ -1148,57 +1148,8 @@ namespace rack
     {
         // layout() does not mutate when apply == false, but it is non-const (it writes
         // member scratch only when applying) — measure via a const_cast-free copy path.
-        // Every zone is as tall as the tallest of the views A, B and A+B (layout), so the height
-        // is the same in each (maintainer 2026-11-19: switching must not resize the window).
+        // The height of the view and the displays as they are now (2026-12-28).
         return const_cast<Rack*> (this)->layout (width, /*apply*/ false);
-    }
-
-    int Rack::maxHeight (int width) const
-    {
-        // What the rack needs at `width` for every module that MAY appear — which is NOT every
-        // module that exists (Story 7.3). The set is "visible now, OR visible in the descriptor
-        // defaults":
-        //   · a preset revealing a module it enables (revealEnabledModules) can only ever add to
-        //     the visible set, so the measurement never oscillates while switching presets — the
-        //     property PR #27 was built for;
-        //   · a module the user hid in the MODULES panel drops out and gives its height BACK.
-        //     Before 7.3 this measured everything unconditionally, so hiding a module bought
-        //     exactly nothing while the fit scale sat at its readable floor.
-        // Measure with apply == false so nothing on screen moves; the model is restored either way.
-        // A VISUAL-ONLY module (scope, spectrum) is the exception: it cannot be revealed behind the
-        // user's back — revealEnabledModules skips it — so what it frees, it frees for good. Before
-        // this, hiding either of them changed the worst case by nothing at all, while the panel's
-        // own over-budget advice said "hide a module" (maintainer measured it: 1732 px, unmoved).
-        auto* self  = const_cast<Rack*> (this);
-        auto  saved = self->layoutModel;
-        for (auto& e : self->layoutModel)
-        {
-            // Worst case over BOTH layers (21.6 review): the rack must fit whichever is edited.
-            if (hasLayerB (e.id)) e.visible = e.visible || e.visibleB;
-            if (! e.visible && ! isVisualOnly (e.id))
-                for (const auto& d : defaultLayout)
-                    if (d.id == e.id) { e.visible = d.visible || d.visibleB; break; }
-            e.visibleB = e.visible;
-        }
-        // A folded display (16.2) measures at its EXPANDED footprint, so unfolding it can
-        // never overflow the window the way a preset-revealed module could — the same
-        // worst-case principle PR #27 established for visibility.
-        auto savedPlaced = self->placed;
-        auto savedPlacedB = self->placedB;
-        for (auto* list : { &self->placed, &self->placedB })
-            for (auto& p : *list)
-                if (p.frame != nullptr && p.frame->effectiveSizeClass() != p.frame->maxSizeClass())
-                {
-                    const auto s = sizeClassSpec (p.frame->maxSizeClass());
-                    p.cols = s.cols; p.units = s.heightUnits;
-                }
-        self->ignoreFolds = true;   // 7.8: a click on a band must not rescale the window under the pointer
-        const int h = self->layout (width, /*apply*/ false);
-        self->ignoreFolds = false;
-        self->placed      = std::move (savedPlaced);
-        self->placedB     = std::move (savedPlacedB);
-        self->layoutModel = std::move (saved);
-        return h;
     }
 
     int Rack::layout (int width, bool apply)
@@ -1317,9 +1268,8 @@ namespace rack
             }
             y += kZoneHeaderH + kGutter;
 
-            // 7.8: a folded zone is its band - no frames, no rows. Not while the worst case is
-            // measured (maxHeight): the fit scale does not know the fold.
-            if (! ignoreFolds && isZoneFolded (zone))
+            // 7.8: a folded zone is its band - no frames, no rows.
+            if (isZoneFolded (zone))
                 continue;
 
             // --- pack this zone's frames into the cols-wide grid (row-major first-fit) ---

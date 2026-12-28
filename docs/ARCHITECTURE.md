@@ -969,9 +969,9 @@ of them). Without it the notes cut off at note-off.
 
 `SynthyEditor` = header band (SAVE/LOAD/RANDOM/RESET, preset name, spinning
 3-D title, language combo, MODULES button) + the `rack::Rack` body. Fixed
-design width **1920 px** (`kDesignW`); the height auto-fits the visible rack
-(`refitHeight()`), with a display-fit down-scale transform on small screens
-(AD-12).
+design width **1920 px** (`kDesignW`); the height follows the visible rack
+(`refitHeight()`); the whole editor carries one fixed scale as a transform
+(AD-12, Story 7.9).
 
 Where that scale has reached its floor and the rack is still too high, the
 editor stops at what the display gives and the rack rolls inside its clip
@@ -992,8 +992,7 @@ zone. The fold is the player's *wish* per zone (`foldWish`); it shows while the
 zone has a band and - INPUT only - while a keyboard device is there
 (`setInputFoldable`, polled by the editor's tick from
 `SynthyProcessor::anyKeyboardDevice`; hosted: always). It is not layout: the
-model, the state and the presets do not know it, `maxHeight()` ignores it (the
-fit scale never moves on a click), and it is persisted by the editor in
+model, the state and the presets do not know it, and it is persisted by the editor in
 Settings.json (`FoldedZones`) whenever `Rack::onFoldChanged` fires. Every path
 that can show a module measures 'newly shown in a folded zone' against a
 snapshot (`shownKeys` / `unfoldNewlyShown`) and drops the wish - except the
@@ -1004,30 +1003,30 @@ kept out of 22.23's view-hidden list, which means 'the other layer's view
 hides it'. The keys' focus has a home: the screen keyboard while it shows and
 plays, else the editor itself (`keyboardHome` in the tick).
 
-That scale comes from the worst case — `Rack::maxHeight()` — but since Story
-7.3 the worst case is every module that **may appear** (visible now, or
-visible in the descriptor defaults), not every module that exists. Revealing
-a module (a preset enabling one) only ever *adds* to the visible set, so
-preset switching still cannot make the window jump, which is what the
-measure-the-worst-case rule was introduced for; but hiding a module now gives
-its height *back*, which the old "count everything" rule never did.
+**One fixed scale (Story 7.9).** The scale is the installation's: Settings.json
+`UiScale` (0.5 .. 1.0; written by the header's `<<` / `>>` buttons in steps of
+0.6 .. 1.0) or, without one, the start value `1.2 / display scale`, clamped -
+the same physical size on every display up to the design size (0.8 at 150 %,
+1.0 at 100 %). The scale in force is `min (wish, display width / 1920)`.
+Nothing of the rack enters. It is settled at the first refit with a window on
+a display and then stands: a move to another display changes the height the
+display gives and the width cap, not the wish; a click on a scale button is
+the one thing that moves it (and, in the standalone, moves the window so the
+button stays under the pointer). Until 7.9 the scale was derived from the
+height of every module that may appear (`Rack::maxHeight`, gone), with a floor
+of 1 : 1 physical pixels - every module made visible shrank the type. A rack
+too high for the display at the fixed scale scrolls (7.7). The editor's floor
+is 640 design px, what the help panel needs.
 
-The floor is **derived, not a constant**: `1.0 / display->scale`, i.e. never
-render smaller than 1:1 in physical pixels. On a desktop at 150 % that is
-0.667 — measured as exactly the point where the rack stops being readable.
-
-Rack height is a **budget**, not something the scale can keep absorbing: it
-already sits at that floor. The MODULES panel therefore shows what the
-current selection costs (`Rack 1608 / 1929 px · scale 0.79`) so revealing a
-module is a visible trade rather than type that silently shrinks.
+The MODULES panel shows what the current selection costs against what the
+display gives at that scale (`Rack 1608 / 1531 px · scale 0.80 — scrolls`).
 
 The **[Rack](Glossary.md#rack)** owns all placement (AD-2): a proportional
 **30-column** grid (`kDefaultCols`) × rack-unit rows (`kHu = 114 px`). The
 grid went 24 → 30 with Story 7.3, hand in hand with the design width
 1520 → 1920: that keeps a column at ~53 px, so **no module changed physical
 size** — size classes are absolute column counts — while six more columns per
-row pack the rack two rows shorter (measured: 1980 → 1608 px, scale 0.65 →
-0.79). Height was the scarce dimension; width was idle. Only the full-width
+row pack the rack two rows shorter (measured: 1980 → 1608 px). Height was the scarce dimension; width was idle. Only the full-width
 modules had to follow, `W24 → W30` (MOD MATRIX, KEYBOARD).
 [Zones](Glossary.md#zone) (append-only enum, persisted by name):
 `Generators, Modulation, Processing, Visualization,
@@ -1091,7 +1090,7 @@ clicks and be draggable); a small `MarkdownRenderer` supports paragraphs,
 headings, bullets, bold/italic/code. The UI language is a global app setting
 (`ui-language.txt`).
 
-The panel **opts out of the editor's display-fit scale** so its text keeps its
+The panel **opts out of the editor's scale** so its text keeps its
 true size (at 0.65 the 14 pt body type rendered at ~9 pt). Two things follow
 from that, both easy to get wrong: JUCE transforms a component's *whole*
 bounds — position included — so the wanted position must be fed in as its
@@ -1147,7 +1146,7 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
 | AD-9 | Cross-module coupling **only** through shared APVTS |
 | AD-10 | `RackLayout` model (id/zone/position/visible) is the single source of placement truth; customization is a reorderable list panel |
 | AD-11 | Layout persistence is append-only, default-on-missing, no format bump |
-| AD-12 | Width fixed (1920 px), height auto-fits the visible rack; the display-fit scale comes from the may-appear worst case, with a floor of 1:1 physical pixels; a rack still too high at the floor scrolls (7.7) |
+| AD-12 | Width fixed (1920 px), height follows the visible rack; one fixed scale - the installation's `UiScale` or the display's start value, capped by the display's width, never derived from the rack (7.9); a rack too high at that scale scrolls (7.7) |
 | AD-13 | **Multitimbral = DAW + plugins, not a host inside JASS.** JASS plays one instrument on the keyboard — two layers since AD-16, plus the PERC box of AD-15; further voices of music are several plugin instances on several DAW tracks. The DAW is Waveform 14 (Tracktion Engine + JUCE, the same stack). In a host the MASTER module is off: mute, level and tempo belong to the DAW. The plugin line is to become a family of single-purpose sound modules (rough plan, not scheduled), named so they show their JASS origin; today **JASS** names the standalone and the VST3 plug-in (maintainer 2026-12-20) |
 
 | AD-14 | **Sequencer patterns are content, not parameters.** The STEP SEQ figure (768 × pitch/on/accent/gate) and the PERC grid (8 × 768 since Story 16.4) leave the APVTS and live in a `PatternStore` the engine reads lock-free; a host sees ~150 parameters, not ~4000. Presets, DAW state and LiveState carry the patterns as data blocks; the rack binds step knobs and grid cells to the store, not to parameters |

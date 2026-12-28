@@ -91,7 +91,7 @@ namespace EditorDriver
             setOpaque (true);
             addAndMakeVisible (content);
             content.setTopLeftPosition (0, 0);
-            setBounds (-30000, -30000, content.getWidth(), content.getHeight());
+            setBounds (-30000, -30000, content.getBoundsInParent().getWidth(), content.getBoundsInParent().getHeight());
             addToDesktop (0);
             setVisible (true);
             toFront (true);
@@ -102,8 +102,9 @@ namespace EditorDriver
         // module shown) is not cut off at the size it started with, where no click would reach it.
         void childBoundsChanged (juce::Component* child) override
         {
-            if (child != nullptr && child->getBounds().getBottomRight() != getLocalBounds().getBottomRight())
-                setSize (child->getRight(), child->getBottom());
+            // getBoundsInParent: with the editor's transform, as the standalone's window does (7.9).
+            if (child != nullptr && child->getBoundsInParent().getBottomRight() != getLocalBounds().getBottomRight())
+                setSize (child->getBoundsInParent().getRight(), child->getBoundsInParent().getBottom());
         }
 
     protected:

@@ -26,8 +26,8 @@ static constexpr const char* kControllerHelpTitle = "CONTROLLER";
 // --- Editor geometry (shared by refitHeight and the MODULES panel's budget line) -------------
 // The design width went 1520 → 1920 with Story 7.3, hand in hand with the 24 → 30 column grid:
 // together they keep the column at ~53 px, so no module changed physical size — the rack simply
-// packs two rows shorter. Height is the scarce dimension (the fit scale was at its readable floor);
-// width was idle, 1520 designed against 3413 available.
+// packs two rows shorter. Height was the scarce dimension then (a scale fitted the rack to the
+// display's height; since Story 7.9 the scale is fixed and a high rack scrolls).
 // AD-16 (Story 21.6): a parameter id for layer `pre` ("" = A, "b" = B). Only patch-module params
 // exist per layer; an instrument param (STEREO's outputMode, the sequencers, …) is the same for both.
 static juce::String lid (const juce::String& pre, const juce::String& id)
@@ -43,8 +43,8 @@ namespace EditorGeom
     constexpr int kMargin     = 12;   // getLocalBounds().reduced(12)
     constexpr double kChrome  = 90.0; // title bar + a little breathing room
 
-    // Rack height that still fits on this display at `scale`, i.e. the budget the MODULES panel
-    // reports against. Inverse of the sH computation in refitHeight.
+    // Rack height that fits on this display at `scale` - the budget the MODULES panel reports
+    // against, and where the rack begins to scroll.
     inline int affordableRackHeight (double scale, double screenH)
     {
         return (int) ((screenH - kChrome) / juce::jmax (0.01, scale)) - kBodyTop - kBodyBottom - 2 * kMargin;
@@ -78,26 +78,21 @@ namespace EditorGeom
     }
 
     // The MODULES panel's budget lines (7.3), from numbers - so the selftest reads them without
-    // opening the call-out. `needWorst` is the rack with every module that may appear (the fit scale
-    // derives from it), `needShown` the rack as it stands: where THAT is more than the display gives
-    // at the scale's floor, the rack scrolls (Story 7.7) - said as what happens, no longer as an
-    // error with the advice to hide a module.
+    // opening the call-out. Story 7.9: what the rack needs NOW against what the display gives at
+    // the editor's scale (handed in - the panel is a desktop call-out and must not work out one of
+    // its own); where it is more, the rack scrolls (7.7). The worst case over every module that
+    // may appear is gone with the scale that was derived from it.
     struct Budget { juce::String text, detail; bool over = false; };
-    inline Budget budgetText (int needWorst, int needShown, const Screen& screen, bool isDE)
+    inline Budget budgetText (int need, double scale, const Screen& screen, bool isDE)
     {
         const auto ua = screen.userBounds;
-        const double minScale = juce::jlimit (0.5, 1.0, 1.0 / juce::jmax (1.0, screen.scale));
-        const int budget = affordableRackHeight (minScale, (double) ua.getHeight());
-        const double worstH = (double) juce::jmax (1015, needWorst + kBodyTop + kBodyBottom + 2 * kMargin);
-        const double scale  = juce::jlimit (minScale, 1.0,
-                                            juce::jmin ((ua.getHeight() - kChrome) / worstH,
-                                                        ua.getWidth() / (double) kDesignW));
-        const bool over = needShown > budget;
+        const int budget = affordableRackHeight (scale, (double) ua.getHeight());
+        const bool over = need > budget;
         // Both separators must be declared UTF-8. juce::String(const char*) takes plain ASCII,
         // so the raw '·' and '—' in the English literals arrived as mojibake ("Ä") while the
         // German ones, already wrapped, were fine (maintainer 2026-08-10: "Sonderzeichen!").
         juce::String t;
-        t << "Rack " << needWorst << " / " << budget << " px"
+        t << "Rack " << need << " / " << budget << " px"
           << juce::String (juce::CharPointer_UTF8 (isDE ? " · Anzeige " : " · scale "))
           << juce::String (scale, 2);
         if (over)
@@ -118,9 +113,25 @@ void SynthyEditor::setDisplayForTest (juce::Rectangle<int> userArea, double scal
     else                    EditorGeom::screenForTest() = EditorGeom::Screen { userArea.toFloat(), scale };
 }
 
-juce::String SynthyEditor::budgetTextForTest (int needWorst, int needShown, juce::Rectangle<int> userArea, double scale, bool isDE)
+double SynthyEditor::readUiScale (const juce::String& text)
 {
-    const auto b = EditorGeom::budgetText (needWorst, needShown, { userArea.toFloat(), scale }, isDE);
+    const auto t = text.trim().replaceCharacter (',', '.');
+    if (t.isEmpty() || ! t.containsOnly ("0123456789.")) return 0.0;
+    const double v = t.getDoubleValue();
+    return v > 0.0 ? juce::jlimit (0.5, 1.0, v) : 0.0;
+}
+
+// The same physical size on every display, up to the design size: 0.8 at 150 % (the maintainer's
+// pick on the maintainer's screen), 1.0 at 100 % - a plain 0.8 there would be smaller than the
+// 0.975 physical once named as the limit of readability (2026-08-09).
+double SynthyEditor::startUiScale (double displayScale)
+{
+    return juce::jlimit (0.5, 1.0, 1.2 / juce::jmax (0.1, displayScale));
+}
+
+juce::String SynthyEditor::budgetTextForTest (int need, double editorScale, juce::Rectangle<int> userArea, double displayScale, bool isDE)
+{
+    const auto b = EditorGeom::budgetText (need, editorScale, { userArea.toFloat(), displayScale }, isDE);
     return b.text + "\n" + b.detail;
 }
 
@@ -136,8 +147,8 @@ namespace
                                private juce::Timer
     {
     public:
-        explicit RackCustomizePanel (rack::Rack& r, const juce::String& lang = "EN")
-            : rack (r), isDE (lang == "DE")
+        explicit RackCustomizePanel (rack::Rack& r, const juce::String& lang, double scale)
+            : rack (r), isDE (lang == "DE"), editorScale (scale)
         {
             rebuildRows();
             addAndMakeVisible (resetBtn);
@@ -172,9 +183,8 @@ namespace
 
         int listHeight() const { return juce::jmax (kRowH, (int) rows.size() * kRowH); }
 
-        // Story 7.3: rack height is a BUDGET, not something the fit scale can keep absorbing —
-        // it already sits at its readable floor. Show what the current selection costs, so hiding
-        // or revealing a module is a visible trade instead of type that silently gets smaller.
+        // Story 7.3 / 7.9: what the current selection costs against what the display gives at the
+        // editor's scale - beyond that the rack scrolls.
         // Returns { text, detail, overBudget } — the detail line names the DISPLAY the numbers were
         // measured on. Without it the line is a riddle when it disagrees with what one sees, and it
         // did disagree: it used to measure the primary display rather than this one.
@@ -186,7 +196,7 @@ namespace
             if (! screen.has_value())
                 return {};
             const int rackW = kDesignW - 2 * kMargin;
-            return budgetText (rack.maxHeight (rackW), rack.preferredHeight (rackW), *screen, isDE);
+            return budgetText (rack.preferredHeight (rackW), editorScale, *screen, isDE);
         }
 
         void paint (juce::Graphics& g) override
@@ -426,6 +436,7 @@ namespace
 
         rack::Rack& rack;
         const bool  isDE = false;   // budget-line language (the panel is built per language)
+        const double editorScale = 1.0;   // 7.9: the editor's scale, handed in
         std::vector<Row> rows;
         juce::TextButton resetBtn { "Reset layout" };
         juce::TextButton saveDefaultBtn { "Save as default" };
@@ -805,6 +816,20 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // It sits in the JUCE standalone's title bar, right of Options (set up once, like the audio /
     // MIDI settings beside it - maintainer 2026-12-13); added to the window below, not the header.
 
+    // Story 7.9: the scale buttons. Created before dropFocus below - they never take the keys.
+    for (auto* b : { &scaleDownBtn, &scaleUpBtn })
+    {
+        b->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
+        b->setWantsKeyboardFocus(false);
+        addAndMakeVisible(*b);
+    }
+    scaleDownBtn.onClick = [this] { stepUiScale(-1); };
+    scaleUpBtn.onClick   = [this] { stepUiScale(+1); };
+    scaleLabel.setJustificationType(juce::Justification::centred);
+    scaleLabel.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1));
+    scaleLabel.setInterceptsMouseClicks(false, false);
+    addAndMakeVisible(scaleLabel);
+
     // Story 22.11: the controller's own help page, opened beside the button it belongs to.
     controllerHelpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
     controllerHelpBtn.setTooltip("How the controller plays JASS");
@@ -1018,51 +1043,48 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
 void SynthyEditor::refitHeight()
 {
     using namespace EditorGeom;
-    // Height follows the rack's visible content so the full rack always fits without scrolling.
     const int rackW = kDesignW - 2 * kMargin;
     const int rackH = rackBody ? rackBody->preferredHeight(rackW) : 800;
-    const int designH = juce::jmax(1015, rackH + kBodyTop + kBodyBottom + 2 * kMargin);
+    // The floor is what the help panel needs (a child of the editor, clipped by it). It was 1015,
+    // the fixed canvas of the two-tower layout of 2026-06, and left black room under a low rack.
+    const int designH = juce::jmax(kMinDesignH, rackH + kBodyTop + kBodyBottom + 2 * kMargin);
 
-    // The display-fit down-scale comes from the WORST CASE — but since Story 7.3 that means every
-    // module which MAY appear (Rack::maxHeight), not every module that exists. Deriving it from
-    // what is on screen right now made the editor grow and shrink on every preset change (a preset
-    // reveals the modules it enables): visibly jumpy, which is what PR #27 fixed. Measuring the
-    // may-appear set keeps that property — revealing only ever ADDS to the visible set, so preset
-    // switching cannot oscillate — while giving the height back when the user hides a module, which
-    // the old "count everything" rule never did.
+    // Story 7.9 - ONE FIXED SCALE. The scale is the installation's (Settings.json, UiScale; the
+    // scale buttons in the header write it) or, without one, the start value of the display. It
+    // depends on nothing the rack shows. Until 7.9 it was derived from the height of every module
+    // that may appear, down to a floor of 1 : 1 physical pixels: each module made visible shrank
+    // every knob and caption and the window's width with them, and with every module shown the
+    // captions were hardly readable (maintainer 2026-12-28). That mechanism was there to keep the
+    // whole rack on the display; since Story 7.7 a rack that is too high scrolls.
     //
-    // The floor is DERIVED, not a magic number: never render smaller than 1:1 in physical pixels.
-    // On a desktop at 150 % that is 1/1.5 = 0.667 — and 0.65 is exactly where the maintainer says
-    // the rack stops being readable (2026-08-09). At 100 % it is 1.0, at 125 % it is 0.8. Below
-    // this JASS would be smaller than an unscaled UI, which is not a trade worth making.
-    //
-    // Measured on the display the WINDOW IS ON, not the primary one — those are the same thing only
-    // on a single-monitor desk. On the maintainer's (JASS on a 5120x2160 at 150 %, primary elsewhere)
-    // the scale was being derived from a screen the window had never touched.
-    //
-    // Story 7.7: where the floor is reached and the rack is still too high, the editor stops at what
-    // the display gives and the rack rolls inside its clip (RackScroller) - until then the lowest
-    // rows hung out of the screen with nothing to bring them back. Before the editor has a peer the
-    // display is the primary one (displayFor); the tick corrects it once the window is somewhere.
+    // Fixed once: settled at the first refit with a window on a display, and a move to another
+    // display leaves it (only the width cap and the height cap follow the display) - a start value
+    // that followed the display would resize the window mid-drag, and can flip between two
+    // displays at the tick's rate. Before the editor has a peer the primary display answers
+    // (displayFor); the tick settles it once the window is somewhere.
     int maxH = designH;
     if (const auto disp = EditorGeom::displayFor(getScreenBounds()))
     {
         const auto ua = disp->userBounds;        // excludes the taskbar
         lastFitDisplay = ua;                     // so the timer can spot a move to another screen
         lastFitDisplayScale = disp->scale;
-        const double minScale = juce::jlimit(0.5, 1.0, 1.0 / juce::jmax(1.0, (double) disp->scale));
-        const int worstRackH = rackBody ? rackBody->maxHeight(rackW) : rackH;
-        const int worstH = juce::jmax(1015, worstRackH + kBodyTop + kBodyBottom + 2 * kMargin);
-        const double sH = (ua.getHeight() - kChrome) / (double) worstH;
-        const double sW =  ua.getWidth()             / (double) kDesignW;
-        fitScale = juce::jlimit(minScale, 1.0, juce::jmin(sH, sW));
+        if (! uiScaleSettled)
+        {
+            const double fromFile = readUiScale(PresetIO::getSetting(kUiScaleKey));
+            uiScaleWish = fromFile > 0.0 ? fromFile : startUiScale(disp->scale);
+            uiScaleSettled = getPeer() != nullptr || EditorGeom::screenForTest().has_value();
+        }
+        // The width cap only keeps the window inside a display narrower than the design at this
+        // scale (the window's 1 px border comes on top, as it always did).
+        fitScale = juce::jmin(uiScaleWish, ua.getWidth() / (double) kDesignW);
         maxH = juce::jmax(400, (int) std::floor((ua.getHeight() - kChrome) / fitScale));
     }
     else if (fitScale <= 0.0)
-        fitScale = 1.0;
+        fitScale = uiScaleWish > 0.0 ? uiScaleWish : 1.0;
 
     setTransform(fitScale < 0.999 ? juce::AffineTransform::scale((float) fitScale)
                                   : juce::AffineTransform());
+    updateScaleButtons();   // on every refit: the tick's (another display) moves the cap too
     setSize(kDesignW, juce::jmin(designH, maxH));
     // On EVERY call: a setSize to the same capped height calls no resized(), and the rack that has
     // just gained a module would keep its old height and the bar its old range.
@@ -1084,8 +1106,86 @@ void SynthyEditor::scrollModuleIntoView(const juce::String& entryId)
         }
 }
 
+juce::Rectangle<int> SynthyEditor::helpBoundsForTest (const juce::String& moduleId)
+{
+    showModuleHelp(moduleId);
+    return helpPanel != nullptr && helpPanel->isVisible() ? helpPanel->getBoundsInParent() : juce::Rectangle<int>();
+}
+
+double SynthyEditor::nextUiScaleStep (double inForce, int dir)
+{
+    static constexpr double steps[] = { 0.6, 0.7, 0.8, 0.9, 1.0 };
+    double found = 0.0;
+    for (const double st : steps)
+    {
+        if (dir < 0 && st < inForce - 0.001) found = st;                       // the last one below
+        if (dir > 0 && st > inForce + 0.001 && found == 0.0) found = st;       // the first one above
+    }
+    return found;
+}
+
+// The readout shows the scale IN FORCE (what the eye sees, and what a click steps from) - on a
+// display narrower than the wish that is the width's, not the wish.
+void SynthyEditor::updateScaleButtons()
+{
+    const double s = fitScale > 0.0 ? fitScale : 1.0;
+    const bool tenth = std::abs(s * 10.0 - std::round(s * 10.0)) < 0.005;
+    scaleLabel.setText(juce::String(s, tenth ? 1 : 2), juce::dontSendNotification);
+    const double up = nextUiScaleStep(s, +1);
+    const bool roomUp = lastFitDisplay.getWidth() <= 0.0f || up * EditorGeom::kDesignW <= lastFitDisplay.getWidth() + 0.5;
+    scaleDownBtn.setEnabled(nextUiScaleStep(s, -1) > 0.0);
+    scaleUpBtn.setEnabled(up > 0.0 && roomUp);
+    const bool de = currentLang == "DE";
+    scaleDownBtn.setTooltip(de ? juce::String::fromUTF8("Anzeige eine Stufe kleiner (0.6 bis 1.0). Ein hohes Rack rollt.")
+                               : juce::String("One step smaller (0.6 to 1.0). A high rack scrolls."));
+    scaleUpBtn.setTooltip(de ? juce::String::fromUTF8("Anzeige eine Stufe gr\xc3\xb6\xc3\x9f" "er (0.6 bis 1.0), soweit der Bildschirm breit genug ist.")
+                             : juce::String("One step larger (0.6 to 1.0), as far as the display is wide enough."));
+}
+
+// A click is the one thing that moves the scale after it is settled. It is written to
+// Settings.json (where the file parses), applied at once, and in the standalone the window is
+// moved so that the clicked button stays under the pointer - the window grows from its top left,
+// and a button at the right end would run 165 px away with every step. In a DAW the host owns the
+// window; there the button moves.
+void SynthyEditor::stepUiScale (int dir)
+{
+    const double to = nextUiScaleStep(fitScale, dir);
+    auto& btn = dir < 0 ? scaleDownBtn : scaleUpBtn;
+    if (to <= 0.0 || ! btn.isEnabled())
+        return;
+    const auto before = btn.getScreenBounds().getCentre();
+    auto* top = getTopLevelComponent();
+    const auto topBefore = top != nullptr ? top->getScreenBounds() : juce::Rectangle<int>();
+
+    uiScaleWish = to;
+    uiScaleSettled = true;
+    PresetIO::setSetting(kUiScaleKey, juce::String(to, 1));
+    if (helpPanel) helpPanel->setVisible(false);   // it is sized for the scale it was opened at
+    refitHeight();
+
+    if (! processor.isHostedByDaw() && top != nullptr && top != this && top->isOnDesktop())
+    {
+        const auto after = btn.getScreenBounds().getCentre();
+        auto b = top->getScreenBounds().translated(before.x - after.x, before.y - after.y);
+        // A window that stood wholly on its display stays on it (and so on the display its width
+        // cap came from); the title bar never leaves the top.
+        if (const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect(topBefore))
+        {
+            const auto ua = d->userBounds.toNearestInt();
+            if (ua.contains(topBefore))
+            {
+                if (b.getWidth() <= ua.getWidth())
+                    b.setX(juce::jlimit(ua.getX(), ua.getRight() - b.getWidth(), b.getX()));
+                b.setY(juce::jmax(ua.getY(), b.getY()));
+            }
+        }
+        top->setTopLeftPosition(b.getPosition());
+    }
+}
+
 void SynthyEditor::updateModulesButton()
 {
+    updateScaleButtons();   // its tooltips follow the language too
     modulesBtn.setTooltip(currentLang == "DE"
         ? juce::String::fromUTF8("Module ein- und ausblenden. Doppelklick: blendet alle ausgeschalteten Module aus.")
         : juce::String("Show and hide modules. Double-click: hides every module that is switched off."));
@@ -1096,7 +1196,7 @@ void SynthyEditor::showModulesMenu()
     if (! rackBody) return;
     // The reorderable customization list (Story 4.2) in a call-out anchored to the button.
     // Parent = nullptr (desktop) so the editor's auto-fit transform doesn't skew mouse coords.
-    auto panel = std::make_unique<RackCustomizePanel>(*rackBody, currentLang);
+    auto panel = std::make_unique<RackCustomizePanel>(*rackBody, currentLang, fitScale > 0.0 ? fitScale : 1.0);
 
     // NOT CallOutBox::launchAsynchronously: its private callback runs a 200 ms timer that dismisses
     // the box as soon as JASS is no longer the foreground process (juce_CallOutBox.cpp ~line 78).
@@ -1287,14 +1387,13 @@ void SynthyEditor::timerCallback()
         }
     }
 
-    // Dragged onto another monitor? Re-fit. Moving a window changes no bounds we already watch, so
-    // without this the rack keeps the previous screen's scale — on a desk that mixes a 5120x2160 at
-    // 150 % with a smaller display, that is the difference between fitting and being cut off. The
-    // check itself is two comparisons; refitHeight (which re-measures the rack) runs only on a
-    // real change.
+    // Dragged onto another monitor? Re-fit: the height the display gives (and the width cap) are
+    // that display's; the scale itself stands (7.9). Moving a window changes no bounds we already
+    // watch. The check is two comparisons; refitHeight runs only on a real change - and once to
+    // settle the scale when the window has arrived on its display.
     if (lastFitDisplayScale > 0.0)
         if (const auto disp = EditorGeom::displayFor (getScreenBounds()))
-            if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale)
+            if (disp->userBounds != lastFitDisplay || disp->scale != lastFitDisplayScale || (! uiScaleSettled && getPeer() != nullptr))
                 refitHeight();
 
     const double ratioA = processor.getNoteRatio (false), ratioB = processor.getNoteRatio (true);
@@ -3166,6 +3265,13 @@ void SynthyEditor::resized()
     if (! processor.isHostedByDaw())
     {
         controllerHelpBtn.setBounds(headerRow.removeFromRight(24).reduced(0, 20));
+    }
+    // 7.9: << 0.8 >> left of them. Wide enough for '0.96'.
+    {
+        auto sc = headerRow.removeFromRight(116).reduced(4, 20);
+        scaleDownBtn.setBounds(sc.removeFromLeft(32));
+        scaleUpBtn.setBounds(sc.removeFromRight(32));
+        scaleLabel.setBounds(sc);
     }
     // Left cluster: the file buttons (SAVE/LOAD/DELETE on top, RANDOM/RESET below) AND the
     // current-preset name belong together (the preset name is about what was loaded/saved).

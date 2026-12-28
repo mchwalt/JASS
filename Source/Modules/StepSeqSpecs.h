@@ -39,10 +39,9 @@ namespace Modules
         m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W28U7;   // 16.2: two rows of 24 steps, 27 cells per row
         // Visible by default (maintainer 2026-08-11), overriding the "special-purpose modules stay
         // hidden until used" rule this shipped with. It is a deliberate trade, made with the price
-        // on the table: a factory-VISIBLE module always counts towards the may-appear worst case
-        // (Rack::maxHeight), so the display-fit scale must accommodate it whether or not it is on
-        // screen — the whole rack draws about a fifth smaller than it would with STEP SEQ and PERC
-        // hidden. Story 7.4 bought most of that back by shortening the two-row modules.
+        // on the table: until Story 7.9 a factory-VISIBLE module counted towards the worst case the
+        // window's scale was derived from, and the whole rack drew about a fifth smaller for it.
+        // The scale is fixed since 7.9; that price is gone.
         m.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set (maintainer 2026-10-03)
         // Story 21.8: a PATCH module — each layer has its own STEP SEQ, which plays that layer (the
         // layer is the target). Layer A keeps these ids, layer B gets them with the "b" prefix.

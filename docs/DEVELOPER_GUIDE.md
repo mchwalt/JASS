@@ -442,13 +442,15 @@ suppresses the migration.
 | Right-click on the title: version info, preset-format info, 3-D animation toggle | `title-anim.txt` |
 | MODULES panel: show/hide, reorder, zone move, L/R alignment, Reset layout | [`rackLayout`](Glossary.md#racklayout) property on [`apvts.state`](Glossary.md#apvts) → LiveState/preset `RackLayout` |
 | F1–F12 preset bank (single = load, double = assign) | `PresetBanks.json` |
+| Scale buttons `<<` `>>` (header) | `Settings.json` (`UiScale`) |
 | Audio/MIDI settings (standalone "Options" button — JUCE dialog): output device, sample rate, buffer, **MIDI input devices** | `JASS.settings` |
 
-Window size is *not* user-configurable: width fixed 1920 px, height auto-fits
-the visible rack, auto-downscale on small displays — with a floor of 1:1
-physical pixels (`1.0 / display->scale`), because below that the rack stops
-being readable. Rack height is therefore a budget; the MODULES panel shows
-what the current module selection costs against it.
+The window's size follows from two things: the scale (header `<<` / `>>`,
+0.6 .. 1.0, Settings.json `UiScale`; without it a start value from the
+display's scale) and the visible rack's height. Width is 1920 design px times
+the scale; a rack too high for the display scrolls. The scale never depends
+on what the rack shows (Story 7.9). The MODULES panel shows what the current
+selection costs against the display's room.
 
 ### 7.3 Test-reset
 
@@ -903,7 +905,7 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
 | Constant | Value | Location |
 |---|---|---|
 | `kDesignW` (fixed width) | 1920 px | `UI/PluginEditor.cpp` |
-| Auto-fit scale clamp | 0.5…1.0 | `UI/PluginEditor.cpp` |
+| UI scale (`UiScale`) | 0.5…1.0, buttons 0.6…1.0 | `UI/PluginEditor.cpp` |
 | `Rack::kDefaultCols` / `kHu` / `kGutter` | 30 / 114 px / 10 | `UI/rack/Rack.h` |
 | `kZoneHeaderH` / `kZoneLabelW` | 28 / 172 | `UI/rack/Rack.h` |
 | `KnobSize::Small` (the standard knob) | 46 px | `UI/SynthySlider.h` |

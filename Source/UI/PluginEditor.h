@@ -404,7 +404,23 @@ public:
     RackScroller* rackScrollerForTest() noexcept { return rackScroller.get(); }
     double fitScaleForTest() const noexcept { return fitScale; }
     static void setDisplayForTest (juce::Rectangle<int> userArea, double scale);
-    static juce::String budgetTextForTest (int needWorst, int needShown, juce::Rectangle<int> userArea, double scale, bool isDE);
+    static juce::String budgetTextForTest (int need, double editorScale, juce::Rectangle<int> userArea, double displayScale, bool isDE);
+    // Story 7.9: the editor's floor (design px) - what the help panel, a child of the editor, needs.
+    static constexpr int kMinDesignH = 640;
+    // UiScale as it stands in Settings.json: a number or a string, a decimal comma allowed;
+    // clamped to 0.5 .. 1.0; 0 = missing or no number. And a display's start value.
+    static double readUiScale (const juce::String& text);
+    static double startUiScale (double displayScale);
+    // The step below (dir < 0) / above the scale in force; 0 where there is none.
+    static double nextUiScaleStep (double inForce, int dir);
+    juce::String scaleReadoutForTest() const { return scaleLabel.getText(); }
+    // The header row's controls (not the wordmark behind them), and a module's help as it opens.
+    std::vector<juce::Component*> headerControlsForTest()
+    {
+        return { &saveBtn, &loadBtn, &deleteBtn, &randomBtn, &resetBtn, &presetNameLabel, &scaleDownBtn, &scaleLabel, &scaleUpBtn,
+                 &controllerHelpBtn, &langBox, &modulesBtn };
+    }
+    juce::Rectangle<int> helpBoundsForTest (const juce::String& moduleId);
     // ...and STEP SEQ's own tick (the end of writing when the module is switched) and whether a
     // layer's STEP SEQ is the one on screen.
     void stepSeqTickForTest() { stepSeqPort.view.tick(); }
@@ -442,7 +458,14 @@ private:
     void updateModulesButton();                  // the tooltip names the double-click
     void showModulesMenu();
     void refitHeight();   // recompute window height from the rack's visible content (AD-12)
-    double fitScale = 0.0;   // the ONE display-fit scale (0 = not computed yet); see refitHeight()
+    double fitScale = 0.0;   // the ONE scale of the editor (0 = not computed yet); see refitHeight()
+    // Story 7.9: the scale the installation wants - Settings.json's UiScale, or the start value of
+    // the display the editor first stood on. It depends on nothing the rack shows, and once it
+    // is settled a move to another display does not change it; fitScale is this, capped by the
+    // display's width.
+    double uiScaleWish = 0.0;
+    bool   uiScaleSettled = false;
+    static constexpr const char* kUiScaleKey = "UiScale";   // Settings.json
     // The screen the current fit was measured on. Dragging the window to a monitor of a different
     // size or scaling has to re-fit — nothing else triggers refitHeight() when only the position
     // changes, and the window would keep the other screen's scale.
@@ -610,6 +633,12 @@ private:
     // Story 22.11: a small "?" beside KEYS opens the controller help page
     // (Resources/<LANG>/controller.md) in the shared HelpPanel. Shown wherever KEYS is.
     juce::TextButton controllerHelpBtn { "?" };
+    // Story 7.9: the scale buttons, header row at the right - one step of 0.6 .. 1.0 down / up,
+    // the scale in force between them.
+    juce::TextButton scaleDownBtn { "<<" }, scaleUpBtn { ">>" };
+    juce::Label scaleLabel;
+    void stepUiScale (int dir);
+    void updateScaleButtons();
     bool keyboardChannelsSet = false;   // the on-screen keyboard shows the device carriers (standalone)
     void showControllerHelp();
     // Story 22.5: the knobs follow the selected module. The processor owns the selection; the

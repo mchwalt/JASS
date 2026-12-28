@@ -4720,7 +4720,7 @@ namespace
                         e.tick();
                         if (! fold->getToggleState())
                             scan.add (LayoutScan::Geometry, s.frame->moduleTitle() + "|fold", "a click on its fold does not unfold it", viewNames[view]);
-                        if (const int h = e.editor->getHeight(); h != juce::jmax (1015, e.rack().preferredHeight (e.rack().getWidth()) + 96))
+                        if (const int h = e.editor->getHeight(); h != juce::jmax (SynthyEditor::kMinDesignH, e.rack().preferredHeight (e.rack().getWidth()) + 96))
                             scan.add (LayoutScan::Zones, s.frame->moduleTitle() + "|window", "unfolding it leaves the window at " + juce::String (h) + " px (it was " + juce::String (windowH)
                                       + ", the rack needs " + juce::String (e.rack().preferredHeight (e.rack().getWidth()) + 96) + ")", viewNames[view]);
                         windowH = e.editor->getHeight();
@@ -5000,14 +5000,14 @@ namespace
             auto* clip = e.editor->rackScrollerForTest();
             const int want = e.rack().preferredHeight (rackW);
             const bool ok = clip != nullptr && ! clip->barShown() && ! clip->scrolls() && clip->offset() == 0
-                         && e.editor->getHeight() == juce::jmax (1015, want + 96)
+                         && e.editor->getHeight() == juce::jmax (SynthyEditor::kMinDesignH, want + 96)
                          && clip->getBounds() == juce::Rectangle<int> (12, 84, rackW + 12, e.editor->getHeight() - 96)
                          && e.rack().getBounds() == juce::Rectangle<int> (0, 0, rackW, juce::jmax (want, clip->getHeight()));
             expect (ok, (juce::String ("a rack that fits: the editor is as high as its rack (") + juce::String (e.editor->getHeight()) + " for a rack of "
                          + juce::String (want) + "), the rack at 12 / 84 and 1896 wide, no bar, nothing rolled").toRawUTF8());
         }
         {
-            // The maintainer's display: 2560 x 1392 usable at 150 % - the scale's floor is 0.667.
+            // The maintainer's display: 2560 x 1392 usable at 150 % - the start value there is 0.8 (7.9).
             const juce::Rectangle<int> screen { 0, 0, 2560, 1392 };
             RigDisplay small (screen, 1.5);
             const auto minilab = shippedProfile ("MiniLab 3");
@@ -5030,7 +5030,7 @@ namespace
             clip->setOffset (1 << 20);
             const bool atEnd = clip->offset() == clip->maxOffset() && keyboard != nullptr && keyboard->isShowing()
                             && keyboard->getBottom() - clip->offset() <= clip->getHeight() && e.inSight (*keyboard);
-            const bool capped = std::abs (scale - 1.0 / 1.5) < 0.001 && onScreen <= screen.getHeight() - 90.0 + 0.5
+            const bool capped = std::abs (scale - 0.8) < 0.001 && onScreen <= screen.getHeight() - 90.0 + 0.5
                              && clip->barShown() && clip->maxOffset() == want - clip->getHeight() && e.rack().getHeight() == want
                              && e.rack().getWidth() == rackW;
             expect (capped && atEnd && topBefore == topRow(),
@@ -5205,14 +5205,212 @@ namespace
         {
             // The MODULES panel's budget lines, from numbers.
             const juce::Rectangle<int> screen { 0, 0, 2560, 1392 };
-            const auto over = SynthyEditor::budgetTextForTest (2572, 2572, screen, 1.5, false);
-            const auto overDE = SynthyEditor::budgetTextForTest (2572, 2572, screen, 1.5, true);
-            const auto worstOnly = SynthyEditor::budgetTextForTest (2572, 1500, screen, 1.5, false);
-            const auto fits = SynthyEditor::budgetTextForTest (1500, 1500, screen, 1.5, false);
+            const auto over = SynthyEditor::budgetTextForTest (2572, 0.8, screen, 1.5, false);
+            const auto overDE = SynthyEditor::budgetTextForTest (2572, 0.8, screen, 1.5, true);
+            const auto fits = SynthyEditor::budgetTextForTest (1500, 0.8, screen, 1.5, false);
+            const auto fitsSmaller = SynthyEditor::budgetTextForTest (1700, 0.7, screen, 1.5, false);   // 1764 px of room at 0.7
             expect (over.contains ("scrolls") && ! over.contains ("over budget") && ! over.contains ("hide a module") && overDE.contains ("rollt")
-                        && ! worstOnly.contains ("scrolls") && ! fits.contains ("scrolls") && over.contains ("Rack 2572 / 1857 px"),
-                    (juce::String ("the budget line says 'scrolls' / 'rollt' where the rack as shown is too high, and nothing where it fits: ")
+                        && ! fits.contains ("scrolls") && ! fitsSmaller.contains ("scrolls") && over.contains ("Rack 2572 / 1531 px") && over.contains ("0.80"),
+                    (juce::String ("the budget line sets the rack as shown against the display's room at the editor's scale, says 'scrolls' / 'rollt' where it is more, and nothing where it fits: ")
                      + over.replace ("\n", " | ")).toRawUTF8());
+        }
+    }
+
+    // Story 7.9: one fixed scale - the installation's, never the rack's.
+    void editorScaleChecks()
+    {
+        using namespace Parameters;
+        using Zone = rack::Rack::Zone;
+        std::cout << "One fixed scale (7.9)" << std::endl;
+        const int rackW = 1896;
+        const juce::Rectangle<int> lowScreen { 0, 0, 2560, 1392 };
+        auto settle = [] (EditorRig& e) { EditorDriver::pump (60); e.tick(); e.tick(); };
+        auto is = [] (double a, double b) { return std::abs (a - b) < 0.0005; };
+        auto file = [] { return PresetIO::settingsFile(); };
+        auto key = [] { return PresetIO::getSetting ("UiScale"); };
+
+        // The key's forms and the start values, from numbers.
+        {
+            auto rd = [] (const char* t) { return SynthyEditor::readUiScale (t); };
+            const bool forms = is (rd ("0.8"), 0.8) && is (rd ("0,8"), 0.8) && is (rd (" 0.65 "), 0.65) && is (rd ("1.0"), 1.0) && is (rd ("0.2"), 0.5) && is (rd ("3"), 1.0)
+                            && rd ("") == 0.0 && rd ("big") == 0.0 && rd ("0") == 0.0 && rd ("-1") == 0.0;
+            auto st = [] (double d) { return SynthyEditor::startUiScale (d); };
+            const bool starts = is (st (1.0), 1.0) && is (st (1.25), 0.96) && is (st (1.5), 0.8) && is (st (2.0), 0.6) && is (st (2.5), 0.5);
+            expect (forms && starts, "UiScale reads as 0.8 from '0.8' and '0,8', is clamped to 0.5 .. 1.0, and is missing where it is no number; the start value is 1.0 / 0.96 / 0.8 / 0.6 / 0.5 at 100 / 125 / 150 / 200 / 250 %");
+        }
+
+        // The scale and the width do not know what the rack shows.
+        {
+            RigDisplay low (lowScreen, 1.5);
+            EditorRig e;
+            settle (e);
+            juce::StringArray moved;
+            auto same = [&] (const char* what) { if (! is (e.editor->fitScaleForTest(), 0.8) || e.editor->getWidth() != 1920) moved.add (what); };
+            same ("the default rack");
+            const int defaultRack = e.rack().preferredHeight (rackW);
+            auto* clip = e.editor->rackScrollerForTest();
+            const int roll0 = clip != nullptr ? clip->maxOffset() : -1;
+            for (auto z : e.rack().zones()) e.rack().setZoneVisible (z, true);
+            settle (e); same ("every module shown");
+            const int fullRack = e.rack().preferredHeight (rackW);
+            for (const float focus : { 1.0f, 2.0f, 0.0f }) { setParam (e.p(), ID::layerFocus, focus); settle (e); same ("a view switch"); }
+            e.rack().setZoneFolded (Zone::Generators, true); settle (e); same ("a zone folded");
+            e.rack().setZoneFolded (Zone::Generators, false); settle (e);
+            e.click (e.ownButton ("RESET")); settle (e); same ("RESET");
+            e.editor->hideInactiveModules(); settle (e); same ("the double-click on MODULES");
+            const int tidyRack = e.rack().preferredHeight (rackW);
+            expect (moved.isEmpty() && key().isEmpty() && ! PresetIO::hasSetting ("UiScale"),
+                    (juce::String ("on 2560 x 1392 at 150 % the scale is 0.8 and the editor 1920 wide with the default rack (") + juce::String (defaultRack) + " px of 1531, "
+                     + (roll0 > 0 ? juce::String (roll0) + " to roll" : juce::String ("fits")) + "), every module shown (" + juce::String (fullRack) + "), in A / B / A+B, a zone folded, after RESET and after the double-click on MODULES ("
+                     + juce::String (tidyRack) + ")" + (moved.isEmpty() ? juce::String() : " (FAILED: " + moved.joinIntoString (", ") + ")") + "; JASS writes no UiScale by itself").toRawUTF8());
+        }
+
+        // Settings.json: the forms, the key kept, read once; a file that does not parse is left alone.
+        {
+            EditorRig e;   // roomy display at 100 %: the start value is 1.0
+            const bool start = is (e.editor->fitScaleForTest(), 1.0);
+            file().replaceWithText ("{\"UiScale\": \"0,8\"}");
+            e.rebuildEditor();
+            const bool comma = is (e.editor->fitScaleForTest(), 0.8);
+            file().replaceWithText ("{\"UiScale\": 0.7}");
+            e.rebuildEditor();
+            const bool bare = is (e.editor->fitScaleForTest(), 0.7);
+            e.rack().setZoneFolded (Zone::Processing, true); settle (e);            // another setting is written
+            const bool kept = is (SynthyEditor::readUiScale (key()), 0.7) && PresetIO::getSetting ("FoldedZones").isNotEmpty();
+            file().replaceWithText ("{\"UiScale\": \"0.9\"}");
+            settle (e);
+            const bool once = is (e.editor->fitScaleForTest(), 0.7);
+            file().replaceWithText ("{\"UiScale\": \"3\"}");
+            e.rebuildEditor();
+            const bool clamped = is (e.editor->fitScaleForTest(), 1.0);
+            expect (start && comma && bare && kept && once && clamped,
+                    (juce::String ("Settings.json: without the key the start value") + (start ? "" : " (FAILED)") + ", '0,8' as a string" + (comma ? "" : " (FAILED)") + " and 0.7 as a number are taken"
+                     + (bare ? "" : " (FAILED)") + ", the key survives the write of another setting" + (kept ? "" : " (FAILED)") + ", a change of the file under a running editor is not read"
+                     + (once ? "" : " (FAILED)") + ", 3 is clamped to 1.0" + (clamped ? "" : " (FAILED)")).toRawUTF8());
+
+            const juce::String broken = "{\"UiScale\": 0,8, \"Keyboards\": \"mine\"}";
+            file().replaceWithText (broken);
+            e.rebuildEditor();
+            const bool startAgain = is (e.editor->fitScaleForTest(), 1.0);
+            e.rack().setZoneFolded (Zone::Modulation, true); settle (e);
+            e.click (e.ownButton ("<<")); settle (e);
+            const bool applied = is (e.editor->fitScaleForTest(), 0.9);
+            e.rebuildEditor();
+            expect (startAgain && applied && file().loadFileAsString() == broken,
+                    "a Settings.json that does not parse (a bare 0,8) is left as it is by a fold, a click on << and a rebuilt editor; the editor starts with the start value and the click holds for the run");
+            file().deleteFile();
+        }
+
+        // The display: the width caps the scale; a move leaves the scale and takes the cap along.
+        {
+            RigDisplay narrow ({ 0, 0, 1500, 3000 }, 1.0);
+            EditorRig e;
+            const bool capped = is (e.editor->fitScaleForTest(), 1500.0 / 1920.0) && e.editor->scaleReadoutForTest() == "0.78";
+            auto* up = e.ownButton (">>");
+            const bool upOff = up != nullptr && ! up->isEnabled();
+            SynthyEditor::setDisplayForTest (RigDisplay::roomy(), 1.0);
+            settle (e);
+            const bool back = is (e.editor->fitScaleForTest(), 1.0) && e.editor->scaleReadoutForTest() == "1.0";
+            expect (capped && upOff && back, (juce::String ("a display 1500 wide: the scale is the width's (0.78 in the readout)") + (capped ? "" : " (FAILED)") + " and >> is off" + (upOff ? "" : " (FAILED)")
+                                              + "; moved to a wide display the wish (1.0) is back" + (back ? "" : " (FAILED)")).toRawUTF8());
+        }
+        {
+            RigDisplay low (lowScreen, 1.5);
+            EditorRig e;
+            for (auto z : e.rack().zones()) e.rack().setZoneVisible (z, true);
+            settle (e);
+            const int h0 = e.editor->getHeight();
+            SynthyEditor::setDisplayForTest (RigDisplay::roomy(), 1.0);
+            settle (e);
+            expect (is (e.editor->fitScaleForTest(), 0.8) && e.editor->getHeight() > h0 && ! e.editor->rackScrollerForTest()->scrolls(),
+                    (juce::String ("moved from 150 % to a roomy display at 100 %: the scale stands at 0.8 (the start value there would be 1.0), the height the display gives follows (")
+                     + juce::String (h0) + " -> " + juce::String (e.editor->getHeight()) + ")").toRawUTF8());
+        }
+
+        // The floor: a low rack leaves no room; the help opens inside the lowest editor.
+        {
+            EditorRig e;
+            e.rack().setModuleVisible ("spectrum", false); e.rack().setModuleVisible ("oscilloscope", false);
+            settle (e);
+            if (e.rack().preferredHeight (rackW) + 96 >= 1015) { e.rack().setZoneFolded (Zone::Processing, true); settle (e); }
+            const int lowRack = e.rack().preferredHeight (rackW);
+            const bool tight = lowRack + 96 < 1015 && lowRack + 96 > SynthyEditor::kMinDesignH && e.editor->getHeight() == lowRack + 96;
+            for (auto z : e.rack().zones()) e.rack().setZoneFolded (z, true);
+            settle (e);
+            const bool floor = e.editor->getHeight() == SynthyEditor::kMinDesignH;
+            juce::StringArray out;
+            for (const double sc : { 1.0, 0.5 })
+            {
+                file().replaceWithText ("{\"UiScale\": \"" + juce::String (sc, 1) + "\", \"FoldedZones\": \"" + PresetIO::getSetting ("FoldedZones") + "\"}");
+                e.rebuildEditor(); settle (e);
+                const auto help = e.editor->helpBoundsForTest ("keyboard");
+                if (! is (e.editor->fitScaleForTest(), sc) || help.isEmpty() || ! e.editor->getLocalBounds().contains (help))
+                    out.add (juce::String (sc, 1) + ": " + help.toString() + " in " + e.editor->getLocalBounds().toString());
+            }
+            expect (tight && floor && out.isEmpty(),
+                    (juce::String ("a rack of ") + juce::String (lowRack) + " px: the editor is as high as it needs (" + juce::String (lowRack + 96) + ", the floor was 1015)" + (tight ? "" : " (FAILED)")
+                     + "; every zone folded: " + juce::String (SynthyEditor::kMinDesignH) + (floor ? "" : " (FAILED)") + ", and KEYBOARD's help opens inside it at the scales 1.0 and 0.5"
+                     + (out.isEmpty() ? juce::String() : " (FAILED: " + out.joinIntoString ("; ") + ")")).toRawUTF8());
+            file().deleteFile();
+        }
+
+        // The scale buttons.
+        {
+            RigDisplay low (lowScreen, 1.5);
+            EditorRig e;
+            settle (e);
+            juce::StringArray wrong;
+            auto at = [&] (double want, const char* readout, const char* what)
+            {
+                settle (e);
+                const int winW = e.editor->getTopLevelComponent()->getWidth();
+                if (! is (e.editor->fitScaleForTest(), want) || e.editor->scaleReadoutForTest() != readout || ! is (SynthyEditor::readUiScale (key()), want)
+                    || std::abs (winW - 1920.0 * want) > 1.5)
+                    wrong.add (juce::String (what) + ": scale " + juce::String (e.editor->fitScaleForTest(), 3) + ", readout " + e.editor->scaleReadoutForTest() + ", file '" + key() + "', window " + juce::String (winW));
+            };
+            auto* up = e.ownButton (">>"); auto* down = e.ownButton ("<<");
+            if (up == nullptr || down == nullptr) { expect (false, "7.9: the scale buttons are in the header"); return; }
+            const bool start = e.editor->scaleReadoutForTest() == "0.8" && key().isEmpty() && up->isEnabled() && down->isEnabled();
+            e.click (up); at (0.9, "0.9", ">> from 0.8");
+            e.click (up); at (1.0, "1.0", ">> from 0.9");
+            const bool upEnds = ! up->isEnabled();
+            e.click (up); at (1.0, "1.0", ">> at 1.0");
+            for (const auto& [want, text] : std::vector<std::pair<double, const char*>> { { 0.9, "0.9" }, { 0.8, "0.8" }, { 0.7, "0.7" }, { 0.6, "0.6" } })
+            { e.click (down); at (want, text, "<<"); }
+            const bool downEnds = ! down->isEnabled();
+            e.click (down); at (0.6, "0.6", "<< at 0.6");
+            e.rebuildEditor();
+            at (0.6, "0.6", "an editor built anew");
+            // No two of the header's controls on top of each other, all inside the header row.
+            juce::StringArray lay;
+            const auto controls = e.editor->headerControlsForTest();
+            const juce::Rectangle<int> header (12, 12, 1896, 64);
+            for (size_t i = 0; i < controls.size(); ++i)
+            {
+                if (! controls[i]->isVisible()) continue;
+                if (! header.contains (controls[i]->getBounds())) lay.add ("outside: " + controls[i]->getBounds().toString());
+                for (size_t j = i + 1; j < controls.size(); ++j)
+                    if (controls[j]->isVisible() && controls[i]->getBounds().intersects (controls[j]->getBounds()))
+                        lay.add (controls[i]->getBounds().toString() + " on " + controls[j]->getBounds().toString());
+            }
+            const bool tips = e.ownButton ("<<")->getTooltip().isNotEmpty() && e.ownButton (">>")->getTooltip().isNotEmpty() && ! e.ownButton ("<<")->getWantsKeyboardFocus();
+            file().deleteFile();
+            expect (start && upEnds && downEnds && wrong.isEmpty() && lay.isEmpty() && tips,
+                    (juce::String ("the scale buttons: >> goes 0.8 - 0.9 - 1.0 and is then off, << down to 0.6 and is then off; each click moves the scale, the readout, the window's width and Settings.json at once, and an editor built anew comes up with it")
+                     + (wrong.isEmpty() ? juce::String() : " (FAILED: " + wrong.joinIntoString ("; ") + ")") + "; the header's controls lie inside the row and none on another"
+                     + (lay.isEmpty() ? juce::String() : " (FAILED: " + lay.joinIntoString ("; ") + ")")).toRawUTF8());
+        }
+        {
+            RigDisplay wide ({ 0, 0, 3000, 2400 }, 1.25);   // start value 0.96
+            EditorRig e;
+            const bool start = is (e.editor->fitScaleForTest(), 0.96) && e.editor->scaleReadoutForTest() == "0.96";
+            e.click (e.ownButton ("<<")); settle (e);
+            const bool down = is (e.editor->fitScaleForTest(), 0.9);
+            file().deleteFile();
+            e.rebuildEditor();
+            e.click (e.ownButton (">>")); settle (e);
+            expect (start && down && is (e.editor->fitScaleForTest(), 1.0), "from a start value of 0.96 (125 %) << gives 0.9 and >> gives 1.0");
+            file().deleteFile();
         }
     }
 
@@ -5287,7 +5485,6 @@ namespace
             juce::StringArray wrong;
             const auto p0 = params (e);
             const auto l0 = layoutProp (e);
-            const int max0 = e.rack().maxHeight (rackW);
             const double scale0 = e.editor->fitScaleForTest();
             for (size_t i = 0; i < zones.size(); ++i)
             {
@@ -5321,7 +5518,7 @@ namespace
                 if (! bandsOk)                                         wrong.add (name + ": the bands below do not move up by the zone's rows (" + juce::String (drop) + ")");
                 if (e.rack().preferredHeight (rackW) != h0 - drop)     wrong.add (name + ": the height does not drop by the zone's rows");
                 if (anyShowing (e, z) || ! e.rack().isZoneFolded (z))  wrong.add (name + ": a frame of the folded zone shows");
-                if (e.rack().maxHeight (rackW) != max0 || e.editor->fitScaleForTest() != scale0) wrong.add (name + ": the worst case or the scale moved");
+                if (e.editor->fitScaleForTest() != scale0 || e.editor->getWidth() != 1920) wrong.add (name + ": the scale or the width moved");
                 if (params (e) != p0 || layoutProp (e) != l0)          wrong.add (name + ": a parameter or the layout changed");
                 if (setting() != name)                                 wrong.add (name + ": Settings.json says '" + setting() + "'");
                 if (! countFits (false) || ! countFits (true))         wrong.add (name + ": the count on the folded band");
@@ -5552,7 +5749,7 @@ namespace
                 if (shownHere == 0 && e.rack().zoneFoldButton (z) != nullptr && e.rack().zoneFoldButton (z)->isShowing() && ! e.rack().isZoneFolded (z))
                     emptyOpen.add (rack::Rack::zoneName (z));
             }
-            const bool refit = e.editor->getHeight() == juce::jmax (1015, e.rack().preferredHeight (rackW) + 96);
+            const bool refit = e.editor->getHeight() == juce::jmax (SynthyEditor::kMinDesignH, e.rack().preferredHeight (rackW) + 96);
             juce::StringArray wrong;
             int hidden = 0;
             for (auto z : e.rack().zones())
@@ -5576,7 +5773,7 @@ namespace
         // A zone is as high as what it shows, and the window is as high as the rack - no room under KEYBOARD.
         {
             EditorRig e;
-            auto need = [&e, rackW] { return juce::jmax (1015, e.rack().preferredHeight (rackW) + 96); };
+            auto need = [&e, rackW] { return juce::jmax (SynthyEditor::kMinDesignH, e.rack().preferredHeight (rackW) + 96); };
             for (auto z : e.rack().zones()) e.rack().setZoneVisible (z, true);
             settle (e);
             // Tight: every band follows the lowest frame of the zone above it by one gutter.
@@ -14266,6 +14463,7 @@ int main (int argc, char* argv[])
         editorControllerChecks();
         editorScrollChecks();
         editorFoldChecks();
+        editorScaleChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

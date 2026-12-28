@@ -270,7 +270,6 @@ namespace rack
         // The editor derives its ONE display-fit scale from this (AD-12), so revealing modules
         // — e.g. loading a preset that enables more of them — never resizes the window.
         // Pure measurement: the layout model is restored before returning.
-        int maxHeight (int width) const;
 
         // Does this module only draw (see ModuleDescriptor::visualOnly)? Such a module may be
         // hidden for good: it is exempt from the worst-case measurement and from auto-reveal.
@@ -460,7 +459,6 @@ namespace rack
         // 7.8
         std::set<Zone> foldWish;                   // the zones the player folded
         bool inputFoldable = true;                 // INPUT's wish shows only with a keyboard device
-        bool ignoreFolds   = false;                // maxHeight: the fit scale does not know the fold
         bool german        = false;
         // What is shown, per layer and zone - 'newly shown in a folded zone' is measured against it.
         std::set<juce::String> shownKeys() const;
