@@ -4,6 +4,8 @@
 // CHORUS. Values verbatim from Parameters.h.
 namespace Modules
 {
+    void bindChorus (rack::ModuleDescriptor&, ModuleHost&);   // ChorusBind.h
+
     inline ModuleSpec chorus()
     {
         ModuleSpec m;
@@ -21,6 +23,7 @@ namespace Modules
             { "chorusType",  "Type",    "TYPE",  ParamSpec::Kind::Choice, {}, 1.0f, { "Chorus", "Ensemble" } },
         };
         m.params.back().absentInFile = 0.0f;
+        m.bind = &bindChorus;   // each TYPE keeps its own RATE, DEPTH and MIX
         m.bodyOrder = { "chorusType", "chorusRate", "chorusDepth", "chorusMix" };   // TYPE first, as on PHASER and FILTER
         return m;
     }

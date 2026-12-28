@@ -19,9 +19,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   string sound, which is why strings need no module of their own. All notes of a layer move through
   ONE ensemble (the effect runs per voice, so the voices take the layer's phase at note-on): a chord
   swirls together instead of each note at its own point of the cycle.
-  - **MIX stays where it stands when TYPE is switched** (0.5 by default: half dry, half ensemble -
-    the softer of the listening files). All the way up it is the string machine alone. A TYPE that
-    moved MIX by itself was built and taken out again the same evening on the maintainer's word.
+  - **Each TYPE keeps its own RATE, DEPTH and MIX.** The two do not sound alike at the same
+    settings - an Ensemble's settings can make a cruel Chorus - so picking a type puts the other
+    one's three values away and brings back what the picked type had last (the factory setting the
+    first time, and after a preset load). A pick by hand or controller only; a preset, a DAW's
+    automation and RESET are snapshots. A preset stores the playing type's values.
   - **TYPE Chorus is bit for bit the chorus as it was**: every shipped and local preset renders
     sample-identical before and after (null test, 38 presets).
   - **The Ensemble is the default** for a new sound (RESET, INIT) - at the instrument it was judged

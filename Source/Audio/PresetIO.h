@@ -1353,6 +1353,10 @@ namespace PresetIO
             p->setValueNotifyingHost(p->getDefaultValue());
         }
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);
+        // 21.18: what CHORUS put away for its other TYPE (ChorusBind.h) belonged to the old sound.
+        a.state.removeProperty(juce::Identifier("chorusOtherType"), nullptr);
+        if (! keepLayerB)
+            a.state.removeProperty(juce::Identifier(juce::String("chorusOtherType") + Modules::kLayerBPrefix), nullptr);
         if (hooks(a).patterns)   // AD-14: part of the snapshot too
         {
             hooks(a).patterns->perc.clear();

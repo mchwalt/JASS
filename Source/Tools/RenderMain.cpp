@@ -4863,6 +4863,9 @@ namespace
             const auto slot = "modSlot" + target.substring (7).initialSectionContainingOnly ("0123456789");
             return moved.endsWith ("On") || (moved.startsWith (slot) && ! juce::CharacterFunctions::isDigit (moved[slot.length()]));
         }
+        // CHORUS: each TYPE has its own RATE, DEPTH and MIX - a pick brings the picked type's (ChorusBind.h).
+        if (target == ID::chorusType)
+            return moved == ID::chorusRate || moved == ID::chorusDepth || moved == ID::chorusMix;
         return false;
     }
 
@@ -6891,6 +6894,38 @@ namespace
         };
         auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
         expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
+        {
+            // CHORUS (21.18): each TYPE has its own RATE, DEPTH and MIX; a pick swaps them, per layer.
+            auto typeA = pickOf ("chorus", ID::chorusType), typeB = pickOf ("bchorus", bp + ID::chorusType);
+            bool ok = typeA != nullptr && typeB != nullptr;
+            auto near = [&raw] (const juce::String& id, float v) { return std::abs (raw (id) - v) < 1.0e-4f; };
+            if (ok)
+            {
+                // the Ensemble plays (the default), dialled to 0.8 Hz / 9 ms / MIX 1
+                set (ID::chorusRate, 0.8f); set (ID::chorusDepth, 0.009f); set (ID::chorusMix, 1.0f);
+                set (ID::chorusType, 0.0f); typeA (0);
+                const bool first = near (ID::chorusRate, 1.5f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.5f);   // never used: factory
+                set (ID::chorusRate, 3.0f); set (ID::chorusMix, 0.2f);
+                set (ID::chorusType, 1.0f); typeA (1);
+                const bool back = near (ID::chorusRate, 0.8f) && near (ID::chorusDepth, 0.009f) && near (ID::chorusMix, 1.0f);
+                set (ID::chorusType, 0.0f); typeA (0);
+                const bool again = near (ID::chorusRate, 3.0f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.2f);
+                const bool otherLayer = near (bp + ID::chorusRate, 1.5f) && near (bp + ID::chorusMix, 0.5f);
+                // a preset load forgets what was put away: the other type starts at the factory setting
+                const auto tmp = juce::File::createTempFile (".jass");
+                PresetIO::saveToFile (r.p->getAPVTS(), tmp, "chorus memory");
+                PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+                tmp.deleteFile();
+                set (ID::chorusType, 1.0f); typeA (1);
+                const bool forgotten = near (ID::chorusRate, 1.5f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.5f);
+                ok = first && back && again && otherLayer && forgotten;
+                if (! ok) std::cout << "        first " << first << " back " << back << " again " << again << " other layer " << otherLayer << " forgotten " << forgotten << std::endl;
+                for (const auto& pre : { juce::String(), bp })
+                { set (pre + ID::chorusType, 1.0f); set (pre + ID::chorusRate, 1.5f); set (pre + ID::chorusDepth, 0.005f); set (pre + ID::chorusMix, 0.5f); }
+                r.p->getAPVTS().state.removeProperty ("chorusOtherType", nullptr);
+            }
+            expect (ok, "CHORUS: a pick of TYPE puts the left type's RATE, DEPTH and MIX away and brings the picked type's back - the factory setting the first time and after a preset load; layer B untouched");
+        }
         if (pickA && pickB)
         {
             auto& store = SampleBankStore::instance();
