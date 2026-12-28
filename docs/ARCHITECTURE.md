@@ -1429,9 +1429,8 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
      **A | B** header pick (`viewFrameIsB`, `bothPick`, cleared on a preset load and on leaving
      A+B); a module switched on or off re-picks (re-pack on a change of the pick set). Every
      zone is as tall as what the current view shows (2026-12-28; until then as the tallest of
-     the three views, which stood empty in the rack) - a switch reports `onHeightMayGrow`, and
-     the editor lets the window grow for it but shrink on a layout change only
-     (`refitHeight (mayShrink)`); the same holds for a display's fold. In
+     the three views, which stood empty in the rack) - a switch reports `onHeightChanged`, and
+     the window follows the rack (`refitHeight`); the same holds for a display's fold. In
      A+B a knob on an A frame moves B too, a module's on/off acts on the layer on screen; the
      rings of instrument modules sum both layers. (The original plan:) The header gets **A | B**
      (lit, B tinted so it is always visible which layer is edited), B ON, LAYER/SPLIT and the

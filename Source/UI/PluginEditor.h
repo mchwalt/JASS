@@ -441,11 +441,7 @@ private:
     int  modulesClickToken = 0;
     void updateModulesButton();                  // the tooltip names the double-click
     void showModulesMenu();
-    // Recompute the window height from the rack's visible content (AD-12). `mayShrink` false: the
-    // window keeps the height it has where the rack needs less (a fold click, a view switch) -
-    // it grows for them and is brought down by the next layout change only.
-    void refitHeight (bool mayShrink = false);
-    int  rackHeightHeld = 0;   // the rack height the window was last sized for
+    void refitHeight();   // recompute window height from the rack's visible content (AD-12)
     double fitScale = 0.0;   // the ONE display-fit scale (0 = not computed yet); see refitHeight()
     // The screen the current fit was measured on. Dragging the window to a monitor of a different
     // size or scaling has to re-fit — nothing else triggers refitHeight() when only the position

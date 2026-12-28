@@ -218,10 +218,10 @@ namespace rack
         std::function<void()> onLayoutChanged;
         // Maintainer 2026-12-28: a zone is as high as what it shows NOW - no room is kept for the
         // other layer's view or for a display unfolded. So a click on a display's fold and a
-        // switch of the view A / B / A+B can change the rack's height; they report here and not
-        // through onLayoutChanged: the editor lets the window grow for them and never shrink
-        // (no pumping) - it shrinks on a layout change only.
-        std::function<void()> onHeightMayGrow;
+        // switch of the view A / B / A+B can change the rack's height; they report here (no
+        // layout changed), and the window follows the rack both ways - empty room under KEYBOARD
+        // was the maintainer's fault report against a window that only grew.
+        std::function<void()> onHeightChanged;
         // Story 7.7: the player has just made this module visible (MODULES panel) - after the layout
         // and after onLayoutChanged, so the editor can roll the new frame into sight.
         std::function<void (const juce::String& id)> onModuleRevealed;

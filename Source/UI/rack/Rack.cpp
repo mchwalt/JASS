@@ -555,7 +555,7 @@ namespace rack
         {
             bothPick[id] = showB;
             relayout();   // same spec; the two frames' displays may be folded differently
-            if (onHeightMayGrow) onHeightMayGrow();
+            if (onHeightChanged) onHeightChanged();
         };
     }
 
@@ -587,9 +587,8 @@ namespace rack
                 p.cols = s.cols; p.units = s.heightUnits;
             }
         relayout();
-        // A fold moves the rows below and the rack's height with them; the window grows for an
-        // unfold and does not shrink for a fold (onHeightMayGrow) - it does not pump.
-        if (onHeightMayGrow) onHeightMayGrow();
+        // A fold moves the rows below and the rack's height with them, and the window follows.
+        if (onHeightChanged) onHeightChanged();
     }
 
     void Rack::addLayerBModule (const juce::String& layerAId, ModuleDescriptor desc)
@@ -619,8 +618,8 @@ namespace rack
         layerFocusB = view == 1;
         viewBoth    = view == 2;
         relayout();   // the same zones and order, the other view's frames and visible set (21.6 review)
-        // The other view may need more: the window grows for it, and does not shrink back.
-        if (onHeightMayGrow) onHeightMayGrow();
+        // The other view may need more or less: the window follows.
+        if (onHeightChanged) onHeightChanged();
     }
 
     void Rack::pickLayer (const juce::String& id, bool layerB)
@@ -1433,8 +1432,9 @@ namespace rack
             // the room of the tallest of the views A, B, A+B (2026-11-19) and of every display
             // unfolded (2026-12-27), so that neither a view switch nor a fold click moved the
             // window - and that room stood empty in the rack: with ADSR alone in A, MODULATION was
-            // as high as B's MOD MATRIX. The window's steadiness is the editor's now: it grows when
-            // a view or an unfold needs more and shrinks on a layout change only (onHeightMayGrow).
+            // as high as B's MOD MATRIX. The window follows the rack (onHeightChanged): a window
+            // that only grew left black room under KEYBOARD, which the maintainer liked less than
+            // a window that moves with a fold.
             const int rowsUsed = maxRowUsed + 1;
             if (rowsUsed > 0)
                 y = zoneTopY + rowsUsed * kHu + (rowsUsed - 1) * kGutter;
@@ -1532,7 +1532,7 @@ namespace rack
         if (viewBoth && currentViewPicks() != lastViewPicks)
         {
             relayout();
-            if (onHeightMayGrow) onHeightMayGrow();
+            if (onHeightChanged) onHeightChanged();
         }
         // An instrument module (master bus, PERC, displays) serves both layers, and the master-bus
         // modulation sums both matrices (AD-16 D3): its rings show feedA + feedB (review 2026-11-24).

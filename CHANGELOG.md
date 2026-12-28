@@ -60,13 +60,12 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   empty in the rack: with only ADSR shown in layer A, MODULATION was as high as layer B's MOD
   MATRIX, and GENERATORS carried a blank strip under its oscillators - seen by the maintainer
   after tidying the rack with the new double-click on MODULES, which could not help it. The
-  zones are packed for the view and the displays as they are now. What the two rules were for is
-  the window's business: it grows at once when a view or an unfolded display needs more, and it
-  shrinks only on a layout change (a module shown or hidden, a zone folded, a preset load, the
-  double-click on MODULES). So it does not pump with every click - at most it steps up once.
-  The maintainer's choice among four (also offered: follow every click; keep the window's height
-  and collect the free room at the bottom; leave it). The zone headers below a zone now move when
-  the view is switched. Selftest-verified.
+  zones are packed for the view and the displays as they are now, and the window is as high as
+  the rack: it follows a display's fold and a switch of the view both ways. A first version let
+  the window only grow for those and shrink on a layout change - that left black room under
+  KEYBOARD after a display was folded again, which the maintainer judged worse than a window
+  that moves with the click (2026-12-28, at the instrument). The zone headers below a zone now
+  move when the view is switched. Selftest-verified.
 - **A rack taller than the screen scrolls (Story 7.7).** The editor is scaled down to fit the
   display, but never below 1 : 1 in physical pixels - below that the rack stops being readable. A
   rack that needs more than that hung out of the screen at the bottom, and nothing brought the
@@ -128,10 +127,10 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   answers these boxes in English and does not read their wording.
 - **Unfolding a display no longer pushes the lowest row out of the window.** With a full rack,
   WAVE on an oscillator or CURVE on the envelope grew the rack by up to 75 px inside a window
-  that kept its height, and the keyboard hung out at the bottom. The window now grows with the
-  rack when a display unfolds - and stays as it is when the display folds again, so it does not
-  grow and shrink with every click (see 'A zone is as high as what it shows' above; the first
-  fix kept the room for every display unfolded inside each zone, which stood empty).
+  that kept its height, and the keyboard hung out at the bottom. The window now follows the
+  rack: it grows when a display unfolds and comes back when it folds (see 'A zone is as high as
+  what it shows' above; the first fix kept the room for every display unfolded inside each
+  zone, which stood empty).
   Found by the selftest's layout check (Story 9.6).
 - **LOAD MIDI / SAVE MIDI open in their own folder.** The four dialogs of STEP SEQ and PERC named
   no start folder and left the choice to Windows, which keeps one last-used folder per
