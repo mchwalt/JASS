@@ -598,7 +598,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     {
         auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
         juce::Component::SafePointer<SynthyEditor> self (this);
-        presetChooser.ask ({ "preset.delete", currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
+        presetChooser.ask ({ "preset.delete", currentLang == "DE" ? juce::String::fromUTF8 ("Preset l\xc3\xb6schen") : "Delete preset", PresetIO::presetsFolder(), "*.jass", flags }, [self](juce::File picked)
         {
             if (self == nullptr) return;
             auto f = picked;
@@ -608,16 +608,16 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                 Dialogs::message ("preset.delete.outside-folder", juce::MessageBoxIconType::InfoIcon,
                     self->currentLang == "DE" ? "Ordner" : "Folder",
                     (self->currentLang == "DE"
-                        ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
+                        ? juce::String::fromUTF8 ("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
                         : juce::String("Please choose a preset from the Presets folder.")));
                 return;
             }
             const auto name = f.getFileNameWithoutExtension();
             Dialogs::confirm ("preset.delete.confirm",
                 juce::MessageBoxIconType::WarningIcon,
-                self->currentLang == "DE" ? "Preset l\xc3\xb6schen" : "Delete preset",
+                self->currentLang == "DE" ? juce::String::fromUTF8 ("Preset l\xc3\xb6schen") : "Delete preset",
                 (self->currentLang == "DE"
-                    ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c in den Papierkorb verschieben?"
+                    ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c in den Papierkorb verschieben?")
                     : "Move \"" + name + "\" to the recycle bin?"),
                 [self, f, name](bool ok)
                 {
@@ -625,9 +625,9 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
                     if (! f.moveToTrash())
                     {
                         Dialogs::message ("preset.delete.failed", juce::MessageBoxIconType::WarningIcon,
-                            self->currentLang == "DE" ? "L\xc3\xb6schen fehlgeschlagen" : "Delete failed",
+                            self->currentLang == "DE" ? juce::String::fromUTF8 ("L\xc3\xb6schen fehlgeschlagen") : "Delete failed",
                             (self->currentLang == "DE"
-                                ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c konnte nicht gel\xc3\xb6scht werden."
+                                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c konnte nicht gel\xc3\xb6scht werden.")
                                 : "\"" + name + "\" could not be deleted."));
                         return;
                     }
@@ -1529,8 +1529,8 @@ SynthyEditor::PresetLoadOutcome SynthyEditor::loadPresetFile(const juce::File& f
         Dialogs::message ("preset.load.failed", juce::MessageBoxIconType::WarningIcon,
             currentLang == "DE" ? "Laden fehlgeschlagen" : "Load failed",
             (currentLang == "DE"
-                ? "\xe2\x80\x9e" + f.getFileNameWithoutExtension()
-                      + "\xe2\x80\x9c konnte nicht geladen werden (defekt oder kein JASS-Preset)."
+                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension()
+                      + juce::String::fromUTF8 ("\xe2\x80\x9c konnte nicht geladen werden (defekt oder kein JASS-Preset).")
                 : "\"" + f.getFileNameWithoutExtension()
                       + "\" could not be loaded (corrupt or not a JASS preset)."));
         return out;
@@ -1634,7 +1634,7 @@ void SynthyEditor::chooseMidiExport(int lane)
             Dialogs::message ("seq.midi.export.failed", juce::MessageBoxIconType::WarningIcon,
                 self->currentLang == "DE" ? "MIDI-Export fehlgeschlagen" : "MIDI export failed",
                 (self->currentLang == "DE"
-                    ? juce::String("Die Figur enth\xc3\xa4lt keine aktiven Steps oder die Datei ist nicht schreibbar.")
+                    ? juce::String::fromUTF8 ("Die Figur enth\xc3\xa4lt keine aktiven Steps oder die Datei ist nicht schreibbar.")
                     : juce::String("The figure has no active steps, or the file is not writable.")));
     });
 }
@@ -1652,11 +1652,11 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
         switch (res.error)
         {
             case SeqMidiIO::Error::smpteTime:
-                why = de ? juce::String("verwendet SMPTE-Zeitformat \xe2\x80\x93 nicht unterst\xc3\xbctzt.")
-                         : juce::String("uses SMPTE time format \xe2\x80\x93 not supported.");
+                why = de ? juce::String::fromUTF8 ("verwendet SMPTE-Zeitformat \xe2\x80\x93 nicht unterst\xc3\xbctzt.")
+                         : juce::String::fromUTF8 ("uses SMPTE time format \xe2\x80\x93 not supported.");
                 break;
             case SeqMidiIO::Error::noNotes:
-                why = de ? juce::String("enth\xc3\xa4lt keine Noten.")
+                why = de ? juce::String::fromUTF8 ("enth\xc3\xa4lt keine Noten.")
                          : juce::String("contains no notes.");
                 break;
             case SeqMidiIO::Error::notQuantized:
@@ -1674,7 +1674,7 @@ void SynthyEditor::importMidiFigure(const juce::File& f, int lane)
         }
         Dialogs::message ("seq.midi.import.failed", juce::MessageBoxIconType::WarningIcon,
             de ? "MIDI-Import fehlgeschlagen" : "MIDI import failed",
-            "\xe2\x80\x9e" + f.getFileNameWithoutExtension() + "\xe2\x80\x9c " + why);
+            juce::String::fromUTF8 ("\xe2\x80\x9e") + f.getFileNameWithoutExtension() + juce::String::fromUTF8 ("\xe2\x80\x9c ") + why);
         return;
     }
     // Same hygiene as a preset load: an armed write cursor belongs to the figure that is gone.
@@ -1833,9 +1833,9 @@ void SynthyEditor::triggerPresetSlot(int slot)
         Dialogs::message ("preset.slot.missing", juce::MessageBoxIconType::InfoIcon,
             currentLang == "DE" ? "Preset fehlt" : "Preset missing",
             (currentLang == "DE"
-                ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c gibt es nicht mehr \xe2\x80\x94 die Belegung von F"
+                ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c gibt es nicht mehr \xe2\x80\x94 die Belegung von F")
                       + juce::String(slot + 1) + " wird entfernt."
-                : "\"" + name + "\" no longer exists \xe2\x80\x94 clearing the F"
+                : "\"" + name + juce::String::fromUTF8 ("\" no longer exists \xe2\x80\x94 clearing the F")
                       + juce::String(slot + 1) + " assignment."));
         clearBankSlotsFor(name);
         return;
@@ -1874,7 +1874,7 @@ void SynthyEditor::assignPresetSlot(int slot)
             Dialogs::message ("preset.assign.outside-folder", juce::MessageBoxIconType::InfoIcon,
                 currentLang == "DE" ? "Ordner" : "Folder",
                 (currentLang == "DE"
-                    ? juce::String("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
+                    ? juce::String::fromUTF8 ("Bitte ein Preset aus dem Presets-Ordner w\xc3\xa4hlen.")
                     : juce::String("Please choose a preset from the Presets folder.")));
             return;
         }
@@ -1887,7 +1887,7 @@ void SynthyEditor::assignPresetSlot(int slot)
                 Dialogs::message ("preset.assign.duplicate", juce::MessageBoxIconType::InfoIcon,
                     currentLang == "DE" ? "Bereits belegt" : "Already assigned",
                     (currentLang == "DE"
-                        ? "\xe2\x80\x9e" + name + "\xe2\x80\x9c liegt bereits auf F" + juce::String(other + 1)
+                        ? juce::String::fromUTF8 ("\xe2\x80\x9e") + name + juce::String::fromUTF8 ("\xe2\x80\x9c liegt bereits auf F") + juce::String(other + 1)
                               + ".\nBitte diese Taste zuerst neu belegen."
                         : "\"" + name + "\" is already on F" + juce::String(other + 1)
                               + ".\nReassign that key first."));

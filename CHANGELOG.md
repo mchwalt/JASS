@@ -42,6 +42,14 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   A fresh installation no longer converts and backs up half of its demos at the first start.
 
 ### Fixed
+- **German dialog texts show their umlauts and quotation marks.** With the language set to DE,
+  the title and question of DELETE read 'Preset lÃ¶schen' and the preset's name stood between
+  garbled marks; the same in the boxes for a preset that cannot be loaded or deleted, a MIDI file
+  that cannot be imported or exported, a preset outside the Presets folder and an F-key whose
+  preset is gone - the English texts of two of them had a garbled dash. Seventeen texts were
+  handed over as raw bytes and read as Latin-1; they are read as UTF-8 now, as every other text of
+  the editor already was. Seen by the maintainer at the instrument (2026-12-28): the selftest
+  answers these boxes in English and does not read their wording.
 - **Unfolding a display no longer pushes the lowest row out of the window.** With a full rack,
   WAVE on an oscillator or CURVE on the envelope grew the rack by up to 75 px inside a window
   that kept its height, and the keyboard hung out at the bottom. The window now keeps the room
