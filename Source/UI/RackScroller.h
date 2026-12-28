@@ -3,10 +3,10 @@
 
 // Story 7.7: a rack taller than the screen scrolls.
 //
-// The fit scale has a floor (Story 7.3: never smaller than 1 : 1 in physical pixels); a rack that
-// needs more than the display gives at that floor used to hang out of the screen at the bottom,
-// with nothing to bring the lowest rows back. The editor now stops at the display's height and the
-// rack rolls inside this clip.
+// The editor has one fixed scale (Story 7.9; when this was written, a scale fitted to the rack's
+// height with a floor). A rack that needs more than the display gives at that scale used to hang
+// out of the screen at the bottom, with nothing to bring the lowest rows back. The editor stops at
+// the display's height and the rack rolls inside this clip.
 //
 // Deliberately NOT a juce::Viewport: a Viewport takes Up / Down / Page / Home / End while its bar
 // shows, and those keys reach the editor by bubbling through the rack's parents (octave shift,

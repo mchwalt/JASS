@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.7] – 2026-12-28
+
 ### Added
 - **A zone folds to its header (Story 7.8).** A click on a zone's title - it carries a small
   triangle now - folds the whole zone to its band, a second click opens it. Scrolling (7.7) makes
@@ -43,20 +45,6 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   looked at - its band stays because the other layer still has a module there, with that
   module's room - is folded to its band, so the rack and the window are as high as what is left.
   Selftest-verified (two clicks on the button); the feel of the 0.3 s is the maintainer's to judge.
-
-### Fixed
-- **A local build no longer announces a version months old.** The release pipeline stamps the
-  version into the builds it publishes and commits nothing back, so the default in CMakeLists
-  stood at 2026.8.4 since August (and a stale cache entry made it 2026.10.1 on the maintainer's
-  machine): the title line of a self-built JASS and the VST3 it installs told the host that
-  number. A local build now takes the latest release tag at configure time; it names the release
-  it is based on, being ahead of it. Seen when the SoundCraft rig listed JASS as 2026.10.1.
-- **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
-  Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD
-  hidden in MODULES or switched off the window itself held the focus and they did nothing (only
-  the F-keys, which are polled, went on working). Found while INPUT learned to fold: the editor
-  now holds the key focus whenever the screen keyboard cannot. Note keys still need KEYBOARD
-  switched on. Selftest-verified for the folded INPUT.
 
 ### Changed
 - **PERC's VEL switch is spelled out: VELOCITY.** The maintainer read the three letters right and
@@ -151,6 +139,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   A fresh installation no longer converts and backs up half of its demos at the first start.
 
 ### Fixed
+- **A local build no longer announces a version months old.** The release pipeline stamps the
+  version into the builds it publishes and commits nothing back, so the default in CMakeLists
+  stood at 2026.8.4 since August (and a stale cache entry made it 2026.10.1 on the maintainer's
+  machine): the title line of a self-built JASS and the VST3 it installs told the host that
+  number. A local build now takes the latest release tag at configure time; it names the release
+  it is based on, being ahead of it. Seen when the SoundCraft rig listed JASS as 2026.10.1.
+- **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
+  Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD
+  hidden in MODULES or switched off the window itself held the focus and they did nothing (only
+  the F-keys, which are polled, went on working). Found while INPUT learned to fold: the editor
+  now holds the key focus whenever the screen keyboard cannot. Note keys still need KEYBOARD
+  switched on. Selftest-verified for the folded INPUT.
 - **German dialog texts show their umlauts and quotation marks.** With the language set to DE,
   the title and question of DELETE read 'Preset lÃ¶schen' and the preset's name stood between
   garbled marks; the same in the boxes for a preset that cannot be loaded or deleted, a MIDI file

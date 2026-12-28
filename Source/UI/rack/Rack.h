@@ -266,11 +266,6 @@ namespace rack
         // view and of every display unfolded, which stood empty in the rack).
         int preferredHeight (int width) const;
 
-        // Worst-case height: what the rack would need at `width` with EVERY module visible.
-        // The editor derives its ONE display-fit scale from this (AD-12), so revealing modules
-        // — e.g. loading a preset that enables more of them — never resizes the window.
-        // Pure measurement: the layout model is restored before returning.
-
         // Does this module only draw (see ModuleDescriptor::visualOnly)? Such a module may be
         // hidden for good: it is exempt from the worst-case measurement and from auto-reveal.
         bool isVisualOnly (const juce::String& id) const;
@@ -282,10 +277,9 @@ namespace rack
                                                   // design width 1520 → 1920: that keeps the column
                                                   // at ~53 px, so every module keeps its physical
                                                   // size, but six more columns per row pack the
-                                                  // rack two rows shorter. Height is the scarce
-                                                  // dimension (the display-fit scale was at its
-                                                  // readable floor); width was idle. MEASURED:
-                                                  // 1980 px → 1608 px, fit scale 0.65 → 0.79.
+                                                  // rack two rows shorter. Height was the scarce
+                                                  // dimension; width was idle. MEASURED:
+                                                  // 1980 px → 1608 px.
         static constexpr int kGutter      = 10;   // uniform gutter between cells
         static constexpr int kHu          = 21;   // one QUARTER rack unit (Story 7.4). The raster was
                                                   // a whole 114 px row — sized so a 1-unit body fits

@@ -50,7 +50,7 @@ namespace EditorGeom
         return (int) ((screenH - kChrome) / juce::jmax (0.01, scale)) - kBodyTop - kBodyBottom - 2 * kMargin;
     }
 
-    // The display a given on-screen rectangle sits on — NOT the primary one. Both the fit scale and
+    // The display a given on-screen rectangle sits on — NOT the primary one. Both the editor's fit and
     // the MODULES budget line asked for getPrimaryDisplay(), which is only the same thing on a
     // single-monitor desk. On the maintainer's (JASS on a 5120x2160 at 150 %, a smaller primary
     // elsewhere) the budget line reported a screen the window had never been on: 1732 px needed
@@ -1222,7 +1222,7 @@ void SynthyEditor::showModulesMenu()
 {
     if (! rackBody) return;
     // The reorderable customization list (Story 4.2) in a call-out anchored to the button.
-    // Parent = nullptr (desktop) so the editor's auto-fit transform doesn't skew mouse coords.
+    // Parent = nullptr (desktop) so the editor's scale transform doesn't skew mouse coords.
     auto panel = std::make_unique<RackCustomizePanel>(*rackBody, currentLang, fitScale > 0.0 ? fitScale : 1.0);
 
     // NOT CallOutBox::launchAsynchronously: its private callback runs a 200 ms timer that dismisses
@@ -2726,13 +2726,12 @@ void SpinningTitle3D::paint(juce::Graphics& g)
                subArea.toNearestInt(), juce::Justification::centred);
 }
 
-// The editor carries a display-fit down-scale (AD-12) that shrinks EVERY child — on a 1440 px
-// display that is 0.65, which renders the panel's 14 pt body type at about 9 pt: help you need
-// reading glasses for. The panel is a plain overlay, so it can simply cancel the transform and
+// The editor carries one scale (AD-12, Story 7.9) that shrinks EVERY child — at 0.65 the panel's
+// 14 pt body type renders at about 9 pt: help you need reading glasses for. The panel is a plain overlay, so it can simply cancel the transform and
 // draw at true pixel size. Both helpers below exist so the two callers agree on the size the
 // panel actually occupies on screen (kWidth is its UNSCALED width).
 // Fill the panel and pick the geometry it is shown at. Text size stays at full magnification —
-// readability is the whole point of opting out of the auto-fit scale. What varies is the shape:
+// readability is the whole point of opting out of the editor's scale. What varies is the shape:
 // a long text (MOD MATRIX, KEYBOARD) is first given a WIDER panel, since fewer wrapped lines
 // make it shorter and this design has width to spare. Whatever is still too tall for the window
 // scrolls inside the panel, so nothing is ever cut off at the bottom.

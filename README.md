@@ -158,7 +158,12 @@ info** so nothing is hidden and every control explains itself.
   (context help in English and German)
 - **MODULES** panel — show or hide modules per zone, reorder them by drag & drop,
   align them left or right within a row. The layout is saved; "Reset layout"
-  restores the factory arrangement.
+  restores the factory arrangement. A **double-click on MODULES** hides every
+  module that is switched off.
+- **One fixed size** — `<<` / `>>` at the top right step the whole window through
+  0.6 … 1.0; it never shrinks because more modules are shown. A rack taller than
+  the screen **scrolls**, and a click on a **zone's title** folds the zone to its
+  header while it keeps playing.
 - **Stereo oscilloscope + spectrum analyzer**, tapped at the final output
 - **Presets** in the `.jass` format plus an auto-saved live state; demo presets
   and example wavetables ship embedded and seed on first run
