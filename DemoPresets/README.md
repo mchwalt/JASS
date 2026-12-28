@@ -85,6 +85,10 @@ quick-access bank on **F1–F6** (in the order listed below).
 - **Comb Slow Ride.jass** — a held saw while LFO 1 (Sine, 0.25 Hz) moves TUNE over three octaves
   and back. Hold A2 for four seconds or longer.
 
+- **String Machine.jass** — two saws an octave apart through **CHORUS** on TYPE *Ensemble* at full
+  MIX (Story 21.18), OUTPUT on Stereo-Pan: the string sound without a string module. Play chords;
+  MIX down brings the dry saws back.
+
 - **Marimba.jass** — a struck bar from three sines and one filter, no effects: OSC 1 the fundamental,
   OSC 2 two octaves above it, OSC 3 an inharmonic partial at 9.2 times the pitch. The level envelope
   (DEC 1.2, SUS 0) also closes the FILTER (Envelope → CUTOFF), so brightness and level die away

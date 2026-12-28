@@ -29,6 +29,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
     about it and keeps playing the Chorus; saved again, it says so.
   - The Ensemble wants OUTPUT on Stereo-Pan; in Pseudo-Stereo one channel runs, the three lines are
     mono and STEREO makes the width. At full MIX it sits about 3 dB under the dry sound.
+- **Demo preset String Machine (Story 21.18).** Two saws an octave apart through the Ensemble at
+  full MIX, OUTPUT on Stereo-Pan - the sound the Ensemble was built for, ready to play chords on.
 
 ### Changed
 
