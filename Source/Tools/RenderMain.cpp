@@ -38,6 +38,7 @@
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
+#include "../UI/rack/SearchList.h"         // Story 7.10: the search list
 #include "../Modules/ModuleBuild.h"        // Story 2.5: the generic path, asked without an editor
 #include "../Modules/KarplusPort.h"
 #include "../Modules/LayersPort.h"
@@ -5240,6 +5241,142 @@ namespace
     }
 
     // Story 7.9: one fixed scale - the installation's, never the rack's.
+    // Story 7.10: a long list is searched by typing.
+    void searchListChecks()
+    {
+        using namespace Parameters;
+        std::cout << "A long list is searched by typing (Story 7.10)" << std::endl;
+        {
+            // The filter rule and the text line, by themselves.
+            const juce::StringArray names { "Bass_E2", "VSCO Strings", "String Machine", "CH_01", "Organ" };
+            const juce::StringArray& utf = names;
+            juce::String line;
+            bool ok = rack::searchMatches (utf, "str") == juce::Array<int> { 1, 2 } && rack::searchMatches (utf, "").size() == 5
+                   && rack::searchMatches (utf, "01") == juce::Array<int> { 3 } && rack::searchMatches (utf, "zzz").isEmpty();
+            ok = ok && rack::searchTextKey (line, juce::KeyPress ('s', {}, 's')) && rack::searchTextKey (line, juce::KeyPress ('1', {}, '1')) && line == "s1";
+            ok = ok && rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && line == "s";
+            ok = ok && rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && ! rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && line.isEmpty();
+            ok = ok && ! rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::upKey)) && ! rack::searchTextKey (line, juce::KeyPress ('a', juce::ModifierKeys::ctrlModifier, 1));
+            expect (ok, "the filter keeps the items that contain the text, case ignored, anywhere in the name; letters and digits go into the line, Backspace takes one back and stops at the empty line");
+        }
+
+        rack::SearchCombo::menusSuppressedForTest() = true;   // a short list would open a desktop menu
+        EditorRig e ({ "sampler", "filter" });
+        e.tick (3);
+        auto comboOf = [&e] (const juce::String& module, const juce::String& caption) -> rack::SearchCombo*
+        {
+            return dynamic_cast<rack::SearchCombo*> (e.control (module, caption).widget);
+        };
+        auto* set = comboOf ("sampler", "SET");
+        auto* type = comboOf ("filter", "TYPE");
+        const int n = set != nullptr ? set->getNumItems() : 0;
+        expect (set != nullptr && type != nullptr && n >= rack::SearchCombo::kSearchFrom && type->getNumItems() < rack::SearchCombo::kSearchFrom,
+                ("SAMPLER SET lists " + juce::String (n) + " entries and FILTER TYPE " + juce::String (type != nullptr ? type->getNumItems() : 0) + " - one long list and one short one to open").toRawUTF8());
+        if (set == nullptr || type == nullptr || n < rack::SearchCombo::kSearchFrom)
+        {
+            rack::SearchCombo::menusSuppressedForTest() = false;
+            return;
+        }
+        auto raw = [&e] (const char* id) { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (id)->load()); };
+        auto list = [] { return rack::SearchList::current(); };
+
+        type->showPopup();
+        const bool shortWentToMenu = type->lastOpened == rack::SearchCombo::Opened::Menu && list() == nullptr;
+        set->showPopup();
+        EditorDriver::pump();
+        const bool longWentToSearch = set->lastOpened == rack::SearchCombo::Opened::Search && list() != nullptr;
+        expect (shortWentToMenu && longWentToSearch, "a list of up to 12 items opens the plain menu, a longer one the search list");
+        if (list() == nullptr) { rack::SearchCombo::menusSuppressedForTest() = false; return; }
+
+        // Inside the editor, all entries shown, the current one marked.
+        const int before = raw (ID::samplerSet);
+        expect (e.editor->getLocalBounds().contains (list()->getBounds()) && list()->shownItems().size() == n
+                && list()->markedItem() == set->getSelectedItemIndex() && ! list()->keysArrived(),
+                "the open list lies inside the editor, shows every entry, marks the current one, and shows no caret before a key arrives");
+
+        // Typing: a text from the middle of a name that is not the current one. Letters play no note, digits switch no layer.
+        int target = (set->getSelectedItemIndex() + n / 2) % n;
+        juce::String name = set->getItemText (target), needle = name.substring (juce::jmax (0, name.length() / 2 - 2)).substring (0, 3).toLowerCase();
+        const float focusBefore = e.p().getAPVTS().getRawParameterValue (ID::layerFocus)->load();
+        for (int i = 0; i < needle.length(); ++i)
+            e.tap ((int) needle[i], needle[i]);   // the key code the note keys are read by
+        e.tap ('2', '2');   // would switch to layer B on the editor
+        e.tick (2);
+        const int notesWhileTyping = e.notesHeld();
+        const bool digitStayed = list() != nullptr && list()->text() == needle + "2"
+                              && e.p().getAPVTS().getRawParameterValue (ID::layerFocus)->load() == focusBefore;
+        e.tap (juce::KeyPress::backspaceKey);
+        bool narrowed = list() != nullptr && list()->text() == needle;
+        if (narrowed)
+        {
+            const auto shown = list()->shownItems();
+            narrowed = shown.size() >= 1 && shown.size() < n && shown.contains (name);
+            for (const auto& sName : shown) narrowed = narrowed && sName.containsIgnoreCase (needle);
+        }
+        expect (narrowed && digitStayed && notesWhileTyping == 0,
+                ("typing '" + needle + "' leaves only the entries that contain it; the letters play no note (" + juce::String (notesWhileTyping)
+                 + " held) and a digit goes into the line instead of switching the layer").toRawUTF8());
+
+        // Esc ends the filter; a second Esc closes without a change, and the box opens again.
+        e.tap (juce::KeyPress::escapeKey);
+        const bool cleared = list() != nullptr && list()->text().isEmpty() && list()->shownItems().size() == n;
+        e.tap (juce::KeyPress::escapeKey);
+        EditorDriver::pump();
+        const bool closed = list() == nullptr && raw (ID::samplerSet) == before;
+        set->showPopup();
+        EditorDriver::pump();
+        expect (cleared && closed && list() != nullptr,
+                "Esc with text clears the line and brings every entry back; Esc again closes without a change; the box opens again");
+
+        // Enter on no match changes nothing; Enter on the marked entry picks it - by its value.
+        if (list() != nullptr)
+        {
+            for (const char ch : { 'q', 'q', 'q', 'x', 'x' }) e.tap ((int) ch, (juce::juce_wchar) ch);
+            const bool none = list() != nullptr && list()->shownItems().isEmpty() && list()->markedItem() < 0;
+            e.tap (juce::KeyPress::returnKey);
+            const bool stillOpen = list() != nullptr && raw (ID::samplerSet) == before;
+            e.tap (juce::KeyPress::escapeKey);
+            for (int i = 0; i < needle.length(); ++i)
+                e.tap ((int) needle[i], needle[i]);   // the key code the note keys are read by
+            // down to the wanted entry, then Enter
+            for (int i = 0; i < n && list() != nullptr && list()->markedItem() != target; ++i) e.tap (juce::KeyPress::downKey);
+            const bool marked = list() != nullptr && list()->markedItem() == target;
+            e.tap (juce::KeyPress::returnKey);
+            EditorDriver::pump();
+            e.tick (2);
+            expect (none && stillOpen && marked && list() == nullptr && raw (ID::samplerSet) == target && set->getText() == name,
+                    ("Enter on 'no match' changes nothing; Down and Enter pick the marked entry: SET is '" + set->getText() + "' (wanted '" + name + "')").toRawUTF8());
+        }
+
+        // After closing a letter key plays its note again.
+        e.keyDown ('a', 'a');
+        e.tick (2);
+        const int held = e.notesHeld();
+        e.keyUp ('a');
+        e.tick (2);
+        set->showPopup();
+        EditorDriver::pump();
+        const bool third = list() != nullptr;
+        if (third) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+        expect (held == 1 && e.notesHeld() == 0 && third && list() == nullptr,
+                "with the list closed a letter key plays its note again, and the box opens a third time (after a pick)");
+        rack::SearchCombo::menusSuppressedForTest() = false;
+
+        // MODULES: the same filter over its rows.
+        {
+            const auto probe = e.editor->modulesFilterForTest ("cho", "CHORUS");
+            bool onlyChorus = probe.narrowed.size() >= 2 && probe.narrowed.size() < probe.allRows;
+            int modulesShown = 0;
+            for (const auto& t : probe.narrowed)
+                if (! t.startsWith ("[")) { ++modulesShown; onlyChorus = onlyChorus && t.containsIgnoreCase ("cho"); }
+            expect (onlyChorus && modulesShown >= 1 && probe.narrowed.contains ("CHORUS") && probe.afterEsc == probe.allRows,
+                    ("MODULES: 'cho' typed leaves the rows whose title contains it under their zone header (" + probe.narrowed.joinIntoString (", ")
+                     + "); Esc brings all " + juce::String (probe.allRows) + " rows back").toRawUTF8());
+            expect (probe.toggled && probe.orderKeptWhileFiltered && probe.dragMovesWhenEmpty,
+                    "MODULES: a checkbox in the narrowed list shows / hides its module; a drag while filtered leaves the order alone, a drag in the whole list moves the row");
+        }
+    }
+
     void editorScaleChecks()
     {
         using namespace Parameters;
@@ -14723,6 +14860,7 @@ int main (int argc, char* argv[])
         editorScrollChecks();
         editorFoldChecks();
         editorScaleChecks();
+        searchListChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

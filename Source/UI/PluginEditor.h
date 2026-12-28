@@ -394,6 +394,16 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    // Story 7.10: the MODULES panel, built off screen and played - `text` typed into it, the
+    // checkbox of the module titled `title` clicked, its row dragged, Esc pressed.
+    struct ModulesFilterProbe
+    {
+        int allRows = 0, afterEsc = 0;
+        juce::StringArray narrowed;       // the rows shown with the text typed (zone headers as "[ZONE]")
+        bool toggled = false;             // the click on the checkbox changed the module's visibility
+        bool orderKeptWhileFiltered = false, dragMovesWhenEmpty = false;
+    };
+    ModulesFilterProbe modulesFilterForTest (const juce::String& text, const juce::String& title);
     // A double-click on MODULES hides every module that is switched off; the panel must not open
     // for it (maintainer 2026-12-28). So a click waits kModulesDoubleClickMs for a second one:
     // none comes - the panel opens; one comes - the rack is tidied and no panel is seen.

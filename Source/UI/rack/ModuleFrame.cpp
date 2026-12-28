@@ -1,6 +1,7 @@
 #include "ModuleFrame.h"
 #include "../HelpTextStore.h"
 #include "../RackScroller.h"              // WheelClaim (Story 7.7)
+#include "SearchList.h"                   // SearchCombo: a long list is searched by typing (Story 7.10)
 #include "../../DSP/ModMatrixCatalog.h"   // ModDest::oscParamSlot — per-OSC ring routing
 #include "../../Audio/PresetIO.h"         // presetBaseline01 — double-click = the preset's value
 #include "../../Audio/PatternStore.h"     // StepPattern — what a pattern cell binds to (AD-14)
@@ -989,7 +990,7 @@ namespace rack
             }
             else if (auto* c = std::get_if<Combo> (&el))
             {
-                auto* box = static_cast<juce::ComboBox*> (ownedWidgets.add (new juce::ComboBox()));
+                auto* box = static_cast<juce::ComboBox*> (ownedWidgets.add (new SearchCombo()));   // 7.10: from 13 items up its list is searched by typing
                 if (auto* statik = std::get_if<juce::StringArray> (&c->items))
                     box->addItemList (*statik, 1);
                 else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))

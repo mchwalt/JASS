@@ -6,6 +6,7 @@
 #include "../Audio/Parameters.h"   // Parameters::ID for the rack
 #include "../Version.h"            // JASS::versionString() (CalVer)
 #include "../Modules/ModuleBuild.h" // the one path from the modules' own files to the rack (Stories 2.5, 2.6); no spec or bind header here (P-MOD-4)
+#include "rack/SearchList.h"        // 7.10: an open search list owns the keys
 #include "rack/ActiveRules.h"       // the layer / operand dependent activeWhen rules (selftested)
 #include <map>
 #include <memory>
@@ -161,7 +162,8 @@ namespace
             saveDefaultBtn.setTooltip (isDE ? "Aktuelles Rack als Standard speichern (RackLayout.json)"
                                             : "Save the current rack as the default (RackLayout.json)");
             saveDefaultBtn.onClick = [this] { rack.adoptCurrentAsDefault(); rebuildRows(); repaint(); };
-            setSize (kW, listHeight() + kBudgetH + kBtnH);
+            setSize (kW, kFilterH + listHeight() + kBudgetH + kBtnH);
+            setWantsKeyboardFocus (true);   // 7.10: letters typed narrow the rows
 
             // Discoverability toast (localized): drag-to-reorder isn't obvious, so after the
             // mouse rests a moment over the list we fade in a one-line hint, then fade it out.
@@ -176,12 +178,55 @@ namespace
 
         void resized() override
         {
-            auto row = juce::Rectangle<int> (0, listHeight() + kBudgetH, getWidth(), kBtnH).reduced (6, 5);
+            auto row = juce::Rectangle<int> (0, kFilterH + listHeight() + kBudgetH, getWidth(), kBtnH).reduced (6, 5);
             resetBtn.setBounds (row.removeFromLeft (row.getWidth() / 2).withTrimmedRight (3));
             saveDefaultBtn.setBounds (row.withTrimmedLeft (3));
         }
 
         int listHeight() const { return juce::jmax (kRowH, (int) rows.size() * kRowH); }
+
+        // ---- Story 7.10: the rows are searched by typing ------------------------------------
+        // The filter is a VIEW over `rows` (which stay the layout order): a module row is shown
+        // when its title contains the text, a zone header when one of its modules is. While the
+        // line has text nothing can be dragged - the order of a narrowed list is not the layout's.
+        // A zone's checkbox still switches the whole zone, also its rows that are not shown.
+        void parentHierarchyChanged() override { if (isShowing()) grabKeyboardFocus(); }
+        void visibilityChanged() override      { if (isShowing()) grabKeyboardFocus(); }
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key.getKeyCode() == juce::KeyPress::escapeKey)
+            {
+                if (filter.isEmpty()) return false;   // the call-out closes on Esc itself
+                filter.clear();
+            }
+            else if (! rack::searchTextKey (filter, key))
+                return false;
+            typed = true;
+            rebuildView();
+            repaint();
+            return true;
+        }
+        const juce::String& filterForTest() const noexcept { return filter; }
+        juce::StringArray shownTitlesForTest() const
+        {
+            juce::StringArray t;
+            for (const int i : view) t.add (rows[(size_t) i].header ? "[" + rack::Rack::zoneName (rows[(size_t) i].zone) + "]" : rows[(size_t) i].title);
+            return t;
+        }
+        // The row a title stands in, as a point in the panel: x on its checkbox or on its drag grip.
+        juce::Point<int> pointForTest (const juce::String& title, bool grip) const
+        {
+            for (int vi = 0; vi < (int) view.size(); ++vi)
+                if (! rows[(size_t) view[(size_t) vi]].header && rows[(size_t) view[(size_t) vi]].title == title)
+                    return { grip ? 120 : 10, kFilterH + vi * kRowH + kRowH / 2 };
+            return { -1, -1 };
+        }
+        juce::StringArray orderForTest() const
+        {
+            juce::StringArray t;
+            for (const auto& r : rows) if (! r.header) t.add (r.id);
+            return t;
+        }
 
         // Story 7.3 / 7.9: what the current selection costs against what the display gives at the
         // editor's scale - beyond that the rack scrolls.
@@ -202,9 +247,28 @@ namespace
         void paint (juce::Graphics& g) override
         {
             g.fillAll (juce::Colour (0xff1b1f26));
-            for (int i = 0; i < (int) rows.size(); ++i)
             {
-                auto rb  = juce::Rectangle<int> (0, i * kRowH, getWidth(), kRowH);
+                // The filter line. No caret before a key has arrived (in a DAW the host may keep the keys).
+                auto line = juce::Rectangle<int> (0, 0, getWidth(), kFilterH);
+                g.setColour (juce::Colour (0xff11141a));
+                g.fillRect (line);
+                g.setFont (juce::FontOptions (13.0f));
+                g.setColour (juce::Colours::white.withAlpha (filter.isEmpty() ? 0.45f : 0.9f));
+                g.drawText (filter.isNotEmpty() ? filter + "_"
+                                                : typed ? juce::String()
+                                                        : juce::String (isDE ? "tippen zum Filtern" : "type to filter"),
+                            line.reduced (8, 0), juce::Justification::centredLeft);
+                if (view.empty())
+                {
+                    g.setColour (juce::Colours::white.withAlpha (0.45f));
+                    g.drawText (isDE ? "kein Treffer" : "no match", juce::Rectangle<int> (0, kFilterH, getWidth(), kRowH).reduced (8, 0),
+                                juce::Justification::centredLeft);
+                }
+            }
+            for (int vi = 0; vi < (int) view.size(); ++vi)
+            {
+                const int i = view[(size_t) vi];
+                auto rb  = juce::Rectangle<int> (0, kFilterH + vi * kRowH, getWidth(), kRowH);
                 const auto& row = rows[(size_t) i];
                 if (i == dragIndex)
                 {
@@ -238,12 +302,12 @@ namespace
                     g.drawText ("::", drag, juce::Justification::centred);   // drag hint
                 }
                 g.setColour (juce::Colours::black.withAlpha (0.30f));
-                g.drawHorizontalLine (i * kRowH, 0.0f, (float) getWidth());
+                g.drawHorizontalLine (kFilterH + vi * kRowH, 0.0f, (float) getWidth());
             }
 
             // Height budget band, between the list and the RESET button.
             {
-                auto band = juce::Rectangle<int> (0, listHeight(), getWidth(), kBudgetH);
+                auto band = juce::Rectangle<int> (0, kFilterH + listHeight(), getWidth(), kBudgetH);
                 g.setColour (juce::Colour (0xff11141a));
                 g.fillRect (band);
                 const auto b = budgetLine();
@@ -267,8 +331,9 @@ namespace
         {
             noteActivity (e);
             dragIndex = -1;
-            const int i = e.y / kRowH;
-            if (! juce::isPositiveAndBelow (i, (int) rows.size())) return;
+            const int vi = e.y >= kFilterH ? (e.y - kFilterH) / kRowH : -1;
+            if (! juce::isPositiveAndBelow (vi, (int) view.size())) return;
+            const int i = view[(size_t) vi];
             auto& row = rows[(size_t) i];
             if (e.x < 22)   // checkbox column → toggle visibility
             {
@@ -292,7 +357,7 @@ namespace
                 if (e.x >= w - 54 && e.x < w - 36)        // L tag
                 { row.alignRight = false; rack.setModuleAlignRight (row.id, false); repaint(); return; }
             }
-            if (! row.header) dragIndex = i;   // only module rows are draggable
+            if (! row.header && filter.isEmpty()) dragIndex = i;   // only module rows are draggable - and only in the whole list (7.10)
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
@@ -301,7 +366,7 @@ namespace
             if (toastActive) { toastActive = false; toastAlpha = 0.0f; repaint(); }
             noteActivity (e);
             if (dragIndex < 0) return;
-            const int target = juce::jlimit (1, (int) rows.size() - 1, e.y / kRowH);
+            const int target = juce::jlimit (1, (int) rows.size() - 1, (e.y - kFilterH) / kRowH);
             if (target != dragIndex)
             {
                 auto row = rows[(size_t) dragIndex];
@@ -418,6 +483,24 @@ namespace
                 for (const auto& m : rack.modulesInZone (z))
                     rows.push_back ({ false, z, m.id, m.title, m.visible, m.alignRight });
             }
+            rebuildView();
+        }
+
+        void rebuildView()
+        {
+            view.clear();
+            juce::StringArray titles;
+            for (const auto& r : rows) titles.add (r.header ? juce::String() : r.title);
+            const auto hits = rack::searchMatches (titles, filter);
+            for (int i = 0; i < (int) rows.size(); ++i)
+            {
+                bool show = filter.isEmpty();
+                if (! show && ! rows[(size_t) i].header) show = hits.contains (i);
+                if (! show && rows[(size_t) i].header)
+                    for (int k = i + 1; k < (int) rows.size() && ! rows[(size_t) k].header && ! show; ++k)
+                        show = hits.contains (k);
+                if (show) view.push_back (i);
+            }
         }
 
         void commitOrder()
@@ -438,6 +521,9 @@ namespace
         const bool  isDE = false;   // budget-line language (the panel is built per language)
         const double editorScale = 1.0;   // 7.9: the editor's scale, handed in
         std::vector<Row> rows;
+        std::vector<int> view;      // 7.10: the rows shown, as indices into rows
+        juce::String filter;
+        bool typed = false;
         juce::TextButton resetBtn { "Reset layout" };
         juce::TextButton saveDefaultBtn { "Save as default" };
         int dragIndex = -1;
@@ -453,12 +539,67 @@ namespace
         bool          mouseInside  = false;
 
         static constexpr int kW = 300, kRowH = 26, kBtnH = 30;   // +40 vs. before for the L/R align tags
+        static constexpr int kFilterH = 24;   // 7.10: the filter line on top
         static constexpr int kBudgetH = 34;   // Story 7.3: the rack-height budget line — two rows
                                               // since the display it measured is named underneath
         static constexpr juce::uint32 kRestMs = 3000;   // rest time before the hint appears
         static constexpr juce::uint32 kFadeMs =  300;   // fade in / out duration
         static constexpr juce::uint32 kHoldMs = 4300;   // fully-visible hold (=> ~4.9 s total)
     };
+}
+
+SynthyEditor::ModulesFilterProbe SynthyEditor::modulesFilterForTest (const juce::String& text, const juce::String& title)
+{
+    ModulesFilterProbe out;
+    if (rackBody == nullptr)
+        return out;
+    RackCustomizePanel panel (*rackBody, "EN", 1.0);
+    auto mouse = [&panel] (juce::Point<int> at)
+    {
+        return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), at.toFloat(), juce::ModifierKeys::leftButtonModifier,
+                                 juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                 juce::MouseInputSource::defaultRotation, juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                                 &panel, &panel, juce::Time::getCurrentTime(), at.toFloat(), juce::Time::getCurrentTime(), 1, false);
+    };
+    auto drag = [&] (juce::Point<int> from, int byRows)
+    {
+        panel.mouseDown (mouse (from));
+        panel.mouseDrag (mouse (from.translated (0, byRows * 26)));
+        panel.mouseUp (mouse (from.translated (0, byRows * 26)));
+    };
+    auto visibleNow = [this, &title]
+    {
+        for (auto z : rackBody->zones())
+            for (const auto& m : rackBody->modulesInZone (z))
+                if (m.title == title) return m.visible;
+        return false;
+    };
+    out.allRows = panel.shownTitlesForTest().size();
+    for (int i = 0; i < text.length(); ++i)
+        panel.keyPressed (juce::KeyPress ((int) juce::CharacterFunctions::toUpperCase (text[i]), {}, text[i]));
+    out.narrowed = panel.shownTitlesForTest();
+    const auto orderBefore = panel.orderForTest();
+    if (const auto at = panel.pointForTest (title, false); at.x >= 0)
+    {
+        const bool was = visibleNow();
+        panel.mouseDown (mouse (at));
+        panel.mouseUp (mouse (at));
+        out.toggled = visibleNow() != was;
+        panel.mouseDown (mouse (at));    // and back
+        panel.mouseUp (mouse (at));
+        drag (panel.pointForTest (title, true), 3);
+    }
+    out.orderKeptWhileFiltered = panel.orderForTest() == orderBefore;
+    panel.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+    out.afterEsc = panel.shownTitlesForTest().size();
+    if (const auto at = panel.pointForTest (title, true); at.x >= 0)
+    {
+        drag (at, 1);
+        out.dragMovesWhenEmpty = panel.orderForTest() != orderBefore;
+        drag (panel.pointForTest (title, true), -1);   // back where it was
+        out.dragMovesWhenEmpty = out.dragMovesWhenEmpty && panel.orderForTest() == orderBefore;
+    }
+    return out;
 }
 
 // --- EnvelopeDisplay ---
@@ -1596,6 +1737,7 @@ void SynthyEditor::timerCallback()
 void SynthyEditor::pollPresetHotkeys()
 {
     if (presetBank == nullptr) return;
+    if (rack::SearchList::isOpen()) return;   // 7.10: no preset loads under a list being typed into
     const juce::uint32 now = juce::Time::getMillisecondCounter();
     constexpr juce::uint32 kDoublePressMs = 500;   // two presses within this window = "double press"
     for (int i = 0; i < 12; ++i)
@@ -2203,6 +2345,8 @@ void SynthyEditor::updateComputerKeys(bool allowNoteOn)
 {
     if (keyboard == nullptr)
         return;
+    if (rack::SearchList::isOpen())   // 7.10: letters typed into a list are text, not notes
+        allowNoteOn = false;
     const int ch = keyboard->getMidiChannel();
     // A note key must NOT care about modifiers. KeyPress::isCurrentlyDown() also compares them
     // against the KeyPress's own (none, here), so holding SHIFT made every note key read as

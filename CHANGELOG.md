@@ -12,6 +12,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Added
 
+- **A long list is searched by typing.** A list of more than 12 entries (SAMPLER **SET**, PERC **KIT**,
+  the MOD MATRIX sources ...) opens with a text line on top: letters narrow it to the entries that
+  *contain* them, anywhere in the name; **Up / Down** and **Enter** pick; **Esc** clears the text and a
+  second **Esc** closes without a change. The **MODULES** panel filters its rows the same way.
+  *Why:* the sample library now holds up to 128 sets, and a menu of that length is a scroll hunt -
+  the name is known, so it is typed. While the list is open the computer keys neither play notes nor
+  switch layers or presets. The rule is the item count, not the module: short lists open as before.
+  In the MODULES panel rows are dragged in the whole list only - the order of a narrowed list is not
+  the rack's.
+
 - **CHORUS has a TYPE: Chorus or Ensemble (Story 21.18).** The Ensemble is the effect of the string
   machines: three short delay lines, each moved by a slow and a fast sine, a third of a cycle apart;
   with two channels running the left plays lines 1 + 2 and the right lines 2 + 3. It was picked by
