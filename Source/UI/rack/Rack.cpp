@@ -982,11 +982,22 @@ namespace rack
 
     void Rack::hideInactiveModules()
     {
-        if (! hideUnusedModules()) return;
+        const bool hid = hideUnusedModules();
+        bool folded = false;
+        for (auto zone : zoneOrder)
+        {
+            if (foldWished (zone) || shownCountIn (zone) > 0 || (zone == Zone::Input && ! inputFoldable)) continue;
+            bool band = false;
+            for (const auto& e : layoutModel)
+                band = band || (e.zone == zone && (shownIn (e, false) || shownIn (e, true)));
+            if (band) { foldWish.insert (zone); folded = true; }
+        }
+        if (! hid && ! folded) return;
         relayout();
-        writeLayoutToState();
+        if (hid) writeLayoutToState();
         if (onLayoutChanged) onLayoutChanged();
-        enforceHiddenDisabled();
+        if (hid) enforceHiddenDisabled();
+        if (folded && onFoldChanged) onFoldChanged();
     }
 
     void Rack::reloadLayoutFromState (bool presetLoad)

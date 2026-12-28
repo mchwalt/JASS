@@ -392,12 +392,12 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
-    // A double-click on MODULES hides every module that is switched off. The second click of it
-    // lands while the panel the first one opened is modal - it reaches the panel as 'input
-    // outside', and this says whether that was the double-click: on the button, in time.
-    static bool isModulesDoubleClick (juce::uint32 openedMs, juce::uint32 nowMs, bool overButton, int timeoutMs)
-    { return overButton && nowMs - openedMs <= (juce::uint32) juce::jmax (0, timeoutMs); }
+    // A double-click on MODULES hides every module that is switched off; the panel must not open
+    // for it (maintainer 2026-12-28). So a click waits kModulesDoubleClickMs for a second one:
+    // none comes - the panel opens; one comes - the rack is tidied and no panel is seen.
+    static constexpr int kModulesDoubleClickMs = 300;
     void hideInactiveModules() { if (rackBody) rackBody->hideInactiveModules(); }
+    bool modulesPanelOpenForTest() const noexcept { return modulesCallout != nullptr; }
     // Story 7.7: the rack's clip, and the display the editor fits itself to - set BEFORE an editor is
     // built (an empty area gives the machine's displays back). The budget lines of the MODULES panel
     // as text ("first\nsecond"), from numbers.
@@ -437,7 +437,8 @@ private:
     juce::TextButton saveBtn { "SAVE" }, loadBtn { "LOAD" }, randomBtn { "RANDOM" }, resetBtn { "RESET" };
     juce::TextButton deleteBtn { "DELETE" };   // delete a preset FILE (to the recycle bin, confirmed)
     juce::TextButton modulesBtn { "MODULES" };   // show/hide menu (Story 4.2)
-    juce::uint32 modulesOpenedMs = 0;            // when the click opened the panel (its double-click)
+    bool modulesClickPending = false;            // a click on MODULES waits for its second
+    int  modulesClickToken = 0;
     void updateModulesButton();                  // the tooltip names the double-click
     void showModulesMenu();
     void refitHeight();   // recompute window height from the rack's visible content (AD-12)

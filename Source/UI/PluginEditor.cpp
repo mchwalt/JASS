@@ -740,7 +740,24 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
     // Show/hide MODULES menu (Story 4.2): opens a popup of zones + modules to toggle.
     addAndMakeVisible(modulesBtn);
     modulesBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
-    modulesBtn.onClick = [this] { showModulesMenu(); };
+    modulesBtn.onClick = [this]
+    {
+        const int token = ++modulesClickToken;
+        if (modulesClickPending)
+        {
+            modulesClickPending = false;   // the second click: tidy, no panel
+            hideInactiveModules();
+            return;
+        }
+        modulesClickPending = true;
+        juce::Component::SafePointer<SynthyEditor> self (this);
+        juce::Timer::callAfterDelay (kModulesDoubleClickMs, [self, token]
+        {
+            if (self == nullptr || ! self->modulesClickPending || self->modulesClickToken != token) return;
+            self->modulesClickPending = false;
+            self->showModulesMenu();
+        });
+    };
 
     // Online-help language selector (Story 6.1): switches the language of the per-module help
     // panels. Persisted as a global app setting (not per-preset). EN is the base/fallback.
@@ -1096,35 +1113,13 @@ void SynthyEditor::showModulesMenu()
             box.enterModalState (true, this);
         }
         void modalStateFinished (int) override {}
-        // The box tells its owner about input outside it before it closes on it (JUCE's own
-        // reaction): the second click of a double-click on MODULES arrives here.
-        struct Box final : juce::CallOutBox
-        {
-            using juce::CallOutBox::CallOutBox;
-            std::function<void()> onOutsideInput;
-            void inputAttemptWhenModal() override
-            {
-                if (auto f = onOutsideInput) f();
-                juce::CallOutBox::inputAttemptWhenModal();
-            }
-        };
         std::unique_ptr<juce::Component> content;
-        Box box;
+        juce::CallOutBox box;
     };
 
     // Keep a SafePointer to the call-out so the destructor can dismiss it before rackBody dies
     // (the panel references *rackBody).
-    auto* callout = new KeepOpenCallout (std::move (panel), modulesBtn.getScreenBounds());
-    modulesCallout = &callout->box;
-    modulesOpenedMs = juce::Time::getMillisecondCounter();
-    juce::Component::SafePointer<SynthyEditor> self (this);
-    callout->box.onOutsideInput = [self]
-    {
-        if (self == nullptr) return;
-        const bool over = self->modulesBtn.getScreenBounds().contains (juce::Desktop::getMousePosition());
-        if (isModulesDoubleClick (self->modulesOpenedMs, juce::Time::getMillisecondCounter(), over, juce::MouseEvent::getDoubleClickTimeout()))
-            self->hideInactiveModules();
-    };
+    modulesCallout = &(new KeepOpenCallout (std::move (panel), modulesBtn.getScreenBounds()))->box;
 }
 
 // Story 22.5: hand the processor what the rack shows — the selectable frames in reading order,

@@ -39,9 +39,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   MODULES brings any module back. The maintainer's choice over a button that folds idle zones: a
   zone in which only some modules play is tidied too, and unfolding modules that are off serves
   nobody. No button of its own, by the maintainer's word; the button's tooltip names the gesture.
-  The first click opens the panel as before, the second closes it and tidies. The hiding is
-  selftest-verified; the double-click itself is not (the panel is a modal desktop window the
-  selftest does not open) and is still to be tried at the instrument.
+  No panel opens for a double-click: a click on MODULES waits 0.3 s for a second one, so the
+  panel now opens that much later than it did. A zone that is then empty in the view being
+  looked at - its band stays because the other layer still has a module there, with that
+  module's room - is folded to its band, so the rack and the window are as high as what is left.
+  Selftest-verified (two clicks on the button); the feel of the 0.3 s is the maintainer's to judge.
 
 ### Fixed
 - **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,

@@ -5534,8 +5534,22 @@ namespace
             for (auto z : e.rack().zones())
                 for (const auto& m : e.rack().modulesInZone (z))
                     if (m.visible) { on[m.id] = isOn (m.id); offBefore += on[m.id] ? 0 : 1; }
-            e.editor->hideInactiveModules();
+            const int bandsBefore = (int) e.rack().zoneBandsForTest().size();
+            const bool clicked = e.click (e.ownButton ("MODULES")) && e.click (e.ownButton ("MODULES"));   // two clicks, nothing between
             settle (e);
+            EditorDriver::pump (SynthyEditor::kModulesDoubleClickMs + 150);
+            const bool noPanel = ! e.editor->modulesPanelOpenForTest();
+            // A zone left without a module in this view (its band stands for layer B's) is folded.
+            juce::StringArray emptyOpen, foldedZones;
+            for (auto z : e.rack().zones())
+            {
+                int shownHere = 0;
+                for (const auto& m : e.rack().modulesInZone (z)) shownHere += m.visible ? 1 : 0;
+                if (e.rack().isZoneFolded (z)) foldedZones.add (rack::Rack::zoneName (z));
+                if (shownHere == 0 && e.rack().zoneFoldButton (z) != nullptr && e.rack().zoneFoldButton (z)->isShowing() && ! e.rack().isZoneFolded (z))
+                    emptyOpen.add (rack::Rack::zoneName (z));
+            }
+            const bool refit = e.editor->getHeight() == juce::jmax (1015, e.rack().preferredHeight (rackW) + 96);
             juce::StringArray wrong;
             int hidden = 0;
             for (auto z : e.rack().zones())
@@ -5547,12 +5561,13 @@ namespace
                     if (! m.visible && (on[m.id] || exempt)) wrong.add (m.id + " went");
                     if (m.visible && ! on[m.id] && ! exempt) wrong.add (m.id + " stayed");
                 }
-            const bool gesture = SynthyEditor::isModulesDoubleClick (1000, 1300, true, 500) && ! SynthyEditor::isModulesDoubleClick (1000, 1300, false, 500)
-                              && ! SynthyEditor::isModulesDoubleClick (1000, 1600, true, 500);
-            expect (offBefore > 5 && hidden > 5 && wrong.isEmpty() && params (e) == p0 && gesture,
+            expect (clicked && offBefore > 5 && hidden > 5 && wrong.isEmpty() && params (e) == p0 && noPanel && emptyOpen.isEmpty() && foldedZones.contains ("PROCESSING")
+                        && (int) e.rack().zoneBandsForTest().size() == bandsBefore && refit && setting() == foldedZones.joinIntoString (","),
                     (juce::String ("a double-click on MODULES hides the modules that are switched off (") + juce::String (hidden) + " of " + juce::String ((int) on.size())
                      + " shown), none that is on, none of MASTER BUS, INPUT or the displays, and moves no parameter"
-                     + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString (", ")) + "; the second click counts on the button within the double-click time only").toRawUTF8());
+                     + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString (", ")) + "; no panel opens" + (noPanel ? "" : " (FAILED)")
+                     + "; a zone left empty in this view is folded (" + foldedZones.joinIntoString (", ") + ")" + (emptyOpen.isEmpty() ? juce::String() : " (FAILED: " + emptyOpen.joinIntoString (", ") + ")")
+                     + " and the editor is as high as what is left (" + juce::String (e.editor->getHeight()) + ")" + (refit ? "" : " (FAILED)")).toRawUTF8());
         }
 
         // 3: the sound does not know the fold.
