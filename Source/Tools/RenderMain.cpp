@@ -93,6 +93,7 @@ namespace
         juce::File saveTo;
         bool       overInit = false; // load like the app with A+B lit, on top of Init (LoadScope::Whole)
         int        note     = -1;    // --note: play only this note instead of the fixed script
+        juce::File notes;            // --notes: a text file, one note per line: <on s> <off s> <note> <velocity 0..1>
     };
 
     void setParam (SynthyProcessor& p, const juce::String& id, float raw)
@@ -221,7 +222,21 @@ namespace
 
         void render()
         {
-            const auto script = midiScript (opt.note);
+            auto script = midiScript (opt.note);
+            if (opt.notes != juce::File())   // a listening example's own notes ('#' starts a comment)
+            {
+                script.clear();
+                for (const auto& line : juce::StringArray::fromLines (opt.notes.loadFileAsString()))
+                {
+                    juce::StringArray t;
+                    t.addTokens (line.upToFirstOccurrenceOf ("#", false, false), " \t", "");
+                    t.removeEmptyStrings();
+                    if (t.size() < 4) continue;
+                    script.push_back ({ t[0].getDoubleValue(), t[2].getIntValue(), t[3].getFloatValue(), true });
+                    script.push_back ({ t[1].getDoubleValue(), t[2].getIntValue(), 0.0f, false });
+                }
+                std::stable_sort (script.begin(), script.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; });
+            }
             const int total = (int) std::ceil (seconds * kSampleRate);
             juce::AudioBuffer<float> all (2, total);
             all.clear();
@@ -14717,7 +14732,7 @@ int main (int argc, char* argv[])
     if (argc < 3)
     {
         std::cerr << "usage: JASS_Render <preset.jass> <out.wav> [seconds] [--b preset] [--split note] "
-                     "[--solo a|b] [--roundtrip] [--save file]" << std::endl;
+                     "[--solo a|b] [--roundtrip] [--save file] [--note n | --notes file]" << std::endl;
         return 2;
     }
     juce::ScopedJuceInitialiser_GUI juce;
@@ -14734,6 +14749,16 @@ int main (int argc, char* argv[])
         else if (a == "--roundtrip")        opt.roundtrip = true;
         else if (a == "--over-init")        opt.overInit  = true;
         else if (a == "--note"  && hasNext) opt.note   = juce::String (argv[++i]).getIntValue();
+        else if (a == "--notes" && hasNext) opt.notes  = cwd.getChildFile (juce::String::fromUTF8 (argv[++i]));
+        else if (a == "--check-set" && hasNext)   // does this folder / .sfz load as a SAMPLER set, and if not, why
+        {
+            juce::String err;
+            const auto src = cwd.getChildFile (juce::String::fromUTF8 (argv[++i]));
+            const int idx = src.isDirectory() ? PresetIO::loadSampleSetFolder (src, &err)
+                                              : SampleBankStore::instance().loadSfz (src, &err);
+            std::cout << src.getFileName() << (idx >= 0 ? ": loads" : ": REJECTED - " + err) << std::endl;
+            return idx >= 0 ? 0 : 1;
+        }
         else if (a == "--info")
         {
             juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;
