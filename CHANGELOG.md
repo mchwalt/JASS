@@ -59,6 +59,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   switched on. Selftest-verified for the folded INPUT.
 
 ### Changed
+- **PERC's VEL switch is spelled out: VELOCITY.** The maintainer read the three letters right and
+  still had to ask whether they meant it (2026-12-28) - a caption that needs confirming is too
+  short. Nothing else changes: the parameter, presets and the controller keep their names.
 - **One fixed scale: the rack no longer shrinks with what it shows (Story 7.9).** The window was
   scaled so that the rack fitted the display's height, from the height of every module that may
   appear: each module made visible shrank every knob and caption and the window's width with

@@ -9,11 +9,11 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **AMP** — the selected track's balance against the others. **PAN** places it.
 - **SYNC / RATE / LEN** — step length as a note division (or free), and how many steps before the pattern repeats. LEN 16 on 1/8 is two bars. SYNC changed under a running STEP SEQ figure: both start again on step 1 at the figure's next step.
 - **VOL** — how loud the whole kit sits against the rest. Centre is the kit as recorded, right of centre boosts it (a drum kit is mastered with headroom, oscillators are not).
-- **VEL** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
+- **VELOCITY** — on: each step plays at the strength it was recorded with; off: every step at full level. A clicked step is always full.
 
 **From the keyboard.** **Shift + click** or **double-click** a step: a ring marks it; the clicked track is selected, the hit stays as it is (Shift + click plays nothing, the double-click sounds the hit once). With COPY latched, both copy instead. The keys then write the grid:
 
-- **Enter** — hit on, full, and sounds it; **Shift+Enter** — a soft hit (heard softer only with VEL on); the ring moves on
+- **Enter** — hit on, full, and sounds it; **Shift+Enter** — a soft hit (heard softer only with VELOCITY on); the ring moves on
 - **Space** — hit off, the ring moves on; past LEN it jumps back to step 1
 - **Backspace** — one step back, that hit off
 - **← / →** — along the steps
@@ -46,7 +46,7 @@ PERC never passes through the filter or the effects — those live in the voices
 - **Rolls** — each repeat is written on its step, at the pressure's strength.
 - **End** — REC again: recording stops, the pattern keeps running. STOP ends both.
 - **Undo** — PERC's ↺ brings the grid back as loaded or last saved (every take since then goes).
-- **Strength** — each hit's strength is stored, but heard only with VEL on; then softer hits also show fainter.
+- **Strength** — each hit's strength is stored, but heard only with VELOCITY on; then softer hits also show fainter.
 
 **STOP / COPY / x2 (title bar).** **STOP** holds the pattern for editing: grid clicks still sound their hit, the playhead goes out; STOP again starts on step 1 (so does loading a preset), and a running STEP SEQ figure re-enters on that downbeat. **COPY** latches a copy mode: click a source step — the whole column, all eight tracks — then every further click stamps it onto that step. Right-click picks a new source; click COPY again to finish. **x2** appends the pattern behind itself and doubles LEN (up to 768): the same bar again, then vary the copy.
 

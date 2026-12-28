@@ -9,11 +9,11 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **AMP** — Balance der gewählten Spur gegen die anderen. **PAN** platziert sie.
 - **SYNC / RATE / LEN** — Schrittlänge als Notenwert (oder frei), und nach wie vielen Schritten das Muster wiederholt. LEN 16 auf 1/8 sind zwei Takte. SYNC unter einer laufenden STEP-SEQ-Figur geändert: beide beginnen beim nächsten Schritt der Figur wieder auf Schritt 1.
 - **VOL** — wie laut das ganze Kit gegen den Rest steht. Mitte = das Kit wie aufgenommen, rechts davon wird verstärkt (ein Schlagzeug ist mit Reserve ausgesteuert, Oszillatoren sind es nicht).
-- **VEL** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
+- **VELOCITY** — an: jeder Schritt spielt so stark, wie er aufgenommen wurde; aus: jeder Schritt voll. Ein geklickter Schritt ist immer voll.
 
 **Per Tastatur.** **Shift + Klick** oder **Doppelklick** auf einen Schritt: ein Ring markiert ihn; die angeklickte Spur wird gewählt, der Schlag bleibt, wie er ist (Shift + Klick spielt nichts, der Doppelklick einmal den Schlag). Bei gerastetem COPY kopieren beide stattdessen. Die Tasten schreiben dann ins Raster:
 
-- **Enter** — Schlag an, voll, und spielt ihn; **Shift+Enter** — ein leiser Schlag (leiser zu hören nur mit VEL an); der Ring rückt weiter
+- **Enter** — Schlag an, voll, und spielt ihn; **Shift+Enter** — ein leiser Schlag (leiser zu hören nur mit VELOCITY an); der Ring rückt weiter
 - **Leertaste** — Schlag aus, der Ring rückt weiter; hinter LEN springt er auf Schritt 1
 - **Rücktaste** — einen Schritt zurück, dieser Schlag aus
 - **← / →** — über die Schritte
@@ -46,7 +46,7 @@ PERC läuft nie durch Filter oder Effekte — die sitzen in den Stimmen, und der
 - **Wirbel** — jede Wiederholung wird auf ihren Schritt geschrieben, so stark wie der Druck.
 - **Ende** — nochmal REC: Aufnahme aus, das Muster läuft weiter. STOP beendet beides.
 - **Rückgängig** — PERCs ↺ holt das Raster wie geladen oder zuletzt gespeichert zurück (alle Takes seither sind weg).
-- **Stärke** — die Stärke jedes Schlags wird gespeichert, zu hören ist sie nur mit VEL an; dann zeigen sich leisere Schläge auch blasser.
+- **Stärke** — die Stärke jedes Schlags wird gespeichert, zu hören ist sie nur mit VELOCITY an; dann zeigen sich leisere Schläge auch blasser.
 
 **STOP / COPY / x2 (Titelzeile).** **STOP** hält das Pattern an, zum Editieren: Klicks ins Raster spielen den Schlag weiter einzeln, der Playhead geht aus; nochmal STOP startet auf Schritt 1 (ebenso das Laden eines Presets), und eine laufende STEP-SEQ-Figur setzt mit diesem Downbeat neu ein. **COPY** rastet einen Kopiermodus ein: Quell-Step anklicken — die ganze Spalte über alle acht Spuren — und jeder weitere Klick stempelt sie dorthin. Rechtsklick wählt eine neue Quelle; nochmal COPY beendet. **x2** hängt das Pattern hinter sich selbst und verdoppelt LEN (bis 768): derselbe Takt nochmal, dann die Kopie variieren.
 

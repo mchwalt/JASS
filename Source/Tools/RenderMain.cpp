@@ -3432,8 +3432,8 @@ namespace
             const auto* grid = d.body.empty() ? nullptr : std::get_if<rack::Display> (&d.body.front());
             expect (grid != nullptr && grid->slots == 19 && dynamic_cast<PercGrid*> (grid->component) != nullptr
                     && ids.joinIntoString (" ") == "percKit percLane percNote1 percLevel1 percPan1 percSync percRate percLength percAmp percVel"
-                    && labels.joinIntoString (" ") == "KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL" && spacers == 7 && lenCoarse == 8,
-                    ("PERC's body: the grid over nineteen slots, then KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VEL and the spacers; LEN in eights - got "
+                    && labels.joinIntoString (" ") == "KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VELOCITY" && spacers == 7 && lenCoarse == 8,
+                    ("PERC's body: the grid over nineteen slots, then KIT LANE NOTE AMP PAN SYNC RATE LEN VOL VELOCITY and the spacers; LEN in eights - got "
                      + ids.joinIntoString (" ") + " / " + juce::String (spacers) + " spacers").toRawUTF8());
             setParam (*r.p, ID::percLane, 6.0f);
             const auto reach = rack::countableParamIds (d).joinIntoString (" ");
@@ -6779,10 +6779,10 @@ namespace
         expect (pv.enter (false) && beat.velocity (1, 0) == 127 && pv.ring() == 1 && percHits.size() == 1 && percHits[0] == std::make_pair (1, 127),
                 "PERC: ENTER writes a full hit into the selected lane's cell, sounds it, moves on");
         expect (pv.enter (true) && beat.velocity (1, 1) == 64 && percHits.back().second == 127,
-                "PERC: Shift+ENTER writes a soft hit; with VEL off it is heard at full strength");
+                "PERC: Shift+ENTER writes a soft hit; with VELOCITY off it is heard at full strength");
         r.set (ID::percVel, 1.0f);
         pv.setRing (1); pv.enter (true);
-        expect (percHits.back().second == 64, "PERC: with VEL on the soft hit is heard soft");
+        expect (percHits.back().second == 64, "PERC: with VELOCITY on the soft hit is heard soft");
         const auto hitsBefore = percHits.size();
         expect (pv.key (K (juce::KeyPress::spaceKey)) && beat.velocity (1, 2) == 0 && percHits.size() == hitsBefore && pv.ring() == 3,
                 "PERC: SPACE writes a rest, silently");
@@ -11733,7 +11733,7 @@ namespace
             PresetIO::applyVar (old.p->getAPVTS(), v);
             expect (old.p->getPatterns().perc.velocity (0, 3) == 127, "a preset without Vel: every hit full");
             Rig fresh;
-            expect (fresh.p->getAPVTS().getRawParameterValue (ID::percVel)->load() < 0.5f, "VEL defaults off");
+            expect (fresh.p->getAPVTS().getRawParameterValue (ID::percVel)->load() < 0.5f, "VELOCITY defaults off");
             juce::MemoryBlock mb;
             src.p->getStateInformation (mb);
             Rig viaState;

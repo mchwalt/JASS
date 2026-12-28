@@ -752,7 +752,7 @@ Standard library only (JSON-RPC 2.0, one message per line; no MCP SDK).
   - `beat --lanes 36,38,42,46,39,37,45,49 kick=X...X...X...X... ohh=..X...X...X...X. snare=....X..2....X...`
     - rows (all the same length) keyed by instrument (GM names as the NOTE
     knob reads them, short words, `laneN`, a note number) onto the kit's
-    lanes; digits 1..9 are velocities (heard with PERC VEL on). For a loaded
+    lanes; digits 1..9 are velocities (heard with PERC VELOCITY on). For a loaded
     kit read `percNote1..8` (`param_list percNote`) and pass them as `--lanes`
     (exactly eight notes); without it the GM default kit is assumed and the
     result says `"kit": "default"`. An instrument no lane plays is an error
