@@ -10,6 +10,36 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+### Added
+- **A zone folds to its header (Story 7.8).** A click on a zone's title - it carries a small
+  triangle now - folds the whole zone to its band, a second click opens it. Scrolling (7.7) makes
+  every row reachable, but a player who works in two zones still rolled past the ones between
+  every time, and hiding their modules is no answer: a hidden module is switched off. A folded
+  zone keeps playing - no parameter, no layout and no preset changes; the band names how many
+  modules it holds and keeps its enable, reset and info buttons.
+  What the instrument ties to a module being on screen rests while its zone is folded: the
+  controller's mark is not drawn and knob 8 walks past the zone, a STEP SEQ cursor ends. A module
+  that newly appears in a folded zone opens it - made visible in MODULES, dragged in, switched on
+  by a preset load, by RESET or by a Record pad - because 'on means visible' is the rack's first
+  rule; a preset that brings nothing new leaves the folds alone. The fold changes the rack's
+  height, never the window's scale: a click on a band must not rescale the window under the
+  pointer.
+  INPUT folds too, but only while a MIDI keyboard is connected (in a DAW always: the track is the
+  keyboard) - otherwise nothing would be left to play on; without one its triangle is dimmed.
+  Folding INPUT ends HOLD, as hiding KEYBOARD does. A keyboard that is unplugged opens INPUT.
+  The folds are kept across restarts (Settings.json, the installation's - not in a preset or a
+  DAW project); Reset layout and a zone's reset open them.
+  Selftest-verified; whether the triangle is found without being told and a folded band reads
+  as folded, not empty, is still to be judged at the instrument.
+
+### Fixed
+- **The computer's keys work while the screen keyboard is hidden or switched off.** Keys 1 / 2 / 3,
+  Space and Up / Down reached the editor only through the focused screen keyboard; with KEYBOARD
+  hidden in MODULES or switched off the window itself held the focus and they did nothing (only
+  the F-keys, which are polled, went on working). Found while INPUT learned to fold: the editor
+  now holds the key focus whenever the screen keyboard cannot. Note keys still need KEYBOARD
+  switched on. Selftest-verified for the folded INPUT.
+
 ### Changed
 - **A rack taller than the screen scrolls (Story 7.7).** The editor is scaled down to fit the
   display, but never below 1 : 1 in physical pixels - below that the rack stops being readable. A

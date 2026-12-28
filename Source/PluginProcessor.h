@@ -196,6 +196,14 @@ public:
         int slot = -1;
     };
     std::vector<KeyboardInfo> getKeyboards() const;
+    // Story 7.8: a keyboard device plays through a slot now (message thread) - INPUT may fold.
+    bool anyKeyboardDevice() const
+    {
+        for (int s = 0; s < kMaxDevices; ++s)
+            if (! deviceSlots[(size_t) s].freeing && slotActive[(size_t) s].load())
+                return true;
+        return false;
+    }
     void setKeyboardRow (const juce::String& name, const juce::String& profile, int layer);   // message thread; applies at once, persists
     void removeKeyboardRow (const juce::String& name);                                        // an absent device's row only
     bool keyboardsOverflow() const noexcept { return deviceOverflowCount > 0; }               // more than kMaxDevices inputs on

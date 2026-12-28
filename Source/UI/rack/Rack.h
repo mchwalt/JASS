@@ -56,15 +56,29 @@ namespace rack
         void pickLayer (const juce::String& id, bool layerB);
         int  layerView() const noexcept { return viewBoth ? 2 : (layerFocusB ? 1 : 0); }
         // After a load into B: what layer B now uses must be visible in B ("on ⇒ visible").
-        void revealAfterLayerLoad()
-        {
-            if (revealEnabledModules())
-            {
-                relayout();
-                writeLayoutToState();
-                if (onLayoutChanged) onLayoutChanged();
-            }
-        }
+        void revealAfterLayerLoad();
+
+        // --- Story 7.8: a zone folds to its header ------------------------------------
+        // A click on a zone's title (chevron + title are one button) folds the zone to its band:
+        // its frames are not laid out and not showing, the band keeps enable / reset / info. The
+        // layout model, every parameter and the preset are untouched - a folded module stays on
+        // and sounds. What reads 'the frame is showing' rests: the controller's knobs, a STEP SEQ
+        // cursor, HOLD. The fold is the player's WISH per zone; it shows while the zone has a band
+        // and - INPUT only - while a keyboard device is there (setInputFoldable). A module that
+        // newly appears in a folded zone (made visible, dragged in, revealed by a preset load or
+        // by Record) unfolds it; the start-up restore of a state does not.
+        bool isZoneFolded (Zone zone) const noexcept
+        { return foldWish.count (zone) != 0 && (zone != Zone::Input || inputFoldable); }
+        bool foldWished (Zone zone) const noexcept { return foldWish.count (zone) != 0; }
+        void setZoneFolded (Zone zone, bool folded);          // the click; refused for INPUT without a device
+        void unfoldZoneOf (const juce::String& id);            // Record: the module has to be seen
+        void setInputFoldable (bool foldable);                 // a keyboard device is there (the editor polls)
+        juce::String foldedZonesText() const;                  // the wishes, zone names comma-separated (Settings.json)
+        void setFoldedZonesText (const juce::String& names);   // at build; reports nothing back
+        std::function<void()> onFoldChanged;                   // a wish changed: the editor persists it
+        void setGerman (bool de);                              // the folded band's count and the button's tooltip
+        juce::Button* zoneFoldButton (Zone zone);
+        juce::Label*  zoneCountLabel (Zone zone);
 
         void resized() override;            // THE placement + zone-header layout site
         void paint (juce::Graphics&) override;
@@ -110,7 +124,9 @@ namespace rack
         // compiler); the descriptor flags only seed that file on first run. Touches NO knob. A
         // module that is ON stays visible whatever the file says ("on ⇒ visible" is the first
         // rule) — so to keep a module out of the stock rack, Init must leave it off (MOD MATRIX).
-        void resetLayout();
+        // `unfold`: the player's Reset layout opens every zone; the start without a LiveState runs
+        // the same reset and leaves the folds (an installation setting, 7.8).
+        void resetLayout (bool unfold = true);
 
         // --- The default layout as data (2026-10-03) ----------------------------------
         // The descriptor defaults captured at build are the SEED. The editor hands in the file's
@@ -316,6 +332,8 @@ namespace rack
             std::unique_ptr<juce::ToggleButton> enableBtn;
             std::unique_ptr<IconButton>         resetBtn;
             std::unique_ptr<IconButton>         infoBtn;
+            std::unique_ptr<juce::Button>       foldBtn;    // 7.8: chevron + zone title
+            std::unique_ptr<juce::Label>        countLbl;   // 7.8: '7 modules' on a folded band
             // "Mute with memory": when the group is bypassed we stash each member's enable value
             // here, so re-enabling restores exactly the members that were on (empty => not
             // bypassed / nothing remembered; enable then falls back to turning the group on).
@@ -427,6 +445,16 @@ namespace rack
         std::vector<RackLayoutEntry> layoutModel;  // AD-10 single source of truth for placement
         std::vector<RackLayoutEntry> defaultLayout;// descriptor defaults, captured at build (for reset + isDefault)
         std::vector<ZoneBand> zoneBands;           // computed in layout(), drawn in paint()
+
+        // 7.8
+        std::set<Zone> foldWish;                   // the zones the player folded
+        bool inputFoldable = true;                 // INPUT's wish shows only with a keyboard device
+        bool ignoreFolds   = false;                // maxHeight: the fit scale does not know the fold
+        bool german        = false;
+        // What is shown, per layer and zone - 'newly shown in a folded zone' is measured against it.
+        std::set<juce::String> shownKeys() const;
+        bool unfoldNewlyShown (const std::set<juce::String>& before);   // true: a wish was dropped (re-pack + report)
+        int  shownCountIn (Zone zone) const;       // the zone's modules in this view
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Rack)
     };

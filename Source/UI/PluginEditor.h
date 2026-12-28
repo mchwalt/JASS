@@ -540,6 +540,9 @@ private:
     void handleNoteOn  (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNote, float velocity) override;
     bool keyboardPlayable = true;   // mirrors keyboardOn: false => dimmed AND input-blocked
+    bool keyboardHome = true;       // 7.8: the screen keyboard holds the key focus (else the editor does)
+    bool inputFoldable = false;     // 7.8: a keyboard device is there (in a DAW: always)
+    static constexpr const char* kFoldedZonesKey = "FoldedZones";   // Settings.json
     bool modalWasOpen = false;      // edge-detect: a modal popup (e.g. MODULES) closing => refocus keyboard
 
     // Layout bounds for paint() — the centred title band.

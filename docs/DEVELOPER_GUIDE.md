@@ -94,7 +94,10 @@ be unchanged) and puts the editor into a window that is none
   screen, and a low one where the rack is to scroll (`RigDisplay` in
   `editorScrollChecks`). The rig's `click` refuses a control the rack's clip
   cuts off — "showing" is not "in sight" — and `Hands::wheel` turns the wheel
-  with the event's own time, which the wheel's claim reads.
+  with the event's own time, which the wheel's claim reads,
+- folds every zone by its title and reads what follows (`editorFoldChecks`,
+  Story 7.8); `EditorRig::rebuildEditor` closes the window and opens it again
+  on the same instrument, for what an editor reads when it is built.
 
 The fit formulas copy what JUCE's stock look-and-feel measures with; a
 `static_assert` in `EditorDriver.h` pins the JUCE version, so a JUCE update

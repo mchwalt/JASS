@@ -986,6 +986,24 @@ instrument brings on screen is rolled into sight by
 `SynthyEditor::scrollModuleIntoView` (`Rack::onModuleRevealed`, the Record
 hooks of STEP SEQ and PERC, the controller's mark).
 
+A zone folds to its header (Story 7.8): the zone's title is a button
+(`Rack::zoneFoldButton`), and `Rack::layout` lays out no frame of a folded
+zone. The fold is the player's *wish* per zone (`foldWish`); it shows while the
+zone has a band and - INPUT only - while a keyboard device is there
+(`setInputFoldable`, polled by the editor's tick from
+`SynthyProcessor::anyKeyboardDevice`; hosted: always). It is not layout: the
+model, the state and the presets do not know it, `maxHeight()` ignores it (the
+fit scale never moves on a click), and it is persisted by the editor in
+Settings.json (`FoldedZones`) whenever `Rack::onFoldChanged` fires. Every path
+that can show a module measures 'newly shown in a folded zone' against a
+snapshot (`shownKeys` / `unfoldNewlyShown`) and drops the wish - except the
+start-up restore and a host's state hand-over (`reloadLayoutFromState (false)`).
+A folded frame is not visible, so everything that reads 'the frame shows'
+rests by itself (the controller's frame list, HOLD, a STEP SEQ cursor); it is
+kept out of 22.23's view-hidden list, which means 'the other layer's view
+hides it'. The keys' focus has a home: the screen keyboard while it shows and
+plays, else the editor itself (`keyboardHome` in the tick).
+
 That scale comes from the worst case — `Rack::maxHeight()` — but since Story
 7.3 the worst case is every module that **may appear** (visible now, or
 visible in the descriptor defaults), not every module that exists. Revealing

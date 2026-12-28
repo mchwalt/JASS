@@ -755,6 +755,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         currentLang = (langBox.getSelectedId() == 2) ? "DE" : "EN";
         saveUiLanguage(currentLang);
         updateLoadButton();   // 21.13: tooltip in the new language
+        if (rackBody) rackBody->setGerman(currentLang == "DE");   // 7.8: a folded band's count
         // Live-update an already-open panel (module OR zone help).
         if (helpPanel && helpPanel->isVisible() && currentHelpId.isNotEmpty() && rackBody)
         {
@@ -910,6 +911,19 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         rackBody->onDefaultLayoutChanged = [](const juce::var& v) { PresetIO::saveRackLayout(v); };
         rackBody->reloadLayoutFromState();   // apply the layout in the state so far (Story 4.3) — at
                                              // this point the wrapper's; the LiveState's follows below
+        // Story 7.8: the folded zones are the installation's (Settings.json "FoldedZones"), not a
+        // preset's or a state's. They are the player's WISHES: a zone without a band keeps its
+        // wish, INPUT's shows only while a keyboard device is there (the tick follows the
+        // devices; in a DAW the track is the keyboard). Written whenever a wish changes - the
+        // click, and the unfolds the instrument does itself.
+        rackBody->setGerman(currentLang == "DE");
+        inputFoldable = processor.isHostedByDaw() || processor.anyKeyboardDevice();
+        rackBody->setInputFoldable(inputFoldable);
+        rackBody->setFoldedZonesText(PresetIO::getSetting(kFoldedZonesKey));
+        rackBody->onFoldChanged = [this]
+        {
+            if (rackBody) PresetIO::setSetting(kFoldedZonesKey, rackBody->foldedZonesText());
+        };
         // The state can be replaced behind our back after we exist: the standalone re-loads the
         // LiveState once more, asynchronously (the processor's constructor explains why), and a
         // host may hand the project state over AFTER it reopened our window (Bitwig). Follow it:
@@ -919,7 +933,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         processor.onStateReloaded = [this] (bool fromScratch)
         {
             if (rackBody == nullptr) return;
-            if (fromScratch) rackBody->resetLayout();
+            if (fromScratch) rackBody->resetLayout(/*unfold*/ false);   // 7.8: no Reset layout by the player
             else             rackBody->reloadLayoutFromState();
         };
     }
@@ -1311,6 +1325,18 @@ void SynthyEditor::timerCallback()
     }
     }
 
+    // Story 7.8: INPUT folds only while something else can be played on. A device that goes opens
+    // INPUT for good (the wish is dropped); one that comes finds the wish of an earlier sitting
+    // and folds - unless HOLD is on: a fold ends HOLD, and that is the player's to do.
+    if (rackBody && ! processor.isHostedByDaw())
+        if (const bool foldable = processor.anyKeyboardDevice(); foldable != inputFoldable)
+        {
+            inputFoldable = foldable;
+            if (! foldable || processor.isHoldOn() || processor.isHoldLeftOn())
+                rackBody->setZoneFolded(rack::Rack::Zone::Input, false);
+            rackBody->setInputFoldable(foldable);
+        }
+
     // Enforce the KEYBOARD module's enable on its INPUT: JUCE's MidiKeyboardComponent ignores
     // the enabled flag (it never reads isEnabled), so a disabled module would otherwise still
     // be playable. When keyboardOn is off, block mouse clicks and drop keyboard focus (computer
@@ -1333,6 +1359,22 @@ void SynthyEditor::timerCallback()
                 releaseComputerKeys();   // module switched off mid-note: don't leave notes hanging
                 if (keyboard->hasKeyboardFocus (true))
                     keyboard->giveAwayKeyboardFocus();
+            }
+        }
+        // 7.8: the keys need a focused component below the editor's key handlers. The screen
+        // keyboard is that home while it shows and plays; hidden (MODULES), folded (INPUT) or
+        // switched off it cannot hold the focus, the window took it, and 1 / 2 / 3, Space, Up /
+        // Down and the note keys were dead. The editor is the home then. On the edge only, and
+        // never from under a value box or a modal.
+        if (const bool kbHome = keyboard->isShowing() && keyboardPlayable; kbHome != keyboardHome && isShowing())
+        {
+            keyboardHome = kbHome;
+            setWantsKeyboardFocus (! kbHome);
+            if (juce::Component::getCurrentlyModalComponent() == nullptr
+                && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
+            {
+                if (kbHome) keyboard->grabKeyboardFocus();
+                else        grabKeyboardFocus();
             }
         }
         // 22.14: a hidden KEYBOARD hides HOLD's switch too - nothing visible could end the drone.
@@ -1365,9 +1407,12 @@ void SynthyEditor::timerCallback()
         // on-screen keyboard so playing resumes without an extra click — but NOT while the user
         // is typing in a value box (a TextEditor has focus then). Edge-triggered on modal-close.
         const bool modalOpen = juce::Component::getCurrentlyModalComponent() != nullptr;
-        if (keyboardPlayable && modalWasOpen && ! modalOpen
+        if (modalWasOpen && ! modalOpen
             && dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) == nullptr)
-            keyboard->grabKeyboardFocus();
+        {
+            if (keyboardHome)      keyboard->grabKeyboardFocus();
+            else if (isShowing())  grabKeyboardFocus();   // 7.8: the editor is the keys' home
+        }
         modalWasOpen = modalOpen;
     }
 
@@ -2985,6 +3030,7 @@ void SynthyEditor::serveModulePorts()
             }
         rackBody->setLayerView (processor.getLayerFocus());
         rackBody->revealAfterLayerLoad();   // on means shown, in the layer it is on in
+        rackBody->unfoldZoneOf (stepSeqPort.moduleId);   // 7.8: no writing out of sight
         rackBody->pickLayer (stepSeqPort.moduleId, lane == 1);
     };
     // 7.7: Record on a STEP SEQ that is shown but rolled out of sight brings it back.
@@ -3003,6 +3049,7 @@ void SynthyEditor::serveModulePorts()
     {
         if (rackBody == nullptr) return;
         rackBody->revealAfterLayerLoad();
+        rackBody->unfoldZoneOf (percPort.moduleId);   // 7.8
         scrollModuleIntoView (percPort.moduleId);   // 7.7: shown, but perhaps rolled out of sight
     };
     percPort.loadMidi           = [this] { choosePercMidiImport(); };

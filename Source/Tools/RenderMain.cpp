@@ -3723,16 +3723,33 @@ namespace
         {
             if (controller != nullptr)
                 s.p->setDeviceRowForTest (0, controller, SynthyProcessor::kFollow, port);
+            buildEditor();
+            for (auto* id : show) editor->rackForTest()->setModuleVisible (id, true);
+            openWindow();
+        }
+        void buildEditor()
+        {
             editor = std::make_unique<SynthyEditor> (*s.p);
             SynthyEditor::KeyState ks;
             ks.isDown     = [k = keys] (int code) { return k->down.count (code) != 0; };
             ks.foreground = [k = keys] { return k->foreground; };
             ks.shift      = [k = keys] { return k->shift; };
             editor->setKeyStateForTest (std::move (ks));
-            for (auto* id : show) editor->rackForTest()->setModuleVisible (id, true);
+        }
+        void openWindow()
+        {
             window = std::make_unique<EditorDriver::HeadlessWindow> (*editor);
             hands  = std::make_unique<EditorDriver::Hands> (*editor);
             EditorDriver::pump();
+        }
+        // Story 7.8: the window closed and opened again on the same instrument - what an editor
+        // reads when it is built (Settings.json) is read anew.
+        void rebuildEditor()
+        {
+            hands.reset(); window.reset(); editor.reset();
+            EditorDriver::pump();
+            buildEditor();
+            openWindow();
         }
         ~EditorRig() { hands.reset(); window.reset(); editor.reset(); EditorDriver::pump(); }
 
@@ -5193,6 +5210,433 @@ namespace
                         && ! worstOnly.contains ("scrolls") && ! fits.contains ("scrolls") && over.contains ("Rack 2572 / 1857 px"),
                     (juce::String ("the budget line says 'scrolls' / 'rollt' where the rack as shown is too high, and nothing where it fits: ")
                      + over.replace ("\n", " | ")).toRawUTF8());
+        }
+    }
+
+    // Story 7.8: a zone folds to its header.
+    void editorFoldChecks()
+    {
+        using namespace Parameters;
+        using CP = ControllerProfiles;
+        using SP = SynthyProcessor;
+        using Zone = rack::Rack::Zone;
+        std::cout << "A zone folds to its header (7.8)" << std::endl;
+        const int rackW = 1896;
+        const auto minilab = shippedProfile ("MiniLab 3");
+        auto settle = [] (EditorRig& e) { EditorDriver::pump (60); e.tick(); e.tick(); };
+        auto showAll = [&settle] (EditorRig& e) { for (auto z : e.rack().zones()) e.rack().setZoneVisible (z, true); settle (e); };
+        auto setting = [] { return PresetIO::getSetting ("FoldedZones"); };
+        auto params = [] (EditorRig& e) { std::vector<float> v; for (auto* p : e.p().getParameters()) v.push_back (p->getValue()); return v; };
+        auto layoutProp = [] (EditorRig& e) { return e.p().getAPVTS().state.getProperty (rack::Rack::kLayoutStateProp).toString(); };
+        auto frameBounds = [] (EditorRig& e)
+        {
+            juce::String s;
+            for (const auto& f : e.rack().shownFramesInReadingOrder()) s << f.entryId << (f.layerB ? "B" : "A") << f.frame->getBounds().toString() << ";";
+            return s;
+        };
+        auto inZone = [] (EditorRig& e, Zone z, const juce::String& id)
+        {
+            for (const auto& m : e.rack().modulesInZone (z)) if (m.id == id) return true;
+            return false;
+        };
+        auto anyShowing = [&inZone] (EditorRig& e, Zone z)
+        {
+            for (const auto& f : e.rack().shownFramesInReadingOrder()) if (inZone (e, z, f.entryId)) return true;
+            return false;
+        };
+        auto zoneOf = [&inZone] (EditorRig& e, const juce::String& id)
+        {
+            for (auto z : e.rack().zones()) if (inZone (e, z, id)) return z;
+            return Zone::Generators;
+        };
+        auto fold = [&settle] (EditorRig& e, Zone z)
+        {
+            const bool clicked = e.click (e.rack().zoneFoldButton (z));
+            settle (e);
+            return clicked;
+        };
+        auto pad = [] (EditorRig& e, int note)
+        {
+            e.p().injectDeviceMidiForTest (0, juce::MidiMessage::noteOn (10, note, (juce::uint8) 127), 0);
+            e.s.block();
+            e.p().injectDeviceMidiForTest (0, juce::MidiMessage::noteOff (10, note), 0);
+            e.s.block();
+            e.p().pollControllersForTest();
+            e.tick();
+        };
+        // The band's own controls, from the right: enable (where the zone has something to enable), reset, info.
+        auto bandButtons = [] (EditorRig& e, juce::Rectangle<int> band)
+        {
+            std::vector<juce::Button*> v;
+            for (auto* c : e.rack().getChildren())
+                if (auto* b = dynamic_cast<juce::Button*> (c); b != nullptr && b->isShowing() && b->getButtonText().isEmpty() && band.contains (b->getBounds().getCentre()))
+                    v.push_back (b);
+            std::sort (v.begin(), v.end(), [] (juce::Button* a, juce::Button* b) { return a->getX() > b->getX(); });
+            return v;
+        };
+
+        {
+            EditorRig e ({}, &minilab);
+            showAll (e);
+            const auto zones = e.rack().zones();
+
+            // 1, 2, 5: every zone folds and comes back as it was.
+            juce::StringArray wrong;
+            const auto p0 = params (e);
+            const auto l0 = layoutProp (e);
+            const int max0 = e.rack().maxHeight (rackW);
+            const double scale0 = e.editor->fitScaleForTest();
+            for (size_t i = 0; i < zones.size(); ++i)
+            {
+                const auto z = zones[i];
+                const auto name = rack::Rack::zoneName (z);
+                const auto bands0 = e.rack().zoneBandsForTest();
+                const auto frames0 = frameBounds (e);
+                const int h0 = e.rack().preferredHeight (rackW);
+                if (bands0.size() != zones.size() || ! fold (e, z)) { wrong.add (name + ": no button to click"); continue; }
+                const auto bands1 = e.rack().zoneBandsForTest();
+                const int next = i + 1 < zones.size() ? bands0[i + 1].getY() : h0 - rack::Rack::kPad;
+                const int drop = next - bands0[i].getY() - rack::Rack::kZoneHeaderH - rack::Rack::kGutter;
+                bool bandsOk = bands1.size() == bands0.size() && drop > 0;
+                for (size_t j = 0; bandsOk && j < bands1.size(); ++j)
+                    bandsOk = bands1[j].getY() == bands0[j].getY() - (j > i ? drop : 0);
+                int shownIn = 0;
+                for (const auto& m : e.rack().modulesInZone (z)) shownIn += m.visible ? 1 : 0;
+                auto* count = e.rack().zoneCountLabel (z);
+                auto* btn = e.rack().zoneFoldButton (z);
+                auto countFits = [&] (bool de)
+                {
+                    e.rack().setGerman (de);
+                    const auto want = juce::String (shownIn) + (de ? (shownIn == 1 ? " Modul" : " Module") : (shownIn == 1 ? " module" : " modules"));
+                    const bool ok = count != nullptr && count->isShowing() && count->getText() == want
+                                 && count->getWidth() >= juce::GlyphArrangement::getStringWidthInt (count->getFont(), want)
+                                 && count->getX() >= btn->getRight() && count->getRight() < rackW / 2
+                                 && btn->getWidth() >= 18 + juce::GlyphArrangement::getStringWidthInt (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)), name);
+                    e.rack().setGerman (false);
+                    return ok;
+                };
+                if (! bandsOk)                                         wrong.add (name + ": the bands below do not move up by the zone's rows (" + juce::String (drop) + ")");
+                if (e.rack().preferredHeight (rackW) != h0 - drop)     wrong.add (name + ": the height does not drop by the zone's rows");
+                if (anyShowing (e, z) || ! e.rack().isZoneFolded (z))  wrong.add (name + ": a frame of the folded zone shows");
+                if (e.rack().maxHeight (rackW) != max0 || e.editor->fitScaleForTest() != scale0) wrong.add (name + ": the worst case or the scale moved");
+                if (params (e) != p0 || layoutProp (e) != l0)          wrong.add (name + ": a parameter or the layout changed");
+                if (setting() != name)                                 wrong.add (name + ": Settings.json says '" + setting() + "'");
+                if (! countFits (false) || ! countFits (true))         wrong.add (name + ": the count on the folded band");
+                fold (e, z);
+                if (frameBounds (e) != frames0 || e.rack().isZoneFolded (z) || setting().isNotEmpty() || (count != nullptr && count->isShowing())
+                    || params (e) != p0 || layoutProp (e) != l0)
+                    wrong.add (name + ": the second click does not bring every frame back where it was");
+            }
+            expect (wrong.isEmpty(), (juce::String ("each of the ") + juce::String ((int) zones.size()) + " zones folds to its band by a click on its title and comes back by a second: "
+                                      "no frame of it shows, the bands below move up by its rows, worst case and scale stand, no parameter and no layout change, "
+                                      "the band names its modules (EN, DE), Settings.json follows" + (wrong.isEmpty() ? juce::String() : " - " + wrong.joinIntoString ("; "))).toRawUTF8());
+
+            // 4: the band's enable and reset on a folded zone.
+            {
+                const auto z = Zone::Processing;
+                fold (e, z);
+                auto onCount = [&e, z]
+                {
+                    int n = 0;
+                    for (const auto& m : e.rack().modulesInZone (z))
+                        if (auto* f = e.frame (m.id); f != nullptr && m.visible && f->enableParamId().isNotEmpty())
+                            n += e.p().getAPVTS().getRawParameterValue (f->enableParamId())->load() > 0.5f ? 1 : 0;
+                    return n;
+                };
+                size_t at = 0;
+                for (size_t i = 0; i < zones.size(); ++i) if (zones[i] == z) at = i;
+                const auto band = e.rack().zoneBandsForTest()[at];
+                auto buttons = bandButtons (e, band);
+                const int on0 = onCount();
+                const bool three = buttons.size() == 3;
+                if (three) e.click (buttons[0]);
+                settle (e);
+                const int onOff = onCount();
+                if (three) e.click (buttons[0]);
+                settle (e);
+                const bool enable = (on0 == 0) != (onOff == 0) && onCount() == on0 && e.rack().isZoneFolded (z);
+                if (three) e.click (buttons[1]);
+                settle (e);
+                const bool reset = ! e.rack().isZoneFolded (z) && setting().isEmpty();
+                expect (three && enable && reset,
+                        (juce::String ("on a folded PROCESSING the band's enable switches its modules and switches them back (") + juce::String (on0) + " -> " + juce::String (onOff)
+                         + " -> " + juce::String (onCount()) + ")" + (enable ? "" : " (FAILED)") + ", its reset unfolds" + (reset ? "" : " (FAILED)")).toRawUTF8());
+                showAll (e);
+            }
+
+            // 6: the fold is the zone's in every view.
+            {
+                fold (e, Zone::Modulation);
+                const auto bandsA = e.rack().zoneBandsForTest();
+                bool same = e.rack().isZoneFolded (Zone::Modulation);
+                for (const float focus : { 1.0f, 2.0f })
+                {
+                    setParam (e.p(), ID::layerFocus, focus);
+                    settle (e);
+                    same = same && e.rack().isZoneFolded (Zone::Modulation) && ! anyShowing (e, Zone::Modulation) && e.rack().zoneBandsForTest() == bandsA;
+                }
+                setParam (e.p(), ID::layerFocus, 0.0f);
+                settle (e);
+                expect (same, "folded in A, MODULATION is folded in B and in A+B, and every band stands at the same y");
+                fold (e, Zone::Modulation);
+            }
+
+            // 7: writing rests, Record unfolds, a module made visible unfolds.
+            {
+                const auto zs = zoneOf (e, "stepseq");
+                pad (e, 44);
+                const bool cursor = e.editor->stepSeqViewForTest().cursor() >= 0;
+                fold (e, zs);
+                const bool ends = e.editor->stepSeqViewForTest().cursor() < 0 && e.rack().isZoneFolded (zs);
+                pad (e, 44);
+                settle (e);
+                const bool back = ! e.rack().isZoneFolded (zs) && e.editor->stepSeqViewForTest().cursor() >= 0 && e.frame ("stepseq")->isShowing() && setting().isEmpty();
+                pad (e, 44);   // the recording ends
+                const auto zp = zoneOf (e, "perc");
+                fold (e, zp);
+                const bool percFolded = e.rack().isZoneFolded (zp);
+                pad (e, 46);
+                settle (e);
+                const bool percBack = ! e.rack().isZoneFolded (zp) && e.p().isPercRecording() && e.frame ("perc")->isShowing();
+                pad (e, 46);
+                pad (e, 47);
+                e.rack().setModuleVisible ("chorus", false);
+                settle (e);
+                fold (e, Zone::Processing);
+                const bool stays = e.rack().isZoneFolded (Zone::Processing);
+                e.rack().setModuleVisible ("chorus", true);
+                settle (e);
+                const bool shownUnfolds = ! e.rack().isZoneFolded (Zone::Processing) && e.frame ("chorus")->isShowing();
+                expect (cursor && ends && back && percFolded && percBack && stays && shownUnfolds,
+                        (juce::String ("a STEP SEQ cursor ends when its zone folds") + (cursor && ends ? "" : " (FAILED)") + "; Record unfolds the zone and records" + (back ? "" : " (FAILED)")
+                         + ", PERC's Record too" + (percFolded && percBack ? "" : " (FAILED)") + "; a module made visible in a folded zone unfolds it" + (stays && shownUnfolds ? "" : " (FAILED)")).toRawUTF8());
+            }
+
+            // 7: a preset load unfolds where it shows a module that was not shown, and only there.
+            {
+                DoorRecorder door;
+                auto file = [] (const char* n) { return PresetIO::presetsFolder().getChildFile (n); };
+                auto save = [&] (const char* n) { door.answer = file (n); e.click (e.ownButton ("SAVE")); settle (e); return file (n).withFileExtension ("jass"); };
+                auto load = [&] (const juce::File& f) { door.answer = f; e.click (e.ownButton ("LOAD")); settle (e); };
+                e.rack().setModuleVisible ("chorus", true);
+                setParam (e.p(), e.frame ("chorus")->enableParamId(), 1.0f);
+                settle (e);
+                const auto with = save ("Selftest Fold With");
+                e.rack().setModuleVisible ("chorus", false);
+                settle (e);
+                const auto without = save ("Selftest Fold Without");
+                load (without);
+                fold (e, Zone::Processing);
+                fold (e, Zone::Modulation);
+                load (without);
+                const bool nothingNew = e.rack().isZoneFolded (Zone::Processing) && e.rack().isZoneFolded (Zone::Modulation);
+                load (with);
+                const bool unfolds = ! e.rack().isZoneFolded (Zone::Processing) && e.rack().isZoneFolded (Zone::Modulation)
+                                  && e.frame ("chorus")->isShowing() && setting() == "MODULATION";
+                with.deleteFile(); without.deleteFile();
+                expect (with != without && nothingNew && unfolds,
+                        (juce::String ("a preset load that shows nothing new leaves PROCESSING and MODULATION folded") + (nothingNew ? "" : " (FAILED)")
+                         + "; one that brings CHORUS unfolds PROCESSING and leaves MODULATION" + (unfolds ? "" : " (FAILED)") + " (" + setting() + ")").toRawUTF8());
+                fold (e, Zone::Modulation);
+                showAll (e);
+            }
+
+            // 8: the controller.
+            {
+                ControllerHands hands { e, minilab, 0 };
+                auto sel = [&e] { return e.p().getControllerSelection (0); };
+                auto* osc1 = e.frame ("osc1");
+                if (! (sel().valid && sel().entryId == "osc1")) e.hands->click (osc1->titleForTest());
+                e.tick();
+                const auto before = sel();
+                const bool marked = before.valid && before.active && before.entryId == "osc1";
+                fold (e, Zone::Generators);
+                const bool markGone = e.rack().isZoneFolded (Zone::Generators) && ! sel().active && sel().entryId == "osc1";   // remembered, not drawn
+                // The knobs: nothing of OSC 1 moves.
+                auto oscParams = [&e, osc1]
+                {
+                    std::vector<float> v;
+                    for (const auto& c : osc1->countableControls())
+                        if (auto* p = e.p().getAPVTS().getParameter (c.paramId)) v.push_back (p->getValue());
+                    return v;
+                };
+                const auto o0 = oscParams();
+                for (int k = 0; k < 8; ++k)
+                    if (const auto* c = hands.find (CP::Kind::Module, k)) { hands.turn (*c, true); hands.turn (*c, false); }
+                const bool knobsRest = oscParams() == o0;
+                fold (e, Zone::Generators);   // open: the mark is back where it was
+                const bool backOn = sel().valid && sel().active && sel().entryId == "osc1" && sel().bank == before.bank;
+                fold (e, Zone::Generators);
+                // Knob 8 walks past the folded zone.
+                const auto* select = hands.find (CP::Kind::Select);
+                juce::StringArray visited;
+                bool pastIt = select != nullptr;
+                for (int i = 0, at = 0; select != nullptr && i < 60; ++i)
+                {
+                    at = juce::jmin (127, at + 4);
+                    hands.send (*select, select->takeover == CP::Takeover::Relative ? 4 : at);
+                    e.tick();
+                    if (const auto s = sel(); s.valid && s.active)
+                    {
+                        visited.addIfNotAlreadyThere (s.entryId);
+                        pastIt = pastIt && ! inZone (e, Zone::Generators, s.entryId);
+                    }
+                }
+                fold (e, Zone::Generators);
+                expect (marked && markGone && knobsRest && pastIt && visited.size() >= 3 && backOn,
+                        (juce::String ("the controller: with GENERATORS folded the mark on OSC 1 is not drawn") + (marked && markGone ? "" : " (FAILED)") + ", the knobs move nothing of OSC 1"
+                         + (knobsRest ? "" : " (FAILED)") + ", knob 8 walks past the zone (" + juce::String (visited.size()) + " modules visited)" + (pastIt && visited.size() >= 3 ? "" : " (FAILED)")
+                         + "; unfolded, the mark is back on OSC 1 and its bank" + (backOn ? "" : " (FAILED)")).toRawUTF8());
+            }
+
+            // 10: an emptied zone, Reset layout, a state that arrives after the editor.
+            {
+                fold (e, Zone::Modulation);
+                setParam (e.p(), ID::layerFocus, 2.0f);   // A+B: the zone is emptied in both layers - its band goes
+                settle (e);
+                e.rack().setZoneVisible (Zone::Modulation, false);
+                settle (e);
+                const bool bandGone = e.rack().zoneBandsForTest().size() == zones.size() - 1;
+                e.rack().setZoneVisible (Zone::Modulation, true);
+                settle (e);
+                const bool open = ! e.rack().isZoneFolded (Zone::Modulation) && anyShowing (e, Zone::Modulation);
+                setParam (e.p(), ID::layerFocus, 0.0f);
+                settle (e);
+                fold (e, Zone::Modulation);
+                fold (e, Zone::Visualization);
+                if (e.p().onStateReloaded) e.p().onStateReloaded (false);
+                settle (e);
+                const bool reloadKeeps = e.rack().isZoneFolded (Zone::Modulation) && e.rack().isZoneFolded (Zone::Visualization);
+                if (e.p().onStateReloaded) e.p().onStateReloaded (true);
+                settle (e);
+                const bool scratchKeeps = e.rack().isZoneFolded (Zone::Visualization) && setting().contains ("VISUALIZATION");
+                e.rack().resetLayout();
+                settle (e);
+                const bool resetOpens = ! e.rack().isZoneFolded (Zone::Modulation) && ! e.rack().isZoneFolded (Zone::Visualization) && setting().isEmpty();
+                expect (bandGone && open && reloadKeeps && scratchKeeps && resetOpens,
+                        (juce::String ("a folded zone emptied and filled again comes back open") + (bandGone && open ? "" : " (FAILED)") + "; a state reloaded behind the editor leaves the folds"
+                         + (reloadKeeps ? "" : " (FAILED)") + ", the start without a LiveState too" + (scratchKeeps ? "" : " (FAILED)") + "; Reset layout opens every zone" + (resetOpens ? "" : " (FAILED)")).toRawUTF8());
+            }
+        }
+
+        // 3: the sound does not know the fold.
+        {
+            auto render = [&] (bool folded)
+            {
+                EditorRig e ({}, &minilab);
+                if (folded) { fold (e, Zone::Generators); fold (e, Zone::Processing); fold (e, Zone::Modulation); }
+                e.p().getKeyboardState().noteOn (1, 57, 0.8f);
+                double sum = 0.0;
+                for (int b = 0; b < 60; ++b)
+                {
+                    e.s.block();
+                    if (b % 10 == 0) e.tick();
+                    for (int ch = 0; ch < e.s.buf.getNumChannels(); ++ch)
+                        for (int i = 0; i < e.s.buf.getNumSamples(); ++i)
+                            sum += std::abs ((double) e.s.buf.getSample (ch, i));
+                }
+                e.p().getKeyboardState().noteOff (1, 57, 0.0f);
+                return std::make_pair (sum, folded ? e.rack().isZoneFolded (Zone::Generators) : true);
+            };
+            const auto open = render (false);
+            const auto shut = render (true);
+            expect (open.first > 1.0 && shut.second && std::abs (open.first - shut.first) <= 1.0e-6 * open.first,
+                    (juce::String ("a note with GENERATORS, MODULATION and PROCESSING folded sounds as with all open (") + juce::String (open.first, 4) + " / " + juce::String (shut.first, 4) + ")").toRawUTF8());
+        }
+
+        // 9: on a low display folding makes the rack fit - 7.7's bar goes, the scale stands.
+        {
+            RigDisplay small ({ 0, 0, 2560, 1392 }, 1.5);
+            EditorRig e ({}, &minilab);
+            showAll (e);
+            auto* clip = e.editor->rackScrollerForTest();
+            const bool bar = clip != nullptr && clip->barShown();
+            const double scale = e.editor->fitScaleForTest();
+            e.rack().setZoneFolded (Zone::Generators, true);
+            e.rack().setZoneFolded (Zone::Modulation, true);
+            e.rack().setZoneFolded (Zone::Processing, true);
+            settle (e);
+            const bool fits = clip != nullptr && ! clip->barShown() && clip->offset() == 0 && e.editor->fitScaleForTest() == scale;
+            expect (bar && fits, (juce::String ("every module shown on 2560 x 1392 at 150 %: three zones folded, the rack fits and the bar is gone, the scale stands (")
+                                  + juce::String (scale, 3) + ")").toRawUTF8());
+        }
+
+        // 1a: INPUT folds only while a keyboard device is there.
+        {
+            EditorRig e;   // no device
+            auto* btn = e.rack().zoneFoldButton (Zone::Input);
+            const bool disabled = btn != nullptr && btn->isShowing() && ! btn->isEnabled();
+            fold (e, Zone::Input);
+            const bool refused = ! e.rack().isZoneFolded (Zone::Input) && setting().isEmpty();
+            e.p().setDeviceRowForTest (0, &minilab, SP::kFollow, "Minilab3 MIDI");
+            settle (e);
+            const bool enabled = btn != nullptr && btn->isEnabled();
+            e.tap (juce::KeyPress::returnKey);
+            const bool holdOn = e.p().isHoldOn();
+            fold (e, Zone::Input);
+            auto* kb = e.frame ("keyboard");
+            const bool folded = e.rack().isZoneFolded (Zone::Input) && kb != nullptr && ! kb->isShowing() && setting() == "INPUT";
+            const bool holdEnds = ! e.p().isHoldOn();
+            e.tap (juce::KeyPress::returnKey);
+            const bool noHold = ! e.p().isHoldOn();
+            // The computer's keys still work: 2 and 1 pick the layer, a note key plays.
+            auto focus = [&e] { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (ID::layerFocus)->load()); };
+            e.tap ('2', '2'); settle (e);                           // 2 adds B: A+B
+            const int f2 = focus();
+            e.tap ('1', '1'); e.tap ('1', '1'); settle (e);         // 1 1: A alone
+            const int f1 = focus();
+            e.keyDown ('a', 'a');
+            const int held = e.notesHeld();
+            e.keyUp ('a');
+            const bool keys = f2 == 2 && f1 == 0 && held == 1 && e.notesHeld() == 0;
+            // The device goes: INPUT opens for good.
+            e.p().releaseDeviceForTest (0);
+            e.s.block();
+            e.p().releaseDeviceForTest (-1);
+            settle (e);
+            const bool opens = ! e.rack().isZoneFolded (Zone::Input) && ! e.rack().foldWished (Zone::Input) && kb->isShowing() && ! btn->isEnabled() && setting().isEmpty();
+            e.keyDown ('a', 'a');
+            const int heldOpen = e.notesHeld();
+            e.keyUp ('a');
+            expect (disabled && refused && enabled && holdOn && folded && holdEnds && noHold && keys && opens && heldOpen == 1,
+                    (juce::String ("INPUT: without a keyboard device its fold button is disabled and folds nothing") + (disabled && refused ? "" : " (FAILED)") + "; with one it folds"
+                     + (enabled && folded ? "" : " (FAILED)") + ", HOLD ends and Enter switches none on" + (holdOn && holdEnds && noHold ? "" : " (FAILED)")
+                     + ", keys 2 / 1 and a note key still work (" + juce::String (f2) + juce::String (f1) + " " + juce::String (held) + ")" + (keys ? "" : " (FAILED)")
+                     + "; the device gone, INPUT is open, the wish dropped, and the keys play again (" + juce::String (heldOpen) + ")" + (opens && heldOpen == 1 ? "" : " (FAILED)")).toRawUTF8());
+        }
+
+        // 1b: persisted - an editor built anew comes up as left; INPUT's wish waits for its device.
+        {
+            EditorRig e;
+            fold (e, Zone::Processing);
+            const bool written = setting() == "PROCESSING";
+            PresetIO::setSetting ("FoldedZones", "PROCESSING,INPUT,NO SUCH ZONE");
+            e.rebuildEditor();
+            settle (e);
+            const bool asLeft = e.rack().isZoneFolded (Zone::Processing) && ! e.rack().isZoneFolded (Zone::Generators)
+                             && ! e.rack().isZoneFolded (Zone::Input) && e.rack().foldWished (Zone::Input) && e.frame ("keyboard")->isShowing();
+            e.p().setDeviceRowForTest (0, &minilab, SP::kFollow, "Minilab3 MIDI");
+            settle (e);
+            const bool inputFolds = e.rack().isZoneFolded (Zone::Input) && ! e.frame ("keyboard")->isShowing();
+            const bool notInState = ! e.p().getAPVTS().state.toXmlString().contains ("FoldedZones") && ! layoutProp (e).contains ("INPUT\":true");
+            // The same start with HOLD on when the device comes: INPUT stays open, the wish is dropped.
+            e.p().releaseDeviceForTest (0);
+            e.s.block();
+            e.p().releaseDeviceForTest (-1);
+            settle (e);
+            PresetIO::setSetting ("FoldedZones", "INPUT");
+            e.rebuildEditor();
+            settle (e);
+            e.tap (juce::KeyPress::returnKey);
+            const bool holdOn = e.p().isHoldOn();
+            e.p().setDeviceRowForTest (0, &minilab, SP::kFollow, "Minilab3 MIDI");
+            settle (e);
+            const bool holdStays = e.p().isHoldOn() && ! e.rack().isZoneFolded (Zone::Input) && ! e.rack().foldWished (Zone::Input) && setting().isEmpty();
+            e.tap (juce::KeyPress::returnKey);
+            expect (written && asLeft && inputFolds && notInState && holdOn && holdStays,
+                    (juce::String ("persisted: a fold is in Settings.json") + (written ? "" : " (FAILED)") + ", an editor built anew comes up with PROCESSING folded and INPUT open while no device is there"
+                     + (asLeft ? "" : " (FAILED)") + ", the device come, INPUT folds" + (inputFolds ? "" : " (FAILED)") + "; no state carries the fold"
+                     + "; a device that comes while HOLD is on folds nothing and the wish is dropped" + (holdOn && holdStays ? "" : " (FAILED)")).toRawUTF8());
         }
     }
 
@@ -13719,6 +14163,7 @@ int main (int argc, char* argv[])
         editorLayoutChecks();
         editorControllerChecks();
         editorScrollChecks();
+        editorFoldChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
