@@ -961,6 +961,23 @@ itself where its `.sfz` does not supply `ampeg_release` on every region
 (Splendid has it on its six lowest regions per layer only; Salamander on all
 of them). Without it the notes cut off at note-off.
 
+**A held note (Story 12.9).** A zone may carry the recording's own sustain
+loop (`SampleZone::loopStart / loopEnd`, from the `.sfz` opcodes or - when
+the `.sfz` says nothing - from the WAV's `smpl` chunk; never for a single
+file or a folder set). Only **MODE Sustain** plays it: the note starts at
+frame 0, repeats the loop without a crossfade for as long as the voice
+lives, and ignores START / END. Loop and Rev-Loop keep their meaning
+(START..END on the shared clock) and ignore zone loops, so PERC - which
+plays One-Shot - never hangs on one. The reader (`SampleMapping.h`)
+resolves `#include` with sequential `#define`, keeps `<global>` /
+`<master>` / `<group>` apart, and returns an `SfzReport` of what it did
+not play; `JASS_Render --check-set` prints it. `group_volume` /
+`master_volume` are carried in the entry but **not applied** - they would
+rebalance the installed drum kit, which is a decision for the ear. LOAD of
+an `.sfz` that is not self-contained writes a resolved copy
+(`PresetIO::copySfzResolved`). The same pick-rule trap applies: a preset
+load does not set MODE Sustain, the preset carries it.
+
 ---
 
 ## 7. UI architecture

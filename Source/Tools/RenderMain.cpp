@@ -5506,6 +5506,18 @@ namespace
                 pick (idx);
                 const int heldMode = mode();
                 const bool heldDim = dimmed ("START") && dimmed ("END");
+                // the preset carries the entry by name, and a load brings it back
+                const juce::var saved = PresetIO::toVar (e.p().getAPVTS(), "held");
+                const juce::String written = (saved["LayerA"]["Sampler"].isObject() ? saved["LayerA"]["Sampler"] : saved["Sampler"])["Mode"].toString();
+                const auto presetFile = juce::File::createTempFile (".jass");
+                presetFile.replaceWithText (juce::JSON::toString (saved));
+                setParam (e.p(), ID::samplerMode, 1.0f);
+                PresetIO::loadPreset (e.p().getAPVTS(), presetFile, PresetIO::LoadScope::Whole);
+                for (int i = 0; i < 100 && PresetIO::hooks (e.p().getAPVTS()).pendingSamplerSetName.isNotEmpty(); ++i) EditorDriver::pump (10);
+                EditorDriver::pump (200); e.tick (3);
+                presetFile.deleteFile();
+                expect (written == "Sustain" && mode() == (int) SamplePlayer::Mode::Sustain,
+                        ("a preset writes MODE as '" + written + "' and a load brings Sustain back").toRawUTF8());
                 setParam (e.p(), ID::samplerMode, 0.0f);
                 EditorDriver::pump (200); e.tick (3);
                 const bool backFree = ! dimmed ("START") && ! dimmed ("END");
