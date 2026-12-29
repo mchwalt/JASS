@@ -102,6 +102,14 @@ namespace rack
         }
         int markedItem() const noexcept                { return juce::isPositiveAndBelow (mark, shown.size()) ? shown[mark] : -1; }
         bool keysArrived() const noexcept              { return gotKey; }
+        // The entries the rows show right now - the window over shownItems().
+        juce::StringArray visibleItems() const
+        {
+            juce::StringArray s;
+            for (int r = 0; r < rowsVisible() && first + r < shown.size(); ++r) s.add (items[shown[first + r]]);
+            return s;
+        }
+        int rowCount() const                           { return rowsVisible(); }
 
         bool keyPressed (const juce::KeyPress& key) override
         {
@@ -292,6 +300,9 @@ namespace rack
             const int h = kLineH + rows * kRowH;
             const int x = juce::jlimit (4, juce::jmax (4, host->getWidth() - w - 4), anchor.getX());
             setBounds (x, down ? anchor.getBottom() : anchor.getY() - h, w, h);
+            // The first row was chosen before the height was known (one row then): with the last
+            // entry current it stood on that entry, alone on top of empty rows. Fill the rows.
+            scrollTo (first);
             keepMarkInView();
         }
 

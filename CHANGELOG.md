@@ -44,7 +44,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   the name is known, so it is typed. While the list is open the computer keys neither play notes nor
   switch layers or presets. The rule is the item count, not the module: short lists open as before.
   In the MODULES panel rows are dragged in the whole list only - the order of a narrowed list is not
-  the rack's.
+  the rack's. The list opens with its rows full also when the last entry is the chosen one: it
+  placed that entry in the top row before it knew its own height, so the last set of the library
+  stood there alone and read like a filter that would not clear.
 
 - **CHORUS has a TYPE: Chorus or Ensemble (Story 21.18).** The Ensemble is the effect of the string
   machines: three short delay lines, each moved by a slow and a fast sine, a third of a cycle apart;

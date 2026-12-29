@@ -5783,6 +5783,21 @@ namespace
         if (third) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
         expect (held == 1 && e.notesHeld() == 0 && third && list() == nullptr,
                 "with the list closed a letter key plays its note again, and the box opens a third time (after a pick)");
+        // The LAST entry chosen (maintainer 2026-12-29, 'VSCO Violas'): the list opens with its rows full,
+        // not with that one entry on top and nothing under it.
+        {
+            set->setSelectedItemIndex (n - 1, juce::sendNotificationSync);
+            e.tick (2);
+            set->showPopup();
+            EditorDriver::pump();
+            const int rows = list() != nullptr ? list()->rowCount() : 0;
+            const auto seen = list() != nullptr ? list()->visibleItems() : juce::StringArray();
+            const bool full = rows > 1 && seen.size() == juce::jmin (rows, n) && seen.contains (set->getItemText (n - 1))
+                           && list()->text().isEmpty() && list()->markedItem() == n - 1;
+            if (list() != nullptr) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+            expect (full, ("with the last entry chosen the list opens with all its " + juce::String (rows) + " rows filled (" + juce::String (seen.size())
+                           + " shown), the chosen one among them and marked").toRawUTF8());
+        }
         rack::SearchCombo::menusSuppressedForTest() = false;
 
         // MODULES: the same filter over its rows.
