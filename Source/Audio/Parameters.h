@@ -77,6 +77,7 @@ namespace Parameters
         constexpr const char* filterSlope  = "filterSlope";   // 21.1: 12 | 24 dB/oct (append-only)
         constexpr const char* filterDrive  = "filterDrive";   // 21.1: saturation into the filter (append-only)
 
+        constexpr const char* vocoderOn = "vocoderOn";   // VOCODER (Story 21.19, append-only)
         // Comb filter tuned to the played note (Story 21.17, append-only)
         constexpr const char* combOn   = "combOn";
         constexpr const char* combTune = "combTune";

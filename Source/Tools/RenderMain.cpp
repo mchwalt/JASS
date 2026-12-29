@@ -33,6 +33,8 @@
 #include <thread>
 #include "../PluginProcessor.h"
 #include "../Audio/PresetIO.h"
+#include "../Audio/TakeService.h"   // Story 21.19: vocoderTakeChecks
+#include "../Modules/VocoderPort.h"
 #include "../Audio/SeqMidiIO.h"   // review group 2: MIDI import / export per lane
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
@@ -2790,7 +2792,7 @@ namespace
             for (auto* h : { &hostA, &hostB })
             {
                 h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture);
-                h->serve (&keyboard); h->serve (&seq); h->serve (&perc);
+                h->serve (&keyboard); h->serve (&seq); h->serve (&perc); h->serve (&vocoder);
             }
         }
         ModuleHost& host (bool layerB) { return layerB ? static_cast<ModuleHost&> (hostB) : hostA; }
@@ -2821,6 +2823,7 @@ namespace
         Modules::KeyboardPort keyboard;
         Modules::StepSeqPort seq;
         Modules::PercPort perc;
+        Modules::VocoderPort vocoder;
         FillWidthKeyboard keys;
         PitchModWheels wheels;
         HeadlessModuleHost hostA, hostB;
@@ -5680,6 +5683,175 @@ namespace
     }
 
     // Story 7.10: a long list is searched by typing.
+    // Story 21.19, step A: VOCODER records a take. No device here: the recorder is fed by hand.
+    void vocoderTakeChecks()
+    {
+        std::cout << "VOCODER records a take (Story 21.19, step A)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-21-19");
+        tmp.deleteRecursively();
+        const double rate = 48000.0;
+        // A known signal: 0.5 s of silence, then 3 s of a 24-bit-exact ramp tone.
+        std::vector<float> in ((size_t) (3.5 * rate), 0.0f);
+        for (size_t i = (size_t) (0.5 * rate); i < in.size(); ++i)
+            in[i] = (float) juce::roundToInt (0.25 * std::sin ((double) i * 0.03) * 8388607.0) / 8388608.0f;
+
+        {
+            Takes::Recorder r;
+            r.prepare (rate, 60.0);
+            const float* where = r.memory();
+            int at = 0, block = 1;
+            while (at < (int) in.size())   // uneven blocks, as a device gives them
+            {
+                const int n = juce::jmin (block, (int) in.size() - at);
+                r.process (in.data() + at, n);
+                at += n; block = block * 3 % 1021 + 1;
+            }
+            const auto take = r.finish (true, false);
+            int first = 0;
+            float peak = 0.0f;
+            for (const float x : in) peak = juce::jmax (peak, std::abs (x));
+            while (first < (int) in.size() && std::abs (in[(size_t) first]) < juce::jmax (Takes::kSilencePeak, peak * 0.02f)) ++first;
+            const int from = first - (int) std::lround (Takes::kLeadSeconds * rate);
+            bool same = take.getNumSamples() == (int) in.size() - from && r.memory() == where && r.frames() == (int) in.size();
+            for (int i = 0; same && i < take.getNumSamples(); ++i) same = take.getSample (0, i) == in[(size_t) (from + i)];
+            const auto loud = r.finish (true, true);
+            expect (same && std::abs (loud.getMagnitude (0, loud.getNumSamples()) - Takes::kTargetPeak) < 1.0e-4f,
+                    ("the recorder keeps what it is fed in uneven blocks, sample for sample, in memory reserved beforehand; the take starts 5 ms before the first sound (" + juce::String (from) + " frames of silence cut) and its level is brought to -3 dB").toRawUTF8());
+
+            const auto file = Takes::writeTake (take, rate, tmp, "Take 001");
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            bool written = reader != nullptr && reader->lengthInSamples == take.getNumSamples() && reader->sampleRate == rate
+                        && reader->numChannels == 1 && reader->bitsPerSample == 24 && file.getParentDirectory().getFileName() == "Vocoder";
+            if (written)
+            {
+                juce::AudioBuffer<float> back (1, take.getNumSamples());
+                reader->read (&back, 0, take.getNumSamples(), 0, true, false);
+                for (int i = 0; written && i < take.getNumSamples(); ++i) written = back.getSample (0, i) == take.getSample (0, i);
+            }
+            expect (written, "the take is written as a 24-bit mono WAV into Samples/Vocoder and reads back bit for bit");
+
+            Takes::Recorder longOne;
+            longOne.prepare (8000.0, 60.0);
+            std::vector<float> second (8000, 0.3f);
+            for (int s = 0; s < 61; ++s) longOne.process (second.data(), 8000);
+            Takes::Recorder quiet;
+            quiet.prepare (rate, 60.0);
+            std::vector<float> hush ((size_t) rate, 0.0004f);
+            quiet.process (hush.data(), (int) hush.size());
+            expect (longOne.full() && longOne.frames() == 480000 && std::abs (longOne.seconds() - 60.0) < 1.0e-9 && quiet.finish (true, true).getNumSamples() == 0,
+                    "a take ends at 60 s - what comes after is not kept; a take that never rises above -60 dB is no take");
+        }
+
+        // Names: one above the highest number the library or the store knows, gaps never filled.
+        {
+            const auto lib = tmp.getChildFile ("names");
+            lib.createDirectory();
+            const bool empty = Takes::nextTakeName (lib, {}) == "Take 001";
+            lib.getChildFile ("Vocoder").createDirectory();
+            lib.getChildFile ("Vocoder/Take 002.wav").create();
+            lib.getChildFile ("FX").createDirectory();
+            lib.getChildFile ("FX/Take 004.flac").create();
+            lib.getChildFile ("Vocoder/Take five.wav").create();
+            expect (empty && Takes::nextTakeName (lib, {}) == "Take 005" && Takes::nextTakeName (lib, { "Organ", "take 009", "Take 1x" }) == "Take 010"
+                    && Takes::takeNumber ("Take 012") == 12 && Takes::takeNumber ("Take") == -1 && Takes::takeNumber ("Mistake 3") == -1,
+                    "the next take is 'Take 001' in an empty library, else one above the highest number anywhere in the library or in the store - a deleted take's number is not used again");
+        }
+
+        // The service with a source of its own: start, the read-out, stop -> a set in the store under [Vocoder].
+        struct FakeSource : Takes::Source
+        {
+            juce::String error; double rate = 48000.0; bool gone = false, closed = false;
+            std::function<void (const float*, int)> sink;
+            juce::String open (double& r) override { r = rate; return error; }
+            void start (std::function<void (const float*, int)> s) override { sink = std::move (s); }
+            void close() override { closed = true; sink = {}; }
+            bool stopped() const override { return gone; }
+        };
+        auto& store = SampleBankStore::instance();
+        const auto lib = tmp.getChildFile ("lib");
+        lib.createDirectory();
+        Takes::Service service;
+        FakeSource* fake = nullptr;
+        juce::String openError;
+        juce::StringArray said;
+        service.libraryRoot = [lib] { return lib; };
+        service.say = [&said] (const char* reason, const juce::String&) { said.add (reason); };
+        service.makeSource = [&] { auto s = std::make_unique<FakeSource>(); s->error = openError; fake = s.get(); return std::unique_ptr<Takes::Source> (std::move (s)); };
+
+        openError = "no recording device";
+        const bool refused = ! service.start ("") && ! service.isRecording() && said == juce::StringArray { "vocoder.rec.no-input" };
+        openError.clear();
+        said.clear();
+        const bool started = service.start ("b") && service.isRecording ("b") && ! service.isRecording ("") && ! service.start ("");
+        if (started) fake->sink (in.data(), (int) in.size());
+        const auto during = service.readout();
+        const int sets = store.getNumSets();
+        const auto expected = Takes::nextTakeName (lib, store.getNames());
+        const int index = service.stop();
+        const auto* set = store.getSet (index);
+        const bool landed = index >= 0 && set != nullptr && set->getName() == expected && set->getGroup() == "Vocoder" && ! set->isMapped()
+                         && store.getNumSets() == sets + 1 && lib.getChildFile ("Vocoder").getChildFile (expected + ".wav").existsAsFile()
+                         && service.lastTake() == expected && ! service.isRecording() && said.isEmpty();
+        if (! (refused && started && landed)) std::cout << "        refused " << refused << " started " << started << " landed " << landed << " index " << index << " read-out '" << during << "'" << std::endl;
+        expect (refused && started && during.startsWith ("0:03 ") && during.endsWith (" dB") && landed,
+                ("a source that does not open gets the box and records nothing; REC on layer B runs for B alone and a second REC is refused; the read-out counts ('" + during + "'); REC off puts '" + expected + "' into the store under the group Vocoder").toRawUTF8());
+
+        // Silence only -> the box, no file; a source that goes away ends the take with what is there.
+        said.clear();
+        service.start ("");
+        std::vector<float> hush (48000, 0.0f);
+        fake->sink (hush.data(), (int) hush.size());
+        const int files = lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles);
+        const bool silent = service.stop() < 0 && said == juce::StringArray { "vocoder.rec.silent" }
+                         && lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles) == files;
+        said.clear();
+        service.start ("");
+        fake->sink (in.data(), (int) in.size());
+        fake->gone = true;
+        service.pollForTest();
+        const bool ended = ! service.isRecording() && said.isEmpty() && service.lastTake() != expected
+                        && lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles) == files + 1;
+        expect (silent && ended, "a take of silence gets the box and writes no file; a device that goes away ends the take with what was sung, under the next number");
+
+        // The module: REC stands in the title bar of the standalone's VOCODER, per layer, and lights for its
+        // layer; a hosted VOCODER has no REC. The port is wired to a service as the editor wires it.
+        {
+            StandaloneRig r;
+            HeadlessRack alone (*r.p, false), hosted (*r.p);
+            Takes::Service takes;
+            FakeSource* f2 = nullptr;
+            takes.libraryRoot = [lib] { return lib; };
+            takes.makeSource = [&] { auto src = std::make_unique<FakeSource>(); f2 = src.get(); return std::unique_ptr<Takes::Source> (std::move (src)); };
+            alone.vocoder.record      = [&takes] (bool on, const juce::String& layer) { if (on) takes.start (layer); else takes.stop(); };
+            alone.vocoder.isRecording = [&takes] (const juce::String& layer) { return takes.isRecording (layer); };
+            alone.vocoder.readout     = [&takes] { return takes.readout(); };
+            alone.vocoder.level       = [&takes] { return takes.level(); };
+            const auto a = alone.build ("vocoder"), b = alone.build ("vocoder", true), h = hosted.build ("vocoder");
+            auto rec = [] (const rack::ModuleDescriptor& d) -> const rack::ModuleDescriptor::HeaderAction*
+            {
+                for (const auto& act : d.headerActions) if (act.title == "REC") return &act;
+                return nullptr;
+            };
+            const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.empty()
+                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 1 && h.body.size() == 1;
+            bool lit = false, dark = false, off = false;
+            if (there)
+            {
+                rec (a)->onToggle (true);
+                lit = rec (a)->isOn() && ! rec (b)->isOn();
+                if (f2 != nullptr && f2->sink) f2->sink (in.data(), (int) in.size());
+                rec (b)->onToggle (true);            // B's REC while A records: refused, A goes on
+                dark = rec (a)->isOn() && ! rec (b)->isOn();
+                const int before = store.getNumSets();
+                rec (a)->onToggle (false);
+                off = ! rec (a)->isOn() && store.getNumSets() == before + 1;
+            }
+            expect (there && lit && dark && off, "VOCODER carries REC in its title bar on both layers in the standalone and none in a host; it lights for the layer that records, the other layer's stays dark, and REC off adds the take to the library");
+        }
+        tmp.deleteRecursively();
+    }
+
     // Story 12.12: the sample library has groups. Runs last: it adds sets to the session's store.
     void libraryGroupChecks()
     {
@@ -7962,7 +8134,8 @@ namespace
                 if (ModDest::numParams (m) < ModDest::numParams (smallModule)) smallModule = m;
             }
             bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true, picks = true;
-            int pickCases = 0;
+            int pickCases = 0, knobCases = 0;
+            bool knobPicks = true;
             lists = lists && (int) d.comboDeps.size() == ModMatrixConfig::kNumSlots && d.slotActivity.groupSize == 5 && d.slotActivity.isActive != nullptr;
             for (int n = 1; n <= ModMatrixConfig::kNumSlots && lists; ++n)
             {
@@ -8027,6 +8200,20 @@ namespace
                             picks = (int) raw (parId) == (same >= 0 ? same : 0);
                             ++pickCases;
                             dep.onWatchChanged (b);
+                            // The same under a controller knob (22.9): the knob steps MOD through a
+                            // third module to b, the frame re-lists at each step, and the hook comes
+                            // only when the knob rests - PARAM still goes by what stood there first.
+                            if (! picks || (a + b + q) % 7 != 0) continue;   // every 7th case: the walk is long
+                            const int c = 1 + (a + b) % (ModDest::kNumModules - 1);
+                            set (modId, (float) a);
+                            dep.onWatchChanged (a);
+                            modCombo->onUserSelect (a);                         // the knob rests on a: this run is over
+                            set (parId, (float) q);
+                            set (modId, (float) c); dep.onWatchChanged (c);
+                            set (modId, (float) b); dep.onWatchChanged (b);
+                            modCombo->onUserSelect (b);
+                            knobPicks = knobPicks && (int) raw (parId) == (same >= 0 ? same : 0);
+                            ++knobCases;
                         }
 
                 // QUANT is live on a FREQ routing only
@@ -8041,6 +8228,7 @@ namespace
             const juce::String name = li == 0 ? "A" : "B";
             expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows, by name, each row standing for its catalog index").toRawUTF8());
             expect (picks && pickCases > 0, ("MOD MATRIX " + name + ": a pick of MOD keeps the parameter of the same name where the new module has one, else PARAM is its first (" + juce::String (pickCases) + " changes of module and parameter)").toRawUTF8());
+            expect (knobPicks && knobCases > 0, ("MOD MATRIX " + name + ": the same when MOD is stepped by a controller knob - the rule goes by the module and parameter the turn started from (" + juce::String (knobCases) + " turns through a third module)").toRawUTF8());
             expect (sorted, ("MOD MATRIX " + name + ": MOD shows Off, then every catalog module by name, mapped back to its index").toRawUTF8());
             expect (keeps && clamps, ("MOD MATRIX " + name + ": a MOD change snaps a PARAM beyond the new module's list to 0, leaves one in range and the other layer alone").toRawUTF8());
             expect (quant,  ("MOD MATRIX " + name + ": QUANT is live exactly on a FREQ routing").toRawUTF8());
@@ -15730,6 +15918,7 @@ int main (int argc, char* argv[])
         sustainLoopChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         libraryGroupChecks(); // after it: adds grouped sets
+        vocoderTakeChecks();  // adds takes
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
             expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());

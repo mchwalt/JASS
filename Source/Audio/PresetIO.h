@@ -425,6 +425,10 @@ namespace PresetIO
         juce::StringArray seeded;
         seeded.addTokens (getSetting ("SamplesSeeded"), "|", "");
         const int before = seeded.size();
+        // An installation from before 12.12 has its shipped sets already - perhaps sorted into
+        // groups since, perhaps deleted. Nothing is written there: every file counts as seeded.
+        const bool olderInstallation = ! hasSetting ("SamplesSeeded")
+                                    && dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0;
         for (int i = 0; i < Samples::namedResourceListSize; ++i)
         {
             int size = 0;
@@ -433,6 +437,7 @@ namespace PresetIO
             juce::String name = Samples::getNamedResourceOriginalFilename(Samples::namedResourceList[i]);
             if (seeded.contains (name)) continue;
             seeded.add (name);
+            if (olderInstallation) continue;
             auto target = dir;
             if (name.contains("__"))
             {

@@ -103,6 +103,24 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sorted, a list whose order means something says so in its module's data.
   Only the row moves: presets, projects and the sound are untouched. A controller knob on one of
   these lists steps through it in the new order (OSC WAVE: Sawtooth first).
+- **VOCODER, first step: the module records your voice (Story 21.19).** A new module VOCODER
+  (zone Processing, hidden by default, on both layers) with **REC** in its title bar: a take from
+  the microphone, 60 s at most, with time and level shown in the module. The take is saved as
+  `Take 001`, `Take 002`, ... in `Samples\Vocoder` and is in the library at once - SAMPLER lists it
+  under the group *Vocoder* and plays it on the keys.
+  *Why:* the maintainer's picture of a vocoder starts at the microphone - record, and the voice is
+  an instrument. This step is the front door; the filter bank that lets a take shape the layer's
+  sound, the vocoder's own treatments and LIVE come next, after a listening round with real takes.
+  **Until then the module does not change the sound**, and the help says so.
+  - The microphone is Windows' default recording device and is open only while REC is lit. JASS
+    declares no audio input of its own: the app would hold the microphone open all the time, and
+    the plug-in would show every host an instrument with an input.
+  - Silence before the first sound is cut and the take is brought to -3 dB, so a key speaks at
+    once and a laptop microphone does not give a set far quieter than the others.
+  - Take numbers are never used twice, also after a take was deleted - the library stays loaded
+    for the session and would answer a reused name with the old recording.
+  - REC is in the JASS app only; in a DAW the module has no REC and the takes come from the same
+    library.
 - **The sample library has groups (Story 12.12).** A folder in the Samples folder is a group:
   `Samples\Brass\SSO Horns`, `Samples\FX\Dog_Bark.wav`. SAMPLER **SET** and PERC **KIT** list
   the sets without a group first, then each group under a heading, A to Z, its sets A to Z under
@@ -120,14 +138,16 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   - **Two sets of one name:** the second is listed as 'Name (2)'. The number is a position -
     moving or deleting the first shifts it; renaming the folder is the way to pin a preset.
   - **The shipped sets are written once per installation** and then left alone, so a set moved
-    into a group or deleted stays that way (they used to come back at every start). Start this
-    version once before sorting the shipped sets.
+    into a group or deleted stays that way (they used to come back at every start). An
+    installation that already has a library counts as seeded: nothing is written into it.
   - **LOAD / FOLDER** on something that already lies in the library loads it where it is instead
     of copying it into the root; FOLDER on a group says that a group is not an instrument.
 - **MOD MATRIX: picking another MOD keeps the PARAM of the same name** when the new module has
   one (OSC 1 · FREQ to WAVETABLE · FREQ), else PARAM takes the module's first parameter. *Why:*
   the stored number used to stay; with PARAM by name that number would point at an unrelated row.
-  A preset loads as it was saved - the rule acts on a pick only.
+  A preset loads as it was saved - the rule acts on a pick only. A controller knob on MOD follows
+  the rule too: it goes by the module and parameter the turn started from, however many modules
+  the knob passes on its way.
 
 ### Fixed
 

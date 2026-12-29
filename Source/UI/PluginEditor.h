@@ -9,6 +9,8 @@
 #include "../Modules/KeyboardPort.h"
 #include "../Modules/StepSeqPort.h"
 #include "../Modules/PercPort.h"
+#include "../Modules/VocoderPort.h"
+#include "../Audio/TakeService.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "Dialogs.h"                  // 9.6: the one door for file dialogs and boxes
@@ -394,6 +396,7 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    Takes::Service& takesForTest() noexcept { return takeService; }
     // Story 7.10: the MODULES panel, built off screen and played - `text` typed into it, the
     // checkbox of the module titled `title` clicked, its row dragged, Esc pressed.
     struct ModulesFilterProbe
@@ -624,6 +627,8 @@ private:
     Modules::KeyboardPort keyboardPort;
     Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
     Modules::PercPort percPort;
+    Modules::VocoderPort vocoderPort;         // 21.19: VOCODER's recorder ...
+    Takes::Service takeService;               // ... which is this (the microphone is open only while a take runs)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<RackScroller> rackScroller;    // 7.7: the rack's clip; declared before the rack, so it outlives it
     std::unique_ptr<rack::Rack> rackBody;

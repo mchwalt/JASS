@@ -3354,8 +3354,18 @@ void SynthyEditor::serveModulePorts()
     percPort.saveMidi           = [this] { choosePercMidiExport(); };
     // ... and a ring or an accepted recording ends STEP SEQ's cursor.
     percPort.writingStarted     = [this] { if (stepSeqPort.view.cursor() >= 0) stepSeqPort.view.stopCursor(); };
+    // VOCODER's recorder (21.19): a take from the microphone into Samples/Vocoder.
+    takeService.say = [] (const char* reason, const juce::String& text)
+    {
+        Dialogs::messageInApp (reason, juce::MessageBoxIconType::WarningIcon, "VOCODER", text);
+    };
+    vocoderPort.record        = [this] (bool on, const juce::String& layer) { if (on) takeService.start (layer); else takeService.stop(); };
+    vocoderPort.isRecording   = [this] (const juce::String& layer) { return takeService.isRecording (layer); };
+    vocoderPort.readout       = [this] { return takeService.readout(); };
+    vocoderPort.level         = [this] { return takeService.level(); };
     for (auto* h : { moduleHostA.get(), moduleHostB.get() })
     {
+        h->serve (&vocoderPort);
         h->serve (&stepSeqPort); h->serve (&percPort);
         h->serve (&karplusPort); h->serve (&layersPort); h->serve (&presetBankPort);
         h->serve (&capturePort); h->serve (&keyboardPort);

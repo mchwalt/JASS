@@ -24,6 +24,7 @@
 #include "DisplayBind.h"
 #include "StepSeqBind.h"
 #include "PercBind.h"
+#include "VocoderBind.h"
 
 namespace Modules
 {
@@ -69,7 +70,7 @@ namespace Modules
             "osc1", "osc2", "osc3", "sub", "noise", "stringkarplus", "wavetable", "sampler", "grain",
             "envelopeadsr", "lfo", "lfo2", "lfo3", "lfo4", "arpeggiator", "stepseq", "perc",
             "glide", "pitchenv", "chaos", "mixmode", "modmatrix",
-            "comb", "filter", "formant", "distortion", "wavefold", "bitcrush", "phaser", "chorus", "delay", "reverb",
+            "comb", "filter", "formant", "vocoder", "distortion", "wavefold", "bitcrush", "phaser", "chorus", "delay", "reverb",
             "oscilloscope", "spectrum", "keyboard" };
         return order;
     }
