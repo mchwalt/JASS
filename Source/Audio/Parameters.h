@@ -407,6 +407,15 @@ namespace Parameters
         #undef JASS_DECL_S
         #undef JASS_DECL_I
 
+        // 12.8: this layer's SAMPLER was asked for a set that is not there - it plays nothing
+        // rather than the neighbour its stale index points at. Set from the message thread.
+        std::atomic<bool> samplerSetMissing { false };
+        const SampleSet* samplerSource() const
+        {
+            return samplerSetMissing.load (std::memory_order_relaxed) ? nullptr
+                 : SampleBankStore::instance().getSet (static_cast<int> (*samplerSet));
+        }
+
         // Message thread, once (processor constructor). A missing id is a startup assert, not a
         // silent zero on the audio thread.
         void resolve (juce::AudioProcessorValueTreeState& apvts, const juce::String& prefix)
@@ -588,8 +597,7 @@ namespace Parameters
         // by ITD/HRIR before summing (no coherent comb), and the ±0.5 image is the 12.1 choice.
         {
             const float sPan   = *p.samplerPan;
-            const auto* set    = SampleBankStore::instance().getSet(
-                                     static_cast<int>(*p.samplerSet));
+            const auto* set    = p.samplerSource();
             const auto  mode   = static_cast<OutputMode>(outputModeOut);
             const bool  hrir   = (mode == OutputMode::Binaural || mode == OutputMode::Kunstkopf);
             const float spread = (set != nullptr && set->isStereo()) ? (hrir ? 0.5f : 1.0f) : 0.0f;
@@ -626,8 +634,7 @@ namespace Parameters
         // Sampler (Story 12.1): source set + playback params. The set pointer stays valid for the
         // whole block (never-freed store, same contract as the wavetable bank below).
         sampler.setEnabled(*p.samplerOn > 0.5f);
-        sampler.setSource(SampleBankStore::instance().getSet(
-            static_cast<int>(*p.samplerSet)));
+        sampler.setSource(p.samplerSource());
         sampler.setRootKey(static_cast<int>(*p.samplerRoot));
         sampler.setRegion(*p.samplerStart,
                           *p.samplerEnd);

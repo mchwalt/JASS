@@ -41,6 +41,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
     {
         // Picking a set by hand ends any pending restore (12.6): the user's choice is the one to save.
         PresetIO::hooks (*apvts).pendingFor (setId).clear();
+        PresetIO::setMissingSet (*apvts, setId, {});   // 12.8: ... and a set that was missing
         const auto* s = SampleBankStore::instance().getSet (setIdx);
         if (s == nullptr || ! s->isMapped()) return;
 
@@ -66,6 +67,12 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
     rack::Combo set { setId, "SET", std::function<juce::StringArray()> ([] { return SampleBankStore::instance().getNames(); }) };
     set.indexIsValue = true;
     set.onUserSelect = pickRule;
+    // 12.8: the set this layer was asked for is not there - the box says which.
+    set.missingText = [apvts, setId]
+    {
+        const auto& name = PresetIO::hooks (*apvts).missingFor (setId);
+        return name.isEmpty() ? juce::String() : name + " (missing)";
+    };
     set.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // sets arrive in the background (12.6)
 
     auto importSource = [apvts, setId, pickRule] (juce::File f)

@@ -1025,6 +1025,8 @@ namespace rack
                             userHook (value);
                     };
                     indexValueCombos.push_back ({ c->paramId, box });   // timer resyncs it from the param
+                    if (c->missingText)
+                        missingCombos.push_back ({ box, c->missingText, false });
                 }
                 else
                     comboAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -1182,6 +1184,7 @@ namespace rack
         laneKnobs.clear();
         dynCombos.clear();
         indexValueCombos.clear();
+        missingCombos.clear();
         comboValues.clear();
         actionButtons.clear();
         markerCells.clear();
@@ -1963,9 +1966,28 @@ namespace rack
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
         // automation) — they have no attachment, so nothing else would update their displayed item.
+        // 12.8: a box whose set is missing shows the missing name, not the item the index points at.
+        for (auto& m : missingCombos)
+        {
+            const juce::String text = m.text ? m.text() : juce::String();
+            if (text.isNotEmpty())
+            {
+                if (! m.showing || m.box->getText() != text)
+                    m.box->setText (text, juce::dontSendNotification);   // no item selected
+                m.showing = true;
+            }
+            else if (m.showing)
+            {
+                m.showing = false;
+                m.box->setSelectedItemIndex (-1, juce::dontSendNotification);   // the resync below puts the item back
+            }
+        }
         for (auto& iv : indexValueCombos)
         {
             if (iv.second == nullptr) continue;
+            if (std::any_of (missingCombos.begin(), missingCombos.end(),
+                             [&iv] (const MissingCombo& m) { return m.showing && m.box == iv.second; }))
+                continue;
             if (auto* raw = apvts.getRawParameterValue (iv.first))
             {
                 const int want = comboPositionFor (iv.first, (int) raw->load());

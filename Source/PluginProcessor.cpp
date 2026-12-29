@@ -66,6 +66,12 @@ SynthyProcessor::SynthyProcessor()
         if (target == Parameters::ID::percKit)
             percKitPending.store (false);
     };
+    PresetIO::hooks(apvts).missingChanged = [this] (const juce::String& target, bool missing)
+    {
+        if (target == Parameters::ID::percKit)             percKitMissing.store (missing);
+        else if (target == Parameters::ID::samplerSet)     engineA.setSamplerSetMissing (missing);
+        else                                               engineB.setSamplerSetMissing (missing);
+    };
     samplePreload.startThread (juce::Thread::Priority::background);
 
     // STEP SEQ latch (15.5): saving a patch stores the note a running figure is latched to, loading
@@ -272,20 +278,23 @@ void SynthyProcessor::SamplePreloadThread::loadRequested (const Request& req)
     }
     const juce::String target = req.target;
     if (idx < 0)
-    {   // not in the Samples folder (renamed/removed): stop shielding the LiveState, or the
-        // patch would keep claiming an instrument that does not exist.
+    {   // Not there (renamed, removed, rejected, the list or the RAM budget full). 12.8: the name
+        // stays with the selector as MISSING - the patch keeps it on disk, the module is silent
+        // and its box shows it. Before, the wait just ended: the neighbour the stale index points
+        // at played, and the next save wrote the neighbour's name into the patch.
+        if (threadShouldExit())
+            return;
         juce::WeakReference<SynthyProcessor> gone (&owner);
-        juce::MessageManager::callAsync ([target, gone]
+        juce::MessageManager::callAsync ([target, gone, setName, gen]
         {
             auto* p = gone.get();
-            if (p == nullptr)
-                return;
+            if (p == nullptr || gen != p->samplePreload.currentGeneration (target))
+                return;   // a newer load or a pick has answered this selector since
             auto& h = PresetIO::hooks (p->apvts);
             h.pendingFor (target).clear();
-            // Give up waiting: PERC may sound again with whatever kit the index points at, rather
-            // than staying silent forever because a preset named a set that is not installed.
+            PresetIO::setMissingSet (p->apvts, target, setName);
             if (target == Parameters::ID::percKit)
-                p->percKitPending.store (false);
+                p->percKitPending.store (false);   // no longer waiting: missing says why it is silent
         });
         return;
     }
@@ -348,6 +357,7 @@ void SynthyProcessor::selectSamplerSet (int index, int generation, const juce::S
     if (auto* p = apvts.getParameter (targetParamId))
         p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
     PresetIO::hooks(apvts).pendingFor (targetParamId).clear();
+    PresetIO::setMissingSet (apvts, targetParamId, {});
     if (targetParamId == Parameters::ID::percKit)
         percKitPending.store (false);   // the kit is real now — PERC may sound
 }
@@ -1145,6 +1155,9 @@ void SynthyProcessor::randomize()
 {
     const juce::ScopedValueSetter<bool> noLink (linkSuspended, true);   // the rolls are not edits to mirror
     const int focus = getLayerFocus();
+    // 12.8: a set that is missing stays missing where the roll does not reach (a B roll keeps A and PERC).
+    const juce::String missingA = PresetIO::hooks(apvts).missingFor (Parameters::ID::samplerSet),
+                       missingKit = PresetIO::hooks(apvts).missingFor (Parameters::ID::percKit);
     if (focus != 0)
     {
         std::vector<float> keep;
@@ -1174,6 +1187,9 @@ void SynthyProcessor::randomize()
                     if (! (rp->paramID.startsWith(bp) && Modules::isLayeredParamId(rp->paramID.substring(bp.length()))))
                         rp->setValueNotifyingHost(keep[(size_t) i]);
             presetLoading.store(false);
+            PresetIO::clearMissingSets (apvts, false, true, false);                    // B took the roll's set
+            PresetIO::setMissingSet (apvts, Parameters::ID::samplerSet, missingA);     // A and PERC are as before
+            PresetIO::setMissingSet (apvts, Parameters::ID::percKit, missingKit);
         }
         // B inherits the roll's memories, A gets its own back.
         for (auto* mem : { &matrixAutoEnabled, &crossModAutoEnabled })
@@ -1246,6 +1262,7 @@ void SynthyProcessor::randomizeLayerA()
         const int sets = SampleBankStore::instance().getNumSets();
         set (ID::samplerSet, (float) rng.nextInt (juce::jmax (1, sets)));
         set (ID::percKit,    (float) rng.nextInt (sets + 1));   // 0 = no kit
+        PresetIO::clearMissingSets (apvts, true, false, true);  // the roll is the new answer
     }
 
     // ...then guards so the patch is actually audible & playable.
@@ -1449,6 +1466,7 @@ void SynthyProcessor::resetToDefault()
         p->setValueNotifyingHost(p->getDefaultValue());
     PresetIO::forgetChorusMemory (apvts, {});                      // 21.18: what CHORUS put away belonged to the old sound
     PresetIO::forgetChorusMemory (apvts, Modules::kLayerBPrefix);
+    PresetIO::clearMissingSets (apvts);                            // 12.8: Init asks for no set
     patterns.perc.clear();   // AD-14: the patterns are no parameters, so the loop above cannot reach them
     for (auto& fig : patterns.steps) fig.clear();
 
@@ -2452,6 +2470,7 @@ void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
         const int kitIdx = (int) *apvts.getRawParameterValue(ID::percKit) - 1;
         perc.setSource(percKitForTest != nullptr ? percKitForTest
                        : percKitPending.load()   ? nullptr
+                       : percKitMissing.load()   ? nullptr   // 12.8: asked for, not there
                        : kitIdx < 0              ? nullptr
                                                  : SampleBankStore::instance().getSet(kitIdx));
         perc.kitPending = percKitForTest == nullptr && percKitPending.load();   // silent, but in time

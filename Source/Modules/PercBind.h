@@ -110,11 +110,17 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
         return values;
     };
     kit.indexIsValue = true;   // ... with itemValues supplying the value per position
+    kit.missingText = [apvts]   // 12.8: the kit asked for is not there
+    {
+        const auto& name = PresetIO::hooks (*apvts).missingFor (P::percKit);
+        return name.isEmpty() ? juce::String() : name + " (missing)";
+    };
     kit.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // kits arrive in the background (12.6)
     kit.onUserSelect = [apvts] (int)
     {
         auto& h = PresetIO::hooks (*apvts);
         h.pendingFor (P::percKit).clear();
+        PresetIO::setMissingSet (*apvts, P::percKit, {});   // 12.8: a pick ends 'missing'
         if (h.cancelSamplerSet)
             h.cancelSamplerSet (P::percKit);   // drops the fetch, clears the pending kit
     };

@@ -4,6 +4,7 @@ Eight percussion tracks on a step grid of up to 768 steps, played dry into the m
 - **Arrows (above the names)** — the grid shows four tracks at a time: switch between 1-4 and 5-8. The hidden four keep playing.
 - **Track name** — click it to select the track (and hear it); the selected track's name is highlighted. The bar left of the name is its AMP, the dot its PAN.
 - **KIT** — the sample set the tracks fire from, its own and independent of the SAMPLER's.
+- **KIT** shows a name with **(missing)** when the preset's kit is not in your Samples folder: PERC stays silent and the preset keeps the name. Put the kit back, or pick another.
 - **LANE** — which track the three knobs beside it edit. Turning it to a hidden track switches the grid to that half.
 - **NOTE** — which instrument the selected track plays. The read-out names it (Kick, Snare, HH Closed).
 - **AMP** — the selected track's balance against the others. **PAN** places it.

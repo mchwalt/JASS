@@ -596,6 +596,19 @@ namespace PresetIO
             if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return pendingBSamplerSetName;
             return pendingSamplerSetName;
         }
+        // 12.8: the set a selector was ASKED for and that is not there (not installed, rejected, the
+        // list or the RAM budget full). While a name stands here the patch keeps it on disk
+        // (currentSetName), the module is silent and its box shows the name - instead of the
+        // neighbour the stale index points at being played, shown and saved. Cleared by a pick, a
+        // set that arrives, a preset load, RESET. Written through setMissingSet only.
+        juce::String missingSamplerSetName, missingPercKitName, missingBSamplerSetName;
+        juce::String& missingFor (const juce::String& paramId)
+        {
+            if (paramId == Parameters::ID::percKit) return missingPercKitName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return missingBSamplerSetName;
+            return missingSamplerSetName;
+        }
+        std::function<void(const juce::String& targetParamId, bool missing)> missingChanged;   // the audio side's flag
         // STEP SEQ latch per lane (Story 21.8: lane = layer, 0 = A, 1 = B).
         std::function<int(int lane)>            seqLatchRoot;
         std::function<void(int lane, int note)> applySeqLatchRoot;
@@ -617,6 +630,31 @@ namespace PresetIO
     inline InstanceHooks& hooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); return hooksMap()[&a]; }
     inline void unregisterHooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); hooksMap().erase (&a); }
 
+    // 12.8: the selector's set is missing under this name; an empty name ends it. Message thread.
+    inline void setMissingSet (const juce::AudioProcessorValueTreeState& a, const juce::String& paramId, const juce::String& name)
+    {
+        auto& h = hooks (a);
+        if (h.missingFor (paramId) == name) return;
+        h.missingFor (paramId) = name;
+        if (h.missingChanged) h.missingChanged (paramId, name.isNotEmpty());
+    }
+    inline void clearMissingSets (const juce::AudioProcessorValueTreeState& a, bool layerA = true, bool layerB = true, bool perc = true)
+    {
+        if (layerA) setMissingSet (a, Parameters::ID::samplerSet, {});
+        if (layerB) setMissingSet (a, juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet, {});
+        if (perc)   setMissingSet (a, Parameters::ID::percKit, {});
+    }
+    // What the bulk preload could not take, one line each on stderr (JASS_Render shows it; the
+    // app has no console). Once per name and process: every instance preloads the same folder.
+    inline void logSkippedSet (const juce::String& name, const juce::String& why)
+    {
+        static juce::StringArray said; static juce::CriticalSection lock;
+        const juce::ScopedLock sl (lock);
+        if (said.contains (name)) return;
+        said.add (name);
+        std::cerr << "sample library: skipped '" << name << "'" << (why.isNotEmpty() ? " - " + why : juce::String()) << std::endl;
+    }
+
     // `shouldAbort` is polled between sets so the caller can cut a long preload short — the
     // background thread of 12.6 passes its threadShouldExit() here. Default: never abort.
     inline void preloadSamples(std::function<bool()> shouldAbort = {})
@@ -626,14 +664,18 @@ namespace PresetIO
         for (auto& f : files)
         {
             if (shouldAbort && shouldAbort()) return;
-            SampleBankStore::instance().loadFile(f);
+            juce::String why;
+            if (SampleBankStore::instance().loadFile(f, &why) < 0)
+                logSkippedSet (f.getFileNameWithoutExtension(), why);
         }
         auto dirs = samplesFolder().findChildFiles(juce::File::findDirectories, false);
         dirs.sort();
         for (auto& d : dirs)
         {
             if (shouldAbort && shouldAbort()) return;
-            loadSampleSetFolder(d, nullptr, shouldAbort);   // also polled per zone inside
+            juce::String why;
+            if (loadSampleSetFolder(d, &why, shouldAbort) < 0 && ! (shouldAbort && shouldAbort()))   // also polled per zone inside
+                logSkippedSet (d.getFileName(), why);
         }
     }
 
@@ -729,6 +771,8 @@ namespace PresetIO
         const auto& pending = hooks(a).pendingFor (paramId);
         if (pending.isNotEmpty())
             return pending;   // a set still being fetched for this patch wins over the index
+        if (const auto& missing = hooks(a).missingFor (paramId); missing.isNotEmpty())
+            return missing;   // 12.8: ... and so does one that is not there - the patch keeps its instrument
         // Below 0 is KIT's '(no kit)': it has no name (getSet clamps, and would name the first entry).
         const auto* set = idx >= 0 ? SampleBankStore::instance().getSet (idx) : nullptr;
         return set != nullptr ? set->getName() : juce::String();
@@ -940,10 +984,7 @@ namespace PresetIO
         // carried only the index would point at whatever set happens to sit there on another
         // machine, which for a drum pattern means a piano.
         {
-            const int idx = static_cast<int>(*a.getRawParameterValue(ID::percKit)) - 1;   // 0 = no kit
-            const auto* set = idx >= 0 ? SampleBankStore::instance().getSet(idx) : nullptr;   // '(no kit)' writes no name
-            const juce::String kitName = hooks(a).pendingPercKitName.isNotEmpty() ? hooks(a).pendingPercKitName
-                                       : (set != nullptr ? set->getName() : juce::String());
+            const juce::String kitName = currentSetName (a, ID::percKit);   // pending, missing, or the kit's; '(no kit)' has none
             // "File", not "Kit": the module's own writeState already puts the session-local INDEX
             // under "Kit". The name goes beside it, exactly as the SAMPLER stores "Set" + "File".
             if (kitName.isNotEmpty())
@@ -1031,6 +1072,7 @@ namespace PresetIO
     inline void resolveSetByName (APVTS& a, const juce::String& name, const char* paramId,
                                   juce::String& pending, int valueOffset)
     {
+        setMissingSet (a, paramId, {});   // 12.8: a new answer for this selector, whatever it is
         if (name.isEmpty())
             return;
         int idx = SampleBankStore::instance().indexOf (name);
@@ -1051,9 +1093,13 @@ namespace PresetIO
             else if (auto sub = samplesFolder().getChildFile (name); sub.isDirectory())
                 idx = loadSampleSetFolder (sub);   // 12.2: mapped set by folder name
         }
-        if (idx >= 0)
-            if (auto* p = a.getParameter (paramId))
-                p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + valueOffset)));
+        if (idx < 0)
+        {
+            setMissingSet (a, paramId, name);   // 12.8: said, not swallowed
+            return;
+        }
+        if (auto* p = a.getParameter (paramId))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + valueOffset)));
     }
 
     inline void applyVarFlatLegacy(APVTS& a, const juce::var& v)
@@ -1083,6 +1129,7 @@ namespace PresetIO
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);   // factory layout baseline
         forgetChorusMemory(a, {});
         forgetChorusMemory(a, Modules::kLayerBPrefix);
+        clearMissingSets(a);
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
         {
@@ -1374,6 +1421,7 @@ namespace PresetIO
         forgetChorusMemory(a, {});
         if (! keepLayerB)
             forgetChorusMemory(a, Modules::kLayerBPrefix);
+        clearMissingSets(a, true, ! keepLayerB, true);
         if (hooks(a).patterns)   // AD-14: part of the snapshot too
         {
             hooks(a).patterns->perc.clear();
@@ -1789,6 +1837,7 @@ namespace PresetIO
             if (auto* p = a.getParameter(prefix + id))
                 p->setValueNotifyingHost(p->getDefaultValue());
         forgetChorusMemory(a, prefix);
+        clearMissingSets(a, prefix.isEmpty(), prefix.isNotEmpty(), false);
         Modules::readLayerState(a, prefix, src);
         // 21.8: a v11 file keeps STEP SEQ and ARP in "Instrument" — they are part of the sound now.
         const juce::var inst = r.fileVersion == 11 ? v["Instrument"] : juce::var();   // v11 only (gated)

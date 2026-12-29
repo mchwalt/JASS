@@ -68,8 +68,7 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
     // through the START..END region. Loop-mode notes START at this phase (SamplePlayer::trigger),
     // so simultaneous/late notes stay in step instead of each restarting the loop at START.
     {
-        const auto* set = SampleBankStore::instance().getSet(
-            static_cast<int>(*p.samplerSet));
+        const auto* set = p.samplerSource();
         const bool on = *p.samplerOn > 0.5f;
         // 12.2 (user request, tightened 2026-08-04): the clock runs only while at least one KEY
         // is held (sustain pedal counts) — release TAILS no longer hold the round open, so the

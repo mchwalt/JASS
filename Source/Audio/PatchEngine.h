@@ -85,6 +85,7 @@ public:
     }
 
     const Parameters::PatchParams& params() const noexcept { return p; }
+    void setSamplerSetMissing (bool missing) noexcept { p.samplerSetMissing.store (missing); }   // 12.8, message thread
 
     // ── block, in call order ─────────────────────────────────────────────────────────────────
     void killAllVoices()                     { synth.allNotesOff (0, false); }

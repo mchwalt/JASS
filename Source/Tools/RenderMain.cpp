@@ -5241,6 +5241,127 @@ namespace
     }
 
     // Story 7.9: one fixed scale - the installation's, never the rack's.
+    // Story 12.8, part 2: a set that is not there is said, not swallowed.
+    void missingSetChecks()
+    {
+        using namespace Parameters;
+        std::cout << "A sample set that is not there is named, not replaced (Story 12.8)" << std::endl;
+        EditorRig e ({ "sampler", "perc" });
+        auto& a = e.p().getAPVTS();
+        auto& h = PresetIO::hooks (a);
+        const juce::String bSet = juce::String (Modules::kLayerBPrefix) + ID::samplerSet;
+        auto set = [&e] (const juce::String& id, float v) { setParam (e.p(), id, v); };
+        auto settle = [&] (bool wantMissing)
+        {
+            for (int i = 0; i < 600; ++i)
+            {
+                EditorDriver::pump (10);
+                const bool pending = h.pendingSamplerSetName.isNotEmpty() || h.pendingPercKitName.isNotEmpty() || h.pendingBSamplerSetName.isNotEmpty();
+                if (! pending && (! wantMissing || (h.missingSamplerSetName.isNotEmpty() && h.missingPercKitName.isNotEmpty()))) break;
+            }
+            e.tick (2);
+        };
+        // the sampler alone, loud enough to tell sound from silence
+        auto peak = [&e]
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            float top = 0.0f;
+            for (int i = 0; i < 40; ++i)
+            {
+                juce::MidiBuffer m;
+                if (i == 0)  e.p().getKeyboardState().noteOn (1, 60, 1.0f);
+                if (i == 20) e.p().getKeyboardState().noteOff (1, 60, 0.0f);
+                buf.clear();
+                e.p().processBlock (buf, m);
+                if (i < 20) top = std::max (top, buf.getMagnitude (0, kBlock));
+            }
+            return top;
+        };
+        const int sets = SampleBankStore::instance().getNumSets();
+        for (int i = 1; i <= 3; ++i) set (ID::oscOn (i), 0.0f);
+        set (ID::samplerOn, 1.0f); set (ID::samplerSet, 0.0f); set (ID::percOn, 1.0f); set (ID::percKit, 1.0f);
+        e.tick (2);
+        const float loud = peak();
+
+        // a preset that names a set and a kit which are not on disk
+        juce::var v = PresetIO::toVar (a, "missing set");
+        auto moduleOf = [&v] (const char* layer, const char* module) -> juce::DynamicObject*
+        {
+            if (auto* m = v[layer][module].getDynamicObject()) return m;
+            return v[module].getDynamicObject();
+        };
+        auto* sampler = moduleOf ("LayerA", "Sampler");
+        auto* perc = moduleOf ("Instrument", "Perc");
+        const juce::String noSet ("No Such Set 12-8"), noKit ("No Such Kit 12-8");
+        if (sampler != nullptr) sampler->setProperty ("File", noSet);
+        if (perc != nullptr)    perc->setProperty ("File", noKit);
+        const auto file = juce::File::createTempFile (".jass");
+        file.replaceWithText (juce::JSON::toString (v));
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (true);
+        auto boxText = [&e] (const char* module, const char* caption)
+        {
+            EditorDriver::pump (200);   // the frames poll on their own 20 Hz timer
+            e.tick (3);
+            auto* box = dynamic_cast<juce::ComboBox*> (e.control (module, caption).widget);
+            return box != nullptr ? box->getText() : juce::String ("<no box>");
+        };
+        const bool named = h.missingSamplerSetName == noSet && h.missingPercKitName == noKit && h.missingBSamplerSetName.isEmpty();
+        const juce::String setBox = boxText ("sampler", "SET"), kitBox = boxText ("perc", "KIT");
+        const float quiet = peak();
+        expect (sets > 0 && sampler != nullptr && perc != nullptr && named && setBox == noSet + " (missing)" && kitBox == noKit + " (missing)",
+                ("a preset whose set and kit are not installed: SET shows '" + setBox + "', KIT shows '" + kitBox + "' - no neighbour is selected").toRawUTF8());
+        expect (loud > 0.01f && quiet < loud * 0.01f && e.p().isPercKitMissing(),
+                ("while the set is missing the SAMPLER plays nothing (peak " + juce::String (quiet, 5) + ", " + juce::String (loud, 3) + " with a set) and PERC gets no kit").toRawUTF8());
+
+        // the patch keeps its instrument: SAVE, LiveState and a DAW project write the asked name
+        const juce::var saved = PresetIO::toVar (a, "missing set");
+        auto fileOf = [&saved] (const char* layer, const char* module)
+        {
+            const juce::var m = saved[layer][module].isObject() ? saved[layer][module] : saved[module];
+            return m["File"].toString();
+        };
+        juce::MemoryBlock state;
+        e.p().getStateInformation (state);
+        const bool inState = state.toString().contains (noSet) || juce::String::createStringFromData (state.getData(), (int) state.getSize()).contains (noSet);
+        expect (fileOf ("LayerA", "Sampler") == noSet && fileOf ("Instrument", "Perc") == noKit
+                && PresetIO::currentSetName (a, ID::samplerSet) == noSet,
+                ("a save while the set is missing keeps the asked names ('" + fileOf ("LayerA", "Sampler") + "', '" + fileOf ("Instrument", "Perc") + "'), not a neighbour's").toRawUTF8());
+
+        // a DAW project naming the missing set takes the same path
+        PresetIO::clearMissingSets (a);
+        e.p().setStateInformation (state.getData(), (int) state.getSize());
+        settle (true);
+        const bool viaState = h.missingSamplerSetName == noSet && h.missingPercKitName == noKit;
+        juce::ignoreUnused (inState);
+        const bool stateBox = boxText ("sampler", "SET") == noSet + " (missing)";   // the frame has polled: the box is where the pick finds it
+        expect (viaState && stateBox, "a DAW project that names a set which is not installed: the same - named as missing");
+
+        // a pick ends it: the box shows the item, the sampler plays
+        if (auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "SET").widget))
+            box->setSelectedItemIndex (0, juce::sendNotificationSync);
+        e.tick (2);
+        const float again = peak();
+        const bool picked = h.missingSamplerSetName.isEmpty() && boxText ("sampler", "SET") == SampleBankStore::instance().getNames()[0]
+                         && h.missingPercKitName == noKit;
+        expect (picked && again > 0.01f, ("a pick of SET ends 'missing' for that selector only: the box shows '" + boxText ("sampler", "SET") + "', the SAMPLER plays (peak " + juce::String (again, 3) + "), KIT is still missing").toRawUTF8());
+
+        // RESET asks for no set; a preset with a set that IS there clears it too
+        e.p().resetToDefault();
+        e.tick (2);
+        const bool reset = h.missingPercKitName.isEmpty() && ! e.p().isPercKitMissing() && ! boxText ("perc", "KIT").contains ("missing");
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (true);
+        if (sampler != nullptr) sampler->setProperty ("File", SampleBankStore::instance().getNames()[0]);
+        if (perc != nullptr)    perc->removeProperty ("File");
+        file.replaceWithText (juce::JSON::toString (v));
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (false);
+        file.deleteFile();
+        expect (reset && h.missingSamplerSetName.isEmpty() && h.missingPercKitName.isEmpty(),
+                "RESET ends 'missing'; so does a preset whose set is installed");
+    }
+
     // Story 7.10: a long list is searched by typing.
     void searchListChecks()
     {
@@ -14957,6 +15078,7 @@ int main (int argc, char* argv[])
         editorFoldChecks();
         editorScaleChecks();
         searchListChecks();
+        missingSetChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

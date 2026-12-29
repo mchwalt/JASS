@@ -67,6 +67,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **RANDOM rolled SAMPLER's SET beyond the library.** SET and KIT range over the store's 128 places,
   and a roll past the loaded sets played the last one while the box showed another. RANDOM now rolls
   inside what is loaded.
+- **A sample set that is not there is named, not replaced (Story 12.8).** A preset or DAW project
+  that asks for a set which is not in the Samples folder (or was rejected, or found the list or the
+  memory budget full) used to play the neighbour its stored index pointed at - and the next save
+  wrote that neighbour's name into the patch. Now SET / KIT show the asked name with '(missing)',
+  the SAMPLER (per layer) and PERC stay silent, and the patch keeps the name on disk, so it plays
+  again once the set is back. A pick, RESET or another preset ends it. What the start-up scan of
+  the library could not take is listed on stderr (JASS_Render).
 
 ## [2026.12.7] – 2026-12-28
 

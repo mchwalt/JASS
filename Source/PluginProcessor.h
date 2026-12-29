@@ -671,6 +671,7 @@ public:
     int  getControlPort() const noexcept;          // 0 = channel off
     // 19.1 stage 2: render refuses while a preset's PERC kit is still being fetched (any thread).
     bool isPercKitPending() const noexcept { return percKitPending.load(); }
+    bool isPercKitMissing() const noexcept { return percKitMissing.load(); }   // 12.8
     // 19.1 stage 2: bumped by every prepareToPlay - render aborts when it changes mid-render.
     int getPrepareGeneration() const noexcept { return prepareGeneration.load(); }
     // The title strip's tag: " [control :7788]" (+ " · session"), " [control :7788 failed]",
@@ -946,6 +947,7 @@ private:
     // index still points at whatever set sits there, and playing a random one — a drum loop, a
     // piano — is worse than playing nothing (maintainer heard exactly that, 2026-08-11).
     std::atomic<bool> percKitPending { false };
+    std::atomic<bool> percKitMissing { false };   // 12.8: the kit asked for is not there - PERC plays nothing
     std::atomic<int> prepareGeneration { 0 };   // 19.1 stage 2, see getPrepareGeneration
     juce::MidiBuffer arpKeptScratch;       // RT-safety (11.1): reused per block instead of a fresh
                                            // MidiBuffer (the chord filter); glide's lives in the engine
