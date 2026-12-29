@@ -145,7 +145,8 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
             if (k->paramId.startsWith ("percNote"))
                 k->textFromValue = [kitRaw = host.raw (P::percKit)] (double v)
                 {
-                    const auto* set = SampleBankStore::instance().getSet (static_cast<int> (kitRaw->load()) - 1);
+                    const int kit = static_cast<int> (kitRaw->load()) - 1;   // -1 = '(no kit)': General MIDI names
+                    const auto* set = kit >= 0 ? SampleBankStore::instance().getSet (kit) : nullptr;
                     return PercNames::forNote (set, (int) v) + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String ((int) v);   // the middle dot as UTF-8 escape
                 };
             else if (k->paramId == P::percLength)

@@ -264,7 +264,21 @@ void ChorusEffect::prepare(double sampleRate)
 
 float ChorusEffect::process(float input)
 {
-    if (!enabled || buffer.empty()) return input;
+    if (!enabled || buffer.empty())
+    {
+        // Off: the ensemble's clock still runs, so a CHORUS switched on under held notes finds every
+        // voice where the layer is - and its line empty, not with the sound from before it went off.
+        ensPhase += rate * kEnsembleRate / sr;
+        if (ensPhase >= 1.0) ensPhase -= 1.0;
+        wasOff = true;
+        return input;
+    }
+    if (wasOff)
+    {
+        std::fill(buffer.begin(), buffer.end(), 0.0f);
+        snap = true;
+        wasOff = false;
+    }
 
     int bufSize = static_cast<int>(buffer.size());
     buffer[writePos] = input;

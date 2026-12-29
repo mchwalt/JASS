@@ -193,6 +193,7 @@ private:
     double typeFade = 0.0;            // 0 Chorus .. 1 Ensemble
     bool   snap = true;               // no fades on the next sample
     bool   ensFresh = true;           // the Ensemble did not run on the last sample
+    bool   wasOff = false;            // process() ran switched off: the line is stale
 };
 
 class ReverbEffect

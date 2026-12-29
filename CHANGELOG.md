@@ -62,6 +62,11 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 - **PERC with KIT on '(no kit)' played the library's first entry.** The kit index was clamped into
   the list instead of meaning 'nothing' (found by the review of Story 12.8).
+  A preset saved with '(no kit)' named that first entry as its kit, too, and loading it picked it;
+  no name is written now.
+- **RANDOM rolled SAMPLER's SET beyond the library.** SET and KIT range over the store's 128 places,
+  and a roll past the loaded sets played the last one while the box showed another. RANDOM now rolls
+  inside what is loaded.
 
 ## [2026.12.7] – 2026-12-28
 

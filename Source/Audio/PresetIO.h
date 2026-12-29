@@ -714,6 +714,14 @@ namespace PresetIO
     // beside the session-local index (toVar), and since 2026-10-19 what a DAW project persists
     // too. An index into a store whose contents and ORDER depend on what is installed, and on
     // what has finished loading, is no identity for a drum kit.
+    // 21.18: what CHORUS put away for its other TYPE (ChorusBind.h) belonged to the old sound - every
+    // way a layer gets a new one (preset, layer load, RESET) forgets it, so the other type starts at
+    // the factory setting.
+    inline void forgetChorusMemory (APVTS& a, const juce::String& layerPrefix)
+    {
+        a.state.removeProperty (juce::Identifier ("chorusOtherType" + layerPrefix), nullptr);
+    }
+
     inline juce::String currentSetName (APVTS& a, const char* paramId)
     {
         const bool perc = (juce::String (paramId) == Parameters::ID::percKit);
@@ -721,7 +729,8 @@ namespace PresetIO
         const auto& pending = hooks(a).pendingFor (paramId);
         if (pending.isNotEmpty())
             return pending;   // a set still being fetched for this patch wins over the index
-        const auto* set = SampleBankStore::instance().getSet (idx);
+        // Below 0 is KIT's '(no kit)': it has no name (getSet clamps, and would name the first entry).
+        const auto* set = idx >= 0 ? SampleBankStore::instance().getSet (idx) : nullptr;
         return set != nullptr ? set->getName() : juce::String();
     }
 
@@ -890,7 +899,13 @@ namespace PresetIO
                 if (hooks (a).factoryValue01)
                     if (const float f = hooks (a).factoryValue01 (bid); f >= 0.0f) init = f;
                 if (std::abs (p->getValue() - init) > 1.0e-6f)
-                    return false;
+                {
+                    // What an older file or DAW project reads as (CHORUS TYPE = Chorus) is no edit
+                    // either: such a B has not been touched (review 2026-12-29).
+                    const float absent = Modules::absentInFileValue (id);
+                    if (absent < 0.0f || std::abs (p->getValue() - p->convertTo0to1 (absent)) > 1.0e-6f)
+                        return false;
+                }
             }
         }
         return true;
@@ -926,7 +941,7 @@ namespace PresetIO
         // machine, which for a drum pattern means a piano.
         {
             const int idx = static_cast<int>(*a.getRawParameterValue(ID::percKit)) - 1;   // 0 = no kit
-            const auto* set = SampleBankStore::instance().getSet(idx);
+            const auto* set = idx >= 0 ? SampleBankStore::instance().getSet(idx) : nullptr;   // '(no kit)' writes no name
             const juce::String kitName = hooks(a).pendingPercKitName.isNotEmpty() ? hooks(a).pendingPercKitName
                                        : (set != nullptr ? set->getName() : juce::String());
             // "File", not "Kit": the module's own writeState already puts the session-local INDEX
@@ -1066,6 +1081,8 @@ namespace PresetIO
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp == nullptr || rp->paramID != ID::percLane)   // 16.4: view state
                 p->setValueNotifyingHost(p->getDefaultValue());
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);   // factory layout baseline
+        forgetChorusMemory(a, {});
+        forgetChorusMemory(a, Modules::kLayerBPrefix);
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
         {
@@ -1205,6 +1222,7 @@ namespace PresetIO
         setRaw(a, ID::chorusRate,  (float) jnum(v, "ChorusRate",  rawF(a, ID::chorusRate)));
         setRaw(a, ID::chorusDepth, (float) jnum(v, "ChorusDepth", rawF(a, ID::chorusDepth)));
         setRaw(a, ID::chorusMix,   (float) jnum(v, "ChorusMix",   rawF(a, ID::chorusMix)));
+        setRaw(a, ID::chorusType,  0.0f);   // 21.18: a flat file is from before TYPE - it played the Chorus
 
         setRaw(a, ID::reverbOn,   jbool(v, "ReverbEnabled", rawB(a, ID::reverbOn)) ? 1.f : 0.f);
         setRaw(a, ID::reverbRoom, (float) jnum(v, "ReverbRoomSize", rawF(a, ID::reverbRoom)));
@@ -1353,10 +1371,9 @@ namespace PresetIO
             p->setValueNotifyingHost(p->getDefaultValue());
         }
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);
-        // 21.18: what CHORUS put away for its other TYPE (ChorusBind.h) belonged to the old sound.
-        a.state.removeProperty(juce::Identifier("chorusOtherType"), nullptr);
+        forgetChorusMemory(a, {});
         if (! keepLayerB)
-            a.state.removeProperty(juce::Identifier(juce::String("chorusOtherType") + Modules::kLayerBPrefix), nullptr);
+            forgetChorusMemory(a, Modules::kLayerBPrefix);
         if (hooks(a).patterns)   // AD-14: part of the snapshot too
         {
             hooks(a).patterns->perc.clear();
@@ -1726,7 +1743,6 @@ namespace PresetIO
             }
 
             if (r.fileVersion < 3) applyVarFlatLegacy(a, v);   // flat legacy → apvts
-            if (r.fileVersion < 3) detail::setRaw(a, ID::chorusType, 0.0f);   // 21.18: no "Chorus" object there - a Chorus
             else                   applyVar(a, v, keepLayerB); // nested v3 → apvts
             // Version-gated like convertOldPresets (see the note there): re-running the v5 remap
             // on a v6+ file rotates the matrix param indices.
@@ -1772,6 +1788,7 @@ namespace PresetIO
         for (const auto& id : Modules::layeredParamIds())   // a layer is a complete snapshot too: defaults first
             if (auto* p = a.getParameter(prefix + id))
                 p->setValueNotifyingHost(p->getDefaultValue());
+        forgetChorusMemory(a, prefix);
         Modules::readLayerState(a, prefix, src);
         // 21.8: a v11 file keeps STEP SEQ and ARP in "Instrument" — they are part of the sound now.
         const juce::var inst = r.fileVersion == 11 ? v["Instrument"] : juce::var();   // v11 only (gated)

@@ -43,7 +43,6 @@
       "Rate": 8.0,
       "Length": 16.0,
       "Velocity": false,
-      "File": "bass",
       "Lanes": [
         {
           "Note": 36,

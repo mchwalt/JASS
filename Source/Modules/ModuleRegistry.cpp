@@ -235,6 +235,20 @@ namespace Modules
         return layeredParamIds().contains (id);
     }
 
+    float absentInFileValue (const juce::String& id)
+    {
+        static const std::map<juce::String, float> values = []
+        {
+            std::map<juce::String, float> v;
+            for (const auto& m : all())
+                for (const auto& p : m.params)
+                    if (p.absentInFile >= 0.0f) v[p.id] = p.absentInFile;
+            return v;
+        }();
+        const auto it = values.find (id);
+        return it != values.end() ? it->second : -1.0f;
+    }
+
     bool isLayeredEnableParamId (const juce::String& id)
     {
         static const juce::StringArray ids = []

@@ -1018,7 +1018,10 @@ void SynthyProcessor::parameterChanged(const juce::String& paramId, float newVal
             && ! Modules::isLayeredEnableParamId(paramId)
             // BEND A and BEND B are two knobs side by side in KEYBOARD (22.2 addendum): each
             // moves its own layer, also with focus A+B.
-            && paramId != Parameters::ID::bendRange)
+            && paramId != Parameters::ID::bendRange
+            // CHORUS TYPE carries a pick rule with a memory per layer: the rule switches B itself
+            // (ChorusBind.h) - a mirrored TYPE would arrive at B without B's knobs.
+            && paramId != Parameters::ID::chorusType)
             mirrorToLayerB(paramId, newValue - before);
     }
 
@@ -1237,6 +1240,14 @@ void SynthyProcessor::randomizeLayerA()
             p->setValueNotifyingHost(p->convertTo0to1(raw));
     };
 
+    // SET and KIT range over the store's 128 places (12.8), the library rarely fills them: a roll
+    // beyond it would play the last entry with the box showing another. Roll inside what is there.
+    {
+        const int sets = SampleBankStore::instance().getNumSets();
+        set (ID::samplerSet, (float) rng.nextInt (juce::jmax (1, sets)));
+        set (ID::percKit,    (float) rng.nextInt (sets + 1));   // 0 = no kit
+    }
+
     // ...then guards so the patch is actually audible & playable.
     bool anySource = *apvts.getRawParameterValue(ID::oscOn(1)) > 0.5f
                    || *apvts.getRawParameterValue(ID::oscOn(2)) > 0.5f
@@ -1436,6 +1447,8 @@ void SynthyProcessor::resetToDefault()
     // HOLD stays as it is (22.14): RESET never starts the drone.
     for (auto* p : getParameters())
         p->setValueNotifyingHost(p->getDefaultValue());
+    PresetIO::forgetChorusMemory (apvts, {});                      // 21.18: what CHORUS put away belonged to the old sound
+    PresetIO::forgetChorusMemory (apvts, Modules::kLayerBPrefix);
     patterns.perc.clear();   // AD-14: the patterns are no parameters, so the loop above cannot reach them
     for (auto& fig : patterns.steps) fig.clear();
 

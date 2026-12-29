@@ -7077,6 +7077,81 @@ namespace
                 r.p->getAPVTS().state.removeProperty ("chorusOtherType", nullptr);
             }
             expect (ok, "CHORUS: a pick of TYPE puts the left type's RATE, DEPTH and MIX away and brings the picked type's back - the factory setting the first time and after a preset load; layer B untouched");
+
+            // Review 2026-12-29. The A+B view: the pick on A's frame switches B with B's OWN memory;
+            // linked editing does not drag B's knobs by A's distance.
+            {
+                auto& st = r.p->getAPVTS().state;
+                bool linked = typeA != nullptr;
+                if (linked)
+                {
+                    set (ID::chorusMix, 1.0f); set (bp + ID::chorusMix, 0.4f);          // both play the Ensemble
+                    set (ID::layerFocus, 2.0f);
+                    set (ID::chorusType, 0.0f); typeA (0);
+                    const bool toChorus = near (ID::chorusMix, 0.5f) && near (bp + ID::chorusMix, 0.5f) && near (bp + ID::chorusType, 0.0f);
+                    set (ID::chorusType, 1.0f); typeA (1);
+                    const bool backBoth = near (ID::chorusMix, 1.0f) && near (bp + ID::chorusMix, 0.4f) && near (bp + ID::chorusType, 1.0f);
+                    // B already plays the picked type: its knobs stay where they are
+                    set (ID::layerFocus, 0.0f);
+                    set (ID::chorusType, 0.0f); typeA (0);                               // A alone goes to Chorus
+                    set (ID::layerFocus, 2.0f);
+                    set (ID::chorusType, 1.0f); typeA (1);                               // A joins B's Ensemble
+                    const bool bStays = near (bp + ID::chorusMix, 0.4f) && near (bp + ID::chorusRate, 1.5f) && near (ID::chorusMix, 1.0f);
+                    set (ID::layerFocus, 0.0f);
+                    linked = toChorus && backBoth && bStays;
+                    if (! linked) std::cout << "        to chorus " << toChorus << " back " << backBoth << " b stays " << bStays << std::endl;
+                    // RESET and a load into one layer forget what was put away, like a preset load
+                    const bool kept = st.hasProperty ("chorusOtherType") && st.hasProperty ("chorusOtherTypeb");
+                    const auto tmp = juce::File::createTempFile (".jass");
+                    PresetIO::saveToFile (r.p->getAPVTS(), tmp, "chorus memory");
+                    PresetIO::loadIntoLayerB (r.p->getAPVTS(), tmp);
+                    tmp.deleteFile();
+                    const bool layerLoad = st.hasProperty ("chorusOtherType") && ! st.hasProperty ("chorusOtherTypeb");
+                    r.p->resetToDefault();
+                    const bool reset = ! st.hasProperty ("chorusOtherType");
+                    linked = linked && kept && layerLoad && reset;
+                    if (! (kept && layerLoad && reset)) std::cout << "        kept " << kept << " layer load " << layerLoad << " reset " << reset << std::endl;
+                }
+                expect (linked, "CHORUS in the A+B view: a pick of TYPE switches B with B's own RATE, DEPTH and MIX, a B that already plays the type keeps its knobs; a load into layer B forgets B's put-away type, RESET both");
+            }
+            // An older DAW project reads B's TYPE as Chorus: that B is still untouched (no LayerB in a saved preset).
+            {
+                r.p->resetToDefault();
+                const bool fresh = PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusType, 0.0f);
+                const bool older = PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusOn, 1.0f);
+                const bool used = ! PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusOn, 0.0f); set (bp + ID::chorusType, 1.0f);
+                expect (fresh && older && used, "a layer B whose only difference is the TYPE an older project reads as (Chorus) is still an untouched B; with its CHORUS on it is not");
+            }
+            // A flat legacy file is from before TYPE: the Chorus, on every way in (the batch conversion too).
+            {
+                auto* flat = new juce::DynamicObject();
+                flat->setProperty ("FormatVersion", 2);
+                flat->setProperty ("ChorusEnabled", true);
+                PresetIO::applyVarFlatLegacy (r.p->getAPVTS(), juce::var (flat));
+                const bool chorus = near (ID::chorusType, 0.0f) && raw (ID::chorusOn) > 0.5f;
+                r.p->resetToDefault();
+                expect (chorus && near (ID::chorusType, 1.0f), "a flat legacy preset with its chorus on plays the Chorus, not the Ensemble");
+            }
+            // '(no kit)' has no name; RANDOM stays inside the library.
+            {
+                const int sets = SampleBankStore::instance().getNumSets();
+                set (ID::percKit, 0.0f);
+                const bool noName = PresetIO::currentSetName (r.p->getAPVTS(), ID::percKit).isEmpty();
+                const auto saved = PresetIO::toVar (r.p->getAPVTS(), "no kit");
+                const bool noFile = ! saved["LayerA"]["Perc"].hasProperty ("File") && ! saved["Instrument"]["Perc"].hasProperty ("File") && ! saved["Perc"].hasProperty ("File");
+                bool inside = true;
+                for (int i = 0; i < 24; ++i)
+                {
+                    r.p->randomize();
+                    inside = inside && (int) raw (ID::samplerSet) < juce::jmax (1, sets) && (int) raw (ID::percKit) <= sets;
+                }
+                r.p->resetToDefault();
+                expect (sets > 0 && noName && noFile && inside,
+                        ("KIT '(no kit)' has no name and writes none into a preset; 24 RANDOM rolls keep SET and KIT inside the library of " + juce::String (sets)).toRawUTF8());
+            }
         }
         if (pickA && pickB)
         {
@@ -7936,6 +8011,27 @@ namespace
     {
         using namespace Parameters;
         std::cout << "CHORUS Ensemble (Story 21.18)" << std::endl;
+        {
+            // Review 2026-12-29: CHORUS switched on under a held note. Off, the clock still runs and
+            // the line does not keep the sound from before.
+            ChorusEffect e;
+            e.prepare (48000.0);
+            e.type = ChorusType::Ensemble; e.rate = 1.5; e.depth = 0.005; e.mix = 1.0;
+            e.enabled = true;
+            e.noteStart (0.0);
+            for (int i = 0; i < 4800; ++i) e.process (std::sin ((float) i * 0.3f));
+            const double before = e.ensemblePhaseForTest();
+            e.enabled = false;
+            for (int i = 0; i < 4800; ++i) e.process (1.0f);
+            const double advanced = e.ensemblePhaseForTest() - before;
+            const double want = 4800.0 * 1.5 * ChorusEffect::kEnsembleRate / 48000.0;
+            e.enabled = true;
+            float stale = 0.0f;
+            for (int i = 0; i < 2400; ++i) stale = std::max (stale, std::abs (e.process (0.0f)));
+            expect (std::abs (advanced - want) < 1.0e-9 && stale == 0.0f,
+                    ("CHORUS switched off: the ensemble's clock still runs (" + juce::String (advanced, 6) + " of " + juce::String (want, 6)
+                     + " cycles); switched on again its line is empty (loudest sample " + juce::String (stale, 6) + ")").toRawUTF8());
+        }
         const double pi = juce::MathConstants<double>::pi, sr = kSampleRate;
         const int n = (int) (2.0 * sr);
         std::vector<float> in ((size_t) n);
