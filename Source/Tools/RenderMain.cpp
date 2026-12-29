@@ -5252,12 +5252,12 @@ namespace
         tmp.deleteRecursively();
         const int kLen = 44100;                       // 1 s; the sine has a period of exactly 100 frames
         const float kStep = 0.8f * juce::MathConstants<float>::twoPi / 100.0f;   // the sine's own largest step
-        auto writeWav = [kLen] (const juce::File& f, int loopFirst = -1, int loopLast = -1)
+        auto writeWav = [kLen] (const juce::File& f, int loopFirst = -1, int loopLast = -1, int silentFrom = 1 << 30)
         {
             f.getParentDirectory().createDirectory();
             juce::AudioBuffer<float> buf (1, kLen);
             for (int i = 0; i < kLen; ++i)
-                buf.setSample (0, i, 0.8f * std::sin (juce::MathConstants<float>::twoPi * (float) (i % 100) / 100.0f));
+                buf.setSample (0, i, i >= silentFrom ? 0.0f : 0.8f * std::sin (juce::MathConstants<float>::twoPi * (float) (i % 100) / 100.0f));
             juce::StringPairArray meta;
             if (loopFirst >= 0)
             {
@@ -5338,7 +5338,11 @@ namespace
             expect (last > 0.7f && step <= kStep * 1.02f,
                     ("MODE Sustain: a note held 12 s over a 1 s recording still sounds in its last second (peak " + juce::String (last, 2)
                      + ") and the loop joins without a step (largest " + juce::String (step, 4) + ", the sine's own " + juce::String (kStep, 4) + ")").toRawUTF8());
-            const auto up = play (looped.get(), SamplePlayer::Mode::Sustain, 6.0, 1.0e9, false, 1.4983);
+            // the recording ends right behind its loop, at the wave's crest: a read that looks past the
+            // loop's end instead of at its start finds silence there
+            writeWav (tmp.getChildFile ("cut.wav"), -1, -1, 20025);
+            const auto cut = loadSet (sfz ("cut.sfz", "<region> sample=cut.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10025 loop_end=20024\n"));
+            const auto up = cut != nullptr ? play (cut.get(), SamplePlayer::Mode::Sustain, 6.0, 1.0e9, false, 1.4983) : std::vector<float> (2);
             expect (peakIn (up, 5.0, 6.0) > 0.7f && maxStep (up) <= kStep * 1.4983f * 1.05f,
                     ("... and a fifth higher, where the read falls between the frames (largest step " + juce::String (maxStep (up), 4) + ")").toRawUTF8());
             const auto once = play (looped.get(), SamplePlayer::Mode::OneShot, 3.0);
@@ -5452,6 +5456,14 @@ namespace
                 && set != nullptr && set->zoneFor (60)->hasLoop() && set->zoneFor (80)->loopStart == 50;
             expect (same && copy.loadFileAsString().startsWith ("// Library Horns - Creative Commons"),
                     "an .sfz with #include and samples outside its folder is installed resolved: the copy needs nothing outside its folder, maps the same keys and loops, and keeps the credit lines");
+            // an include alone is reason enough: the fragment would not travel with a plain copy
+            writeWav (tmp.getChildFile ("near/tone.wav"));
+            sfz ("near/part.sfz", "<region> sample=tone.wav key=60\n");
+            PresetIO::copySfzPortable (sfz ("near/Near Set.sfz", "#include \"part.sfz\"\n"), tmp.getChildFile ("installed").getChildFile ("Near Set"));
+            const auto nearCopy = tmp.getChildFile ("installed/Near Set/Near Set.sfz");
+            const auto nearSet = loadSet (nearCopy);
+            expect (nearSet != nullptr && ! nearCopy.loadFileAsString().contains ("#include"),
+                    "an .sfz that only includes a file beside it is installed resolved as well");
             const auto own = sfz ("own/Own Set.sfz", "<region> sample=tone.wav key=60 some_future_opcode=1\n");
             writeWav (tmp.getChildFile ("own/tone.wav"));
             PresetIO::copySfzPortable (own, tmp.getChildFile ("installed").getChildFile ("Own Set"));
