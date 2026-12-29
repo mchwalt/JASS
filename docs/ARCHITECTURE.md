@@ -149,7 +149,9 @@ stays within the collector's reserved storage and touches no engine. Rules, all 
   budget — raised in Story 12.5 for velocity-layered pianos), so never-free
   stays a bounded policy, not a leak.
 - **Sample loading is off the message thread** (Story 12.6): a background
-  thread in the processor scans the Samples folder, and a preset asks for the
+  thread in the processor scans the Samples folder (since Story 12.12 through
+  `PresetIO::listLibrary`: set or group, the group and the name are read from the
+  directory listing before anything is decoded), and a preset asks for the
   set it needs by NAME through `PresetIO::requestSamplerSet` instead of
   decoding it inline — the loader pulls that set to the front of its queue and
   selects it when it lands. `SampleBankStore::writerLock` serialises only

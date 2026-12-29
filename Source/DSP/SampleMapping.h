@@ -58,6 +58,26 @@ namespace SampleMapping
         return parseNoteToken (fileNameNoExt.fromLastOccurrenceOf ("_", false, false));
     }
 
+    // Story 12.12: is this folder's audio ONE instrument by the naming convention? At least two
+    // files, EVERY one "<anything>_<note>" with the note written as a NAME (C3, F#2 - a bare number
+    // does not count here: 'Sequence_1', 'CH_01' are takes, not keys), and no two on the same key.
+    // Anything else is a folder of single recordings. Decides set or group from the listing alone.
+    inline bool isMultisampleListing (const juce::Array<juce::File>& audioFiles)
+    {
+        if (audioFiles.size() < 2) return false;
+        juce::Array<int> roots;
+        for (const auto& f : audioFiles)
+        {
+            const auto stem = f.getFileNameWithoutExtension();
+            const auto token = stem.fromLastOccurrenceOf ("_", false, false).trim();
+            const int root = parseRootFromFilename (stem);
+            if (root < 0 || ! juce::CharacterFunctions::isLetter (token[0]) || roots.contains (root))
+                return false;
+            roots.add (root);
+        }
+        return true;
+    }
+
     // One imported mapping entry, before the audio is loaded. Since 12.5 velocity is a real
     // ZONE DIMENSION (loVel/hiVel select the layer at note-on) — the old "loudest layer wins"
     // dedupe is gone.

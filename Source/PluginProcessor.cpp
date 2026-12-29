@@ -269,12 +269,8 @@ void SynthyProcessor::SamplePreloadThread::loadRequested (const Request& req)
     int idx = SampleBankStore::instance().indexOf (setName);
     if (idx < 0)
     {
-        auto folder  = PresetIO::samplesFolder();
-        auto matches = folder.findChildFiles (juce::File::findFiles, false, setName + ".*");
-        if (! matches.isEmpty())
-            idx = SampleBankStore::instance().loadFile (matches.getReference (0));
-        else if (auto sub = folder.getChildFile (setName); sub.isDirectory())
-            idx = PresetIO::loadSampleSetFolder (sub, nullptr, [this] { return threadShouldExit(); });
+        if (PresetIO::LibraryEntry e; PresetIO::locateSet (setName, e))   // 12.12: wherever the library has it
+            idx = PresetIO::loadLibraryEntry (e, nullptr, [this] { return threadShouldExit(); });
     }
     const juce::String target = req.target;
     if (idx < 0)

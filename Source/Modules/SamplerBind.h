@@ -67,6 +67,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
     };
 
     // SET lists the library by name, A to Z; the parameter stays the store index (itemValues).
+    // 12.12: by name within the library's groups, each under its heading (itemGroups).
     rack::Combo set { setId, "SET", std::function<juce::StringArray()> ([]
                       {
                           const auto& store = SampleBankStore::instance();
@@ -76,6 +77,7 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
                           return items;
                       }) };
     set.itemValues = [] { return SampleBankStore::instance().indicesByName(); };
+    set.itemGroups = [] { const auto& st = SampleBankStore::instance(); return st.groupsOf (st.indicesByName()); };
     set.indexIsValue = true;   // ... with itemValues supplying the value per position
     set.onUserSelect = pickRule;
     // 12.8: the set this layer was asked for is not there - the box says which.

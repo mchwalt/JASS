@@ -103,6 +103,27 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sorted, a list whose order means something says so in its module's data.
   Only the row moves: presets, projects and the sound are untouched. A controller knob on one of
   these lists steps through it in the new order (OSC WAVE: Sawtooth first).
+- **The sample library has groups (Story 12.12).** A folder in the Samples folder is a group:
+  `Samples\Brass\SSO Horns`, `Samples\FX\Dog_Bark.wav`. SAMPLER **SET** and PERC **KIT** list
+  the sets without a group first, then each group under a heading, A to Z, its sets A to Z under
+  it. A heading is not an entry: it cannot be picked, the keys and a controller knob step over it,
+  and typing a group's name in the search list shows the whole group.
+  *Why:* with 128 places one list from A to Z puts 'SSO Horns' beside 'SplendidPiano'; an
+  instrument is looked for by its kind first. JASS brings no list of groups and moves nothing -
+  the library is sorted in the file manager, the folder's name is the group's name.
+  - **Set or group** is read from the folder alone: an .sfz inside, or at least two files that
+    all end in a note NAME on different keys (`EP_C2.wav`), make it ONE instrument; any other
+    folder is a group whose recordings are single samples. A numbered take (`Sequence_1.wav`) is
+    not a key here.
+  - **Presets are untouched:** a set is found by its name wherever it lies, also before the
+    library scan has reached it.
+  - **Two sets of one name:** the second is listed as 'Name (2)'. The number is a position -
+    moving or deleting the first shifts it; renaming the folder is the way to pin a preset.
+  - **The shipped sets are written once per installation** and then left alone, so a set moved
+    into a group or deleted stays that way (they used to come back at every start). Start this
+    version once before sorting the shipped sets.
+  - **LOAD / FOLDER** on something that already lies in the library loads it where it is instead
+    of copying it into the root; FOLDER on a group says that a group is not an instrument.
 - **MOD MATRIX: picking another MOD keeps the PARAM of the same name** when the new module has
   one (OSC 1 · FREQ to WAVETABLE · FREQ), else PARAM takes the module's first parameter. *Why:*
   the stored number used to stay; with PARAM by name that number would point at an unrelated row.

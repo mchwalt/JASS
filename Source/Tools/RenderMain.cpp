@@ -5680,6 +5680,184 @@ namespace
     }
 
     // Story 7.10: a long list is searched by typing.
+    // Story 12.12: the sample library has groups. Runs last: it adds sets to the session's store.
+    void libraryGroupChecks()
+    {
+        using namespace Parameters;
+        std::cout << "The sample library has groups (Story 12.12)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-12");
+        tmp.deleteRecursively();
+        auto writeWav = [] (const juce::File& f)
+        {
+            f.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> buf (1, 2048);
+            for (int i = 0; i < 2048; ++i) buf.setSample (0, i, std::sin ((float) i * 0.05f));
+            juce::WavAudioFormat fmt;
+            if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 2048); }
+        };
+
+        // -- the listing: set or group, the group, the name - from the directory alone ---------------
+        {
+            const auto lib = tmp.getChildFile ("lib");
+            for (const char* f : { "Bell_C4.wav", "Horns.wav",
+                                   "EP12/EP_C2.wav", "EP12/EP_C3.wav",
+                                   "Horns (2)/Y_C2.wav", "Horns (2)/Y_C3.wav",
+                                   "Organ12/Samples/o1.wav", "Organ12/Samples/o2.wav",
+                                   "Brass12/A Horns12/H_C3.wav", "Brass12/A Horns12/H_C4.wav",
+                                   "Brass12/Horns/X_C2.wav", "Brass12/Horns/X_C3.wav",
+                                   "Brass12/Deep/Inner/x.wav",
+                                   "Choir12/Horns/Z_C2.wav", "Choir12/Horns/Z_F#2.wav",
+                                   "FX12/Dog_Bark.wav", "FX12/Door.wav", "FX12/Sequence_1.wav", "FX12/Sequence_2.wav",
+                                   "Takes12/Take_1.wav", "Takes12/Take_2.wav",
+                                   "Twins12/Sweep_C4.wav", "Twins12/Texture_C4.wav" })
+                writeWav (lib.getChildFile (f));
+            lib.getChildFile ("Empty12").createDirectory();
+            lib.getChildFile ("Organ12/Organ12.sfz").replaceWithText ("<region> sample=Samples/o1.wav key=60\n<region> sample=Samples/o2.wav key=62\n");
+
+            juce::StringArray notes, got;
+            const auto all = PresetIO::listLibrary (lib, &notes);
+            for (const auto& e : all)
+                got.add (e.name + "|" + e.group + "|" + (e.kind == PresetIO::LibraryEntry::Kind::Single ? "single" : e.kind == PresetIO::LibraryEntry::Kind::Sfz ? "sfz" : "folder"));
+            const juce::StringArray want {
+                "Bell_C4||single", "Horns||single",
+                "EP12||folder", "Horns (2)||folder", "Organ12||sfz",
+                "A Horns12|Brass12|folder", "Horns (3)|Brass12|folder",
+                "Horns (4)|Choir12|folder",
+                "Dog_Bark|FX12|single", "Door|FX12|single", "Sequence_1|FX12|single", "Sequence_2|FX12|single",
+                "Take_1|Takes12|single", "Take_2|Takes12|single",
+                "Sweep_C4|Twins12|single", "Texture_C4|Twins12|single" };
+            if (got != want) std::cout << "        listing: " << got.joinIntoString (", ") << std::endl;
+            expect (got == want,
+                    "the listing reads a folder with an .sfz and a folder of note-named files as ONE set (its subfolders unread), any other folder as a group whose files are single samples - numbered takes and two files on one key are no instrument");
+            bool said = notes.size() == 4;
+            int twice = 0, unread = 0, empty = 0;
+            for (const auto& line : notes)
+            {
+                twice  += line.contains ("comes more than once") ? 1 : 0;
+                unread += line.contains ("Brass12/Deep") ? 1 : 0;
+                empty  += line.contains ("Empty12") ? 1 : 0;
+            }
+            if (! (said && twice == 2 && unread == 1 && empty == 1)) std::cout << "        notes: " << notes.joinIntoString (" / ") << std::endl;
+            expect (said && twice == 2 && unread == 1 && empty == 1,
+                    "a name that comes again is listed as 'Horns (3)', 'Horns (4)' - the folder really called 'Horns (2)' keeps its name - and the listing says so; a folder inside a group that is no instrument and an empty group are named, not loaded");
+
+            PresetIO::LibraryEntry e3, e1, none;
+            const bool found3 = PresetIO::locateSet ("horns (3)", e3, lib) && e3.source == lib.getChildFile ("Brass12/Horns") && e3.group == "Brass12";
+            const bool found1 = PresetIO::locateSet ("Horns", e1, lib) && e1.source == lib.getChildFile ("Horns.wav");
+            const bool again  = PresetIO::listLibrary (lib).size() == all.size() && PresetIO::listLibrary (lib)[6].name == "Horns (3)";
+            expect (found3 && found1 && again && ! PresetIO::locateSet ("Brass12", none, lib) && ! PresetIO::locateSet ("Samples", none, lib),
+                    "a set is located by its name wherever it lies - in a group, under its appendix, the same at every listing; a group's name and a set's own subfolder are no set");
+        }
+
+        // -- the store and the lists ------------------------------------------------------------------
+        auto& store = SampleBankStore::instance();
+        const auto lib2 = tmp.getChildFile ("lib2");
+        for (const char* f : { "zz12 Root.wav",
+                               "zz12 Brass/zz12 B Trumpets/T_C3.wav", "zz12 Brass/zz12 B Trumpets/T_C4.wav",
+                               "zz12 Brass/zz12 A Horns/H_C3.wav", "zz12 Brass/zz12 A Horns/H_C4.wav",
+                               "zz12 FX/zz12 Dog.wav", "zz12 FX/zz12 Door.wav" })
+            writeWav (lib2.getChildFile (f));
+        int loaded = 0;
+        juce::String why;
+        for (const auto& e : PresetIO::listLibrary (lib2))
+            loaded += PresetIO::loadLibraryEntry (e, &why) >= 0 ? 1 : 0;
+        if (loaded != 5)
+        {
+            std::cout << "        store holds " << store.getNumSets() << " sets; staged " << loaded << " of 5: " << why << std::endl;
+            expect (false, "five staged sets load into the store (three groups' worth)");
+            tmp.deleteRecursively();
+            return;
+        }
+        const auto order = store.indicesByName();
+        const auto groups = store.groupsOf (order);
+        {
+            bool ok = order.size() == store.getNumSets();
+            bool grouped = false;
+            for (int i = 1; i < order.size() && ok; ++i)
+            {
+                grouped = grouped || groups[i - 1].isNotEmpty();
+                ok = ! (grouped && groups[i].isEmpty())                                         // no ungrouped set after a group
+                  && (groups[i - 1] == groups[i] ? store.getSet (order[i - 1])->getName().compareNatural (store.getSet (order[i])->getName(), false) <= 0
+                                                 : groups[i - 1].compareNatural (groups[i], false) < 0);
+            }
+            auto at = [&] (const char* name) { return order.indexOf (store.indexOf (name)); };
+            const bool placed = at ("zz12 A Horns") + 1 == at ("zz12 B Trumpets") && groups[at ("zz12 A Horns")] == "zz12 Brass" && groups[at ("zz12 B Trumpets")] == "zz12 Brass"
+                             && at ("zz12 Dog") + 1 == at ("zz12 Door") && groups[at ("zz12 Dog")] == "zz12 FX" && at ("zz12 B Trumpets") < at ("zz12 Dog")
+                             && groups[at ("zz12 Root")].isEmpty() && at ("zz12 Root") < at ("zz12 A Horns")
+                             && store.getSet (store.indexOf ("zz12 A Horns"))->isMapped() && ! store.getSet (store.indexOf ("zz12 Dog"))->isMapped();
+            expect (ok && placed, "the store's list order: the sets without a group first, then the groups A to Z, in each its sets A to Z - a group's single recordings among them");
+        }
+
+        rack::SearchCombo::menusSuppressedForTest() = true;
+        {
+            EditorRig e ({ "sampler", "perc" });
+            e.tick (3);
+            EditorDriver::pump (200);
+            auto* set = dynamic_cast<rack::SearchCombo*> (e.control ("sampler", "SET").widget);
+            auto* kit = dynamic_cast<juce::ComboBox*> (e.control ("perc", "KIT").widget);
+            expect (set != nullptr && kit != nullptr, "SAMPLER SET and PERC KIT are there");
+            if (set != nullptr && kit != nullptr)
+            {
+                juce::StringArray items, heads, kitItems, kitHeads;
+                rack::readBoxItems (*set, items, heads);
+                rack::readBoxItems (*kit, kitItems, kitHeads);
+                bool same = items.size() == order.size() && set->getNumItems() == order.size() && heads == groups;
+                for (int i = 0; i < items.size() && same; ++i) same = items[i] == store.getSet (order[i])->getName();
+                const auto kits = store.indicesByName (true);
+                bool kitOk = kitItems.size() == kits.size() + 1 && kit->getNumItems() == kits.size() + 1 && kitItems[0] == "(no kit)" && kitHeads[0].isEmpty()
+                          && ! kitHeads.contains ("zz12 FX") && kitHeads.contains ("zz12 Brass") && ! kitItems.contains ("zz12 Dog");
+                for (int i = 0; i < kits.size() && kitOk; ++i) kitOk = kitHeads[i + 1] == store.getSet (kits[i])->getGroup();
+                expect (same && kitOk,
+                        ("SET shows a heading per group over the group's sets and counts the " + juce::String (order.size()) + " sets alone - a heading is no item; KIT shows only the groups that hold a kit").toRawUTF8());
+
+                auto raw = [&e] (const char* id) { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (id)->load()); };
+                auto list = [] { return rack::SearchList::current(); };
+                auto type = [&e] (const juce::String& text) { for (int i = 0; i < text.length(); ++i) e.tap ((int) text[i], text[i]); };
+                set->showPopup();
+                EditorDriver::pump();
+                if (list() == nullptr)
+                    expect (set->getNumItems() < rack::SearchCombo::kSearchFrom, "SET opens the search list from 13 sets up (fewer here: the headings are the menu's own)");
+                else
+                {
+                    const auto rows = list()->shownRows();
+                    const int head = rows.indexOf ("[zz12 Brass]");
+                    const bool open = list()->shownItems().size() == order.size() && head >= 0 && rows[head + 1] == "zz12 A Horns" && rows[head + 2] == "zz12 B Trumpets"
+                                   && rows.indexOf ("[zz12 FX]") == head + 3 && list()->markedItem() == set->getSelectedItemIndex();
+                    type ("zz12 fx");
+                    const bool byGroup = list()->shownRows() == juce::StringArray { "[zz12 FX]", "zz12 Dog", "zz12 Door" } && list()->markedItem() == items.indexOf ("zz12 Dog");
+                    e.tap (juce::KeyPress::upKey);     // nothing above the first item but its heading
+                    const bool upStays = list()->markedItem() == items.indexOf ("zz12 Dog");
+                    e.tap (juce::KeyPress::downKey);
+                    const bool down = list()->markedItem() == items.indexOf ("zz12 Door");
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("12 a h");
+                    const bool byName = list()->shownRows() == juce::StringArray { "[zz12 Brass]", "zz12 A Horns" };
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("zz12");
+                    // Down from the root set walks every staged set and never a heading.
+                    juce::StringArray walked;
+                    for (int i = 0; i < 5; ++i) { walked.add (items[list()->markedItem()]); e.tap (juce::KeyPress::downKey); }
+                    const bool walk = walked == juce::StringArray { "zz12 Root", "zz12 A Horns", "zz12 B Trumpets", "zz12 Dog", "zz12 Door" };
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("12 a h");
+                    e.tap (juce::KeyPress::returnKey);
+                    EditorDriver::pump();
+                    e.tick (2);
+                    const bool picked = list() == nullptr && raw (ID::samplerSet) == store.indexOf ("zz12 A Horns") && set->getText() == "zz12 A Horns";
+                    if (! (open && byGroup && upStays && down && byName && walk && picked))
+                        std::cout << "        open " << open << " byGroup " << byGroup << " up " << upStays << " down " << down << " byName " << byName << " walk " << walk << " (" << walked.joinIntoString (", ") << ") picked " << picked << std::endl;
+                    expect (open && byGroup && upStays && down && byName && walk && picked,
+                            "the search list shows the headings as rows; typing a group's name leaves the whole group, typing a set's name the set under its heading; Up / Down step from set to set over the headings; Enter picks the set by its value, and the box shows its name alone");
+                    if (list() != nullptr) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+                }
+            }
+        }
+        rack::SearchCombo::menusSuppressedForTest() = false;
+        tmp.deleteRecursively();
+    }
+
     void searchListChecks()
     {
         using namespace Parameters;
@@ -5734,12 +5912,13 @@ namespace
             for (int i = 0; i < order.size() && sorted; ++i)
             {
                 sorted = set->getItemText (i) == store.getSet (order[i])->getName()
-                      && (i == 0 || set->getItemText (i - 1).compareNatural (set->getItemText (i), false) <= 0);
+                      && (i == 0 || store.getSet (order[i - 1])->getGroup() != store.getSet (order[i])->getGroup()   // 12.12: by name within a group
+                          || set->getItemText (i - 1).compareNatural (set->getItemText (i), false) <= 0);
                 differs = differs || order[i] != i;
             }
             for (int i = 0; i < kits.size(); ++i)
                 kitsSorted = kitsSorted && store.getSet (kits[i])->isMapped()
-                          && (i == 0 || store.getSet (kits[i - 1])->getName().compareNatural (store.getSet (kits[i])->getName(), false) <= 0);
+                          && (i == 0 || store.getSet (kits[i - 1])->getGroup() != store.getSet (kits[i])->getGroup() || store.getSet (kits[i - 1])->getName().compareNatural (store.getSet (kits[i])->getName(), false) <= 0);
             expect (sorted && kitsSorted && differs,
                     ("SAMPLER SET lists the " + juce::String (n) + " sets by name, A to Z, each position standing for its store index (an order other than the store's); the " + juce::String (kits.size()) + " kits likewise").toRawUTF8());
         }
@@ -15550,6 +15729,7 @@ int main (int argc, char* argv[])
         missingSetChecks();
         sustainLoopChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
+        libraryGroupChecks(); // after it: adds grouped sets
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
             expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());

@@ -422,7 +422,7 @@ Two independent version numbers — don't conflate them:
 | `Presets\*.jass` | named presets (SAVE/LOAD dialogs default here) |
 | [`LiveState.jass`](Glossary.md#livestate) | auto-saved working state (Standalone; loaded at startup, saved debounced ~1.5 s and on exit) |
 | `Wavetables\*.wav` | seeded examples + user WAV imports (LOAD WAV opens here) |
-| `Samples\*.wav` | seeded examples + user samples (SAMPLER LOAD **copies** files here so presets can re-resolve by name) |
+| `Samples\*.wav` | seeded examples + user samples (SAMPLER LOAD **copies** files here so presets can re-resolve by name). Seeded ONCE per installation (`Settings.json` → `SamplesSeeded`, Story 12.12). A folder is one set (an .sfz, or note-named files) or a GROUP of sets and single recordings - `PresetIO::listLibrary`; a set is found by name in any group (`locateSet`) |
 | [`PresetBanks.json`](Glossary.md#preset-bank) | global F1–F12 assignments (array of preset names) |
 | `ui-language.txt` | help language (`EN`/`DE`; written once changed) |
 | `title-anim.txt` | 3-D title animation flag (`0` = off) |

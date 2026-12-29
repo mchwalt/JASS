@@ -108,6 +108,13 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
             values.add (i + 1);          // the parameter stays store index + 1
         return values;
     };
+    kit.itemGroups = []   // 12.12: a heading per group that holds a kit; '(no kit)' stands above them
+    {
+        const auto& store = SampleBankStore::instance();
+        juce::StringArray groups { juce::String() };
+        groups.addArray (store.groupsOf (store.indicesByName (true)));
+        return groups;
+    };
     kit.indexIsValue = true;   // ... with itemValues supplying the value per position
     kit.missingText = [apvts]   // 12.8: the kit asked for is not there
     {

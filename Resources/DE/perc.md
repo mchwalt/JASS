@@ -4,6 +4,7 @@ Acht Perkussionsspuren auf einem Raster mit bis zu 768 Schritten, trocken auf de
 - **Pfeile (über den Namen)** — das Raster zeigt vier Spuren auf einmal: umschalten zwischen 1-4 und 5-8. Die verdeckten vier spielen weiter.
 - **Spurname** — Klick wählt die Spur (und spielt sie an); der Name der gewählten Spur ist hervorgehoben. Der Balken links vom Namen ist ihr AMP, der Punkt ihr PAN.
 - **KIT** — das Sample-Set, aus dem die Spuren spielen; eigenes Set, unabhängig vom SAMPLER.
+- **KIT** zeigt die Kits unter ihrer Gruppe - dem Ordner deines Samples-Ordners, in dem sie liegen (`Samples\Drums`); siehe SAMPLER.
 - **KIT** zeigt einen Namen mit **(missing)**, wenn das Kit des Presets nicht in deinem Samples-Ordner liegt: PERC bleibt stumm, das Preset behält den Namen. Kit zurücklegen oder ein anderes wählen.
 - **LANE** — welche Spur die drei Regler daneben bearbeiten. Steht LANE auf einer verdeckten Spur, schaltet das Raster auf deren Hälfte um.
 - **NOTE** — welches Instrument die gewählte Spur spielt. Die Anzeige nennt es beim Namen (Kick, Snare, HH Closed).

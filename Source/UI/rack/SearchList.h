@@ -11,6 +11,10 @@
 //   - Esc ends the filter: with text in the line it clears it and the whole list is back; with an
 //     empty line it closes the list without a change (maintainer 2026-12-29).
 //   - Up / Down move the mark, Enter picks it, a click picks, a click outside closes.
+//   - A box with section headings (Story 12.12: the groups of a library) shows them as rows that
+//     cannot be marked or picked. Typing filters the items; an item also stays when its GROUP
+//     contains the text, so a group's name shows the whole group. A heading stays while one of
+//     its items does.
 // The rule is the item count when the list opens - nothing here knows a module.
 //
 // The list is a child of the EDITOR the box stands in: the rack's scroller would
@@ -30,6 +34,46 @@ namespace rack
             if (text.isEmpty() || all[i].containsIgnoreCase (text))
                 hits.add (i);
         return hits;
+    }
+
+    // The same with a group per item (parallel to `all`, may be shorter): an item also matches when
+    // its group's name contains the text.
+    inline juce::Array<int> searchMatches (const juce::StringArray& all, const juce::StringArray& groups, const juce::String& text)
+    {
+        juce::Array<int> hits;
+        for (int i = 0; i < all.size(); ++i)
+            if (text.isEmpty() || all[i].containsIgnoreCase (text) || groups[i].containsIgnoreCase (text))
+                hits.add (i);
+        return hits;
+    }
+
+    // A box's items and, parallel to them, the section heading each stands under ('' = none).
+    // Headings are not items: the box counts, numbers and selects items only.
+    inline void readBoxItems (juce::ComboBox& box, juce::StringArray& items, juce::StringArray& groups)
+    {
+        items.clear(); groups.clear();
+        juce::String heading;
+        for (juce::PopupMenu::MenuItemIterator it (*box.getRootMenu(), true); it.next();)
+        {
+            const auto& item = it.getItem();
+            if (item.isSectionHeader) { heading = item.text; continue; }
+            if (item.itemID == 0) continue;
+            items.add (item.text);
+            groups.add (heading);
+        }
+    }
+
+    // Fills a box: the items with ids from 1, and a section heading before the first item of each
+    // group. The counterpart of readBoxItems.
+    inline void fillBoxItems (juce::ComboBox& box, const juce::StringArray& items, const juce::StringArray& groups)
+    {
+        juce::String last;
+        for (int i = 0; i < items.size(); ++i)
+        {
+            if (groups[i] != last && groups[i].isNotEmpty()) box.addSectionHeading (groups[i]);
+            last = groups[i];
+            box.addItem (items[i], i + 1);
+        }
     }
 
     // What a key does to a filter line. Returns true when the text changed.
@@ -53,7 +97,7 @@ namespace rack
     class SearchList : public juce::Component, private juce::Timer
     {
     public:
-        static constexpr int kRowH = 22, kLineH = 24, kMaxRows = 16, kPad = 6;
+        static constexpr int kRowH = 22, kLineH = 24, kMaxRows = 16, kPad = 6, kIndent = 10;
 
         // The one open list, or nullptr.
         static SearchList*& current() { static SearchList* open = nullptr; return open; }
@@ -100,13 +144,20 @@ namespace rack
             for (const int i : shown) s.add (items[i]);
             return s;
         }
-        int markedItem() const noexcept                { return juce::isPositiveAndBelow (mark, shown.size()) ? shown[mark] : -1; }
+        int markedItem() const noexcept                { return juce::isPositiveAndBelow (mark, rows.size()) ? rows[mark] : -1; }
         bool keysArrived() const noexcept              { return gotKey; }
-        // The entries the rows show right now - the window over shownItems().
+        // What the rows show right now - the window over the list; a heading reads '[Group]'.
         juce::StringArray visibleItems() const
         {
             juce::StringArray s;
-            for (int r = 0; r < rowsVisible() && first + r < shown.size(); ++r) s.add (items[shown[first + r]]);
+            for (int r = 0; r < rowsVisible() && first + r < rows.size(); ++r) s.add (rowText (first + r, true));
+            return s;
+        }
+        // Every row of the filtered list, headings as '[Group]'.
+        juce::StringArray shownRows() const
+        {
+            juce::StringArray s;
+            for (int r = 0; r < rows.size(); ++r) s.add (rowText (r, true));
             return s;
         }
         int rowCount() const                           { return rowsVisible(); }
@@ -136,12 +187,12 @@ namespace rack
 
         void mouseMove (const juce::MouseEvent& e) override
         {
-            if (const int row = rowAt (e.getPosition()); row >= 0 && row != mark) { mark = row; repaint(); }
+            if (const int row = rowAt (e.getPosition()); row >= 0 && rows[row] >= 0 && row != mark) { mark = row; repaint(); }
         }
         void mouseUp (const juce::MouseEvent& e) override
         {
-            if (const int row = rowAt (e.getPosition()); row >= 0)
-                finish (shown[row]);
+            if (const int row = rowAt (e.getPosition()); row >= 0 && rows[row] >= 0)   // a heading is not picked
+                finish (rows[row]);
         }
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
         {
@@ -177,25 +228,36 @@ namespace rack
                             juce::Justification::centredLeft, true);
                 return;
             }
-            for (int r = 0; r < rowsVisible() && first + r < shown.size(); ++r)
+            for (int r = 0; r < rowsVisible() && first + r < rows.size(); ++r)
             {
                 const int row = first + r;
                 juce::Rectangle<int> cell (1, kLineH + r * kRowH, getWidth() - 2, kRowH);
+                if (rows[row] < 0)
+                {   // a group's heading: its name in bold over a hairline, never marked
+                    g.setColour (ink.withAlpha (0.7f));
+                    g.setFont (font.boldened());
+                    g.drawText (rowText (row, false), cell.reduced (kPad, 0), juce::Justification::centredLeft, true);
+                    g.setFont (font);
+                    g.setColour (ink.withAlpha (0.25f));
+                    g.fillRect (cell.getX() + kPad, cell.getBottom() - 2, cell.getWidth() - 2 * kPad, 1);
+                    continue;
+                }
                 if (row == mark) { g.setColour (hi); g.fillRect (cell); }
                 g.setColour (row == mark ? hiInk : ink);
                 // A name longer than the row ends in an ellipsis - never a smaller font.
-                g.drawText (items[shown[row]], cell.reduced (kPad, 0), juce::Justification::centredLeft, true);
-                if (shown[row] == selectedAtOpen)
+                g.drawText (items[rows[row]], cell.reduced (kPad, 0).withTrimmedLeft (grouped ? kIndent : 0),
+                            juce::Justification::centredLeft, true);
+                if (rows[row] == selectedAtOpen)
                 {
                     g.setColour ((row == mark ? hiInk : ink).withAlpha (0.8f));
                     g.fillEllipse ((float) getWidth() - 12.0f, (float) cell.getCentreY() - 2.5f, 5.0f, 5.0f);
                 }
             }
-            if (shown.size() > rowsVisible())   // where in the list this window stands
+            if (rows.size() > rowsVisible())   // where in the list this window stands
             {
                 const float track = (float) (rowsVisible() * kRowH);
-                const float len = juce::jmax (12.0f, track * (float) rowsVisible() / (float) shown.size());
-                const float pos = (track - len) * (float) first / (float) juce::jmax (1, shown.size() - rowsVisible());
+                const float len = juce::jmax (12.0f, track * (float) rowsVisible() / (float) rows.size());
+                const float pos = (track - len) * (float) first / (float) juce::jmax (1, rows.size() - rowsVisible());
                 g.setColour (ink.withAlpha (0.35f));
                 g.fillRect ((float) getWidth() - 4.0f, (float) kLineH + pos, 3.0f, len);
             }
@@ -215,42 +277,67 @@ namespace rack
 
         void readItems()
         {
-            items.clear();
+            items.clear(); groups.clear();
             if (box != nullptr)
-                for (int i = 0; i < box->getNumItems(); ++i)
-                    items.add (box->getItemText (i));
+                readBoxItems (*box, items, groups);
+            grouped = false;
+            for (const auto& gname : groups) grouped = grouped || gname.isNotEmpty();
         }
 
         // Sets may arrive in the background while the list is open: the frame refills the box.
         void timerCallback() override
         {
             if (box == nullptr) { finish (-1); return; }
-            juce::StringArray now;
-            for (int i = 0; i < box->getNumItems(); ++i) now.add (box->getItemText (i));
-            if (now != items)
+            juce::StringArray now, nowGroups;
+            readBoxItems (*box, now, nowGroups);
+            if (now != items || nowGroups != groups)
             {
                 const juce::String markedName = markedItem() >= 0 ? items[markedItem()] : juce::String();
-                items = now;
+                readItems();
                 selectedAtOpen = box->getSelectedItemIndex();
                 refilter (false);
-                if (const int at = shownIndexOfName (markedName); at >= 0) { mark = at; keepMarkInView(); }
+                if (const int at = rowOfName (markedName); at >= 0) { mark = at; keepMarkInView(); }
                 place();
             }
         }
 
-        int shownIndexOfName (const juce::String& name) const
+        int rowOfName (const juce::String& name) const
         {
-            for (int r = 0; r < shown.size(); ++r)
-                if (items[shown[r]] == name) return r;
+            for (int r = 0; r < rows.size(); ++r)
+                if (rows[r] >= 0 && items[rows[r]] == name) return r;
             return -1;
+        }
+
+        // A row's text: an item's name, or its group's for a heading (`marked`: as '[Group]').
+        juce::String rowText (int row, bool marked) const
+        {
+            if (rows[row] >= 0) return items[rows[row]];
+            const auto& name = groups[-rows[row] - 1];
+            return marked ? "[" + name + "]" : name;
+        }
+
+        // The rows of `matches`: each item, and before the first item of a group its heading
+        // (coded as -(item + 1): the item whose group it names).
+        juce::Array<int> rowsFor (const juce::Array<int>& matches) const
+        {
+            juce::Array<int> r;
+            juce::String last;
+            for (const int i : matches)
+            {
+                if (groups[i] != last && groups[i].isNotEmpty()) r.add (-(i + 1));
+                last = groups[i];
+                r.add (i);
+            }
+            return r;
         }
 
         void refilter (bool markSelected)
         {
-            shown = searchMatches (items, filter);
-            mark = shown.isEmpty() ? -1 : 0;
+            shown = searchMatches (items, groups, filter);
+            rows = rowsFor (shown);
+            mark = shown.isEmpty() ? -1 : rows.indexOf (shown[0]);
             if (markSelected)
-                if (const int at = shown.indexOf (selectedAtOpen); at >= 0)
+                if (const int at = selectedAtOpen >= 0 ? rows.indexOf (selectedAtOpen) : -1; at >= 0)
                     mark = at;
             first = 0;
             keepMarkInView();
@@ -262,23 +349,27 @@ namespace rack
         {
             if (p.y < kLineH || p.x < 0 || p.x >= getWidth()) return -1;
             const int row = first + (p.y - kLineH) / kRowH;
-            return juce::isPositiveAndBelow (row, shown.size()) && (p.y - kLineH) / kRowH < rowsVisible() ? row : -1;
+            return juce::isPositiveAndBelow (row, rows.size()) && (p.y - kLineH) / kRowH < rowsVisible() ? row : -1;
         }
         void scrollTo (int row)
         {
-            first = juce::jlimit (0, juce::jmax (0, shown.size() - rowsVisible()), row);
+            first = juce::jlimit (0, juce::jmax (0, rows.size() - rowsVisible()), row);
             repaint();
         }
         void keepMarkInView()
         {
             if (mark < 0) return;
-            if (mark < first)                       scrollTo (mark);
+            // The first item of a group brings its heading into view with it.
+            const int top = mark > 0 && rows[mark - 1] < 0 && rowsVisible() > 1 ? mark - 1 : mark;
+            if (top < first)                        scrollTo (top);
             else if (mark >= first + rowsVisible()) scrollTo (mark - rowsVisible() + 1);
         }
+        // `by` counts ITEMS: a heading is stepped over, never marked.
         void moveMark (int by)
         {
             if (shown.isEmpty()) return;
-            mark = juce::jlimit (0, shown.size() - 1, mark + by);
+            const int at = juce::jmax (0, shown.indexOf (markedItem()));
+            mark = rows.indexOf (shown[juce::jlimit (0, shown.size() - 1, at + by)]);
             keepMarkInView();
             repaint();
         }
@@ -291,12 +382,15 @@ namespace rack
             const auto anchor = host->getLocalArea (box.getComponent(), box->getLocalBounds());
             int widest = anchor.getWidth();
             for (const auto& s : items)
-                widest = juce::jmax (widest, juce::GlyphArrangement::getStringWidthInt (font, s) + 2 * kPad + 14);
+                widest = juce::jmax (widest, juce::GlyphArrangement::getStringWidthInt (font, s) + 2 * kPad + 14 + (grouped ? kIndent : 0));
+            juce::Array<int> all;
+            for (int i = 0; i < items.size(); ++i) all.add (i);
+            const int fullRows = rowsFor (all).size();   // the unfiltered list, headings included
             const int w = juce::jmin (widest, juce::jmax (anchor.getWidth(), host->getWidth() - 8), 420);
             const int below = host->getHeight() - anchor.getBottom() - 4, above = anchor.getY() - 4;
             const bool down = below >= kLineH + 4 * kRowH || below >= above;
             const int room = down ? below : above;
-            const int rows = juce::jlimit (1, kMaxRows, juce::jmin (juce::jmax (1, items.size()), (room - kLineH) / kRowH));
+            const int rows = juce::jlimit (1, kMaxRows, juce::jmin (juce::jmax (1, fullRows), (room - kLineH) / kRowH));
             const int h = kLineH + rows * kRowH;
             const int x = juce::jlimit (4, juce::jmax (4, host->getWidth() - w - 4), anchor.getX());
             setBounds (x, down ? anchor.getBottom() : anchor.getY() - h, w, h);
@@ -335,8 +429,10 @@ namespace rack
         juce::Component::SafePointer<juce::ComboBox> box;
         std::function<void()> onClosed;
         juce::Font font;
-        juce::StringArray items;
+        juce::StringArray items, groups;   // groups: parallel to items, '' = no heading
         juce::Array<int> shown;      // indices into items
+        juce::Array<int> rows;       // what is drawn: an item's index, or -(item + 1) = the heading of that item's group
+        bool grouped = false;        // any heading at all: items stand indented under them
         juce::String filter;
         int mark = -1, first = 0, selectedAtOpen = -1;
         bool gotKey = false, finished = false;

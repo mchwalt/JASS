@@ -75,6 +75,17 @@ public:
         : name (std::move (setName)), zones (std::move (zs)), mapped (isMapped) {}
 
     const juce::String& getName() const { return name; }
+    // Story 12.12: the GROUP the set lies in - the folder of the library it was found in
+    // ('Brass'), empty for a set in the library's root. A label for the lists and nothing else:
+    // a set is found, saved and restored by its NAME, wherever it lies.
+    const juce::String& getGroup() const { return group; }
+    // Where the library has this set: under which name (a second set of a name is 'Name (2)')
+    // and in which group. BEFORE the set is published only - afterwards other threads read it.
+    void placeAs (const juce::String& asName, const juce::String& inGroup)
+    {
+        if (asName.isNotEmpty()) name = asName;
+        group = inGroup;
+    }
     bool isMapped() const               { return mapped; }
     int  getNumZones() const            { return (int) zones.size(); }
 
@@ -305,7 +316,7 @@ public:
     }
 
 private:
-    juce::String name;
+    juce::String name, group;
     std::vector<SampleZone> zones;   // immutable after construction; addresses stable (never-free store)
     bool mapped = false;
 };
@@ -352,6 +363,8 @@ public:
     // numbers by their value ('Set 2' before 'Set 10'); two equal names keep their store order.
     // The store itself is append-only - an index is what a parameter holds - so the order is a
     // view (maintainer 2026-12-29: the lists are sorted by name). mappedOnly: PERC's kits.
+    // Story 12.12: by name WITHIN a group - the sets without a group first, then the groups A to
+    // Z, each with its sets A to Z. groupsOf gives the heading per entry of such an order.
     juce::Array<int> indicesByName (bool mappedOnly = false) const
     {
         juce::Array<int> order;
@@ -361,10 +374,26 @@ public:
                 order.add (i);
         std::stable_sort (order.begin(), order.end(), [this] (int a, int b)
         {
-            return sets[(size_t) a]->getName().compareNatural (sets[(size_t) b]->getName(), false) < 0;
+            const auto& sa = *sets[(size_t) a];
+            const auto& sb = *sets[(size_t) b];
+            if (sa.getGroup().isEmpty() != sb.getGroup().isEmpty()) return sa.getGroup().isEmpty();
+            if (const int g = sa.getGroup().compareNatural (sb.getGroup(), false); g != 0) return g < 0;
+            return sa.getName().compareNatural (sb.getName(), false) < 0;
         });
         return order;
     }
+
+    juce::StringArray groupsOf (const juce::Array<int>& order) const
+    {
+        juce::StringArray groups;
+        for (const int i : order)
+            groups.add (getSet (i) != nullptr ? getSet (i)->getGroup() : juce::String());
+        return groups;
+    }
+
+    // Where the library has a set (Story 12.12): the name it goes by when that is not the
+    // file's / folder's own ('Horns (2)'), and its group. Empty: the root, the own name.
+    struct Place { juce::String name, group; };
 
     // Find a loaded set by name (case-insensitive). -1 if absent.
     int indexOf (const juce::String& name) const
@@ -381,16 +410,17 @@ public:
     // Duplicate-safe by name. Runs on ANY non-audio thread: since 12.6 the startup preload
     // works through a background thread while the message thread may import a file or resolve
     // a preset's set, so the load paths are serialised by `writerLock` (see below).
-    int loadFile (const juce::File& file, juce::String* error = nullptr)
+    int loadFile (const juce::File& file, juce::String* error = nullptr, const Place& place = {})
     {
         // Duplicate-safe by name — but only within the SAME kind (review 2026-08-04): silently
         // returning a mapped set for a single-file load (or vice versa) flips a preset's set
         // identity across sessions, because preload order decides who claims the name first.
-        const int existing = indexOf (file.getFileNameWithoutExtension());
+        const auto setName = place.name.isNotEmpty() ? place.name : file.getFileNameWithoutExtension();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (! getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a multisample set named \"" + file.getFileNameWithoutExtension()
+            if (error) *error = "a multisample set named \"" + setName
                               + "\" is already loaded — rename the file";
             return -1;
         }
@@ -401,39 +431,43 @@ public:
             if (error) *error = "\"" + file.getFileName() + "\" is unreadable or longer than 60 s";
             return -1;
         }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 
     // 12.2: load a folder of "<anything>_<note>.wav" files as ONE mapped set named after the
     // folder. Files without a note suffix are skipped; no parsable file ⇒ -1.
     int loadFolder (const juce::File& dir, juce::String* error = nullptr,
-                    const std::function<bool()>& shouldAbort = {})
+                    const std::function<bool()>& shouldAbort = {}, const Place& place = {})
     {
-        const int existing = indexOf (dir.getFileName());
+        const auto setName = place.name.isNotEmpty() ? place.name : dir.getFileName();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a single sample named \"" + dir.getFileName()
+            if (error) *error = "a single sample named \"" + setName
                               + "\" is already loaded — rename the folder";
             return -1;
         }
         if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
-        auto set = SampleSet::loadFromEntries (dir.getFileName(),
+        auto set = SampleSet::loadFromEntries (setName,
                                                SampleMapping::entriesFromFolder (dir), err, shouldAbort);
         if (set == nullptr) { if (error) *error = err; return -1; }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 
     // 12.2: import a minimal .sfz as ONE mapped set named after the file.
     int loadSfz (const juce::File& sfzFile, juce::String* error = nullptr,
-                 const std::function<bool()>& shouldAbort = {})
+                 const std::function<bool()>& shouldAbort = {}, const Place& place = {})
     {
-        const int existing = indexOf (sfzFile.getFileNameWithoutExtension());
+        const auto setName = place.name.isNotEmpty() ? place.name : sfzFile.getFileNameWithoutExtension();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a single sample named \"" + sfzFile.getFileNameWithoutExtension()
+            if (error) *error = "a single sample named \"" + setName
                               + "\" is already loaded — rename the .sfz";
             return -1;
         }
@@ -442,8 +476,9 @@ public:
         SampleMapping::SfzReport report;
         const auto entries = SampleMapping::entriesFromSfz (sfzFile, &report);
         if (report.error.isNotEmpty()) { if (error) *error = report.error; return -1; }
-        auto set = SampleSet::loadFromEntries (sfzFile.getFileNameWithoutExtension(), entries, err, shouldAbort);
+        auto set = SampleSet::loadFromEntries (setName, entries, err, shouldAbort);
         if (set == nullptr) { if (error) *error = err; return -1; }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 

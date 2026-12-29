@@ -416,15 +416,23 @@ namespace PresetIO
     // into %AppData%\JASS\Samples. Same idempotent pattern as seedWavetables below.
     // "<Folder>__<File>" names (Story 12.2 example sets) seed into a SUBFOLDER — binary-data
     // resources are flat, so the multisample folder structure is encoded in the filename.
+    // Story 12.12: each shipped file is written ONCE per installation (Settings.json
+    // 'SamplesSeeded' remembers which) and then left alone - a player who moves the shipped Organ
+    // into a group, or deletes it, does not find it back in the root at the next start.
     inline void seedSamples()
     {
         auto dir = samplesFolder();
+        juce::StringArray seeded;
+        seeded.addTokens (getSetting ("SamplesSeeded"), "|", "");
+        const int before = seeded.size();
         for (int i = 0; i < Samples::namedResourceListSize; ++i)
         {
             int size = 0;
             const char* data = Samples::getNamedResource(Samples::namedResourceList[i], size);
             if (data == nullptr || size <= 0) continue;
             juce::String name = Samples::getNamedResourceOriginalFilename(Samples::namedResourceList[i]);
+            if (seeded.contains (name)) continue;
+            seeded.add (name);
             auto target = dir;
             if (name.contains("__"))
             {
@@ -436,6 +444,8 @@ namespace PresetIO
             if (! file.existsAsFile())
                 file.replaceWithData(data, (size_t) size);
         }
+        if (seeded.size() != before)
+            setSetting ("SamplesSeeded", seeded.joinIntoString ("|"));
     }
 
     // Load a subfolder of the Samples folder as ONE mapped set (Story 12.2): a contained .sfz
@@ -450,6 +460,133 @@ namespace PresetIO
             return SampleBankStore::instance().loadSfz(sfzs.getReference(0), error, shouldAbort);
         }
         return SampleBankStore::instance().loadFolder(dir, error, shouldAbort);
+    }
+
+    // ── Story 12.12: the library has groups ─────────────────────────────────────────────────
+    // What the Samples folder holds, read from the directory listing alone - nothing is decoded,
+    // so a set that fails to load is still a set. The rule, for a folder:
+    //   1. an .sfz directly inside            -> ONE set (the first .sfz A to Z; subfolders unread)
+    //   2. else its audio is a multisample by name (SampleMapping::isMultisampleListing) -> ONE set
+    //   3. else it is a GROUP: every audio file in it is a single sample of the group, every
+    //      subfolder that is a set by 1 or 2 a set of the group. One level - no group in a group.
+    // The root is the group without a name. A set is found by its NAME wherever it lies; a name
+    // that comes twice gets an appendix, 'Horns (2)' (maintainer 2026-12-29), in this fixed order:
+    // root files, root sets, then the groups A to Z, in each files before sets. The appendix is a
+    // POSITION, not an identity: moving or deleting the first 'Horns' renumbers the other.
+    struct LibraryEntry
+    {
+        enum class Kind { Single, Folder, Sfz };
+        Kind kind = Kind::Single;
+        juce::File source;       // the audio file, the folder, or the .sfz
+        juce::String ownName;    // as on disk: the file's stem, the folder's name, the .sfz's stem
+        juce::String name;       // as the library has it - ownName, or 'ownName (2)'
+        juce::String group;      // '' = the root
+    };
+
+    // Rule 1 / 2 for one folder. `entry` gets kind, source and ownName.
+    inline bool readSetFolder (const juce::File& dir, LibraryEntry& entry)
+    {
+        auto sfzs = dir.findChildFiles (juce::File::findFiles, false, "*.sfz");
+        if (! sfzs.isEmpty())
+        {
+            sfzs.sort();
+            entry.kind = LibraryEntry::Kind::Sfz;
+            entry.source = sfzs.getReference (0);
+            entry.ownName = entry.source.getFileNameWithoutExtension();
+            return true;
+        }
+        if (! SampleMapping::isMultisampleListing (dir.findChildFiles (juce::File::findFiles, false, SampleMapping::kAudioWildcard)))
+            return false;
+        entry.kind = LibraryEntry::Kind::Folder;
+        entry.source = dir;
+        entry.ownName = dir.getFileName();
+        return true;
+    }
+
+    // The whole library under `root`, in the naming order. `notes`: what a player should know
+    // (a name that comes twice, a folder that is read as nothing), one line each.
+    inline std::vector<LibraryEntry> listLibrary (const juce::File& root, juce::StringArray* notes = nullptr)
+    {
+        std::vector<LibraryEntry> all;
+        auto say = [notes] (const juce::String& line) { if (notes != nullptr) notes->add (line); };
+        auto singles = [&all] (const juce::File& dir, const juce::String& group)
+        {
+            auto files = dir.findChildFiles (juce::File::findFiles, false, SampleMapping::kAudioWildcard);
+            files.sort();
+            for (const auto& f : files)
+                all.push_back ({ LibraryEntry::Kind::Single, f, f.getFileNameWithoutExtension(), {}, group });
+            return files.size();
+        };
+        singles (root, {});
+        auto dirs = root.findChildFiles (juce::File::findDirectories, false);
+        dirs.sort();
+        juce::Array<juce::File> groups;
+        for (const auto& d : dirs)
+        {
+            LibraryEntry e;
+            if (readSetFolder (d, e)) all.push_back (e);
+            else                      groups.add (d);
+        }
+        for (const auto& g : groups)
+        {
+            const auto name = g.getFileName();
+            int found = singles (g, name);
+            auto subs = g.findChildFiles (juce::File::findDirectories, false);
+            subs.sort();
+            for (const auto& d : subs)
+            {
+                LibraryEntry e;
+                e.group = name;
+                if (readSetFolder (d, e)) { all.push_back (e); ++found; }
+                else say ("'" + name + "/" + d.getFileName() + "' is not read - a folder inside a group has to be one instrument (an .sfz, or note-named files)");
+            }
+            if (found == 0)
+                say ("'" + name + "' holds nothing to play");
+        }
+
+        // Names: a name on disk is taken as it is, first come first; a later one of the same name
+        // gets the lowest appendix that no name on disk and no earlier appendix carries.
+        juce::StringArray onDisk, used;
+        for (const auto& e : all) onDisk.add (e.ownName);
+        for (auto& e : all)
+        {
+            e.name = e.ownName;
+            for (int n = 2; used.contains (e.name, true); ++n)
+            {
+                const auto candidate = e.ownName + " (" + juce::String (n) + ")";
+                if (! onDisk.contains (candidate, true) && ! used.contains (candidate, true))
+                    e.name = candidate;
+            }
+            used.add (e.name);
+            if (e.name != e.ownName)
+                say ("'" + e.ownName + "' comes more than once - " + e.source.getRelativePathFrom (root).replaceCharacter ('\\', '/')
+                     + " is listed as '" + e.name + "'");
+        }
+        return all;
+    }
+
+    inline int loadLibraryEntry (const LibraryEntry& e, juce::String* error = nullptr,
+                                 const std::function<bool()>& shouldAbort = {})
+    {
+        auto& store = SampleBankStore::instance();
+        const SampleBankStore::Place place { e.name, e.group };
+        switch (e.kind)
+        {
+            case LibraryEntry::Kind::Single: return store.loadFile (e.source, error, place);
+            case LibraryEntry::Kind::Sfz:    return store.loadSfz (e.source, error, shouldAbort, place);
+            case LibraryEntry::Kind::Folder: break;
+        }
+        return store.loadFolder (e.source, error, shouldAbort, place);
+    }
+
+    // The ONE look-up of a set by name in the installed library (both restore paths use it): the
+    // same listing the scan reads, so a set in a group and a 'Horns (2)' are found before the
+    // scan has reached them.
+    inline bool locateSet (const juce::String& name, LibraryEntry& found, const juce::File& root = samplesFolder())
+    {
+        for (const auto& e : listLibrary (root))
+            if (e.name.equalsIgnoreCase (name)) { found = e; return true; }
+        return false;
     }
 
     // Import a user-chosen SAMPLER source (Story 12.2): copies it into %AppData%\JASS\Samples
@@ -574,6 +711,20 @@ namespace PresetIO
         // purely so future sessions can re-resolve the set by name, so a REJECTED source must
         // not leave a dead copy behind (it would silently fail at every preload from then on).
         // Copy failures are non-fatal: the set still plays this session.
+        // 12.12: a source INSIDE the library is loaded where it lies - copying it would put a
+        // second set of its name into the root. A group folder is not an instrument.
+        if (src.isAChildOf (samplesFolder()))
+        {
+            const auto listing = listLibrary (samplesFolder());
+            for (const auto& e : listing)
+                if (e.source == src || (e.kind == LibraryEntry::Kind::Sfz && e.source.getParentDirectory() == src))
+                    return loadLibraryEntry (e, error);
+            if (src.isDirectory() && src.getParentDirectory() == samplesFolder())
+            {
+                if (error) *error = "this is a group of the sample library - choose ONE instrument in it";
+                return -1;
+            }
+        }
         if (src.isDirectory())
         {
             if (src == samplesFolder())
@@ -742,27 +893,30 @@ namespace PresetIO
         std::cerr << "sample library: skipped '" << name << "'" << (why.isNotEmpty() ? " - " + why : juce::String()) << std::endl;
     }
 
+    inline void logLibraryNote (const juce::String& line)
+    {
+        static juce::StringArray said; static juce::CriticalSection lock;
+        const juce::ScopedLock sl (lock);
+        if (said.contains (line)) return;
+        said.add (line);
+        std::cerr << "sample library: " << line << std::endl;
+    }
+
     // `shouldAbort` is polled between sets so the caller can cut a long preload short — the
     // background thread of 12.6 passes its threadShouldExit() here. Default: never abort.
     inline void preloadSamples(std::function<bool()> shouldAbort = {})
     {
-        auto files = samplesFolder().findChildFiles(juce::File::findFiles, false, SampleMapping::kAudioWildcard);
-        files.sort();
-        for (auto& f : files)
+        // 12.12: the listing says what is a set, in which group and under which name.
+        juce::StringArray notes;
+        const auto library = listLibrary (samplesFolder(), &notes);
+        for (const auto& line : notes)
+            logLibraryNote (line);
+        for (const auto& e : library)
         {
             if (shouldAbort && shouldAbort()) return;
             juce::String why;
-            if (SampleBankStore::instance().loadFile(f, &why) < 0)
-                logSkippedSet (f.getFileNameWithoutExtension(), why);
-        }
-        auto dirs = samplesFolder().findChildFiles(juce::File::findDirectories, false);
-        dirs.sort();
-        for (auto& d : dirs)
-        {
-            if (shouldAbort && shouldAbort()) return;
-            juce::String why;
-            if (loadSampleSetFolder(d, &why, shouldAbort) < 0 && ! (shouldAbort && shouldAbort()))   // also polled per zone inside
-                logSkippedSet (d.getFileName(), why);
+            if (loadLibraryEntry (e, &why, shouldAbort) < 0 && ! (shouldAbort && shouldAbort()))   // also polled per zone inside
+                logSkippedSet (e.name, why);
         }
     }
 
@@ -1174,11 +1328,8 @@ namespace PresetIO
             hooks(a).cancelSamplerSet (paramId);   // an older request for this selector must not land on top
         if (idx < 0)
         {
-            auto matches = samplesFolder().findChildFiles (juce::File::findFiles, false, name + ".*");
-            if (! matches.isEmpty())
-                idx = SampleBankStore::instance().loadFile (matches.getReference (0));
-            else if (auto sub = samplesFolder().getChildFile (name); sub.isDirectory())
-                idx = loadSampleSetFolder (sub);   // 12.2: mapped set by folder name
+            if (LibraryEntry e; locateSet (name, e))   // 12.12: wherever the library has it
+                idx = loadLibraryEntry (e);
         }
         if (idx < 0)
         {

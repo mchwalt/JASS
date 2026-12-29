@@ -991,12 +991,14 @@ namespace rack
             else if (auto* c = std::get_if<Combo> (&el))
             {
                 auto* box = static_cast<juce::ComboBox*> (ownedWidgets.add (new SearchCombo()));   // 7.10: from 13 items up its list is searched by typing
+                const auto groupsNow = [c] { return c->itemGroups ? c->itemGroups() : juce::StringArray(); };   // 12.12: headings
                 if (auto* statik = std::get_if<juce::StringArray> (&c->items))
-                    box->addItemList (*statik, 1);
+                    fillBoxItems (*box, *statik, groupsNow());
                 else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
                 {
-                    if (*provider) box->addItemList ((*provider)(), 1);
+                    if (*provider) fillBoxItems (*box, (*provider)(), groupsNow());
                     dynCombos.push_back ({ c->paramId, box, *provider, c->providerVersion });   // re-pollable via refreshCombo
+                    dynCombos.back().groups = c->itemGroups;
                 }
                 addAndMakeVisible (*box);
                 if (c->itemValues)
@@ -2216,7 +2218,7 @@ namespace rack
                 continue;
 
             dc.box->clear (juce::dontSendNotification);
-            dc.box->addItemList (dc.provider(), 1);   // item ids are 1-based (index + 1)
+            fillBoxItems (*dc.box, dc.provider(), dc.groups ? dc.groups() : juce::StringArray());   // item ids are 1-based (index + 1)
 
             // Re-apply the param's current selection so the ComboBoxAttachment and the box
             // don't drift after we repopulated the items (clearing doesn't touch the param).

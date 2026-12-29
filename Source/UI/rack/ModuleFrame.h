@@ -379,6 +379,7 @@ namespace rack
             juce::String paramId; juce::ComboBox* box; std::function<juce::StringArray()> provider;
             std::function<int()> version;                               // Combo::providerVersion, polled per tick
             int lastVersion = std::numeric_limits<int>::min();          // unread: the first tick re-lists
+            std::function<juce::StringArray()> groups;                  // Combo::itemGroups (12.12), may be empty
         };
         std::vector<DynCombo> dynCombos;
 

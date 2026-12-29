@@ -236,6 +236,11 @@ namespace rack
         // with its own itemValues has declared its order and is not touched.
         bool keepOrder = false;
         int  lead = 0;
+        // Story 12.12: the GROUP each item stands under, parallel to the items ('' = none). The
+        // box shows a heading where the group changes - a heading is not an item: it has no
+        // position, no value, and neither a pick nor a controller step lands on it. The items
+        // must come with a group's members side by side (the order is the descriptor's).
+        std::function<juce::StringArray()> itemGroups;
     };
 
     struct Toggle

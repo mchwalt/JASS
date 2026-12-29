@@ -79,6 +79,7 @@ namespace rack
                     s << " values=" << list (v);
                 }
                 if (c->providerVersion) s << " version=y";   // printed only when set (Story 2.6)
+                if (c->itemGroups) s << " groups=" << list (c->itemGroups());   // printed only when set (Story 12.12)
             }
             else if (auto* t = std::get_if<Toggle> (&el))
                 s << "Toggle '" << t->paramId << "' label='" << t->label << "'";
