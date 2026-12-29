@@ -231,6 +231,11 @@ namespace rack
         // set count, whose sets arrive from a background thread (12.6): a list that grows is
         // followed, a set replaced in place at the same count is not (as before 2.6).
         std::function<int()> providerVersion;
+        // Story 7.11: a list is shown by name (UI/rack/ListOrder.h). keepOrder: the order as listed
+        // is the meaning. lead: the first entries are the 'none' group and stay on top. A Combo
+        // with its own itemValues has declared its order and is not touched.
+        bool keepOrder = false;
+        int  lead = 0;
     };
 
     struct Toggle

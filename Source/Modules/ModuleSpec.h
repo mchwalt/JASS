@@ -75,7 +75,12 @@ inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
     {
         if (p.id == m.enableParamId || ! p.showInBody) return;   // enable bool / hidden params: no body cell
         if (p.kind == ParamSpec::Kind::Choice)
-            d.body.push_back (rack::Combo { p.id, p.uiLabel, p.displayChoices.isEmpty() ? p.choices : p.displayChoices });
+        {
+            rack::Combo c { p.id, p.uiLabel, p.displayChoices.isEmpty() ? p.choices : p.displayChoices };
+            c.keepOrder = p.keepOrder;   // 7.11: the order is the meaning - else the list is by name
+            c.lead = p.lead;
+            d.body.push_back (c);
+        }
         else if (p.kind == ParamSpec::Kind::Bool)
             d.body.push_back (rack::Toggle { p.id, p.uiLabel });
         else

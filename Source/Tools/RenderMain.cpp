@@ -3201,19 +3201,30 @@ namespace
             expect (followsStore ("sampler", false, ID::samplerSet) && followsStore ("sampler", true, bp + ID::samplerSet) && followsStore ("perc", false, ID::percKit),
                     "SAMPLER SET (A and B) and PERC KIT carry a providerVersion: the sample store's set count");
 
-            // WAVETABLE's BANK (A and B): a list from the bank store, item index == value (22.9's deferral).
+            // WAVETABLE's BANK (A and B): a list from the bank store (22.9's deferral); 7.11: the shipped
+            // banks by name, under them the loaded ones by name, each row standing for its store index.
             auto bankFollowsStore = [&heads] (bool layerB, const juce::String& paramId)
             {
                 const auto d = heads.build ("wavetable", layerB);
                 for (const auto& el : d.body)
                     if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
                         if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items); provider != nullptr && *provider)
-                            return c->label == "BANK" && c->indexIsValue
-                                   && (*provider)() == WavetableBankStore::instance().getNames() && (*provider)().size() > 0;
+                        {
+                            const auto& store = WavetableBankStore::instance();
+                            const auto names = store.getNames(), rows = (*provider)();
+                            const auto values = c->itemValues ? c->itemValues() : juce::Array<int>();
+                            const int shipped = store.getBuiltInCount();
+                            bool ok = c->label == "BANK" && c->indexIsValue && rows.size() == names.size() && values.size() == names.size() && rows.size() > 0;
+                            for (int i = 0; ok && i < rows.size(); ++i)
+                                ok = juce::isPositiveAndBelow (values[i], names.size()) && rows[i] == names[values[i]]
+                                  && (values[i] < shipped) == (i < shipped)                                               // the shipped group first
+                                  && (i == 0 || i == shipped || rows[i - 1].compareNatural (rows[i], false) <= 0);        // by name inside a group
+                            return ok;
+                        }
                 return false;
             };
             expect (bankFollowsStore (false, ID::wavetableBank) && bankFollowsStore (true, bp + ID::wavetableBank),
-                    "WAVETABLE BANK (A and B): the bank store's names, item index == parameter value");
+                    "WAVETABLE BANK (A and B): the shipped banks by name, then the loaded ones by name; each row stands for its store index");
 
             // VOL is the knob's caption; a DAW project knows the parameter as PERC AMP.
             auto* amp = r.p->getAPVTS().getParameter (ID::percAmp);
@@ -4864,6 +4875,10 @@ namespace
         using namespace Parameters;
         const juce::String bp (Modules::kLayerBPrefix);
         auto inB = [&] (const juce::String& id) { return id.startsWith (bp) && p.getAPVTS().getParameter (id.substring (bp.length())) != nullptr; };
+        // A MOD MATRIX slot with a Chaos source switches CHAOS on - the instrument's module, whichever
+        // layer the slot is in (7.11: SRC by name puts Chaos X first, a knob's first step reaches it).
+        if ((inB (target) ? target.substring (bp.length()) : target).startsWith ("modSlot") && moved == ID::chaosOn)
+            return true;
         if (inB (target) != inB (moved))
             return false;
         if (inB (target)) { target = target.substring (bp.length()); moved = moved.substring (bp.length()); }
@@ -5818,6 +5833,29 @@ namespace
                            + " shown), the chosen one among them and marked").toRawUTF8());
         }
         rack::SearchCombo::menusSuppressedForTest() = false;
+
+        // 7.11: a list sorted against its parameter's order, at the frame - a pick writes the value
+        // the row's NAME has, and a value set from outside shows its name in the box.
+        {
+            EditorRig w ({ "osc1" });
+            w.tick (3);
+            auto* wave = dynamic_cast<juce::ComboBox*> (w.control ("osc1", "WAVE").widget);
+            auto* choice = dynamic_cast<juce::AudioParameterChoice*> (w.p().getAPVTS().getParameter (ID::oscWave (1)));
+            bool picks = wave != nullptr && choice != nullptr && wave->getNumItems() == choice->choices.size() && wave->getItemText (0) == "Sawtooth", shows = picks;
+            for (int row = 0; picks && row < wave->getNumItems(); ++row)
+            {
+                wave->setSelectedItemIndex (row, juce::sendNotificationSync);
+                picks = choice->getCurrentChoiceName() == wave->getItemText (row);
+            }
+            for (int v = 0; shows && v < choice->choices.size(); ++v)
+            {
+                setParam (w.p(), ID::oscWave (1), (float) v);
+                EditorDriver::pump (200);
+                w.tick (3);
+                shows = wave->getText() == choice->choices[v];
+            }
+            expect (picks && shows, "OSC 1 WAVE, sorted against its parameter's order: every row picked writes the value of its name, every value set shows its name in the box");
+        }
 
         // MODULES: the same filter over its rows.
         {
@@ -7744,7 +7782,8 @@ namespace
                 if (ModDest::numParams (m) > ModDest::numParams (bigModule))   bigModule = m;
                 if (ModDest::numParams (m) < ModDest::numParams (smallModule)) smallModule = m;
             }
-            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true;
+            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true, picks = true;
+            int pickCases = 0;
             lists = lists && (int) d.comboDeps.size() == ModMatrixConfig::kNumSlots && d.slotActivity.groupSize == 5 && d.slotActivity.isActive != nullptr;
             for (int n = 1; n <= ModMatrixConfig::kNumSlots && lists; ++n)
             {
@@ -7773,8 +7812,11 @@ namespace
                 {
                     set (modId, (float) m);
                     const auto items = (*provider)();
-                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m);
-                    for (int q = 0; lists && q < items.size(); ++q) lists = items[q] == ModDest::paramLabel (m, q);
+                    const auto values = parCombo->itemValues ? parCombo->itemValues() : juce::Array<int>();
+                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m) && values.size() == items.size();
+                    for (int q = 0; lists && q < items.size(); ++q)   // 7.11: by name, each row standing for its catalog index
+                        lists = juce::isPositiveAndBelow (values[q], items.size()) && items[q] == ModDest::paramLabel (m, values[q])
+                             && (q == 0 || items[q - 1].compareNatural (items[q], false) <= 0);
                     active = active && d.slotActivity.isActive (n - 1) == (m != 0);
                 }
                 set (other + ID::modSlotModule (n), 0.0f);
@@ -7789,6 +7831,25 @@ namespace
                 clamps = clamps && ((int) raw (parId) == (last < ModDest::numParams (smallModule) ? last : 0))
                                 && (int) raw (other + ID::modSlotParam (n)) == last;   // the other layer's slot is not this one's
 
+                // 7.11: a PICK of MOD keeps the parameter of the same name, else goes to the module's first.
+                if (modCombo->onUserSelect == nullptr) picks = false;
+                for (int a = 1; picks && a < ModDest::kNumModules; ++a)
+                    for (int b = 1; picks && b < ModDest::kNumModules; ++b)
+                        for (int q = 0; picks && a != b && q < ModDest::numParams (a); ++q)
+                        {
+                            int same = -1;
+                            for (int t = 0; t < ModDest::numParams (b); ++t)
+                                if (juce::String (ModDest::paramLabel (b, t)) == ModDest::paramLabel (a, q)) { same = t; break; }
+                            if (same == q || (same < 0 && q == 0)) continue;   // a case the rule does not move
+                            set (modId, (float) a); set (parId, (float) q);
+                            dep.onWatchChanged (a);                             // the frame's tick: PARAM is listed for a
+                            set (modId, (float) b);
+                            modCombo->onUserSelect (b);
+                            picks = (int) raw (parId) == (same >= 0 ? same : 0);
+                            ++pickCases;
+                            dep.onWatchChanged (b);
+                        }
+
                 // QUANT is live on a FREQ routing only
                 for (int m = 1; m < ModDest::kNumModules; ++m)
                     for (int q = 0; q < ModDest::numParams (m); ++q)
@@ -7799,11 +7860,83 @@ namespace
                 set (modId, 0.0f); set (parId, 0.0f); set (other + ID::modSlotParam (n), 0.0f);
             }
             const juce::String name = li == 0 ? "A" : "B";
-            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows").toRawUTF8());
+            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows, by name, each row standing for its catalog index").toRawUTF8());
+            expect (picks && pickCases > 0, ("MOD MATRIX " + name + ": a pick of MOD keeps the parameter of the same name where the new module has one, else PARAM is its first (" + juce::String (pickCases) + " changes of module and parameter)").toRawUTF8());
             expect (sorted, ("MOD MATRIX " + name + ": MOD shows Off, then every catalog module by name, mapped back to its index").toRawUTF8());
             expect (keeps && clamps, ("MOD MATRIX " + name + ": a MOD change snaps a PARAM beyond the new module's list to 0, leaves one in range and the other layer alone").toRawUTF8());
             expect (quant,  ("MOD MATRIX " + name + ": QUANT is live exactly on a FREQ routing").toRawUTF8());
             expect (active, ("MOD MATRIX " + name + ": a slot counts as active when its MOD is not Off").toRawUTF8());
+        }
+        // -- Story 7.11: a list is by name ------------------------------------------------------------
+        {
+            std::cout << "A list is by name (Story 7.11)" << std::endl;
+            auto rowsOf = [] (const rack::Combo& c)
+            {
+                if (auto* statik = std::get_if<juce::StringArray> (&c.items)) return *statik;
+                if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c.items); provider != nullptr && *provider) return (*provider)();
+                return juce::StringArray();
+            };
+            auto find = [&mods] (const juce::String& moduleId, const juce::String& paramId) -> const rack::Combo*
+            {
+                for (const auto& el : mods[moduleId].body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId) return c;
+                return nullptr;
+            };
+            int byName = 0, kept = 0, mapped = 0;
+            juce::StringArray unsorted, wrongValue;
+            for (const auto& [id, d] : mods)
+                for (const auto& el : d.body)
+                {
+                    auto* c = std::get_if<rack::Combo> (&el);
+                    if (c == nullptr) continue;
+                    const auto rows = rowsOf (*c);
+                    const auto values = c->itemValues ? c->itemValues() : juce::Array<int>();
+                    if (c->keepOrder) { ++kept; if (c->itemValues) unsorted.add (id + " " + c->label + " (keeps its order, yet is mapped)"); continue; }
+                    if (c->label == "BANK") continue;   // two groups, checked with the WAVETABLE
+                    // 'none' on top: what the list says (lead), or the first row of a list that orders itself (MOD: Off, KIT: no kit)
+                    const int from = juce::jmax (c->lead, (c->label == "MOD" || c->label == "KIT") ? 1 : 0);
+                    ++byName;
+                    for (int i = from + 1; i < rows.size(); ++i)
+                        if (rows[i - 1].compareNatural (rows[i], false) > 0) { unsorted.addIfNotAlreadyThere (id + " " + c->label + ": " + rows[i - 1] + " before " + rows[i]); break; }
+                    // a row's value is the value its NAME has in the parameter (a Choice's own list)
+                    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (r.p->getAPVTS().getParameter (c->paramId)); choice != nullptr && c->itemValues)
+                    {
+                        ++mapped;
+                        for (int i = 0; i < rows.size(); ++i)
+                            if (! juce::isPositiveAndBelow (i, values.size()) || ! juce::isPositiveAndBelow (values[i], choice->choices.size())
+                                || choice->choices[values[i]].removeCharacters (" ") != rows[i].removeCharacters (" "))
+                            { wrongValue.addIfNotAlreadyThere (id + " " + c->label + ": row " + rows[i]); break; }
+                    }
+                }
+            expect (unsorted.isEmpty() && byName > 0 && kept > 0,
+                    ("every list of every module in A and B reads by name behind its 'none' entry (" + juce::String (byName) + " lists), or keeps the order it says is its meaning ("
+                     + juce::String (kept) + " lists)" + (unsorted.isEmpty() ? juce::String() : " - " + unsorted.joinIntoString ("; ").substring (0, 300))).toRawUTF8());
+            expect (wrongValue.isEmpty() && mapped > 0,
+                    ("a row of a sorted list stands for the value its name has in the parameter (" + juce::String (mapped) + " lists moved against their parameter's order)"
+                     + (wrongValue.isEmpty() ? juce::String() : " - " + wrongValue.joinIntoString ("; ").substring (0, 300))).toRawUTF8());
+
+            // The maintainer's cut of 2026-12-29, word for word.
+            auto reads = [&] (const juce::String& moduleId, const juce::String& paramId, const juce::StringArray& want)
+            {
+                const auto* c = find (moduleId, paramId);
+                return c != nullptr && rowsOf (*c) == want;
+            };
+            const bool cut = reads ("osc1", ID::oscWave (1), { "Sawtooth", "Sine", "Square", "SuperSaw", "Triangle" })
+                          && reads ("lfo", "lfo1Wave", { "One-Shot", "S&H", "Sawtooth", "Sine", "Square", "Triangle" })
+                          && reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse", "Sustain" })
+                          && reads ("distortion", "distortionType", { "Foldback", "Hard Clip", "Soft Clip" })
+                          && reads ("mixmode", ID::mixMode, { "FM", "RingMod", "SYNC" })
+                          && reads ("modmatrix", ID::modSlotSource (1), { "Chaos X", "Chaos Y", "Envelope", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Mod Wheel", "Velocity" })
+                          && reads ("bosc2", bp + ID::oscWave (2), { "Sawtooth", "Sine", "Square", "SuperSaw", "Triangle" });
+            const bool stay = reads ("stereo", ID::outputMode, { "Mono", "Pseudo-Stereo", "Stereo-Pan", "Binaural", "Kunstkopf (HRTF)" })
+                           && reads ("filter", "filterType", { "Lowpass", "Highpass" }) && reads ("filter", "filterSlope", { "12", "24" })
+                           && reads ("arpeggiator", "arpMode", { "Up", "Down", "UpDown", "Random" })
+                           && reads ("noise", "noiseType", { "White", "Pink", "Brown", "Blue" })
+                           && reads ("phaser", "phaserType", { "Phaser", "Flanger" })
+                           && reads ("mixmode", ID::mixRatio, { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" })
+                           && reads ("grain", "grainQuant", { "Off", "Chrom", "Major", "Minor", "Penta" });
+            expect (cut,  "OSC WAVE, LFO WAVE, SAMPLER MODE, DISTORTION TYPE, CROSS MOD MODE and MOD MATRIX SRC read A to Z, in A and in B");
+            expect (stay, "STEREO MODE, FILTER TYPE and SLOPE, ARP MODE, NOISE TYPE, PHASER TYPE and CROSS MOD RATIO read as before; QUANT keeps Off on top");
         }
         mods.clear();     // the copies' closures point into the editor
         editor.reset();

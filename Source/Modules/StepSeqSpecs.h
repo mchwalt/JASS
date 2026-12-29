@@ -64,7 +64,7 @@ namespace Modules
         // SYNC is fed VERBATIM from SyncDivision::kNames, as DELAY and the LFOs do; retyping that
         // list is how this project has produced combo-index bugs twice. Default "1/8": the measured
         // reference runs eighths at 156 BPM (192.3 ms per step against a measured 192.0).
-        m.params.push_back ({ "seqSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 4.0f, SyncDivision::kNames });
+        m.params.push_back (keepsOrder ({ "seqSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 4.0f, SyncDivision::kNames }));
         m.params.push_back ({ "seqRate", "Rate", "RATE", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.5f, 32.0f, 0.1f), 5.2f });   // steps/s when SYNC = Free
         m.params.push_back ({ "seqLength", "Length", "LEN", ParamSpec::Kind::Int,

@@ -1020,7 +1020,11 @@ namespace rack
                         const auto vals = valuesFor (pid);
                         const int value = juce::isPositiveAndBelow (pos, vals.size()) ? vals[pos] : pos;
                         if (auto* pp = apvts.getParameter (pid))
+                        {
+                            pp->beginChangeGesture();   // as every other writer does; the attachment had it (7.11)
                             pp->setValueNotifyingHost (pp->convertTo0to1 ((float) value));
+                            pp->endChangeGesture();
+                        }
                         if (userHook)
                             userHook (value);
                     };

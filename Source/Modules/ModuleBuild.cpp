@@ -2,6 +2,7 @@
 #include "AllModules.h"
 #include "../UI/rack/ActiveRules.h"   // layerSpec
 #include "../DSP/ChannelStrip.h"      // OutputMode
+#include "../UI/rack/ListOrder.h"     // 7.11: a list is by name
 
 // The bind hooks. This is the ONLY translation unit that compiles them: ModuleRegistry.cpp (the
 // audio side's one TU with the specs) declares them through the Specs headers and never sees their code.
@@ -51,6 +52,7 @@ namespace Modules
         auto d = makeModuleDescriptor (rack::activeRules::layerSpec (pre, spec));
         if (spec.bind) spec.bind (d, host);
         applySharedRules (d, host.apvts());
+        rack::listsByName (d);   // 7.11: after bind - a bind's own lists are ordered too
         if (pre.isNotEmpty() && spec.layered)   // layer B: the same module, "b" id, A's help, placed by A's layout entry
         {
             if (d.helpId.isEmpty()) d.helpId = d.id;

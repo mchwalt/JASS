@@ -45,7 +45,18 @@ struct ParamSpec
     // the default (21.18: CHORUS TYPE defaults to Ensemble, a file from before the key is a
     // Chorus). < 0 => the default, as everywhere else. Set by name.
     float absentInFile = -1.0f;
+    // Story 7.11: a list shows its entries by name. keepOrder: this list's order IS its meaning
+    // (sizes, series, or an order the maintainer keeps) - it is shown as the choices stand.
+    // lead: the first entries are the 'none' group ('Off') and stay on top of the sorted rest.
+    // Only the ROW moves; `choices` stay in enum order. Set through keepsOrder() / leads().
+    bool keepOrder = false;
+    int  lead = 0;
 };
+
+// A Choice whose list is shown in the order of its choices (see ParamSpec::keepOrder).
+inline ParamSpec keepsOrder (ParamSpec p)        { p.keepOrder = true; return p; }
+// A Choice whose first `n` entries stay on top of the sorted rest (see ParamSpec::lead).
+inline ParamSpec leads (ParamSpec p, int n = 1)  { p.lead = n; return p; }
 
 // The DAW-facing name: "<module title> <hostName|uiLabel|persistKey>". The title prefix stays even
 // though the module is also the VST3 unit — a host that flattens the list (Bitwig does) still needs

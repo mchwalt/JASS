@@ -1,6 +1,6 @@
 Koppelt eine Quelle und einen Oszillator für metallische, FM- (Frequenzmodulation) und Sync-Klänge. Modul aus = die Oszillatoren werden einfach addiert.
 
-- **MODE** — Kopplungsart: *RingMod* multipliziert beide Signale (glockig, scheppernde Seitenbänder — zusätzliche Oberton-Frequenzen); *FM* lässt einen die Tonhöhe des anderen modulieren (obertonreich, kann aggressiv werden); *SYNC* startet DEST mit jeder Schwingung von SRC neu (schreiende Leads, bissige Bässe).
+- **MODE** — Kopplungsart: *FM* lässt einen die Tonhöhe des anderen modulieren (obertonreich, kann aggressiv werden); *RingMod* multipliziert beide Signale (glockig, scheppernde Seitenbänder — zusätzliche Oberton-Frequenzen); *SYNC* startet DEST mit jeder Schwingung von SRC neu (schreiende Leads, bissige Bässe).
 - **SRC** — der Modulator: OSC 1-3 oder der **WAVETABLE**.
 - **DEST** — der Oszillator, auf den er wirkt (immer verschieden von SRC gehalten).
 - **RATIO** — koppelt SRC an die Tonhöhe von DEST mal diese Zahl: auf jeder Taste derselbe Klang (hohe Werte können auf den obersten Tasten rau werden), und er folgt der FREQ von DEST. Die eigene FREQ der Quelle ist ausgegraut. *FREE* = die Quelle spielt ihre eigene FREQ: krumme Verhältnisse für Glocken, bei sehr hoher FREQ auch wilde Töne, die auf jeder Note anders klingen. In SYNC ohne Wirkung.

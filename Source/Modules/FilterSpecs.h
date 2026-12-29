@@ -17,7 +17,7 @@ namespace Modules
         m.size = rack::SizeClass::W7H1;   // 21.1: six controls; W6 made the knobs too small, one unit wider (maintainer 2026-12-09)
         m.params = {
             { "filterOn",     "Enabled",   "",       ParamSpec::Kind::Bool },
-            { "filterType",   "Type",      "TYPE",   ParamSpec::Kind::Choice, {}, 0.0f, { "Lowpass", "Highpass" } },
+            keepsOrder ({ "filterType",   "Type",      "TYPE",   ParamSpec::Kind::Choice, {}, 0.0f, { "Lowpass", "Highpass" } }),
             { "filterCutoff", "Cutoff",    "CUTOFF", ParamSpec::Kind::Float, juce::NormalisableRange<float> (20.0f, 20000.0f, 1.0f, 0.3f), 550.0f,  {}, {}, LFOTarget::FilterCutoff },
             { "filterReso",   "Resonance", "RESO",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.1f, 10.0f, 0.01f),          0.707f, {}, {}, LFOTarget::FilterResonance },
             // Keytracking (0..100 %): the cutoff follows the played pitch so the timbre stays even
@@ -28,7 +28,7 @@ namespace Modules
             // Story 21.1, append-only: SLOPE 12 | 24 dB/oct (24 = a 4-pole ladder low-pass / a
             // biquad-cascade high-pass) and DRIVE (tanh saturation into the filter with automatic
             // make-up). The defaults (12, 0) take today's biquad unchanged - old presets identical.
-            { "filterSlope",  "Slope",     "SLOPE",  ParamSpec::Kind::Choice, {}, 0.0f, { "12", "24" } },
+            keepsOrder ({ "filterSlope",  "Slope",     "SLOPE",  ParamSpec::Kind::Choice, {}, 0.0f, { "12", "24" } }),
             { "filterDrive",  "Drive",     "DRIVE",  ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f),           0.0f,   {}, {}, LFOTarget::FilterDrive },
         };
         // Display order (maintainer 2026-12-09): TYPE, SLOPE, CUTOFF, RESO, DRIVE, TRACK. The params

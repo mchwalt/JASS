@@ -36,7 +36,7 @@ namespace Modules
             { "grainPitch",   "Pitch",    "PITCH", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 24.0f, 1.0f), 0.0f, {}, {}, LFOTarget::GrainPitch },   // ring: the CENTRE target
             // Same five choices, same order, as the MOD MATRIX's QUANT (ModMatrixSpecs.h) — the
             // index IS the quant code the engine reads (0 Off … 4 Penta).
-            { "grainQuant",   "Quant",    "QUANT", ParamSpec::Kind::Choice, {}, 0.0f, { "Off", "Chrom", "Major", "Minor", "Penta" } },
+            leads ({ "grainQuant",   "Quant",    "QUANT", ParamSpec::Kind::Choice, {}, 0.0f, { "Off", "Chrom", "Major", "Minor", "Penta" } }),
             { "grainAmp",     "Amp",      "AMP",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f, {}, {}, LFOTarget::GrainAmp },
             { "grainPan",     "Pan",      "PAN",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, {}, {}, LFOTarget::GrainPan },
             // Story 17.2 — KEY: pitch-synchronous mode. The grain rate follows the played note (DENS

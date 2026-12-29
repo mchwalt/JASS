@@ -20,7 +20,7 @@ namespace Modules
         m.params = {
             { "subOn",     "Enabled",  "",      ParamSpec::Kind::Bool },
             { "subWave",   "Waveform", "WAVE",  ParamSpec::Kind::Choice, {}, 0.0f, { "Sine", "Square" } },
-            { "subOctave", "Octave",   "",      ParamSpec::Kind::Choice, {}, 0.0f, { "-1 Oct", "-2 Oct" } },
+            keepsOrder ({ "subOctave", "Octave",   "",      ParamSpec::Kind::Choice, {}, 0.0f, { "-1 Oct", "-2 Oct" } }),
             { "subFeedback","Feedback","FB",    ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f, {}, {}, LFOTarget::SubFeedback },   // Self-FM depth, same scale as the OSC FB knob
             { "subLevel",  "Amp",      "AMP",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f, {}, {}, LFOTarget::SubLevel },   // renamed from Level/LEVEL (generator standard); APVTS id stays subLevel
             { "subPan",    "Pan",      "PAN",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, {}, {}, LFOTarget::SubPan },   // Epic 10: stereo placement + auto-pan target. AMP·PAN grouped last (rack-wide convention)

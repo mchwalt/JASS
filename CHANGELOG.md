@@ -91,6 +91,23 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   the library, not by its row. A controller knob on SET or KIT now steps through the names in this
   order.
 
+- **A list is by name (Story 7.11).** Every selection list shows its entries A to Z unless its
+  order is its meaning. Newly by name: OSC **WAVE** (Sawtooth, Sine, Square, SuperSaw, Triangle),
+  LFO **WAVE**, SAMPLER **MODE**, DISTORTION **TYPE**, CROSS MOD **MODE**, and in the MOD MATRIX
+  **SRC** and **PARAM**. WAVETABLE **BANK** lists the shipped banks A to Z and under them the
+  loaded ones A to Z. Unchanged: the series (every **SYNC**, CROSS MOD **RATIO**, FILTER
+  **SLOPE**) and, by the maintainer's choice, STEREO **MODE**, FILTER **TYPE**, ARP **MODE**,
+  NOISE **TYPE** and PHASER **TYPE**; a leading *Off* stays on top.
+  *Why:* a name is looked for by its letters; a list in the order its entries were once written
+  has to be read from top to bottom. The rule is the default - a new list that says nothing is
+  sorted, a list whose order means something says so in its module's data.
+  Only the row moves: presets, projects and the sound are untouched. A controller knob on one of
+  these lists steps through it in the new order (OSC WAVE: Sawtooth first).
+- **MOD MATRIX: picking another MOD keeps the PARAM of the same name** when the new module has
+  one (OSC 1 · FREQ to WAVETABLE · FREQ), else PARAM takes the module's first parameter. *Why:*
+  the stored number used to stay; with PARAM by name that number would point at an unrelated row.
+  A preset loads as it was saved - the rule acts on a pick only.
+
 ### Fixed
 
 - **PERC with KIT on '(no kit)' played the library's first entry.** The kit index was clamped into

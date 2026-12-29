@@ -40,8 +40,17 @@ The core compatibility contract everywhere in this system is
 - `Modules::all()` order **is** the APVTS parameter order — new modules are
   appended at the end, never inserted.
 - Within a spec, new parameters are appended at the end of `params`.
-- Choice item order must equal the parameter's enum order
-  ([`ComboBoxAttachment`](Glossary.md#attachment) maps by index).
+- A Choice parameter's `choices` are in the parameter's enum order and never move: the index is
+  the value that is persisted and played.
+- The ROW order of a list is a different matter (Story 7.11): a list shows its entries by name,
+  A to Z, unless the spec says the order is the meaning - `keepsOrder ({ ... })` for sizes and
+  series (SYNC, RATIO, SLOPE) and for the lists the maintainer keeps (STEREO MODE, FILTER TYPE,
+  ARP MODE, NOISE TYPE, PHASER TYPE); `leads ({ ... })` keeps a leading 'Off' on top. One pass over
+  every built descriptor does it (`rack::listsByName`, `UI/rack/ListOrder.h`): a sorted list
+  carries `itemValues` (row -> value) and leaves the
+  [`ComboBoxAttachment`](Glossary.md#attachment), which can only map a row to its own index. A
+  Combo that brings its own `itemValues` has declared its order (MOD MATRIX MOD, SAMPLER SET,
+  PERC KIT, WAVETABLE BANK). A new list that says nothing is sorted.
 - Mod-target enums and the matrix catalog are append-only (indices are
   persisted).
 - Preset fields are never renamed; missing ⇒ factory default.

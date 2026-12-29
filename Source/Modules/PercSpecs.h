@@ -69,7 +69,7 @@ namespace Modules
         m.params.push_back ({ "percAmp", "Amp", "VOL", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f });
         m.params.back().hostName = "AMP";
-        m.params.push_back ({ "percSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 5.0f, SyncDivision::kNames });
+        m.params.push_back (keepsOrder ({ "percSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 5.0f, SyncDivision::kNames }));
         m.params.push_back ({ "percRate", "Rate", "RATE", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.5f, 32.0f, 0.1f), 8.0f });   // steps/s when Free
         m.params.push_back ({ "percLength", "Length", "LEN", ParamSpec::Kind::Int,
