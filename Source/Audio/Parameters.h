@@ -78,6 +78,11 @@ namespace Parameters
         constexpr const char* filterDrive  = "filterDrive";   // 21.1: saturation into the filter (append-only)
 
         constexpr const char* vocoderOn = "vocoderOn";   // VOCODER (Story 21.19, append-only)
+        constexpr const char* vocoderSet   = "vocoderSet";     // the word: 0 = no set, else store index + 1 (as PERC's KIT)
+        constexpr const char* vocoderBands = "vocoderBands";   // 8 / 16 / 24 (Vocoder::kBandChoices)
+        constexpr const char* vocoderSpeed = "vocoderSpeed";   // the followers' release, ms
+        constexpr const char* vocoderLoop  = "vocoderLoop";    // the word repeats
+        constexpr const char* vocoderMix   = "vocoderMix";
         // Comb filter tuned to the played note (Story 21.17, append-only)
         constexpr const char* combOn   = "combOn";
         constexpr const char* combTune = "combTune";
@@ -373,6 +378,7 @@ namespace Parameters
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
+        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderLoop) X(vocoderMix) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
@@ -415,6 +421,18 @@ namespace Parameters
         {
             return samplerSetMissing.load (std::memory_order_relaxed) ? nullptr
                  : SampleBankStore::instance().getSet (static_cast<int> (*samplerSet));
+        }
+
+        // 21.19: VOCODER's word, the same way. SET counts from 1 - 0 is '(no set)'.
+        // While the word is still being fetched (pending) or is not there (missing) the index
+        // points at some other set: VOCODER then does not run, as with no set.
+        std::atomic<bool> vocoderSetMissing { false }, vocoderSetPending { false };
+        const SampleSet* vocoderSource() const
+        {
+            const int index = static_cast<int> (*vocoderSet) - 1;
+            return index < 0 || vocoderSetMissing.load (std::memory_order_relaxed)
+                             || vocoderSetPending.load (std::memory_order_relaxed) ? nullptr
+                 : SampleBankStore::instance().getSet (index);
         }
 
         // Message thread, once (processor constructor). A missing id is a startup assert, not a
@@ -574,6 +592,9 @@ namespace Parameters
         formant.vowel     = *p.formantVowel;
         formant.resonance = *p.formantReso;
         formant.mix       = *p.formantMix;
+
+        strip.vocoder.enabled = *p.vocoderOn > 0.5f;   // 21.19: the word itself is the engine's (PatchEngine)
+        strip.vocoder.mix     = *p.vocoderMix;
         }   // end per-strip effect config (Epic 10)
 
         // Spatialization (Epic 10): output mode + the 7 generator pans → the voice (used at the top of

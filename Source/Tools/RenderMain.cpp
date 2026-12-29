@@ -186,8 +186,9 @@ namespace
         void timerCallback() override
         {
             auto& h = PresetIO::hooks (proc->getAPVTS());
-            const bool pending = h.pendingSamplerSetName.isNotEmpty() || h.pendingPercKitName.isNotEmpty()
-                              || h.pendingBSamplerSetName.isNotEmpty();
+            bool pending = false;
+            for (const auto& id : PresetIO::setSelectorIds())   // SAMPLER A / B, PERC, VOCODER A / B
+                pending = pending || h.pendingFor (id).isNotEmpty();
             if (pending && juce::Time::getMillisecondCounterHiRes() - started < 180000.0)
                 return;                              // sample sets still arriving
             stopTimer();
@@ -5834,7 +5835,7 @@ namespace
                 return nullptr;
             };
             const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.empty()
-                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 1 && h.body.size() == 1;
+                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 6 && h.body.size() == 6;   // SET, BANDS, SPEED, LOOP, MIX, the meter
             bool lit = false, dark = false, off = false;
             if (there)
             {
@@ -5848,6 +5849,347 @@ namespace
                 off = ! rec (a)->isOn() && store.getNumSets() == before + 1;
             }
             expect (there && lit && dark && off, "VOCODER carries REC in its title bar on both layers in the standalone and none in a host; it lights for the layer that records, the other layer's stays dark, and REC off adds the take to the library");
+        }
+        tmp.deleteRecursively();
+    }
+
+    // ---- Story 21.19, step B: the filter bank inside VOCODER ------------------------------------
+    void vocoderBankChecks()
+    {
+        using namespace Parameters;
+        std::cout << "VOCODER shapes the layer's sound with a word (Story 21.19, step B)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-21-19-b");
+        tmp.deleteRecursively();
+        auto makeWord = [&tmp] (const std::vector<float>& x, double rate, const juce::String& name)
+        {
+            juce::AudioBuffer<float> b (1, (int) x.size());
+            b.copyFrom (0, 0, x.data(), (int) x.size());
+            return SampleSet::loadFromFile (Takes::writeTake (b, rate, tmp, name));
+        };
+        auto sine = [pi] (double hz, double seconds, double rate, double amp = 0.5)
+        {
+            std::vector<float> x ((size_t) (seconds * rate));
+            for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (amp * std::sin (2.0 * pi * hz * (double) i / rate));
+            return x;
+        };
+        // Something like speech: a buzz at 130 Hz under two moving formants, in four syllables.
+        auto speech = [pi] (double seconds, double rate)
+        {
+            std::vector<float> x ((size_t) (seconds * rate));
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double t = (double) i / rate, syl = std::fmod (t * 4.0 / seconds, 1.0);
+                const double env = std::pow (std::sin (pi * syl), 0.6);
+                const double f1 = 400.0 + 500.0 * std::sin (2.0 * pi * 0.7 * t), f2 = 1300.0 + 900.0 * std::sin (2.0 * pi * 1.1 * t + 1.0);
+                double v = 0.0;
+                for (int h = 1; h * 130.0 < 7000.0; ++h)
+                {
+                    const double f = h * 130.0;
+                    const double g = std::exp (-std::pow ((f - f1) / 180.0, 2.0)) + 0.6 * std::exp (-std::pow ((f - f2) / 260.0, 2.0)) + 0.02;
+                    v += g * std::sin (2.0 * pi * f * t);
+                }
+                x[i] = (float) (0.1 * env * v);
+            }
+            return x;
+        };
+        auto rmsDbOf = [] (const std::vector<float>& x, size_t from, size_t to)
+        {
+            double e = 1.0e-30;
+            for (size_t n = from; n < to && n < x.size(); ++n) e += (double) x[n] * x[n];
+            return 10.0 * std::log10 (e / (double) juce::jmax ((size_t) 1, to - from));
+        };
+        auto peakOf = [] (const std::vector<float>& x) { float p = 0.0f; for (float v : x) p = std::max (p, std::abs (v)); return p; };
+        auto finite = [] (const std::vector<float>& x) { for (float v : x) if (! std::isfinite (v)) return false; return true; };
+
+        {   // (1) the bank: a band passes its centre at 0 dB and meets its neighbour at -3 dB, at 44.1
+            // and 96 kHz; the float memory of the lowest band stays with a double one.
+            double worstCentre = 0.0, worstCross = 0.0, worstNoise = -999.0;
+            for (double rate : { 44100.0, 96000.0 })
+                for (int choice = 0; choice < Vocoder::kNumBandChoices; ++choice)
+                {
+                    Vocoder::Coeffs c; c.set (choice, rate);
+                    auto levelOf = [&] (double hz, int band)
+                    {
+                        Vocoder::BankState st; float y[Vocoder::kMaxBands];
+                        const int n = (int) (0.6 * rate);
+                        double e = 0.0; int count = 0;
+                        for (int i = 0; i < n; ++i)
+                        {
+                            Vocoder::runBank (c, st, (float) std::sin (2.0 * pi * hz * (double) i / rate), y);
+                            if (i >= n / 2) { e += (double) y[band] * y[band]; ++count; }
+                        }
+                        return 10.0 * std::log10 (2.0 * e / (double) count);
+                    };
+                    for (int k : { 0, c.bands / 2, c.bands - 2 })
+                    {
+                        worstCentre = std::max (worstCentre, std::abs (levelOf (c.centreHz[k], k)));
+                        const double cross = std::sqrt ((double) c.centreHz[k] * (double) c.centreHz[k + 1]);
+                        worstCross = std::max ({ worstCross, std::abs (levelOf (cross, k) + 3.0), std::abs (levelOf (cross, k + 1) + 3.0) });
+                    }
+                    // band 0 in float against the same cascade in double, on a full-scale saw at 55 Hz
+                    Vocoder::BankState st; float y[Vocoder::kMaxBands];
+                    double d1[Vocoder::kStages] {}, d2[Vocoder::kStages] {}, err = 0.0, sig = 1.0e-30;
+                    for (int i = 0; i < (int) rate; ++i)
+                    {
+                        const double ph = 55.0 * (double) i / rate;
+                        const float x = (float) (2.0 * (ph - std::floor (ph)) - 1.0);
+                        Vocoder::runBank (c, st, x, y);
+                        double v = x;
+                        for (int s = 0; s < Vocoder::kStages; ++s)
+                        {
+                            const double out = (double) c.b0[0] * v + d1[s];
+                            d1[s] = d2[s] - (double) c.a1[0] * out;
+                            d2[s] = -(double) c.b0[0] * v - (double) c.a2[0] * out;
+                            v = out;
+                        }
+                        err += (v - y[0]) * (v - y[0]); sig += v * v;
+                    }
+                    worstNoise = std::max (worstNoise, 10.0 * std::log10 (err / sig + 1.0e-30));
+                }
+            std::cout << "        centre " << worstCentre << " dB off 0, crossing " << worstCross << " dB off -3, float against double " << worstNoise << " dB" << std::endl;
+            expect (worstCentre < 0.3 && worstCross < 1.5, "the bank: a band passes its centre at 0 dB and meets its neighbour at -3 dB, give or take 1.5 dB (8 / 16 / 24 bands, 44.1 and 96 kHz)");
+            expect (worstNoise < -70.0, "the bank: the lowest band's float memory stays 70 dB under its signal, at 96 kHz too");
+        }
+
+        {   // (2) the followers: up in about 5 ms, down in SPEED; the word runs at its own speed at any
+            // rate, ends, repeats with LOOP, and keeps its time through a block longer than the buffers.
+            const auto burst = makeWord (sine (1000.0, 0.5, 44100.0), 44100.0, "Burst");
+            const auto* zone = burst != nullptr ? burst->zoneFor (60) : nullptr;
+            if (zone == nullptr) { expect (false, "21.19: a take loads as a word"); return; }
+            auto fall = [&] (double rate, float speedMs, double& riseMs, double& lengthS)
+            {
+                Vocoder::Analysis a; a.prepare (rate, 512);
+                const auto& c = a.coeffsFor (1);
+                int band = 0;
+                for (int k = 0; k < c.bands; ++k) if (std::abs (std::log2 (c.centreHz[k] / 1000.0)) < std::abs (std::log2 (c.centreHz[band] / 1000.0))) band = k;
+                std::vector<float> lv;
+                int ended = -1;
+                for (int b = 0; b < (int) (1.5 * rate / 512); ++b)
+                {
+                    a.process (zone, 1, speedMs, false, 512, b == 0 ? 0 : -1);
+                    for (int i = 0; i < 512; ++i) lv.push_back (a.current().levelsAt (i)[band]);
+                    if (ended < 0 && ! a.isSpeaking()) ended = (b + 1) * 512;
+                }
+                lengthS = (double) ended / rate;
+                float top = 0.0f;
+                for (size_t i = (size_t) (0.2 * rate); i < (size_t) (0.4 * rate); ++i) top = std::max (top, lv[i]);
+                size_t up = 0; while (up < lv.size() && lv[up] < 0.63f * top) ++up;
+                riseMs = 1000.0 * (double) up / rate;
+                size_t down = (size_t) (0.5 * rate); while (down < lv.size() && lv[down] > 0.37f * top) ++down;
+                return 1000.0 * ((double) down / rate - 0.5);
+            };
+            double rise = 0.0, len48 = 0.0, len96 = 0.0, unused = 0.0;
+            const double f40 = fall (48000.0, 40.0f, rise, len48), f200 = fall (48000.0, 200.0f, unused, unused), f96 = fall (96000.0, 40.0f, unused, len96);
+            std::cout << "        up in " << rise << " ms, down in " << f40 << " ms at SPEED 40 (" << f96 << " at 96 kHz), " << f200 << " ms at SPEED 200; the 0.5 s word takes "
+                      << len48 << " s at 48 kHz, " << len96 << " s at 96 kHz" << std::endl;
+            expect (rise > 2.0 && rise < 20.0 && f40 > 34.0 && f40 < 60.0 && std::abs (f96 - f40) < 4.0 && f200 > 180.0 && f200 < 250.0,
+                    "the followers rise in a few ms and fall in SPEED, the same at 96 kHz");
+            expect (std::abs (len48 - 0.5) < 0.012 && std::abs (len96 - 0.5) < 0.006, "the word takes its own time at 48 and 96 kHz - a 44.1 kHz take of 0.5 s is 0.5 s");
+            Vocoder::Analysis a; a.prepare (48000.0, 512);
+            a.process (zone, 1, 40.0f, true, 512, 0);
+            for (int b = 0; b < 100; ++b) a.process (zone, 1, 40.0f, true, 512, -1);
+            const bool loops = a.isSpeaking();
+            Vocoder::Analysis big; big.prepare (48000.0, 512);
+            big.process (zone, 1, 40.0f, false, 12000, 0);
+            const double want = 12000.0 * 44100.0 / 48000.0;
+            expect (loops && std::abs (big.wordPosition() - want) < 2.0 && big.current().count == 8192,
+                    "LOOP repeats the word; a block of 12000 samples moves it by 12000 samples' time");
+        }
+
+        // The rest through the instrument: one saw, the word handed to layer A.
+        auto oneSaw = [] (Rig& r)
+        {
+            setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.set (ID::filterOn, 0.0f);   // the whole saw: VOCODER can only shape what the layer gives it
+        };
+        auto note = [] (Rig& r, int n, double seconds)
+        {
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, n, 0.8f) } });
+            return renderLR (r, seconds).l;
+        };
+        // Energy below and above 1 kHz, on a grid fine enough to miss no partial wherever it stands
+        // (half a second under a Hann window: its main lobe is 8 Hz wide, the grid steps by 4).
+        auto split = [&] (const std::vector<float>& x, double& lowDb, double& highDb)
+        {
+            const size_t from = x.size() / 4, len = (size_t) (0.5 * kSampleRate);
+            std::vector<double> d (x.begin() + (std::ptrdiff_t) from, x.begin() + (std::ptrdiff_t) (from + len));
+            double lo = 1.0e-30, hi = 1.0e-30;
+            for (double hz = 40.0; hz < 10000.0; hz += 4.0)
+            {
+                const double m = hannGoertzel (d, hz);
+                (hz < 1000.0 ? lo : hi) += m * m;
+            }
+            lowDb = 10.0 * std::log10 (lo); highDb = 10.0 * std::log10 (hi);
+        };
+        const auto lowWord  = makeWord (sine (300.0, 2.0, 48000.0), 48000.0, "Low");
+        const auto highWord = makeWord (sine (3000.0, 2.0, 48000.0), 48000.0, "High");
+        const auto silent   = makeWord (std::vector<float> (48000, 0.0f), 48000.0, "Silent");
+        const auto spoken   = makeWord (speech (1.0, 44100.0), 44100.0, "Spoken");
+        if (lowWord == nullptr || highWord == nullptr || silent == nullptr || spoken == nullptr) { expect (false, "21.19: the test words load"); return; }
+
+        {   // (3) the word's colour is the sound's: a low word leaves the low partials, a high one the high.
+            double lo1, hi1, lo2, hi2;
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, lowWord.get());  split (note (r, 45, 1.0), lo1, hi1); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, highWord.get()); split (note (r, 45, 1.0), lo2, hi2); }
+            std::cout << "        a 300 Hz word: " << lo1 - hi1 << " dB more below 1 kHz; a 3 kHz word: " << hi2 - lo2 << " dB more above" << std::endl;
+            expect (lo1 - hi1 > 15.0 && hi2 - lo2 > 15.0, "the word's bands are the sound's: a 300 Hz word leaves the partials below 1 kHz, a 3 kHz word those above");
+        }
+        {   // (4) off, MIX 0, no set and a set that is missing or still fetched are the sound without VOCODER, sample for sample
+            std::vector<float> ref, on, mix0, off, missing, pending;
+            { Rig r; oneSaw (r); ref = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); on = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderMix, 0.0f); r.p->setVocoderWordForTest (false, spoken.get()); mix0 = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.p->setVocoderWordForTest (false, spoken.get()); off = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderSet, 1.0f); PresetIO::setMissingSet (r.p->getAPVTS(), ID::vocoderSet, "Nowhere"); missing = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderSet, 1.0f); r.p->setVocoderSetPendingForTest (ID::vocoderSet, true); pending = note (r, 45, 0.5); }
+            expect (peakOf (ref) > 0.01f && on == ref && mix0 == ref && off == ref && missing == ref && pending == ref,
+                    "VOCODER off, at MIX 0, with no set, with a set that is missing or still being fetched: the sound without it, sample for sample");
+        }
+        {   // (5) a silent word is silence (exact zeros, no noise from a division), and nothing is ever not a number
+            Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, silent.get());
+            const auto x = note (r, 45, 0.5);
+            expect (peakOf (x) == 0.0f, "a silent word is silence: exact zeros");
+        }
+        {   // (6) the clock. The word is 1 s at 44.1 kHz: its place is counted in its own frames.
+            auto place = [] (Rig& r) { return r.p->vocoderForTest (false).wordPosition() / 44100.0; };
+            auto on  = [] (int n, int ch = 1) { return juce::MidiMessage::noteOn (ch, n, 0.8f); };
+            auto off = [] (int n, int ch = 1) { return juce::MidiMessage::noteOff (ch, n); };
+            Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, spoken.get());
+            r.block ({ { 100, on (45) } }); r.run (0.3);
+            const double first = place (r);
+            r.block ({ { 0, on (52) } }); r.run (0.2);                        // a key onto a held one: the word goes on
+            const double legato = place (r);
+            r.block ({ { 0, off (45) }, { 0, off (52) } }); r.run (0.1);
+            r.block ({ { 200, on (48) } });                                    // a key after all were released: from the start
+            const double again = place (r);
+            const bool startsInBlock = std::abs (again - (double) (kBlock - 200) / kSampleRate) < 0.002;
+            r.run (0.2);
+            r.block ({ { 0, off (48) }, { 300, on (50) } });                   // release and key inside one block: from the start too
+            const double sameBlock = place (r);
+            r.run (1.1);
+            const bool ended = ! r.p->vocoderForTest (false).isSpeaking();
+            r.run (1.0);                                                       // ... and the last band has fallen to nothing
+            const auto tail = renderLR (r, 0.3).l;                             // the key is still held: the word is over, the layer is silent
+            r.set (ID::vocoderLoop, 1.0f);
+            r.block ({ { 0, off (50) } }); r.run (0.1);
+            r.block ({ { 0, on (50) } }); r.run (1.4);
+            const bool loops = r.p->vocoderForTest (false).isSpeaking();
+            std::cout << "        place after 0.3 s: " << first << " s, after a second key 0.2 s on: " << legato << " s, after a new key: " << again
+                      << " s, release and key in one block: " << sameBlock << " s" << std::endl;
+            expect (std::abs (first - 0.31) < 0.02 && std::abs (legato - 0.52) < 0.03 && startsInBlock && sameBlock < 0.006,
+                    "the word starts with a key that arrives while none is held, at that key's sample, and goes on under a key played onto a held one");
+            expect (ended && peakOf (tail) == 0.0f && loops, "the word ends and the layer is silent under the held key; with LOOP it repeats");
+
+            // the pedal holds: a key after the release under the pedal does not start the word again
+            Rig ped; oneSaw (ped); ped.set (ID::vocoderOn, 1.0f); ped.p->setVocoderWordForTest (false, spoken.get());
+            ped.block ({ { 0, on (45) } }); ped.run (0.2);
+            ped.block ({ { 0, juce::MidiMessage::controllerEvent (1, 64, 127) }, { 10, off (45) } }); ped.run (0.1);
+            ped.block ({ { 0, on (47) } }); ped.run (0.1);
+            const double pedal = ped.p->vocoderForTest (false).wordPosition() / 44100.0;
+            // the ARP's steps have gaps: only its first note starts the word
+            Rig arp; oneSaw (arp); arp.set (ID::vocoderOn, 1.0f); arp.p->setVocoderWordForTest (false, spoken.get());
+            arp.set (ID::arpOn, 1.0f);
+            arp.block ({ { 0, on (45) }, { 0, on (52) } }); arp.run (0.7);
+            const double stepped = arp.p->vocoderForTest (false).wordPosition() / 44100.0;
+            std::cout << "        under the pedal: " << pedal << " s after 0.4 s; under the ARP: " << stepped << " s after 0.7 s" << std::endl;
+            expect (std::abs (pedal - 0.42) < 0.03, "a key held by the pedal counts as held: the word goes on");
+            expect (std::abs (stepped - 0.71) < 0.05, "an ARP's steps do not start the word again and again: its first note does");
+        }
+        {   // (7) the level: 6 dB under the dry saw while the word speaks, and one oscillator at its
+            // default AMP stays inside the voice's limit of +/- 1; an 8-key chord's sibilance stands
+            // where one key's does.
+            std::vector<float> dry, wet;
+            { Rig r; oneSaw (r); dry = note (r, 45, 1.0); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, spoken.get()); wet = note (r, 45, 1.0); }
+            const size_t a = (size_t) (0.05 * kSampleRate), b = (size_t) (0.95 * kSampleRate);
+            const double level = rmsDbOf (wet, a, b) - rmsDbOf (dry, a, b);
+            std::cout << "        the word against the dry saw: " << level << " dB, peak " << peakOf (wet) << " (dry " << peakOf (dry) << ")" << std::endl;
+            expect (level > -11.0 && level < -2.0, "the vocoded sound stands about 6 dB under the dry one while the word speaks");
+            expect (peakOf (wet) < 0.98f, "one oscillator at its default AMP does not reach the voice's limit");
+        }
+        {   // (8) BANDS switched under a held chord, the output mode too: nothing breaks
+            Rig r; r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderLoop, 1.0f); r.p->setVocoderWordForTest (false, spoken.get());
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.9f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.9f) }, { 0, juce::MidiMessage::noteOn (1, 57, 0.9f) } });
+            std::vector<float> all;
+            for (int i = 0; i < 60; ++i)
+            {
+                r.set (ID::vocoderBands, (float) (i % 3));
+                if (i % 7 == 0) r.set (ID::outputMode, (float) ((i / 7) % 3));
+                const auto x = renderLR (r, 0.02);
+                all.insert (all.end(), x.l.begin(), x.l.end());
+                all.insert (all.end(), x.r.begin(), x.r.end());
+            }
+            expect (finite (all) && peakOf (all) > 0.001f && peakOf (all) < 8.0f, "BANDS and the output mode switched under a held chord: every sample is a number, and none runs away");
+        }
+        {   // (9) by name: SET goes into the preset and comes back, per layer; '(no set)' writes none;
+            // a set that is not there is 'missing' for VOCODER alone; a preset from before ends it.
+            auto& store = SampleBankStore::instance();
+            juce::String err;
+            const int idx = store.loadFile (tmp.getChildFile ("Vocoder").getChildFile ("Spoken.wav"), &err);
+            if (idx < 0) { expect (false, ("21.19: the word goes into the store: " + err).toRawUTF8()); return; }
+            const juce::String name = store.getSet (idx)->getName();
+            const juce::String bSet = PresetIO::vocoderSetId (true);
+            Rig built;
+            const auto plain = PresetIO::toVar (built.p->getAPVTS(), "plain");
+            const bool noName = plain["LayerA"]["Vocoder"]["File"].toString().isEmpty();
+            built.set (ID::vocoderOn, 1.0f); built.set (ID::vocoderSet, (float) (idx + 1));
+            setParam (*built.p, bSet, (float) (idx + 1)); setParam (*built.p, juce::String (Modules::kLayerBPrefix) + ID::vocoderBands, 2.0f);
+            const auto v = PresetIO::toVar (built.p->getAPVTS(), "word");
+            const auto json = juce::JSON::toString (v, false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            auto raw = [] (Rig& r, const juce::String& id) { return (int) r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (noName && v["LayerA"]["Vocoder"]["File"].toString() == name && v["LayerB"]["Vocoder"]["File"].toString() == name
+                    && raw (fresh, ID::vocoderSet) == idx + 1 && raw (fresh, bSet) == idx + 1
+                    && raw (fresh, juce::String (Modules::kLayerBPrefix) + ID::vocoderBands) == 2 && raw (fresh, ID::vocoderOn) == 1,
+                    "SET is stored by name ('Vocoder.File', per layer) and comes back; '(no set)' writes no name");
+
+            auto gone = juce::JSON::parse (json.replace ("\"" + name + "\"", "\"No Such Word\""));
+            PresetIO::applyVar (fresh.p->getAPVTS(), gone);
+            auto& h = PresetIO::hooks (fresh.p->getAPVTS());
+            const bool waits = fresh.p->params (false).vocoderSource() == nullptr;   // being fetched: not some other set's word
+            for (int i = 0; i < 600 && (h.pendingFor (ID::vocoderSet).isNotEmpty() || h.pendingFor (bSet).isNotEmpty()); ++i)
+                EditorDriver::pump (10);
+            const juce::String bSampler = juce::String (Modules::kLayerBPrefix) + ID::samplerSet;
+            const bool onlyVocoder = waits && h.missingFor (ID::vocoderSet) == "No Such Word" && h.missingFor (bSet) == "No Such Word"
+                                  && h.missingFor (ID::samplerSet).isEmpty() && h.missingFor (bSampler).isEmpty() && h.missingFor (ID::percKit).isEmpty()
+                                  && fresh.p->params (false).vocoderSource() == nullptr && ! fresh.p->params (true).samplerSetMissing.load();
+            PresetIO::applyVar (fresh.p->getAPVTS(), plain);
+            expect (onlyVocoder && h.missingFor (ID::vocoderSet).isEmpty() && h.missingFor (bSet).isEmpty(),
+                    "a word that is not there is missing for VOCODER alone (no SAMPLER, no KIT is touched), and a preset without a word ends it");
+
+            // RANDOM leaves VOCODER as it is
+            Rig rnd; rnd.set (ID::vocoderSet, (float) (idx + 1)); rnd.set (ID::vocoderSpeed, 77.0f);
+            bool kept = true;
+            for (int i = 0; i < 6; ++i)
+            {
+                rnd.p->randomize();
+                kept = kept && raw (rnd, ID::vocoderOn) == 0 && raw (rnd, ID::vocoderSet) == idx + 1 && raw (rnd, ID::vocoderSpeed) == 77
+                            && raw (rnd, bSet) == 0;
+            }
+            expect (kept, "RANDOM leaves VOCODER alone: off stays off, the word and SPEED stay");
+        }
+        {   // (10) what it costs: an 8-key chord with and without, against COMB as the yardstick
+            auto seconds = [&] (const char* onId)
+            {
+                Rig r;
+                if (onId != nullptr) r.set (onId, 1.0f);
+                r.set (ID::vocoderLoop, 1.0f);
+                r.p->setVocoderWordForTest (false, spoken.get());
+                juce::MidiBuffer chord;
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 40, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 55, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 57, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                r.run (4.0);
+                return juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+            };
+            const double base = seconds (nullptr), comb = seconds (ID::combOn), voc = seconds (ID::vocoderOn);
+            const double share = 100.0 * (voc - base) / 4.0;
+            std::cout << "        4 s of an 8-key chord: " << base << " s without, " << comb << " s with COMB, " << voc << " s with VOCODER - VOCODER takes "
+                      << share << " % of one core" << std::endl;
+            expect (share < 25.0, "VOCODER on an 8-key chord takes less than a quarter of one core");
         }
         tmp.deleteRecursively();
     }
@@ -15919,6 +16261,7 @@ int main (int argc, char* argv[])
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         libraryGroupChecks(); // after it: adds grouped sets
         vocoderTakeChecks();  // adds takes
+        vocoderBankChecks();  // 21.19 step B (puts a word into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
             expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());

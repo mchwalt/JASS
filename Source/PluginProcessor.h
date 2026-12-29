@@ -240,6 +240,11 @@ public:
     void injectOverflowMidiForTest (const juce::MidiMessage& m, int offset);
     static constexpr int kPickSettleTicksForTest = 9;   // == kPickSettleTicks (static_assert below it)
     int  activeVoicesForTest (bool layerB) const             { return (layerB ? engineB : engineA).activeVoices(); }
+    // 21.19: a word for VOCODER that is not in the store, and the word's clock
+    void setVocoderWordForTest (bool layerB, const SampleSet* word) noexcept { (layerB ? engineB : engineA).setVocoderWordForTest (word); }
+    const Vocoder::Analysis& vocoderForTest (bool layerB) const noexcept { return (layerB ? engineB : engineA).vocoderForTest(); }
+    const Parameters::PatchParams& params (bool layerB) const noexcept   { return (layerB ? engineB : engineA).params(); }
+    void setVocoderSetPendingForTest (const juce::String& id, bool pending) { setVocoderSetPending (id, pending); }
     std::vector<double> ensemblePhasesForTest (bool layerB) const { return (layerB ? engineB : engineA).ensemblePhasesForTest(); }   // 21.18
     int  pedalHeldVoicesForTest (bool layerB) const          { return (layerB ? engineB : engineA).pedalHeldVoices(); }
     std::uint32_t sustainedChannelsForTest (bool layerB)     { return (layerB ? engineB : engineA).sustainedChannelsForTest(); }
@@ -728,6 +733,8 @@ private:
     // Select a sample set by index (message thread). Used by the loader once a requested set
     // has arrived; `generation` guards against a preset that was loaded in the meantime.
     void selectSamplerSet (int index, int generation, const juce::String& targetParamId);
+    // 21.19: VOCODER's word is being fetched for this selector (no other id does anything).
+    void setVocoderSetPending (const juce::String& targetParamId, bool pending);
 
     juce::AudioProcessorValueTreeState apvts;
     // The two patches (AD-16; Story 21.4 made the engine, 21.5 the second one): voices, glide,

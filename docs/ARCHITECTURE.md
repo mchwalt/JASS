@@ -759,9 +759,17 @@ Per sample:
    `ChannelStrip`, so a left-panned generator also reverberates left:
 
    ```
-   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → ×envGain
+   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → vocoder → ×envGain
    → distortion → bitcrusher → phaser → chorus → delay → reverb → clamp(±1)
    ```
+
+   VOCODER (Story 21.19, `DSP/VocoderBank.h`) has two halves. The word's side - the recording
+   through the band-pass bank into one level follower per band - runs once per layer and block in
+   `PatchEngine::analyseVocoder`, before the voices render; it also owns the word's clock (a key
+   that arrives while none is held starts the word; the HOLD drone starts it but holds nothing
+   open; a pattern lane starts it with its first note only). Each strip runs the same bank over
+   the voice's sound and sums the bands at the word's levels. Off, at MIX 0, with no set and with
+   a set that is missing or still being fetched the strip is not touched.
 
 **[`DSP/ChannelStrip.h`](Glossary.md#channelstrip)** is the channel-agnostic voice bus:
 `kMaxOutChannels = 2` (a later surround phase raises it),

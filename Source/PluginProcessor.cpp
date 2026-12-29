@@ -24,6 +24,10 @@ SynthyProcessor::SynthyProcessor()
         const std::uint32_t unbent = (1u << kDroneChannel) | (1u << kAuditionChannel) | (1u << kAuditionChannelB);
         engineA.setUnbentChannels (unbent);
         engineB.setUnbentChannels (unbent);
+        // 21.19: VOCODER's clock knows the drone and the lanes' channels (see PatchEngine::analyseVocoder)
+        const std::uint32_t laneMask = (1u << kPatternChannel) | (1u << kPatternChannelB);
+        engineA.setVocoderClockChannels (kDroneChannel, laneMask);
+        engineB.setVocoderClockChannels (kDroneChannel, laneMask);
     }
     for (auto& in : devicePads)
     {
@@ -53,6 +57,7 @@ SynthyProcessor::SynthyProcessor()
     {
         if (target == Parameters::ID::percKit)
             percKitPending.store (true);   // PERC stays silent until its kit is really here
+        setVocoderSetPending (target, true);   // 21.19: ... and VOCODER does not speak another set's word meanwhile
         samplePreload.request (setName, target);
         samplePreload.notify();   // wake it if it is idling
     };
@@ -65,12 +70,17 @@ SynthyProcessor::SynthyProcessor()
         // every preset in turn and each one asks for its kit (maintainer 2026-11-23: "PERC stumm").
         if (target == Parameters::ID::percKit)
             percKitPending.store (false);
+        setVocoderSetPending (target, false);
     };
     PresetIO::hooks(apvts).missingChanged = [this] (const juce::String& target, bool missing)
     {
-        if (target == Parameters::ID::percKit)             percKitMissing.store (missing);
-        else if (target == Parameters::ID::samplerSet)     engineA.setSamplerSetMissing (missing);
-        else                                               engineB.setSamplerSetMissing (missing);
+        // Every selector by its name: an id this does not know must not land on a SAMPLER (21.19).
+        if (target == Parameters::ID::percKit)                  percKitMissing.store (missing);
+        else if (target == Parameters::ID::samplerSet)          engineA.setSamplerSetMissing (missing);
+        else if (target == PresetIO::vocoderSetId (false))      engineA.setVocoderSetMissing (missing);
+        else if (target == PresetIO::vocoderSetId (true))       engineB.setVocoderSetMissing (missing);
+        else if (target == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) engineB.setSamplerSetMissing (missing);
+        else                                                    jassertfalse;
     };
     samplePreload.startThread (juce::Thread::Priority::background);
 
@@ -291,6 +301,7 @@ void SynthyProcessor::SamplePreloadThread::loadRequested (const Request& req)
             PresetIO::setMissingSet (p->apvts, target, setName);
             if (target == Parameters::ID::percKit)
                 p->percKitPending.store (false);   // no longer waiting: missing says why it is silent
+            p->setVocoderSetPending (target, false);
         });
         return;
     }
@@ -353,15 +364,14 @@ SynthyProcessor::SamplePreloadThread::Request SynthyProcessor::SamplePreloadThre
 void SynthyProcessor::retryMissingSets()
 {
     auto& h = PresetIO::hooks (apvts);
-    const juce::String bSet = juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet;
-    for (const juce::String id : { juce::String (Parameters::ID::samplerSet), bSet, juce::String (Parameters::ID::percKit) })
+    for (const juce::String& id : PresetIO::setSelectorIds())   // 21.19: VOCODER's words too
     {
         const juce::String name = h.missingFor (id);
         if (name.isEmpty()) continue;
         const int idx = SampleBankStore::instance().indexOf (name);
         if (idx < 0) continue;
         if (auto* p = apvts.getParameter (id))
-            p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + (id == Parameters::ID::percKit ? 1 : 0))));
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + PresetIO::setValueOffset (id))));
         PresetIO::setMissingSet (apvts, id, {});
     }
 }
@@ -370,14 +380,21 @@ void SynthyProcessor::selectSamplerSet (int index, int generation, const juce::S
 {
     if (generation != samplePreload.currentGeneration (targetParamId))
         return;   // a newer preset load has since asked for a different set in this selector
-    // PERC's KIT counts from 1 (0 = no kit), the SAMPLER's SET from 0.
-    const int value = index + (targetParamId == Parameters::ID::percKit ? 1 : 0);
+    // PERC's KIT and VOCODER's word count from 1 (0 = none), the SAMPLER's SET from 0.
+    const int value = index + PresetIO::setValueOffset (targetParamId);
     if (auto* p = apvts.getParameter (targetParamId))
         p->setValueNotifyingHost (p->convertTo0to1 ((float) value));
     PresetIO::hooks(apvts).pendingFor (targetParamId).clear();
     PresetIO::setMissingSet (apvts, targetParamId, {});
     if (targetParamId == Parameters::ID::percKit)
         percKitPending.store (false);   // the kit is real now — PERC may sound
+    setVocoderSetPending (targetParamId, false);
+}
+
+void SynthyProcessor::setVocoderSetPending (const juce::String& targetParamId, bool pending)
+{
+    if (targetParamId == PresetIO::vocoderSetId (false))      engineA.setVocoderSetPending (pending);
+    else if (targetParamId == PresetIO::vocoderSetId (true))  engineB.setVocoderSetPending (pending);
 }
 
 SynthyProcessor::~SynthyProcessor()
@@ -1193,6 +1210,7 @@ void SynthyProcessor::randomize()
             {
                 // 21.8: B's STEP SEQ / ARP switches are performance, like A's (the A roll keeps both).
                 if (id == Parameters::ID::seqOn || id == Parameters::ID::arpOn) continue;
+                if (id.startsWith ("vocoder")) continue;   // 21.19: RANDOM leaves VOCODER alone, on B too
                 if (id == Parameters::ID::mixOversample) continue;   // 21.16: CROSS MOD HQ is a quality setting
                 if (id == Parameters::ID::bendRange) continue;   // 22.2: B's own BEND range is how B is played, too
                 if (auto* a = apvts.getParameter(id))
@@ -1205,7 +1223,7 @@ void SynthyProcessor::randomize()
                     if (! (rp->paramID.startsWith(bp) && Modules::isLayeredParamId(rp->paramID.substring(bp.length()))))
                         rp->setValueNotifyingHost(keep[(size_t) i]);
             presetLoading.store(false);
-            PresetIO::clearMissingSets (apvts, false, true, false);                    // B took the roll's set
+            PresetIO::clearMissingSets (apvts, false, true, false, false);             // B took the roll's set (VOCODER is not rolled)
             PresetIO::setMissingSet (apvts, Parameters::ID::samplerSet, missingA);     // A and PERC are as before
             PresetIO::setMissingSet (apvts, Parameters::ID::percKit, missingKit);
         }
@@ -1264,8 +1282,11 @@ void SynthyProcessor::randomizeLayerA()
         return id.startsWith (Modules::kLayerBPrefix)
             && Modules::isLayeredParamId (id.substring ((int) std::strlen (Modules::kLayerBPrefix)));
     };
+    // 21.19: VOCODER is not rolled - a word that speaks once and then leaves the layer silent is no
+    // random sound, and its SET is a pick. What it is set to stays.
     for (auto* p : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p); rp == nullptr || ! isLayerBOrLayers (rp->paramID))
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
+            rp == nullptr || ! (isLayerBOrLayers (rp->paramID) || rp->paramID.startsWith ("vocoder")))
             p->setValueNotifyingHost(rng.nextFloat());
 
     auto set = [this](const juce::String& id, float raw)
@@ -1280,7 +1301,7 @@ void SynthyProcessor::randomizeLayerA()
         const int sets = SampleBankStore::instance().getNumSets();
         set (ID::samplerSet, (float) rng.nextInt (juce::jmax (1, sets)));
         set (ID::percKit,    (float) rng.nextInt (sets + 1));   // 0 = no kit
-        PresetIO::clearMissingSets (apvts, true, false, true);  // the roll is the new answer
+        PresetIO::clearMissingSets (apvts, true, false, true, false);  // the roll is the new answer (VOCODER is not rolled)
     }
 
     // ...then guards so the patch is actually audible & playable.
@@ -1485,6 +1506,8 @@ void SynthyProcessor::resetToDefault()
     PresetIO::forgetChorusMemory (apvts, {});                      // 21.18: what CHORUS put away belonged to the old sound
     PresetIO::forgetChorusMemory (apvts, Modules::kLayerBPrefix);
     PresetIO::clearMissingSets (apvts);                            // 12.8: Init asks for no set
+    PresetIO::resolveWordByName (apvts, {}, {});                   // 21.19: ... and waits for no word
+    PresetIO::resolveWordByName (apvts, {}, Modules::kLayerBPrefix);
     patterns.perc.clear();   // AD-14: the patterns are no parameters, so the loop above cannot reach them
     for (auto& fig : patterns.steps) fig.clear();
 
@@ -2936,6 +2959,11 @@ void SynthyProcessor::getStateInformation(juce::MemoryBlock& destData)
         if (const auto n = PresetIO::currentSetName(apvts, bSet.toRawUTF8()); n.isNotEmpty())
             xml->setAttribute("BSamplerSetFile", n);
     }
+    // 21.19: VOCODER's word per layer, by name for the same reason. Written only when it names one.
+    if (const auto n = PresetIO::currentSetName(apvts, PresetIO::vocoderSetId (false).toRawUTF8()); n.isNotEmpty())
+        xml->setAttribute("VocoderSetFile", n);
+    if (const auto n = PresetIO::currentSetName(apvts, PresetIO::vocoderSetId (true).toRawUTF8()); n.isNotEmpty())
+        xml->setAttribute("BVocoderSetFile", n);
     // The figure's latched root (15.5 for presets): a sequencer track comes back running on the
     // note it was running on, exactly as a preset does - without it a reopened project waited for
     // a note-on that Bitwig does not send for a note the playhead starts inside of.
@@ -3082,6 +3110,8 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
         const juce::String samplerName = xml->getStringAttribute("SamplerSetFile");
         const juce::String kitName     = xml->getStringAttribute("PercKitFile");
         const juce::String bSamplerName = xml->getStringAttribute("BSamplerSetFile");   // AD-16
+        const juce::String wordName  = xml->getStringAttribute("VocoderSetFile");       // 21.19
+        const juce::String bWordName = xml->getStringAttribute("BVocoderSetFile");
         int laneLatch[kNumLanes];   // absent (older project) = -1 = none; one per layer since 21.8
         for (int i = 0; i < kNumLanes; ++i)
         {
@@ -3092,6 +3122,8 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
         xml->removeAttribute("SamplerSetFile");
         xml->removeAttribute("PercKitFile");
         xml->removeAttribute("BSamplerSetFile");
+        xml->removeAttribute("VocoderSetFile");
+        xml->removeAttribute("BVocoderSetFile");
         for (int i = 0; i < kNumLanes; ++i)
         {
             lanes[(size_t) i].latchedRoot.store(laneLatch[i] >= 0 ? juce::jlimit(0, 127, laneLatch[i]) : -1);
@@ -3114,6 +3146,8 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
             const juce::String bSet (juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet);
             PresetIO::resolveSetByName(apvts, bSamplerName, bSet.toRawUTF8(), PresetIO::hooks(apvts).pendingBSamplerSetName, 0);
         }
+        PresetIO::resolveWordByName(apvts, wordName, {});                       // 21.19: none named = none waited for
+        PresetIO::resolveWordByName(apvts, bWordName, Modules::kLayerBPrefix);
         // An editor that already exists was built against the state this one replaces — tell it
         // to apply the restored rack layout (see onStateReloaded, case 2). Posted, because a host
         // may hand the state over off the message thread.
@@ -3224,7 +3258,8 @@ void SynthyProcessor::mirrorToLayerB (const juce::String& idA, float deltaRaw)
         return;
     // A content selector (which sample set, which wavetable bank) is a choice in a number's clothes:
     // B takes the same pick, not "two sets further" (review 2026-11-18).
-    const bool selector = idA == Parameters::ID::samplerSet || idA == Parameters::ID::wavetableBank;
+    const bool selector = idA == Parameters::ID::samplerSet || idA == Parameters::ID::wavetableBank
+                       || idA == Parameters::ID::vocoderSet;   // 21.19
     const bool continuous = ! selector
                          && (dynamic_cast<juce::AudioParameterFloat*>(a) != nullptr
                              || dynamic_cast<juce::AudioParameterInt*>(a) != nullptr);

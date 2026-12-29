@@ -44,6 +44,74 @@ void PatchEngine::prepare (double sampleRate, int samplesPerBlock)
     glideRebuiltScratch.ensureSize (2048);   // RT: no per-block MidiBuffer growth
 
     for (auto& l : uiLfos) l.setSampleRate (sampleRate);
+    vocoder.prepare (sampleRate, samplesPerBlock);   // 21.19
+    vocoderRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+}
+
+// VOCODER (21.19): one block of the layer's word. It speaks from its start when a key arrives
+// while no key of the layer is held (release tails do not count - the SAMPLER clock's rule), at
+// that key's sample; further keys join it mid-word. Off, MIX at 0, no set, or nothing that
+// sounds: no analysis, and the voices pass their sound on untouched.
+void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
+{
+    const bool on = *p.vocoderOn > 0.5f && *p.vocoderMix > 0.0f;
+    const SampleSet* word = ! on ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
+    const SampleZone* zone = word != nullptr ? word->zoneFor (60) : nullptr;
+    if (zone == nullptr)
+    {
+        vocoder.idle();
+        return;
+    }
+    // Keys held as the block starts: the voices say it (a key down, or held by the pedal). The HOLD
+    // drone's key is down for good and holds nothing open; a lane's note keeps its lane 'running'.
+    auto onLane = [this] (const SynthVoice& v)
+    {
+        for (int ch = 1; ch <= 16; ++ch)
+            if (((vocoderPatternMask >> ch) & 1u) != 0 && v.isPlayingChannel (ch)) return true;
+        return false;
+    };
+    int sounding = 0, held = 0;
+    bool laneSounds = false;
+    for (auto* v : voiceRoster)
+        if (v->isVoiceActive())
+        {
+            ++sounding;
+            const bool down = v->isKeyDown() || v->isSustainPedalDown();
+            if (down && ! (vocoderDroneChannel > 0 && v->isPlayingChannel (vocoderDroneChannel))) ++held;
+            if (down && onLane (*v)) laneSounds = true;
+        }
+    if (laneSounds) vocoderLaneQuiet = 0.0;
+    // ... and from there through the block's events, in order: a key that arrives while none is
+    // held starts the word at its sample. A lane (ARP, STEP SEQ) plays with gaps between its
+    // notes - only a note after kLaneGapSeconds of quiet is its first.
+    constexpr double kLaneGapSeconds = 1.0;
+    int restartAt = -1, noteOns = 0;
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        const int ch = m.getChannel();
+        const bool drone = ch == vocoderDroneChannel;
+        const bool lane = ch >= 1 && ch <= 16 && ((vocoderPatternMask >> ch) & 1u) != 0;
+        if (m.isNoteOn())
+        {
+            ++noteOns;
+            const double quiet = vocoderLaneQuiet + (double) meta.samplePosition / vocoderRate;
+            if (held == 0 && (! lane || quiet >= kLaneGapSeconds))
+                restartAt = meta.samplePosition;
+            if (! drone) ++held;
+            if (lane) { vocoderLaneQuiet = -(double) numSamples / vocoderRate; laneSounds = true; }   // 0 after this block
+        }
+        else if (m.isNoteOff() && ! drone)
+            held = juce::jmax (0, held - 1);
+    }
+    vocoderLaneQuiet += (double) numSamples / vocoderRate;
+    if (sounding == 0 && noteOns == 0)
+    {
+        vocoder.idle();
+        return;
+    }
+    vocoder.process (zone, (int) *p.vocoderBands, *p.vocoderSpeed, *p.vocoderLoop > 0.5f, numSamples,
+                     restartAt, juce::jlimit (1, (int) voiceRoster.size(), sounding + noteOns));
 }
 
 void PatchEngine::beginBlock (const BlockContext& ctx)

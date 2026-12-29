@@ -105,6 +105,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     for (auto& h : hrtf)     h.reset();   // 10.3: clear HRIR history so a new note doesn't click
     for (auto& s : strips)   s.filter.resetDriveFollower();   // 21.1: make-up starts at 1/g, not the last note's
     for (auto& s : strips)   s.comb.reset();   // 21.17: the line holds the last note's ring at full level
+    for (auto& s : strips)   s.vocoder.reset();   // 21.19: the bank holds the last note's carrier
     for (auto& s : strips)   s.chorus.noteStart(engine != nullptr ? engine->ensemblePhaseNow() : 0.0);   // 21.18
     combTuneNow = comb.tune;
     // OSC DUAL (21.2): a pair that runs starts with the note - its second instance (and its panners,
@@ -542,6 +543,19 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         strips[(size_t) c].chorus.joinFrom(strips[0].chorus);   // 21.18: the running strip's phase, an empty line
     }
     combChannels = nCh;
+    // VOCODER (21.19): the layer's word for this block, or none (off, MIX 0, no set, an engine-less voice).
+    const Vocoder::Block* word = engine != nullptr ? &engine->vocoderBlock() : nullptr;
+    const bool vocoderOn = word != nullptr && word->running() && strips[0].vocoder.enabled && strips[0].vocoder.mix > 0.0f;
+    if (vocoderOn)
+    {
+        const bool fresh = ! vocoderRan || word->choice != vocoderChoice;
+        for (int c = 0; c < nCh; ++c)
+            if (fresh || c >= vocoderChannels)
+                strips[(size_t) c].vocoder.reset();
+        vocoderChoice = word->choice;
+        vocoderChannels = nCh;
+    }
+    vocoderRan = vocoderOn;
     for (int c = 0; c < kMaxOutChannels; ++c)   // 21.18: the ensemble's lines per channel
     {
         strips[(size_t) c].chorus.channel  = c;
@@ -1196,9 +1210,13 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         else
             combTuneNow = baseCombTune;   // switched on later: at the knob, no slide from an old value
 
+        // VOCODER (21.19): the word's band levels and its sibilance at this sample - one read for all strips.
+        const float* wordLevels = vocoderOn ? word->levelsAt (startSample + sample) : nullptr;
+        const float  wordHiss   = vocoderOn ? word->sibilanceAt (startSample + sample) : 0.0f;
+
         // Per-channel effect chain: each panned channel runs its OWN strip. nCh==1 → strip 0 only, the
-        // exact chain + order as before. Wavefold → amp → comb (21.17) → filter → formant → envelope → dist → bitcrush
-        // → phaser → chorus → delay → reverb → clamp. FX modulation (applyFxMods) is applied per strip.
+        // exact chain + order as before. Wavefold → amp → comb (21.17) → filter → formant → vocoder (21.19) → envelope
+        // → dist → bitcrush → phaser → chorus → delay → reverb → clamp. FX modulation (applyFxMods) is applied per strip.
         for (int ch = 0; ch < nCh; ++ch)
         {
             applyFxMods(strips[(size_t) ch]);
@@ -1210,6 +1228,8 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
                 x = st.comb.process(x, combTuning);
             x = st.filter.process(x);
             x = st.formant.process(x);
+            if (vocoderOn)
+                x = st.vocoder.process(x, *word->coeffs, wordLevels, wordHiss);
             x *= envGain;
             x = st.distortion.process(x);
             x = st.bitcrusher.process(x);

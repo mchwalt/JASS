@@ -237,6 +237,12 @@ private:
     double     combTuneNow = 0.0;     // the TUNE knob, smoothed: a stepped delay would click
     double     combTuneCoeff = 1.0;
     int        combChannels = 1;      // strips that ran last block (a strip joining mid-note starts empty)
+    // VOCODER (21.19): the strips' banks hold the carrier's memory. It is cleared when they did not
+    // run in the block before (a stale ring would speak), when BANDS changed (other filters) and
+    // for a strip that joins mid-note.
+    bool       vocoderRan = false;
+    int        vocoderChoice = -1;
+    int        vocoderChannels = 1;
     LFO lfos[kNumLFOs];   // indexed LFOs (each: own module + target + a matrix source)
     NoiseGenerator noise;
     KarplusStrong karplus;

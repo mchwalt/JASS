@@ -219,8 +219,7 @@ namespace
     {
         auto& h = PresetIO::hooks (proc.getAPVTS());
         juce::Array<juce::var> out;
-        const juce::String bSet = juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet;
-        for (const juce::String id : { juce::String (Parameters::ID::samplerSet), bSet, juce::String (Parameters::ID::percKit) })
+        for (const juce::String& id : PresetIO::setSelectorIds())   // SAMPLER A / B, PERC, VOCODER A / B (21.19)
             if (h.pendingFor (id).isNotEmpty())
                 out.add (id);
         return out;

@@ -5,6 +5,7 @@
 #include "BiquadFilter.h"
 #include "Comb.h"
 #include "Effects.h"
+#include "VocoderBank.h"
 
 // ── Spatialization (Epic 10) ─────────────────────────────────────────────────────────────────
 // The per-voice signal path is channel-count agnostic. Each generator is mono; a PAN places it into
@@ -42,6 +43,7 @@ struct ChannelStrip
     CombFilter       comb;         // 21.17: before the filter
     BiquadFilter     filter;
     FormantFilter    formant;
+    Vocoder::Synth   vocoder;      // 21.19: after FORMANT - the layer's word shapes the voice
     DistortionEffect distortion;
     BitcrusherEffect bitcrusher;
     PhaserEffect     phaser;

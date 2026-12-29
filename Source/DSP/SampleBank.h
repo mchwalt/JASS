@@ -60,6 +60,21 @@ struct SampleZone
     int   loopStart = 0, loopEnd = 0;
     float attackSeconds    = 0.0f;   // sfz ampeg_attack — fade-in at note-on
     float velAttackSeconds = 0.0f;   // sfz ampeg_vel2attack — added at full velocity (mostly negative)
+    // 21.19: the recording's RMS over its whole length (the mean of both channels) - VOCODER
+    // brings its word to one level with it, so a quiet take is not a quiet instrument. Measured
+    // once at load (measureRms); 0 for a zone built without it.
+    float rms = 0.0f;
+
+    void measureRms()
+    {
+        const size_t n = data[0].size();
+        double sum = 0.0;
+        if (data[1].size() == n)
+            for (size_t i = 0; i < n; ++i) { const double m = 0.5 * ((double) data[0][i] + (double) data[1][i]); sum += m * m; }
+        else
+            for (size_t i = 0; i < n; ++i) sum += (double) data[0][i] * (double) data[0][i];
+        rms = n > 0 ? (float) std::sqrt (sum / (double) n) : 0.0f;
+    }
 
     bool   hasLoop() const             { return loopEnd - loopStart >= 4; }
     bool   isStereo() const            { return ! data[1].empty(); }
@@ -212,6 +227,7 @@ public:
         if (nCh > 1)
             out.data[1].assign (buf.getReadPointer (1), buf.getReadPointer (1) + total);
         out.fileSampleRate = reader->sampleRate;
+        out.measureRms();   // 21.19
         return true;
     }
 

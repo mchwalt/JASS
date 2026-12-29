@@ -832,10 +832,14 @@ namespace PresetIO
         juce::String pendingSamplerSetName;
         juce::String pendingPercKitName;      // the same guard for PERC's kit (Story 16.1)
         juce::String pendingBSamplerSetName;  // ...and for layer B's SAMPLER (AD-16, Story 21.5)
-        // The pending name that belongs to a set selector (samplerSet, bsamplerSet, percKit).
+        juce::String pendingVocoderSetName, pendingBVocoderSetName;   // ...and VOCODER's word, per layer (21.19)
+        // The pending name that belongs to a set selector (samplerSet, bsamplerSet, percKit,
+        // vocoderSet, bvocoderSet).
         juce::String& pendingFor (const juce::String& paramId)
         {
             if (paramId == Parameters::ID::percKit) return pendingPercKitName;
+            if (paramId == Parameters::ID::vocoderSet) return pendingVocoderSetName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::vocoderSet) return pendingBVocoderSetName;
             if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return pendingBSamplerSetName;
             return pendingSamplerSetName;
         }
@@ -845,9 +849,12 @@ namespace PresetIO
         // neighbour the stale index points at being played, shown and saved. Cleared by a pick, a
         // set that arrives, a preset load, RESET. Written through setMissingSet only.
         juce::String missingSamplerSetName, missingPercKitName, missingBSamplerSetName;
+        juce::String missingVocoderSetName, missingBVocoderSetName;   // 21.19
         juce::String& missingFor (const juce::String& paramId)
         {
             if (paramId == Parameters::ID::percKit) return missingPercKitName;
+            if (paramId == Parameters::ID::vocoderSet) return missingVocoderSetName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::vocoderSet) return missingBVocoderSetName;
             if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return missingBSamplerSetName;
             return missingSamplerSetName;
         }
@@ -873,6 +880,23 @@ namespace PresetIO
     inline InstanceHooks& hooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); return hooksMap()[&a]; }
     inline void unregisterHooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); hooksMap().erase (&a); }
 
+    // The set selectors of the instrument, in one place: SAMPLER's SET per layer, PERC's KIT and
+    // (21.19) VOCODER's word per layer. KIT and the word count from 1, so that 0 can mean 'none'.
+    inline juce::String vocoderSetId (bool layerB)
+    {
+        return (layerB ? juce::String (Modules::kLayerBPrefix) : juce::String()) + Parameters::ID::vocoderSet;
+    }
+    inline bool isVocoderSetId (const juce::String& paramId) { return paramId == vocoderSetId (false) || paramId == vocoderSetId (true); }
+    inline int setValueOffset (const juce::String& paramId)
+    {
+        return paramId == Parameters::ID::percKit || isVocoderSetId (paramId) ? 1 : 0;
+    }
+    inline juce::StringArray setSelectorIds()
+    {
+        return { Parameters::ID::samplerSet, juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet,
+                 Parameters::ID::percKit, vocoderSetId (false), vocoderSetId (true) };
+    }
+
     // 12.8: the selector's set is missing under this name; an empty name ends it. Message thread.
     inline void setMissingSet (const juce::AudioProcessorValueTreeState& a, const juce::String& paramId, const juce::String& name)
     {
@@ -881,11 +905,14 @@ namespace PresetIO
         h.missingFor (paramId) = name;
         if (h.missingChanged) h.missingChanged (paramId, name.isNotEmpty());
     }
-    inline void clearMissingSets (const juce::AudioProcessorValueTreeState& a, bool layerA = true, bool layerB = true, bool perc = true)
+    // `words`: VOCODER's word of the layers named (21.19) - RANDOM leaves VOCODER alone and says false.
+    inline void clearMissingSets (const juce::AudioProcessorValueTreeState& a, bool layerA = true, bool layerB = true, bool perc = true, bool words = true)
     {
         if (layerA) setMissingSet (a, Parameters::ID::samplerSet, {});
         if (layerB) setMissingSet (a, juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet, {});
         if (perc)   setMissingSet (a, Parameters::ID::percKit, {});
+        if (layerA && words) setMissingSet (a, vocoderSetId (false), {});   // 21.19: the word goes with its layer
+        if (layerB && words) setMissingSet (a, vocoderSetId (true), {});
     }
     // What the bulk preload could not take, one line each on stderr (JASS_Render shows it; the
     // app has no console). Once per name and process: every instance preloads the same folder.
@@ -1012,14 +1039,13 @@ namespace PresetIO
 
     inline juce::String currentSetName (APVTS& a, const char* paramId)
     {
-        const bool perc = (juce::String (paramId) == Parameters::ID::percKit);
-        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - (perc ? 1 : 0);   // KIT counts from 1
+        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - setValueOffset (paramId);   // KIT and VOCODER's word count from 1
         const auto& pending = hooks(a).pendingFor (paramId);
         if (pending.isNotEmpty())
             return pending;   // a set still being fetched for this patch wins over the index
         if (const auto& missing = hooks(a).missingFor (paramId); missing.isNotEmpty())
             return missing;   // 12.8: ... and so does one that is not there - the patch keeps its instrument
-        // Below 0 is KIT's '(no kit)': it has no name (getSet clamps, and would name the first entry).
+        // Below 0 is KIT's '(no kit)' / VOCODER's '(no set)': it has no name (getSet clamps, and would name the first entry).
         const auto* set = idx >= 0 ? SampleBankStore::instance().getSet (idx) : nullptr;
         return set != nullptr ? set->getName() : juce::String();
     }
@@ -1123,6 +1149,14 @@ namespace PresetIO
             if (setName.isNotEmpty())
                 if (auto* mod = root.getProperty("Sampler").getDynamicObject())
                     mod->setProperty("File", setName);
+        }
+        // VOCODER (Story 21.19): its word, by name, for the same reason. '(no set)' writes none.
+        {
+            const juce::String wordParam = prefix + ID::vocoderSet;
+            const juce::String wordName = currentSetName (a, wordParam.toRawUTF8());
+            if (wordName.isNotEmpty())
+                if (auto* mod = root.getProperty("Vocoder").getDynamicObject())
+                    mod->setProperty("File", wordName);
         }
 
         // MOD MATRIX routings as an ARRAY of slot objects (FormatVersion 9), same reasoning. The
@@ -1343,6 +1377,29 @@ namespace PresetIO
         }
         if (auto* p = a.getParameter (paramId))
             p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + valueOffset)));
+    }
+
+    // VOCODER's word of a layer (Story 21.19), by the name the patch object carries. An empty name
+    // - no VOCODER object, or '(no set)' - ends 'missing' and withdraws a fetch the previous sound
+    // may still be waiting for: it would land on this one.
+    inline void resolveWordByName (APVTS& a, const juce::String& name, const juce::String& layerPrefix)
+    {
+        const juce::String wordParam = layerPrefix + Parameters::ID::vocoderSet;
+        if (name.isNotEmpty())
+        {
+            resolveSetByName (a, name, wordParam.toRawUTF8(), hooks(a).pendingFor (wordParam), 1);
+            return;
+        }
+        setMissingSet (a, wordParam, {});
+        hooks(a).pendingFor (wordParam).clear();
+        if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet (wordParam);
+    }
+    inline void resolveWord (APVTS& a, const juce::var& patch, const juce::String& layerPrefix)
+    {
+        juce::String name;
+        if (auto* mod = patch["Vocoder"].getDynamicObject())
+            name = mod->getProperty ("File").toString();
+        resolveWordByName (a, name, layerPrefix);
     }
 
     inline void applyVarFlatLegacy(APVTS& a, const juce::var& v)
@@ -1811,6 +1868,9 @@ namespace PresetIO
         };
         resolveSet (layerASrc, "Sampler", "File", ID::samplerSet, hooks(a).pendingSamplerSetName);
         resolveSet (instSrc,   "Perc",    "File", ID::percKit,    hooks(a).pendingPercKitName, 1);
+        // 21.19: VOCODER's word. A file without one (every preset before this story) must also END
+        // what the previous sound was still waiting for - see resolveWord.
+        resolveWord (a, layerASrc, {});
 
         // Layer B (AD-16, Story 21.5): the patch modules under "LayerB", same names as on the root.
         // Missing ⇒ B is a fresh layer: its Init sound (RESET's bass, 2026-11-18), not the bare
@@ -1829,6 +1889,7 @@ namespace PresetIO
                 laneLatch[1] = readStepSeqContent(a, 1, seqB);   // 21.8
             resolveSet (lb, "Sampler", "File", (juce::String (Modules::kLayerBPrefix) + ID::samplerSet).toRawUTF8(),
                         hooks(a).pendingBSamplerSetName);
+            resolveWord (a, lb, Modules::kLayerBPrefix);   // 21.19
         }
         else if (hooks(a).factoryValue01)
         {
@@ -1839,6 +1900,7 @@ namespace PresetIO
                     if (auto* p = a.getParameter (bid))
                         p->setValueNotifyingHost (f);
             }
+            resolveWordByName (a, {}, Modules::kLayerBPrefix);   // 21.19: a fresh B waits for no word
         }
 
         // STEP SEQ latch (15.5): a patch saved with a figure running comes back running, on the note
@@ -2110,6 +2172,7 @@ namespace PresetIO
             hooks(a).pendingFor(setParam).clear();
             if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet(setParam);
         }
+        resolveWord (a, src, prefix);   // 21.19: VOCODER's word of this layer
         if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(false);
         r.ok = true;
         return r;

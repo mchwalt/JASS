@@ -103,15 +103,27 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   sorted, a list whose order means something says so in its module's data.
   Only the row moves: presets, projects and the sound are untouched. A controller knob on one of
   these lists steps through it in the new order (OSC WAVE: Sawtooth first).
-- **VOCODER, first step: the module records your voice (Story 21.19).** A new module VOCODER
-  (zone Processing, hidden by default, on both layers) with **REC** in its title bar: a take from
-  the microphone, 60 s at most, with time and level shown in the module. The take is saved as
-  `Take 001`, `Take 002`, ... in `Samples\Vocoder` and is in the library at once - SAMPLER lists it
-  under the group *Vocoder* and plays it on the keys.
+- **VOCODER: a recording shapes the layer's sound (Story 21.19, steps A and B).** A new module
+  VOCODER (zone Processing, hidden by default, on both layers). **REC** in its title bar records a
+  take from the microphone, 60 s at most, with time and level shown in the module; the take is
+  saved as `Take 001`, `Take 002`, ... in `Samples\Vocoder` and is in the library at once - in
+  VOCODER's **SET**, and in SAMPLER under the group *Vocoder* to play it on the keys.
+  **SET** picks the word, and the layer speaks it on the notes played: the word is split into
+  **BANDS** (8 / 16 / 24), each band's level sets the level of the same band of every voice, right
+  after FORMANT. **SPEED** is how fast a band falls, **LOOP** repeats the word under a held key,
+  **MIX** blends against the layer's own sound. The word runs at its own speed whatever the key and
+  starts with a key played while none is held (the pedal holds; ARP and STEP SEQ start it with
+  their first note only). The word is stored by name in presets and DAW projects, per layer.
   *Why:* the maintainer's picture of a vocoder starts at the microphone - record, and the voice is
-  an instrument. This step is the front door; the filter bank that lets a take shape the layer's
-  sound, the vocoder's own treatments and LIVE come next, after a listening round with real takes.
-  **Until then the module does not change the sound**, and the help says so.
+  an instrument. *Why these figures:* four listening rounds with a real take. 16 bands with steep
+  band-passes, followers of 5 / 40 ms and the word's hiss let through softly were 'the robot', on
+  ONE held note; shifted formants, stepped levels and a reference track's colour were heard and
+  not wanted, so the module has no knobs for them. *Why the word is 6 dB under the dry sound:* a
+  voice is limited to +/- 1 after its effects and speech has peaks - at the level first planned one
+  oscillator at its default AMP would have clipped. *Why RANDOM leaves VOCODER alone:* a word
+  that is spoken once and then leaves the layer silent is not a random sound. LIVE (the microphone
+  while one plays) is the next step. **Kept on trial:** the maintainer judges at the instrument
+  whether the module stays.
   - The microphone is Windows' default recording device and is open only while REC is lit. JASS
     declares no audio input of its own: the app would hold the microphone open all the time, and
     the plug-in would show every host an instrument with an input.
