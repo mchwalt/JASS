@@ -330,6 +330,12 @@ void SynthyProcessor::SamplePreloadThread::run()
         {
             PresetIO::preloadSamples ([this] { return threadShouldExit(); });
             bulkDone = true;
+            // 12.8: a set asked for by name before the scan reached it may have been called
+            // missing though it is installed - its FOLDER carries another name than its .sfz
+            // (maintainer 2026-12-29: 'SSO Horns' renamed to 'SSO Horny'), so the request did not
+            // find it and the scan did. Ask again now that the whole library is in.
+            juce::WeakReference<SynthyProcessor> weak (&owner);
+            juce::MessageManager::callAsync ([weak] { if (auto* p = weak.get()) p->retryMissingSets(); });
             continue;
         }
         // 3. Idle — stay alive for presets loaded later (an F-key can name a set that is not in
@@ -346,6 +352,22 @@ SynthyProcessor::SamplePreloadThread::Request SynthyProcessor::SamplePreloadThre
     auto wanted = queue.front();
     queue.erase (queue.begin());
     return wanted;
+}
+
+void SynthyProcessor::retryMissingSets()
+{
+    auto& h = PresetIO::hooks (apvts);
+    const juce::String bSet = juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet;
+    for (const juce::String id : { juce::String (Parameters::ID::samplerSet), bSet, juce::String (Parameters::ID::percKit) })
+    {
+        const juce::String name = h.missingFor (id);
+        if (name.isEmpty()) continue;
+        const int idx = SampleBankStore::instance().indexOf (name);
+        if (idx < 0) continue;
+        if (auto* p = apvts.getParameter (id))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + (id == Parameters::ID::percKit ? 1 : 0))));
+        PresetIO::setMissingSet (apvts, id, {});
+    }
 }
 
 void SynthyProcessor::selectSamplerSet (int index, int generation, const juce::String& targetParamId)

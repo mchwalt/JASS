@@ -5358,6 +5358,20 @@ namespace
         PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
         settle (false);
         file.deleteFile();
+        {
+            // A set called missing that the library scan brings after all (its folder is named
+            // differently from its .sfz): asked again, it is selected.
+            const auto names = SampleBankStore::instance().getNames();
+            const int last = names.size() - 1;
+            set (ID::samplerSet, 0.0f);
+            PresetIO::setMissingSet (a, ID::samplerSet, names[last]);
+            PresetIO::setMissingSet (a, bSet, "No Such Set 12-8");
+            e.p().retryMissingSets();
+            const bool found = last > 0 && h.missingSamplerSetName.isEmpty() && (int) a.getRawParameterValue (ID::samplerSet)->load() == last
+                            && h.missingBSamplerSetName.isNotEmpty();
+            PresetIO::clearMissingSets (a);
+            expect (found, "a set called missing that is in the library after the scan is selected; one that is not stays missing");
+        }
         expect (reset && h.missingSamplerSetName.isEmpty() && h.missingPercKitName.isEmpty(),
                 "RESET ends 'missing'; so does a preset whose set is installed");
     }

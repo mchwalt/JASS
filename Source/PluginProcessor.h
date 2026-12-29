@@ -672,6 +672,8 @@ public:
     // 19.1 stage 2: render refuses while a preset's PERC kit is still being fetched (any thread).
     bool isPercKitPending() const noexcept { return percKitPending.load(); }
     bool isPercKitMissing() const noexcept { return percKitMissing.load(); }   // 12.8
+    // 12.8: a selector whose set was called missing gets it when the store has it after all. Message thread.
+    void retryMissingSets();
     // 19.1 stage 2: bumped by every prepareToPlay - render aborts when it changes mid-render.
     int getPrepareGeneration() const noexcept { return prepareGeneration.load(); }
     // The title strip's tag: " [control :7788]" (+ " · session"), " [control :7788 failed]",
