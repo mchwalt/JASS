@@ -458,17 +458,104 @@ namespace PresetIO
     // place (exotic paths still play, they just won't survive into other sessions' presets).
     //   · audio file       → Samples\<name>.<ext>            (12.1 behaviour, unchanged)
     //   · folder           → Samples\<folder>\ (audio + any .sfz, flat)
-    //   · .sfz             → Samples\<sfzname>\ (the .sfz + its referenced samples)
+    //   · .sfz             → Samples\<sfzname>\ (the .sfz + its referenced samples; a file that is
+    //                        not self-contained is written resolved - copySfzResolved, 12.9)
     // Copy an .sfz plus its referenced samples into `dest`, preserving the sfz's relative
     // paths. Paths escaping the sfz's tree (`..`, absolute, other drive) are skipped — that set
     // still plays from RAM this session, it just won't survive into future sessions.
+    // Story 12.9: an .sfz that is NOT self-contained - it includes other files, or its samples
+    // lie outside its own folder, which is how every big library is laid out - cannot be copied
+    // as it is: the copy would point at nothing. It is written RESOLVED instead: one region per
+    // mapped key with exactly the opcodes JASS reads, its samples beside it under samples/. The
+    // original's leading comment lines (the library's credit and licence) travel along.
+    inline bool sfzNeedsResolving(const juce::File& sfz, const std::vector<SampleMapping::Entry>& entries,
+                                  const SampleMapping::SfzReport& report)
+    {
+        if (report.usedInclude)
+            return true;
+        for (const auto& e : entries)
+        {
+            const auto rel = e.file.getRelativePathFrom(sfz.getParentDirectory());
+            if (rel.startsWith("..") || juce::File::isAbsolutePath(rel))
+                return true;
+        }
+        return false;
+    }
+
+    inline void copySfzResolved(const juce::File& sfz, const std::vector<SampleMapping::Entry>& entries,
+                                const juce::File& dest)
+    {
+        auto destSfz = dest.getChildFile(sfz.getFileName());
+        if (destSfz.existsAsFile())
+            return;   // installed before: the library keeps what it has
+        dest.createDirectory();
+        using E = SampleMapping::Entry;
+        juce::String text;
+        {
+            juce::StringArray head;
+            head.addLines(sfz.loadFileAsString());
+            for (const auto& l : head)
+            {
+                if (! l.trim().startsWith("//") && l.trim().isNotEmpty())
+                    break;
+                text << l << "\n";
+            }
+        }
+        text << "// Written by JASS from \"" << sfz.getFileName() << "\": includes and macros resolved, the opcodes JASS plays.\n\n";
+        std::map<juce::String, juce::String> placed;   // source path -> path below dest
+        juce::StringArray taken;
+        for (const auto& e : entries)
+        {
+            auto& rel = placed[e.file.getFullPathName()];
+            if (rel.isEmpty())
+            {
+                juce::String name = e.file.getFileName();
+                for (int n = 2; taken.contains(name, true); ++n)   // two folders, one file name
+                    name = e.file.getFileNameWithoutExtension() + " " + juce::String(n) + e.file.getFileExtension();
+                taken.add(name);
+                rel = "samples/" + name;
+                auto d = dest.getChildFile(rel);
+                d.getParentDirectory().createDirectory();
+                if (! d.existsAsFile())
+                    e.file.copyFileTo(d);
+            }
+            text << "<region> sample=" << rel
+                 << " lokey=" << e.loKey << " hikey=" << e.hiKey << " pitch_keycenter=" << e.rootKey
+                 << " lovel=" << e.loVel << " hivel=" << e.hiVel
+                 << " amp_veltrack=" << juce::String(e.veltrack, 1);
+            if (e.volumeDb != 0.0f)        text << " volume=" << juce::String(e.volumeDb, 2);
+            if (e.groupVolumeDb != 0.0f)   text << " group_volume=" << juce::String(e.groupVolumeDb, 2);
+            if (e.tuneCents != 0)          text << " tune=" << e.tuneCents;
+            if (e.transpose != 0)          text << " transpose=" << e.transpose;
+            if (e.offsetFrames > 0)        text << " offset=" << e.offsetFrames;
+            if (e.releaseSeconds > 0.0f)   text << " ampeg_release=" << juce::String(e.releaseSeconds, 3);
+            if (e.attackSeconds > 0.0f)    text << " ampeg_attack=" << juce::String(e.attackSeconds, 3);
+            if (e.velAttackSeconds != 0.0f) text << " ampeg_vel2attack=" << juce::String(e.velAttackSeconds, 3);
+            if (e.group != 0)              text << " group=" << e.group;
+            if (e.offBy != 0)              text << " off_by=" << e.offBy;
+            if (e.loopMode != E::LoopUnset)
+                text << " loop_mode=" << (e.loopMode == E::LoopOn ? "loop_continuous" : e.loopMode == E::LoopOneShot ? "one_shot" : "no_loop");
+            if (e.loopStart >= 0)          text << " loop_start=" << e.loopStart;
+            if (e.loopEnd >= 0)            text << " loop_end=" << e.loopEnd;
+            text << "\n";
+        }
+        destSfz.replaceWithText(text, false, false, "\n");
+    }
+
     inline void copySfzPortable(const juce::File& sfz, const juce::File& dest)
     {
+        SampleMapping::SfzReport report;
+        const auto entries = SampleMapping::entriesFromSfz(sfz, &report);
+        if (sfzNeedsResolving(sfz, entries, report))
+        {
+            copySfzResolved(sfz, entries, dest);
+            return;
+        }
         dest.createDirectory();
         auto destSfz = dest.getChildFile(sfz.getFileName());
         if (! destSfz.existsAsFile())
             sfz.copyFileTo(destSfz);
-        for (const auto& e : SampleMapping::entriesFromSfz(sfz))
+        for (const auto& e : entries)
         {
             auto rel = e.file.getRelativePathFrom(sfz.getParentDirectory());
             if (rel.startsWith("..") || juce::File::isAbsolutePath(rel)) continue;

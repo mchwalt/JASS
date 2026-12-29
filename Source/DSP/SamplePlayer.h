@@ -35,7 +35,11 @@ JUCE_END_IGNORE_WARNINGS_MSVC
 class SamplePlayer
 {
 public:
-    enum class Mode { OneShot = 0, Loop, Reverse, RevLoop };
+    // Sustain (Story 12.9): the note starts at the recording's beginning and then repeats the
+    // recording's OWN loop for as long as the voice lives - the way a sampled instrument holds a
+    // tone. Not the shared clock of Loop / Rev-Loop (that one repeats START..END in step with the
+    // other notes), and START / END have no say. A zone without a loop plays as One-Shot.
+    enum class Mode { OneShot = 0, Loop, Reverse, RevLoop, Sustain };
     struct Out { float l, r; };   // stereo pair; mono zones deliver l == r
 
     void setSampleRate(double sr)
@@ -168,9 +172,17 @@ public:
         if (mode == Mode::Loop)         pos = startSample() + syncPhase * (endSample() - startSample());
         else if (mode == Mode::RevLoop) pos = endSample()   - syncPhase * (endSample() - startSample());
         else                            pos = rev ? endSample() : startSample();
+        if (sustaining()) pos = 0.0;   // 12.9: the recording's own attack, whatever START says
         active   = true;
         released = false;   // 12.4: a retrigger re-arms the gate; the old ramp state is void
         relGain  = 1.0f;
+        // 12.9 the zone's fade-in: ampeg_attack plus what the velocity adds (a library usually
+        // writes the negative, so a hard note starts at once and a soft one swells).
+        {
+            const double atk = (double) zone->attackSeconds + (double) zone->velAttackSeconds * (lastVel / 127.0);
+            atkGain = atk > 0.0005 ? 0.0f : 1.0f;
+            atkInc  = atk > 0.0005 ? (float) (1.0 / (atk * hostSampleRate)) : 0.0f;
+        }
         if (stretchMode)
         {
             // Pre-roll the engine at note-on (outputSeek): without this the first ~60 ms of
@@ -298,13 +310,15 @@ public:
         if (!enabled || zone == nullptr || (!active && !(stretchMode && drainRemaining > 0)))
             return { 0.0f, 0.0f };
 
-        const double s0 = startSample();
-        const double s1 = endSample();
+        const bool sus = sustaining();
+        const double s0 = sus ? 0.0 : startSample();
+        const double s1 = sus ? (double) (zone->getLength() - 1) : endSample();
         const double len = s1 - s0;
         if (len < 4.0) { active = false; return { 0.0f, 0.0f }; }
 
         // 12.4: release ramp · 12.5: zone volume + velocity tracking — all ride in the gain
-        const float g = (float) level * noteGain * relGain;
+        const float g = (float) level * noteGain * relGain * atkGain;
+        if (atkGain < 1.0f) atkGain = std::min(1.0f, atkGain + atkInc);   // 12.9 fade-in, per output sample
         if (stretchMode)
         {
             if (outRead >= kChunk)
@@ -328,8 +342,8 @@ public:
         const bool looping = (mode == Mode::Loop    || mode == Mode::RevLoop);
         const bool stereo  = zone->isStereo();
 
-        float outL = readXf(pos, 0, s0, s1, len, rev, looping);
-        float outR = stereo ? readXf(pos, 1, s0, s1, len, rev, looping) : outL;
+        float outL = sus ? readLoop(zone, pos, 0) : readXf(pos, 0, s0, s1, len, rev, looping);
+        float outR = ! stereo ? outL : sus ? readLoop(zone, pos, 1) : readXf(pos, 1, s0, s1, len, rev, looping);
 
         if (dkRemain > 0)   // blend ~6 ms of the pre-retrigger material over the new attack
         {
@@ -345,7 +359,8 @@ public:
         const double step = rate * speed * bend;   // SPEED rides on top of the key-derived rate, live; so does the bend (22.2)
         pos += rev ? -step : step;
 
-        if (!rev && pos >= s1)      { if (looping) pos -= len; else active = false; }
+        if (sus)                    wrapSustain();
+        else if (!rev && pos >= s1) { if (looping) pos -= len; else active = false; }
         else if (rev && pos <  s0)  { if (looping) pos += len; else active = false; }
 
         advanceRelease();
@@ -362,6 +377,21 @@ private:
     // Shared across all voices (and plugin instances — they also share the CPU): the per-block
     // budget of full note-on pre-rolls. Reset by the processor each block (resetSeekBudget).
     static inline std::atomic<int> seekBudget { kMaxSeeksPerBlock };
+
+    // 12.9: is this note riding its zone's own loop? (MODE Sustain and the zone has one.)
+    bool sustaining() const { return mode == Mode::Sustain && zone != nullptr && zone->hasLoop(); }
+
+    // Past the loop's end: back by whole loop lengths. No crossfade - a library's loop is cut to
+    // join by itself, and blending it against material one loop earlier would smear it.
+    void wrapSustain()
+    {
+        const double le = (double) zone->loopEnd;
+        if (pos >= le)
+        {
+            const double ll = (double) (zone->loopEnd - zone->loopStart);
+            pos -= ll * std::floor((pos - le) / ll + 1.0);
+        }
+    }
 
     double startSample() const { return regionStart * (double) (zone->getLength() - 1); }
     double endSample() const   { return regionEnd   * (double) (zone->getLength() - 1); }
@@ -423,8 +453,9 @@ private:
     // zeros are fed until the engine's latency has drained, so the shifted tail is not cut.
     void fillInput(float* L, float* R, int n)
     {
-        const double s0 = startSample();
-        const double s1 = endSample();
+        const bool sus = sustaining();
+        const double s0 = sus ? 0.0 : startSample();
+        const double s1 = sus ? (double) (zone->getLength() - 1) : endSample();
         const double len = s1 - s0;
         const bool rev     = (mode == Mode::Reverse || mode == Mode::RevLoop);
         const bool looping = (mode == Mode::Loop    || mode == Mode::RevLoop);
@@ -438,10 +469,11 @@ private:
                 L[k] = R[k] = 0.0f;   // drain the engine's pipeline with silence
                 continue;             // (budget is debited per OUTPUT sample in nextSample)
             }
-            const float l = readXf(pos, 0, s0, s1, len, rev, looping);
+            const float l = sus ? readLoop(zone, pos, 0) : readXf(pos, 0, s0, s1, len, rev, looping);
             L[k] = l;
-            R[k] = stereo ? readXf(pos, 1, s0, s1, len, rev, looping) : l;
+            R[k] = ! stereo ? l : sus ? readLoop(zone, pos, 1) : readXf(pos, 1, s0, s1, len, rev, looping);
             pos += rev ? -step : step;
+            if (sus) { wrapSustain(); continue; }   // 12.9: the held note never ends by itself
             // Input ended (one-shot): grant the full pipeline depth as an OUTPUT budget so the
             // shifted tail — including anything pre-rolled at note-on — drains completely.
             if (!rev && pos >= s1)      { if (looping) pos -= len; else { active = false; drainRemaining = stretch.inputLatency() + stretch.outputLatency(); } }
@@ -472,6 +504,29 @@ private:
         const float x0  = d[i];
         const float x1  = d[std::min(i + 1, n - 1)];
         const float x2  = d[std::min(i + 2, n - 1)];
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * f + c2) * f + c1) * f + x0;
+    }
+
+    // 12.9: the Hermite read inside a sustain loop - the two samples AFTER the position come
+    // from the loop's start once the position is at its end, so the join is read as the
+    // continuous wave it is. (The one before needs no care: a loop cut to join has
+    // data[loopStart - 1] ~ data[loopEnd - 1].)
+    static float readLoop(const SampleZone* z, double p, int ch)
+    {
+        const int n  = z->getLength();
+        const int le = z->loopEnd, ll = z->loopEnd - z->loopStart;
+        const float* d = z->getData(ch);
+        p = std::clamp(p, 0.0, (double) (n - 1));
+        const int i = (int) p;
+        const float f = (float) (p - i);
+        auto at = [d, le, ll, n] (int k) { return d[std::clamp(k >= le ? k - ll : k, 0, n - 1)]; };
+        const float xm1 = d[std::max(i - 1, 0)];
+        const float x0  = d[i];
+        const float x1  = at(i + 1);
+        const float x2  = at(i + 2);
         const float c1 = 0.5f * (x1 - xm1);
         const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
         const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
@@ -514,6 +569,8 @@ private:
     bool   released = false;              // note-off received, ramp running
     float  relGain  = 1.0f;               // current ramp gain (1 → 0)
     float  relCoef  = 1.0f;               // per-sample decay factor (set at gateOff)
+    float  atkGain  = 1.0f;               // 12.9 fade-in gain (0 → 1), 1 when the zone has no attack
+    float  atkInc   = 0.0f;               // ... and its step per output sample
 
     // ---- retrigger declick (user report 2026-08-04) ----
     const SampleZone* dkZone = nullptr;   // old material continuing under the new attack (tape)

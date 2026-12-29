@@ -12,6 +12,30 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Added
 
+- **SAMPLER holds a note: MODE Sustain, and the .sfz files libraries really write (Story 12.9).**
+  MODE has a fifth entry, **Sustain**: the recording plays from its beginning, then its own loop
+  repeats for as long as the key is down, and the note fades with REL. Picking a set that brings
+  loops sets it; START and END are dimmed there. The reader now follows `#include`, takes `#define`
+  in order, keeps `<global>` / `<master>` / `<group>` apart as three levels, and reads
+  `loop_start` / `loop_end` / `loop_mode` (or the loop inside the WAV when the .sfz says nothing),
+  `ampeg_attack` / `ampeg_vel2attack` and `transpose`. LOAD of a
+  file that is not self-contained installs a resolved copy with its samples beside it.
+  *Why:* a sampled instrument holds a tone by repeating a short stretch from the middle of a
+  five-second recording - without it every brass, string and choir note simply ended. And the free
+  orchestra libraries are written as small files that include others and point at a shared sample
+  folder; JASS read such a file as 'no mappable samples', so each instrument had to be converted by
+  a script first. *Why a MODE of its own:* 'One-Shot' means 'once', and 'Loop' already means
+  something else - START..END repeated in step with the other notes. A holding sound under either
+  name would have lied. Loop, Reverse and Rev-Loop play a set with loops exactly as before, PERC
+  never loops, and a single file or a folder set never loops by itself.
+  *Not played, and `JASS_Render --check-set` now says so per file:* the set's own filter (soft notes
+  stay bright), vibrato / tremolo, controller blends, release and legato samples, alternating takes
+  (the first always sounds), layers on one key (the first wins), the file's balance between its
+  groups (`group_volume` - applying it would rebalance the installed drum kit, a decision for the ear). Notes a library marks to ring out to
+  their end still stop at note-off with REL - that and the alternating takes are the next story.
+  *For DAW users:* MODE now has five positions, so an automation lane drawn on MODE lands one
+  position off for Reverse and Rev-Loop; presets and projects store the entry itself and load as before.
+
 - **A long list is searched by typing.** A list of more than 12 entries (SAMPLER **SET**, PERC **KIT**,
   the MOD MATRIX sources ...) opens with a text line on top: letters narrow it to the entries that
   *contain* them, anywhere in the name; **Up / Down** and **Enter** pick; **Esc** clears the text and a

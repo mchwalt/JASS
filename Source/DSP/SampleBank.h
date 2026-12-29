@@ -55,7 +55,13 @@ struct SampleZone
     // when it starts. 0 = none on either side, which is every zone in the sets we ship except a
     // drum kit's hi-hats. A closed hat carries both (group=1 off_by=1) — hats choke each other.
     int group = 0, offBy = 0;
+    // 12.9 the recording's own sustain loop, in frames of `data` (offset= already taken off):
+    // [loopStart, loopEnd) repeats while a note is held in MODE Sustain. loopEnd == 0 ⇒ no loop.
+    int   loopStart = 0, loopEnd = 0;
+    float attackSeconds    = 0.0f;   // sfz ampeg_attack — fade-in at note-on
+    float velAttackSeconds = 0.0f;   // sfz ampeg_vel2attack — added at full velocity (mostly negative)
 
+    bool   hasLoop() const             { return loopEnd - loopStart >= 4; }
     bool   isStereo() const            { return ! data[1].empty(); }
     const float* getData (int ch) const { return data[isStereo() && ch != 0 ? 1 : 0].data(); }
     int    getLength() const           { return (int) data[0].size(); }
@@ -103,6 +109,14 @@ public:
         }
         return best;
     }
+    // 12.9: does any zone bring a sustain loop? Then a pick sets MODE Sustain and START / END
+    // have nothing to say in that mode (the loop is the recording's, not the player's).
+    bool hasLoops() const
+    {
+        for (const auto& z : zones)
+            if (z.hasLoop()) return true;
+        return false;
+    }
     bool isStereo() const               // any-zone stereo: drives the L/R pan-slot spread
     {
         for (const auto& z : zones)
@@ -148,7 +162,10 @@ public:
 
     // Load one WAV/AIFF whole (first two channels) as a zone. Empty vectors on unreadable /
     // zero-length / over-cap files (no silent truncation).
-    static bool loadZone (const juce::File& file, SampleZone& out)
+    // `wavLoop` (12.9): the first loop of a WAV 'smpl' chunk as [start, last] frames, {-1,-1}
+    // without one. Only an .sfz set acts on it - a single file or a folder set never loops by
+    // itself (MODE Loop is the player's own tool for that).
+    static bool loadZone (const juce::File& file, SampleZone& out, std::pair<int, int>* wavLoop = nullptr)
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -166,6 +183,14 @@ public:
             || bytes > (juce::int64) kMaxSampleStoreBytes)
             return false;
 
+        if (wavLoop != nullptr)
+        {
+            const auto& meta = reader->metadataValues;
+            *wavLoop = { -1, -1 };
+            if (meta.getValue ("NumSampleLoops", "0").getIntValue() > 0
+                && meta.containsKey ("Loop0Start") && meta.containsKey ("Loop0End"))
+                *wavLoop = { meta["Loop0Start"].getIntValue(), meta["Loop0End"].getIntValue() };
+        }
         const int total = (int) reader->lengthInSamples;
         const int nCh   = juce::jmax (1, (int) reader->numChannels);
         juce::AudioBuffer<float> buf (nCh, total);
@@ -217,19 +242,44 @@ public:
                 return nullptr;
             }
             SampleZone z;
-            if (! loadZone (e.file, z))
+            std::pair<int, int> wavLoop { -1, -1 };
+            if (! loadZone (e.file, z, &wavLoop))
             {   // one bad/over-cap file rejects the set — no truncation surprises
                 error = "\"" + e.file.getFileName() + "\" is missing, unreadable, or longer than 60 s"
                       + (e.file.existsAsFile() ? juce::String() : juce::String(" (not found at "
                             + e.file.getFullPathName() + ")"));
                 return nullptr;
             }
+            // 12.9 the sustain loop, in FILE frames first: the .sfz says it (loop_mode on, points
+            // from the opcodes or else from the WAV), or the .sfz says nothing and the WAV brings
+            // one - that is how the players read it, and how string and horn sections are written.
+            int loopFirst = -1, loopLast = -1;
+            const bool sfzLoops = e.loopMode == SampleMapping::Entry::LoopOn;
+            const bool wavLoops = e.loopMode == SampleMapping::Entry::LoopUnset && e.wavLoopAllowed;
+            if (sfzLoops || wavLoops)
+            {
+                loopFirst = (sfzLoops && e.loopStart >= 0) ? e.loopStart : wavLoop.first;
+                loopLast  = (sfzLoops && e.loopEnd   >= 0) ? e.loopEnd   : wavLoop.second;
+                if (sfzLoops && loopFirst < 0 && loopLast >= 0) loopFirst = 0;
+            }
             // sfz offset=: drop pre-attack frames the library wants skipped (applied at load
-            // time so playback code stays offset-free).
+            // time so playback code stays offset-free). The loop points move with it.
+            int offsetTaken = 0;
             if (e.offsetFrames > 0 && e.offsetFrames < z.getLength() - 4)
+            {
+                offsetTaken = e.offsetFrames;
                 for (auto& chan : z.data)
                     if (! chan.empty())
                         chan.erase (chan.begin(), chan.begin() + e.offsetFrames);
+            }
+            if (loopFirst >= 0 && loopLast >= 0)
+            {
+                z.loopStart = juce::jlimit (0, z.getLength(), loopFirst - offsetTaken);
+                z.loopEnd   = juce::jlimit (0, z.getLength(), loopLast + 1 - offsetTaken);
+                if (! z.hasLoop()) z.loopStart = z.loopEnd = 0;
+            }
+            z.attackSeconds    = e.attackSeconds;
+            z.velAttackSeconds = e.velAttackSeconds;
             z.name    = e.file.getFileNameWithoutExtension();   // 16.1: "Kick", for PERC's NOTE read-out
             z.rootKey = e.rootKey;
             z.loKey   = e.loKey;
@@ -239,7 +289,7 @@ public:
             z.hiVel   = e.hiVel;
             z.veltrack  = juce::jlimit (0.0f, 100.0f, e.veltrack) / 100.0f;
             z.gainLin   = juce::Decibels::decibelsToGain (e.volumeDb);
-            z.tuneRatio = std::pow (2.0, e.tuneCents / 1200.0);
+            z.tuneRatio = std::pow (2.0, (e.tuneCents + 100 * e.transpose) / 1200.0);
             z.group     = e.group;
             z.offBy     = e.offBy;
             totalSeconds += (double) z.getLength() / z.fileSampleRate;
@@ -371,8 +421,10 @@ public:
         }
         if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
-        auto set = SampleSet::loadFromEntries (sfzFile.getFileNameWithoutExtension(),
-                                               SampleMapping::entriesFromSfz (sfzFile), err, shouldAbort);
+        SampleMapping::SfzReport report;
+        const auto entries = SampleMapping::entriesFromSfz (sfzFile, &report);
+        if (report.error.isNotEmpty()) { if (error) *error = report.error; return -1; }
+        auto set = SampleSet::loadFromEntries (sfzFile.getFileNameWithoutExtension(), entries, err, shouldAbort);
         if (set == nullptr) { if (error) *error = err; return -1; }
         return append (std::move (set), error);
     }

@@ -45,7 +45,9 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
         const auto* s = SampleBankStore::instance().getSet (setIdx);
         if (s == nullptr || ! s->isMapped()) return;
 
-        if (auto* pm = apvts->getParameter (modeId))    pm->setValueNotifyingHost (pm->convertTo0to1 (0.0f));   // One-Shot
+        // One-Shot - or Sustain (12.9) when the set brings loops: its notes are meant to be held.
+        if (auto* pm = apvts->getParameter (modeId))
+            pm->setValueNotifyingHost (pm->convertTo0to1 (s->hasLoops() ? (float) (int) SamplePlayer::Mode::Sustain : 0.0f));
         if (auto* ps = apvts->getParameter (stretchId)) ps->setValueNotifyingHost (0.0f);                        // STRETCH off
         if (auto* pr = apvts->getParameter (relId))
             if (pr->getValue() <= 0.0f)
@@ -112,6 +114,15 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
         };
         rel->fromDisplay = [] (double shown, double) { return shown; };
     }
+    // 12.9: in MODE Sustain a looped set plays its recordings from their start and repeats their
+    // own loops - START and END have no say there, and say so by greying.
+    for (const char* id : { P::samplerStart, P::samplerEnd })
+        if (auto* k = bindTools::knob (d, host.id (id)))
+            k->activeWhen = [currentSet, modeRaw = apvts->getRawParameterValue (host.id (P::samplerMode))]
+            {
+                const auto* s = currentSet();
+                return ! ((int) modeRaw->load() == (int) SamplePlayer::Mode::Sustain && s != nullptr && s->hasLoops());
+            };
     if (auto* root = bindTools::knob (d, host.id (P::samplerRoot)))
     {
         root->activeWhen       = [currentSet] { const auto* s = currentSet(); return s == nullptr || ! s->isMapped(); };

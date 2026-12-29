@@ -289,7 +289,7 @@ namespace Parameters
         constexpr const char* samplerRoot  = "samplerRoot";    // MIDI key at original speed
         constexpr const char* samplerStart = "samplerStart";
         constexpr const char* samplerEnd   = "samplerEnd";
-        constexpr const char* samplerMode  = "samplerMode";    // One-Shot / Loop / Reverse / Rev-Loop
+        constexpr const char* samplerMode  = "samplerMode";    // One-Shot / Loop / Reverse / Rev-Loop / Sustain (12.9, appended)
         constexpr const char* samplerLevel = "samplerLevel";
         constexpr const char* samplerPan   = "samplerPan";
         constexpr const char* samplerSpeed = "samplerSpeed";   // playback-rate multiplier (tape-style)

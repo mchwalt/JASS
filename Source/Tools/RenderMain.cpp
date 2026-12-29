@@ -5242,6 +5242,270 @@ namespace
 
     // Story 7.9: one fixed scale - the installation's, never the rack's.
     // Story 12.8, part 2: a set that is not there is said, not swallowed.
+    // ── Story 12.9: a held note holds ──
+    void sustainLoopChecks()
+    {
+        using namespace Parameters;
+        using E = SampleMapping::Entry;
+        std::cout << "A held note holds: the set's own loops, #include, the fade-in, MODE Sustain (Story 12.9)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-9");
+        tmp.deleteRecursively();
+        const int kLen = 44100;                       // 1 s; the sine has a period of exactly 100 frames
+        const float kStep = 0.8f * juce::MathConstants<float>::twoPi / 100.0f;   // the sine's own largest step
+        auto writeWav = [kLen] (const juce::File& f, int loopFirst = -1, int loopLast = -1)
+        {
+            f.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> buf (1, kLen);
+            for (int i = 0; i < kLen; ++i)
+                buf.setSample (0, i, 0.8f * std::sin (juce::MathConstants<float>::twoPi * (float) (i % 100) / 100.0f));
+            juce::StringPairArray meta;
+            if (loopFirst >= 0)
+            {
+                meta.set ("NumSampleLoops", "1");
+                meta.set ("Loop0Start", juce::String (loopFirst));
+                meta.set ("Loop0End", juce::String (loopLast));
+                meta.set ("Loop0Type", "0"); meta.set ("Loop0Identifier", "0");
+                meta.set ("Loop0Fraction", "0"); meta.set ("Loop0PlayCount", "0");
+                meta.set ("MidiUnityNote", "60"); meta.set ("Manufacturer", "0"); meta.set ("Product", "0");
+                meta.set ("SamplePeriod", "22675"); meta.set ("MidiPitchFraction", "0"); meta.set ("SmpteFormat", "0");
+                meta.set ("SmpteOffset", "0"); meta.set ("SamplerData", "0");
+            }
+            juce::WavAudioFormat fmt;
+            if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 24, meta, 0)))
+                { out.release(); w->writeFromAudioSampleBuffer (buf, 0, kLen); }
+        };
+        auto sfz = [&tmp] (const juce::String& rel, const juce::String& text)
+        {
+            const auto f = tmp.getChildFile (rel);
+            f.getParentDirectory().createDirectory();
+            f.replaceWithText (text, false, false, "\n");
+            return f;
+        };
+        auto loadSet = [] (const juce::File& f, SampleMapping::SfzReport* rep = nullptr)
+        {
+            juce::String err;
+            return SampleSet::loadFromEntries (f.getFileNameWithoutExtension(), SampleMapping::entriesFromSfz (f, rep), err);
+        };
+        // One note of `seconds`, key released after `held` seconds; the samples of the left channel.
+        auto play = [] (const SampleSet* set, SamplePlayer::Mode mode, double seconds, double held = 1.0e9,
+                        bool stretch = false, double ratio = 1.0, int vel = 127)
+        {
+            auto player = std::make_unique<SamplePlayer>();
+            player->setSampleRate (44100.0);
+            player->setEnabled (true);
+            player->setLevel (1.0);
+            player->setMode (mode);
+            player->setStretchMode (stretch);
+            player->setReleaseFallback (0.3);
+            player->setSource (set);
+            SamplePlayer::resetSeekBudget();
+            player->trigger (ratio, 60, vel);
+            std::vector<float> out ((size_t) (seconds * 44100.0));
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                if ((double) i == std::floor (held * 44100.0)) player->gateOff();
+                out[i] = player->nextSample().l;
+            }
+            return out;
+        };
+        auto peakIn = [] (const std::vector<float>& v, double from, double to)
+        {
+            float top = 0.0f;
+            for (size_t i = (size_t) (from * 44100.0); i < std::min (v.size(), (size_t) (to * 44100.0)); ++i) top = std::max (top, std::abs (v[i]));
+            return top;
+        };
+        auto maxStep = [] (const std::vector<float>& v)
+        {
+            float top = 0.0f;
+            for (size_t i = 1; i < v.size(); ++i) top = std::max (top, std::abs (v[i] - v[i - 1]));
+            return top;
+        };
+
+        writeWav (tmp.getChildFile ("sine.wav"));
+        writeWav (tmp.getChildFile ("looped.wav"), 10000, 19999);
+
+        // 1. the loop the .sfz writes
+        const auto looped = loadSet (sfz ("opcodes.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"));
+        const auto plain  = loadSet (sfz ("plain.sfz",   "<region> sample=sine.wav key=60 amp_veltrack=0\n"));
+        const bool loaded = looped != nullptr && plain != nullptr;
+        expect (loaded && looped->hasLoops() && ! plain->hasLoops() && looped->zoneFor (60)->loopStart == 10000 && looped->zoneFor (60)->loopEnd == 20000,
+                "loop_mode / loop_start / loop_end of an .sfz become the zone's loop (the last frame is part of it)");
+        if (! loaded) { tmp.deleteRecursively(); return; }
+        {
+            const auto held = play (looped.get(), SamplePlayer::Mode::Sustain, 12.0);
+            const float last = peakIn (held, 11.0, 12.0), step = maxStep (held);
+            expect (last > 0.7f && step <= kStep * 1.02f,
+                    ("MODE Sustain: a note held 12 s over a 1 s recording still sounds in its last second (peak " + juce::String (last, 2)
+                     + ") and the loop joins without a step (largest " + juce::String (step, 4) + ", the sine's own " + juce::String (kStep, 4) + ")").toRawUTF8());
+            const auto up = play (looped.get(), SamplePlayer::Mode::Sustain, 6.0, 1.0e9, false, 1.4983);
+            expect (peakIn (up, 5.0, 6.0) > 0.7f && maxStep (up) <= kStep * 1.4983f * 1.05f,
+                    ("... and a fifth higher, where the read falls between the frames (largest step " + juce::String (maxStep (up), 4) + ")").toRawUTF8());
+            const auto once = play (looped.get(), SamplePlayer::Mode::OneShot, 3.0);
+            const auto noLoop = play (plain.get(), SamplePlayer::Mode::Sustain, 3.0);
+            expect (peakIn (once, 1.5, 3.0) == 0.0f && peakIn (noLoop, 1.5, 3.0) == 0.0f && peakIn (noLoop, 0.0, 0.9) > 0.7f,
+                    "MODE One-Shot plays the looped recording once; MODE Sustain plays a recording without a loop once");
+            const auto a = play (looped.get(), SamplePlayer::Mode::Loop, 3.0), b = play (plain.get(), SamplePlayer::Mode::Loop, 3.0);
+            const auto ra = play (looped.get(), SamplePlayer::Mode::RevLoop, 3.0), rb = play (plain.get(), SamplePlayer::Mode::RevLoop, 3.0);
+            expect (a == b && ra == rb, "MODE Loop and Rev-Loop on a set with loops play exactly what they play without them");
+            const auto rel = play (looped.get(), SamplePlayer::Mode::Sustain, 6.0, 3.0);
+            expect (peakIn (rel, 2.0, 3.0) > 0.7f && peakIn (rel, 3.0, 3.05) > 0.3f && peakIn (rel, 5.5, 6.0) == 0.0f,
+                    "a held note rings through the release (the zone's or REL's) and then ends");
+            const auto st = play (looped.get(), SamplePlayer::Mode::Sustain, 12.0, 1.0e9, true);
+            expect (peakIn (st, 11.0, 12.0) > 0.5f, ("STRETCH on: the held note holds as well (last second peak " + juce::String (peakIn (st, 11.0, 12.0), 2) + ")").toRawUTF8());
+        }
+
+        // 2. the loop the WAV carries, and who may use it
+        {
+            const auto fromWav = loadSet (sfz ("wavloop.sfz", "<region> sample=looped.wav key=60\n"));
+            const auto oneShot = loadSet (sfz ("wavoneshot.sfz", "<region> sample=looped.wav key=60 loop_mode=one_shot\n"));
+            const auto noLoop  = loadSet (sfz ("wavnoloop.sfz", "<region> sample=looped.wav key=60 loop_mode=no_loop\n"));
+            const auto single  = SampleSet::loadFromFile (tmp.getChildFile ("looped.wav"));
+            writeWav (tmp.getChildFile ("folder").getChildFile ("tone_C4.wav"), 10000, 19999);
+            juce::String err;
+            const auto folder = SampleSet::loadFromEntries ("folder", SampleMapping::entriesFromFolder (tmp.getChildFile ("folder")), err);
+            const bool wav = fromWav != nullptr && fromWav->zoneFor (60)->loopStart == 10000 && fromWav->zoneFor (60)->loopEnd == 20000;
+            expect (wav, "an .sfz that says nothing about looping takes the loop its WAV carries ('smpl' chunk)");
+            expect (oneShot != nullptr && noLoop != nullptr && single != nullptr && folder != nullptr
+                    && ! oneShot->hasLoops() && ! noLoop->hasLoops() && ! single->hasLoops() && ! folder->hasLoops(),
+                    "loop_mode=one_shot / no_loop switch the WAV's loop off; a single file and a folder set never loop by themselves");
+        }
+
+        // 3. #include, macros in order, three header levels
+        {
+            sfz ("inc/part.sfz", "<region> sample=sine.wav key=$K\n#include \"inc/deep.sfz\"\n");
+            sfz ("inc/deep.sfz", "<region> sample=sine.wav key=$K lovel=1 hivel=20 transpose=-1\n<region> sample=sine.wav key=70\n");
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (sfz ("main.sfz", "// credit line\n#define $K 60\n#include \"inc/part.sfz\"\n#define $K 62\n#include \"inc/part.sfz\"\n"), &rep);
+            juce::String keys;
+            for (const auto& e : es) keys << e.loKey << " ";
+            expect (rep.error.isEmpty() && rep.usedInclude && keys == "60 70 62 " && rep.layered == 3,
+                    ("#include is read, nested, and a macro set again between two includes counts from there (keys " + keys + "; " + juce::String (rep.layered) + " regions behind an earlier one)").toRawUTF8());
+            SampleMapping::SfzReport loop, gone;
+            sfz ("self.sfz", "#include \"self.sfz\"\n");
+            SampleMapping::entriesFromSfz (tmp.getChildFile ("self.sfz"), &loop);
+            SampleMapping::entriesFromSfz (sfz ("gone.sfz", "#include \"inc/not-there.sfz\"\n"), &gone);
+            juce::String storeErr;
+            const int idx = SampleBankStore::instance().loadSfz (tmp.getChildFile ("self.sfz"), &storeErr);
+            expect (loop.error.contains ("self.sfz") && gone.error.contains ("not-there.sfz") && idx < 0 && storeErr.contains ("self.sfz"),
+                    ("a file that includes itself, or one that is not there, is rejected by name ('" + loop.error + "' / '" + gone.error + "')").toRawUTF8());
+
+            const auto lv = SampleMapping::entriesFromSfz (sfz ("levels.sfz",
+                "<global> ampeg_release=1.5 global_volume=-1\n<master> master_volume=-2 amp_veltrack=30\n<group> group_volume=-3 volume=-4\n<region> sample=sine.wav key=60\n"
+                "<group>\n<region> sample=sine.wav key=61\n<master>\n<region> sample=sine.wav key=62 transpose=-1 tune=10\n"));
+            const bool levels = lv.size() == 3
+                && lv[0].volumeDb == -4.0f && std::abs (lv[0].groupVolumeDb + 6.0f) < 0.01f && lv[0].veltrack == 30.0f && lv[0].releaseSeconds == 1.5f
+                && lv[1].volumeDb == 0.0f  && std::abs (lv[1].groupVolumeDb + 3.0f) < 0.01f && lv[1].veltrack == 30.0f && lv[1].releaseSeconds == 1.5f
+                && lv[2].volumeDb == 0.0f  && std::abs (lv[2].groupVolumeDb + 1.0f) < 0.01f && lv[2].veltrack == 100.0f && lv[2].releaseSeconds == 1.5f
+                && lv[2].transpose == -1 && lv[2].tuneCents == 10;
+            expect (levels, "<global>, <master> and <group> are three levels: a <group> ends the group before it, not what <master> and <global> said (group_volume is carried, not applied)");
+        }
+
+        // 4. what is not a note of its own is left out and counted
+        {
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (sfz ("skip.sfz",
+                "<region> sample=sine.wav key=60 cutoff=120 fil_veltrack=11000 pan=20\n<region> sample=sine.wav key=61 trigger=release\n"
+                "<region> sample=sine.wav key=62 trigger=release_key\n<region> sample=sine.wav key=63 trigger=legato\n"
+                "<group> seq_length=2 seq_position=2\n<region> sample=sine.wav key=64\n<group> seq_length=2 seq_position=1 trigger=first\n<region> sample=sine.wav key=64\n"), &rep);
+            expect (es.size() == 2 && es[1].loKey == 64 && rep.skippedTrigger == 3 && rep.skippedRoundRobin == 1 && rep.lines().size() == 4,
+                    ("release, legato and later round-robin regions are not mapped, and the report says what is not played (" + rep.lines().joinIntoString (" | ") + ")").toRawUTF8());
+        }
+
+        // 5. offset moves the loop with it; the fade-in
+        {
+            const auto off = loadSet (sfz ("offset.sfz", "<region> sample=sine.wav key=60 offset=5000 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"));
+            const auto* z = off != nullptr ? off->zoneFor (60) : nullptr;
+            expect (z != nullptr && z->getLength() == kLen - 5000 && z->loopStart == 5000 && z->loopEnd == 15000,
+                    "offset= skips the start of the file and the loop points move with it");
+            const auto fade = loadSet (sfz ("fade.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 ampeg_attack=0.5 ampeg_vel2attack=-0.5\n"));
+            if (fade != nullptr)
+            {
+                const auto soft = play (fade.get(), SamplePlayer::Mode::OneShot, 0.9, 1.0e9, false, 1.0, 1);
+                const auto hard = play (fade.get(), SamplePlayer::Mode::OneShot, 0.9, 1.0e9, false, 1.0, 127);
+                const float mid = peakIn (soft, 0.24, 0.25), full = peakIn (soft, 0.6, 0.7), first = peakIn (hard, 0.0, 0.005);
+                expect (std::abs (mid / 0.8f - 0.5f) < 0.03f && full > 0.79f && first > 0.75f && peakIn (soft, 0.0, 0.005) < 0.02f,
+                        ("ampeg_attack fades a soft note in (" + juce::String (mid / 0.8f, 2) + " of the level after half the time), ampeg_vel2attack lets a hard one start at once (" + juce::String (first, 2) + ")").toRawUTF8());
+            }
+            else
+                expect (false, "the set with a fade-in loads");
+        }
+
+        // 6. LOAD of a library file: a copy that stands on its own
+        {
+            writeWav (tmp.getChildFile ("lib/Samples/Horns/horn.wav"), 10000, 19999);
+            writeWav (tmp.getChildFile ("lib/Samples/Trumpets/horn.wav"));
+            sfz ("lib/Brass/includes/horns.sfz", "<region> sample=../Samples/Horns/horn.wav lokey=0 hikey=65 pitch_keycenter=60 ampeg_attack=0.2\n");
+            const auto src = sfz ("lib/Brass/Library Horns.sfz",
+                "// Library Horns - Creative Commons, the library's credit\n// second credit line\n\n<group> ampeg_release=0.9\n#include \"includes/horns.sfz\"\n"
+                "<region> sample=../Samples/Trumpets/horn.wav lokey=66 hikey=127 pitch_keycenter=72 loop_mode=loop_continuous loop_start=100 loop_end=1099 offset=50\n");
+            const auto dest = tmp.getChildFile ("installed").getChildFile ("Library Horns");
+            PresetIO::copySfzPortable (src, dest);
+            const auto copy = dest.getChildFile ("Library Horns.sfz");
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (copy, &rep);
+            bool inside = es.size() == 2;
+            for (const auto& e : es) inside = inside && e.file.existsAsFile() && e.file.isAChildOf (dest);
+            const auto set = loadSet (copy);
+            const bool same = inside && ! rep.usedInclude && es[0].file != es[1].file && es[0].hiKey == 65 && es[0].attackSeconds == 0.2f && es[0].releaseSeconds == 0.9f
+                && es[1].rootKey == 72 && es[1].loopStart == 100 && es[1].loopEnd == 1099 && es[1].offsetFrames == 50 && es[1].loopMode == E::LoopOn
+                && set != nullptr && set->zoneFor (60)->hasLoop() && set->zoneFor (80)->loopStart == 50;
+            expect (same && copy.loadFileAsString().startsWith ("// Library Horns - Creative Commons"),
+                    "an .sfz with #include and samples outside its folder is installed resolved: the copy needs nothing outside its folder, maps the same keys and loops, and keeps the credit lines");
+            const auto own = sfz ("own/Own Set.sfz", "<region> sample=tone.wav key=60 some_future_opcode=1\n");
+            writeWav (tmp.getChildFile ("own/tone.wav"));
+            PresetIO::copySfzPortable (own, tmp.getChildFile ("installed").getChildFile ("Own Set"));
+            expect (tmp.getChildFile ("installed/Own Set/Own Set.sfz").loadFileAsString() == own.loadFileAsString() && tmp.getChildFile ("installed/Own Set/tone.wav").existsAsFile(),
+                    "an .sfz that stands on its own is copied as it is, as before");
+        }
+
+        // 7. at the module: a pick of a set with loops sets MODE Sustain, START and END step back
+        {
+            auto& store = SampleBankStore::instance();
+            juce::String err;
+            const int idx = store.isFull() ? -1 : store.loadSfz (sfz ("Selftest Held 12-9.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"), &err);
+            int plainIdx = -1;
+            for (int i = 0; i < store.getNumSets(); ++i)
+                if (const auto* s = store.getSet (i); s != nullptr && s->isMapped() && ! s->hasLoops()) { plainIdx = i; break; }
+            if (idx < 0 || plainIdx < 0)
+                std::cout << "        (the store has no room for the test set, or no mapped set without loops: " << err << ")" << std::endl;
+            else
+            {
+                EditorRig e ({ "sampler" });
+                auto mode = [&e] { return (int) e.p().getAPVTS().getRawParameterValue (ID::samplerMode)->load(); };
+                auto pick = [&e] (int i)
+                {
+                    EditorDriver::pump (200);
+                    e.tick (3);
+                    if (auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "SET").widget))
+                        box->setSelectedItemIndex (i, juce::sendNotificationSync);
+                    EditorDriver::pump (200);
+                    e.tick (3);
+                };
+                auto dimmed = [&e] (const char* caption)
+                {
+                    auto* w = e.control ("sampler", caption).widget;
+                    return w != nullptr && (! w->isEnabled() || w->getAlpha() < 0.99f);
+                };
+                setParam (e.p(), ID::samplerOn, 1.0f);
+                pick (plainIdx);
+                const int plainMode = mode();
+                const bool plainFree = ! dimmed ("START") && ! dimmed ("END");
+                pick (idx);
+                const int heldMode = mode();
+                const bool heldDim = dimmed ("START") && dimmed ("END");
+                setParam (e.p(), ID::samplerMode, 0.0f);
+                EditorDriver::pump (200); e.tick (3);
+                const bool backFree = ! dimmed ("START") && ! dimmed ("END");
+                auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "MODE").widget);
+                expect (plainMode == 0 && heldMode == (int) SamplePlayer::Mode::Sustain && box != nullptr && box->getNumItems() == 5 && box->getItemText (4) == "Sustain",
+                        ("a pick of a set with loops sets MODE Sustain (the fifth entry), a pick of one without sets One-Shot (" + juce::String (plainMode) + " / " + juce::String (heldMode) + ")").toRawUTF8());
+                expect (plainFree && heldDim && backFree, "START and END are dimmed while MODE Sustain plays a set with loops, and only then");
+            }
+        }
+        tmp.deleteRecursively();
+    }
+
     void missingSetChecks()
     {
         using namespace Parameters;
@@ -7312,7 +7576,7 @@ namespace
             // set of each kind that is already there, stage only the kind that is missing.
             int single = -1, mapped = -1;
             for (int i = 0; i < store.getNames().size(); ++i)
-                if (const auto* st = store.getSet (i))
+                if (const auto* st = store.getSet (i); st != nullptr && ! st->hasLoops())   // a set with loops picks MODE Sustain (12.9, checked there)
                     (st->isMapped() ? mapped : single) = i;
             juce::String err1, err2;
             if (single < 0) single = store.loadFile (tmp.getChildFile ("selftest-single.wav"), &err1);
@@ -15093,6 +15357,7 @@ int main (int argc, char* argv[])
         editorScaleChecks();
         searchListChecks();
         missingSetChecks();
+        sustainLoopChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
@@ -15139,6 +15404,30 @@ int main (int argc, char* argv[])
             const int idx = src.isDirectory() ? PresetIO::loadSampleSetFolder (src, &err)
                                               : SampleBankStore::instance().loadSfz (src, &err);
             std::cout << src.getFileName() << (idx >= 0 ? ": loads" : ": REJECTED - " + err) << std::endl;
+            // 12.9: what the set brings and what of the file is NOT played - one line per effect.
+            if (const auto* s = SampleBankStore::instance().getSet (idx))
+            {
+                int looped = 0, faded = 0;
+                for (int k = 0; k < 128; ++k)
+                    if (const auto* z = s->zoneFor (k, 100))
+                        if (k >= z->loKey && k <= z->hiKey) { looped += z->hasLoop() ? 1 : 0; faded += z->attackSeconds > 0.0f ? 1 : 0; }
+                std::cout << "  " << s->getNumZones() << " zones, " << juce::String (s->totalBytes() / (1024.0 * 1024.0), 1) << " MiB; "
+                          << looped << " keys hold (sustain loop), " << faded << " keys fade in" << std::endl;
+            }
+            auto sfz = src;
+            if (src.isDirectory())
+            {
+                auto sfzs = src.findChildFiles (juce::File::findFiles, false, "*.sfz");
+                sfzs.sort();
+                sfz = sfzs.isEmpty() ? juce::File() : sfzs.getReference (0);
+            }
+            if (sfz.existsAsFile())
+            {
+                SampleMapping::SfzReport report;
+                SampleMapping::entriesFromSfz (sfz, &report);
+                for (const auto& l : report.lines())
+                    std::cout << "  not played: " << l << std::endl;
+            }
             return idx >= 0 ? 0 : 1;
         }
         else if (a == "--info")
