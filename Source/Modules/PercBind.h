@@ -95,8 +95,8 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
                       {
                           juce::StringArray items { "(no kit)" };
                           const auto& store = SampleBankStore::instance();
-                          for (int i = 0; i < store.getNumSets(); ++i)
-                              if (const auto* s = store.getSet (i); s != nullptr && s->isMapped())
+                          for (const int i : store.indicesByName (true))   // by name, A to Z
+                              if (const auto* s = store.getSet (i))
                                   items.add (s->getName());
                           return items;
                       }) };
@@ -104,9 +104,8 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
     {
         juce::Array<int> values { 0 };   // 0 = "(no kit)"
         const auto& store = SampleBankStore::instance();
-        for (int i = 0; i < store.getNumSets(); ++i)
-            if (const auto* s = store.getSet (i); s != nullptr && s->isMapped())
-                values.add (i + 1);      // the parameter stays store index + 1
+        for (const int i : store.indicesByName (true))
+            values.add (i + 1);          // the parameter stays store index + 1
         return values;
     };
     kit.indexIsValue = true;   // ... with itemValues supplying the value per position

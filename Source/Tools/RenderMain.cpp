@@ -5490,7 +5490,7 @@ namespace
                     EditorDriver::pump (200);
                     e.tick (3);
                     if (auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "SET").widget))
-                        box->setSelectedItemIndex (i, juce::sendNotificationSync);
+                        box->setSelectedItemIndex (SampleBankStore::instance().indicesByName().indexOf (i), juce::sendNotificationSync);   // the list is by name, i is the store's index
                     EditorDriver::pump (200);
                     e.tick (3);
                 };
@@ -5711,6 +5711,24 @@ namespace
         expect (shortWentToMenu && longWentToSearch, "a list of up to 12 items opens the plain menu, a longer one the search list");
         if (list() == nullptr) { rack::SearchCombo::menusSuppressedForTest() = false; return; }
 
+        // The library's lists are by name, A to Z (maintainer 2026-12-29); the value stays the store index.
+        {
+            const auto& store = SampleBankStore::instance();
+            const auto order = store.indicesByName(), kits = store.indicesByName (true);
+            bool sorted = order.size() == store.getNumSets() && n == order.size(), kitsSorted = true, differs = false;
+            for (int i = 0; i < order.size() && sorted; ++i)
+            {
+                sorted = set->getItemText (i) == store.getSet (order[i])->getName()
+                      && (i == 0 || set->getItemText (i - 1).compareNatural (set->getItemText (i), false) <= 0);
+                differs = differs || order[i] != i;
+            }
+            for (int i = 0; i < kits.size(); ++i)
+                kitsSorted = kitsSorted && store.getSet (kits[i])->isMapped()
+                          && (i == 0 || store.getSet (kits[i - 1])->getName().compareNatural (store.getSet (kits[i])->getName(), false) <= 0);
+            expect (sorted && kitsSorted && differs,
+                    ("SAMPLER SET lists the " + juce::String (n) + " sets by name, A to Z, each position standing for its store index (an order other than the store's); the " + juce::String (kits.size()) + " kits likewise").toRawUTF8());
+        }
+
         // Inside the editor, all entries shown, the current one marked.
         const int before = raw (ID::samplerSet);
         expect (e.editor->getLocalBounds().contains (list()->getBounds()) && list()->shownItems().size() == n
@@ -5767,7 +5785,8 @@ namespace
             e.tap (juce::KeyPress::returnKey);
             EditorDriver::pump();
             e.tick (2);
-            expect (none && stillOpen && marked && list() == nullptr && raw (ID::samplerSet) == target && set->getText() == name,
+            // The list is by name: the entry's position is not the parameter's value (the store index).
+            expect (none && stillOpen && marked && list() == nullptr && raw (ID::samplerSet) == SampleBankStore::instance().indicesByName()[target] && set->getText() == name,
                     ("Enter on 'no match' changes nothing; Down and Enter pick the marked entry: SET is '" + set->getText() + "' (wanted '" + name + "')").toRawUTF8());
         }
 

@@ -84,6 +84,13 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **CHORUS is one unit wider (W5) and TYPE is its first control**: with TYPE in front, a controller's
   knobs on CHORUS are TYPE, RATE, DEPTH, MIX - RATE, DEPTH and MIX moved from knobs 1-3 to 2-4.
 
+- **SAMPLER SET and PERC KIT list the library by name, A to Z** (case ignored, numbers by their
+  value). *Why:* the lists showed the order the sets were loaded in - loose files first, folders
+  after, a set loaded later at the end - so a name had to be hunted for even in a list that can be
+  typed into. Presets and DAW projects are untouched: they hold the set by name and by its place in
+  the library, not by its row. A controller knob on SET or KIT now steps through the names in this
+  order.
+
 ### Fixed
 
 - **PERC with KIT on '(no kit)' played the library's first entry.** The kit index was clamped into

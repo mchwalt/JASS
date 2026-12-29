@@ -348,6 +348,24 @@ public:
         return names;
     }
 
+    // The store's indices in the order a list shows them: by name, A to Z, case ignored and
+    // numbers by their value ('Set 2' before 'Set 10'); two equal names keep their store order.
+    // The store itself is append-only - an index is what a parameter holds - so the order is a
+    // view (maintainer 2026-12-29: the lists are sorted by name). mappedOnly: PERC's kits.
+    juce::Array<int> indicesByName (bool mappedOnly = false) const
+    {
+        juce::Array<int> order;
+        const int n = count.load (std::memory_order_acquire);
+        for (int i = 0; i < n; ++i)
+            if (! mappedOnly || sets[(size_t) i]->isMapped())
+                order.add (i);
+        std::stable_sort (order.begin(), order.end(), [this] (int a, int b)
+        {
+            return sets[(size_t) a]->getName().compareNatural (sets[(size_t) b]->getName(), false) < 0;
+        });
+        return order;
+    }
+
     // Find a loaded set by name (case-insensitive). -1 if absent.
     int indexOf (const juce::String& name) const
     {

@@ -66,8 +66,17 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
         }
     };
 
-    rack::Combo set { setId, "SET", std::function<juce::StringArray()> ([] { return SampleBankStore::instance().getNames(); }) };
-    set.indexIsValue = true;
+    // SET lists the library by name, A to Z; the parameter stays the store index (itemValues).
+    rack::Combo set { setId, "SET", std::function<juce::StringArray()> ([]
+                      {
+                          const auto& store = SampleBankStore::instance();
+                          juce::StringArray items;
+                          for (const int i : store.indicesByName())
+                              if (const auto* s = store.getSet (i)) items.add (s->getName());
+                          return items;
+                      }) };
+    set.itemValues = [] { return SampleBankStore::instance().indicesByName(); };
+    set.indexIsValue = true;   // ... with itemValues supplying the value per position
     set.onUserSelect = pickRule;
     // 12.8: the set this layer was asked for is not there - the box says which.
     set.missingText = [apvts, setId]
