@@ -1131,11 +1131,8 @@ its viewport only if it is still taller than the window.
 
 - **MODULES panel** (`RackCustomizePanel` in a CallOutBox): show/hide modules
   and zones (visibility ↔ enable coupled on the transition: hiding disables,
-  revealing restores the *factory default* enable; a module's `showsWith`
-  brings the modules it names along), L/R alignment tags, "Reset layout".
-  Since 2026-12-30 the rows read A to Z within a zone and are a view: the
-  order in the rack is the layout's (`RackLayout.json`, a preset's
-  `RackLayout`) and the panel no longer changes it - there is no drag.
+  revealing restores the *factory default* enable), drag to reorder, drag
+  across a zone header to move zones, L/R alignment tags, "Reset layout".
 - **[PRESETS bank](Glossary.md#preset-bank)** (`PresetBankPanel`, 12 slots): F1–F12 — single press loads,
   double press assigns; stored globally in `PresetBanks.json`, F1–F7
   pre-assigned to the shipped demo presets.

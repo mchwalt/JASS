@@ -9,7 +9,7 @@ Jeder Platz ist der gleichnamigen Funktionstaste auf deiner Tastatur zugeordnet.
 - Der Name des geladenen Presets erscheint wie gewohnt in der Kopfzeile.
 - Ist in LAYERS **nur B** an, lädt eine Taste oder ein Button nur den Klang nach B (siehe Hilfe zu LAYERS).
 - Das Rack zeigt, was das Preset nutzt: Module, die es ausgeschaltet lässt, werden ausgeblendet. MASTER BUS, KEYBOARD und die Anzeigen bleiben. **MODULES** in der Kopfzeile holt jedes Modul zurück; ein **Doppelklick** darauf blendet alle ausgeschalteten Module aus und klappt leer gewordene Zonen ein.
-- Im **MODULES**-Panel lässt Tippen nur die Module stehen, deren Name den Text enthält; **Esc** holt alle zurück. Jede Zone listet ihre Module von A bis Z; die Reihenfolge im Rack ändert sich dort nicht.
+- Im **MODULES**-Panel lässt Tippen nur die Module stehen, deren Name den Text enthält; **Esc** holt alle zurück. Zeilen ziehen geht nur in der ganzen Liste.
 - Ein Rack, das höher ist als der Bildschirm, rollt: Mausrad über einem Titel, einem Zonen-Kopf oder freier Fläche drehen oder den Balken am rechten Rand ziehen. Über einem Regler dreht das Rad den Regler.
 - **<<** / **>>** oben rechts im Fenster (im DAW: in der Kopfzeile) machen alles eine Stufe kleiner oder größer (0.6 bis 1.0). Die Größe hängt nicht mehr davon ab, wie viele Module zu sehen sind.
 
