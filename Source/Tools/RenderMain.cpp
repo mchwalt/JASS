@@ -6071,6 +6071,10 @@ namespace
             const bool ended = ! r.p->vocoderForTest (false).isSpeaking();
             r.run (1.0);                                                       // ... and the last band has fallen to nothing
             const auto tail = renderLR (r, 0.3).l;                             // the key is still held: the word is over, the layer is silent
+            r.block ({ { 0, on (55) } });                                      // a key onto the held one, after the end: the word again
+            const bool wakes = r.p->vocoderForTest (false).isSpeaking() && place (r) < 0.02 && peakOf (renderLR (r, 0.2).l) > 0.001f;
+            r.block ({ { 0, off (55) } });
+            expect (wakes, "a key played after the word has ended starts it again, also onto a held key - no key stays silent");
             r.set (ID::vocoderLoop, 1.0f);
             r.block ({ { 0, off (50) } }); r.run (0.1);
             r.block ({ { 0, on (50) } }); r.run (1.4);
@@ -6081,6 +6085,19 @@ namespace
                     "the word starts with a key that arrives while none is held, at that key's sample, and goes on under a key played onto a held one");
             expect (ended && peakOf (tail) == 0.0f && loops, "the word ends and the layer is silent under the held key; with LOOP it repeats");
 
+            {   // a second key onto a held one, in the middle of the word, sounds: E3's third partial
+                // (494 Hz) is no partial of A2
+                auto partial = [] (const std::vector<float>& x) { std::vector<double> d (x.begin(), x.end()); return hannGoertzel (d, 3.0 * 164.814); };
+                Rig one; oneSaw (one); one.set (ID::vocoderOn, 1.0f); one.set (ID::vocoderLoop, 1.0f); one.p->setVocoderWordForTest (false, spoken.get());
+                one.block ({ { 0, on (45) } }); one.run (0.3);
+                const double alone = partial (renderLR (one, 0.5).l);
+                Rig two; oneSaw (two); two.set (ID::vocoderOn, 1.0f); two.set (ID::vocoderLoop, 1.0f); two.p->setVocoderWordForTest (false, spoken.get());
+                two.block ({ { 0, on (45) } }); two.run (0.3);
+                two.block ({ { 0, on (52) } });
+                const double joined = partial (renderLR (two, 0.5).l);
+                std::cout << "        a second key onto a held one: its partial stands " << 20.0 * std::log10 (joined / (alone + 1.0e-12)) << " dB over the one-key sound" << std::endl;
+                expect (joined > 10.0 * alone && two.p->activeVoicesForTest (false) == 2, "a second key played onto a held one sounds with it: a chord speaks the word");
+            }
             // the pedal holds: a key after the release under the pedal does not start the word again
             Rig ped; oneSaw (ped); ped.set (ID::vocoderOn, 1.0f); ped.p->setVocoderWordForTest (false, spoken.get());
             ped.block ({ { 0, on (45) } }); ped.run (0.2);
@@ -6560,6 +6577,12 @@ namespace
             expect (onlyChorus && modulesShown >= 1 && probe.narrowed.contains ("CHORUS") && probe.afterEsc == probe.allRows,
                     ("MODULES: 'cho' typed leaves the rows whose title contains it under their zone header (" + probe.narrowed.joinIntoString (", ")
                      + "); Esc brings all " + juce::String (probe.allRows) + " rows back").toRawUTF8());
+            const auto lower = e.editor->modulesTypedThroughWindowForTest ("sampler");
+            EditorDriver::pump (50);
+            const auto upper = e.editor->modulesTypedThroughWindowForTest ("SAMPLER");
+            EditorDriver::pump (50);
+            expect (lower == "sampler" && upper == "SAMPLER",
+                    ("MODULES: keys typed at its window reach the filter line, small letters as capitals ('" + lower + "', '" + upper + "')").toRawUTF8());
             expect (probe.toggled && probe.orderKeptWhileFiltered && probe.dragMovesWhenEmpty,
                     "MODULES: a checkbox in the narrowed list shows / hides its module; a drag while filtered leaves the order alone, a drag in the whole list moves the row");
         }

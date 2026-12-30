@@ -5,7 +5,7 @@ Eine Aufnahme - das Wort - formt den Klang des Layers: der Layer spricht es auf 
 - **SPEED** — wie schnell ein Band abfällt, in ms. Kurz: jeder Laut des Worts steht für sich. Lang: sie laufen ineinander.
 - **LOOP** — das Wort wiederholt sich, solange eine Taste gehalten wird. Aus: es wird einmal gesprochen, dann schweigt der Layer bis zur nächsten Taste.
 - **MIX** — der Vocoder-Klang gegen den eigenen Klang des Layers.
-- Das Wort beginnt mit einer Taste, die gespielt wird, während keine andere gehalten ist; Tasten auf eine gehaltene laufen im Wort weiter. ARP und STEP SEQ starten es mit ihrer ersten Note.
+- Das Wort beginnt mit einer Taste, die gespielt wird, während keine andere gehalten ist; Tasten auf eine gehaltene laufen im Wort weiter. Ist es zu Ende, startet jede Taste es neu. ARP und STEP SEQ starten es mit ihrer ersten Note.
 - Das Wort läuft in seinem eigenen Tempo, egal welche Taste. Ein gehaltener Ton ist die Roboterstimme, ein Akkord ein Chor.
 - Gib ihm einen hellen Klang: Sägezahn, FILTER offen. Was der Layer nicht enthält, kann das Wort nicht formen.
 - **REC** (Titelzeile, nur in der JASS-App) — startet eine Aufnahme vom Mikrofon; noch einmal **REC** beendet sie, höchstens 60 s. Zeit und Pegel stehen im Modul.

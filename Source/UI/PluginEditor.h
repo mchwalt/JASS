@@ -413,6 +413,9 @@ public:
     static constexpr int kModulesDoubleClickMs = 300;
     void hideInactiveModules() { if (rackBody) rackBody->hideInactiveModules(); }
     bool modulesPanelOpenForTest() const noexcept { return modulesCallout != nullptr; }
+    // Opens MODULES as a click does and sends `text` as key presses to its WINDOW - the way a
+    // typed key travels, not straight into the panel. Returns the filter line; closes the panel.
+    juce::String modulesTypedThroughWindowForTest (const juce::String& text);
     // Story 7.7: the rack's clip, and the display the editor fits itself to - set BEFORE an editor is
     // built (an empty area gives the machine's displays back). The budget lines of the MODULES panel
     // as text ("first\nsecond"), from numbers.

@@ -85,6 +85,9 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
     // held starts the word at its sample. A lane (ARP, STEP SEQ) plays with gaps between its
     // notes - only a note after kLaneGapSeconds of quiet is its first.
     constexpr double kLaneGapSeconds = 1.0;
+    // A word that has ended starts with ANY key, held ones or not: a key that makes no sound is
+    // a key that hangs (maintainer at the instrument, 2026-12-30).
+    bool over = ! vocoder.isSpeaking();
     int restartAt = -1, noteOns = 0;
     for (const auto meta : midi)
     {
@@ -96,8 +99,11 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
         {
             ++noteOns;
             const double quiet = vocoderLaneQuiet + (double) meta.samplePosition / vocoderRate;
-            if (held == 0 && (! lane || quiet >= kLaneGapSeconds))
+            if (over || (held == 0 && (! lane || quiet >= kLaneGapSeconds)))
+            {
                 restartAt = meta.samplePosition;
+                over = false;
+            }
             if (! drone) ++held;
             if (lane) { vocoderLaneQuiet = -(double) numSamples / vocoderRate; laneSounds = true; }   // 0 after this block
         }

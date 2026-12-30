@@ -193,3 +193,8 @@ target_link_libraries(JASS
 add_executable(JASS_Render Source/Tools/RenderMain.cpp)
 target_include_directories(JASS_Render PRIVATE $<TARGET_PROPERTY:JASS,INCLUDE_DIRECTORIES>)
 target_link_libraries(JASS_Render PRIVATE JASS)
+# The selftest is a few very large functions: their frames outgrew the default 1 MB stack
+# (0xC00000FD on entering controllerChecks, 2026-12-30). The tool only, not the instrument.
+if(MSVC)
+    target_link_options(JASS_Render PRIVATE /STACK:8388608)
+endif()

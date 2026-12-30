@@ -548,6 +548,23 @@ namespace
     };
 }
 
+juce::String SynthyEditor::modulesTypedThroughWindowForTest (const juce::String& text)
+{
+    showModulesMenu();
+    juce::String line ("(no panel)");
+    if (auto* box = modulesCallout.getComponent())
+    {
+        if (auto* peer = box->getPeer())
+            for (int i = 0; i < text.length(); ++i)
+                peer->handleKeyPress (juce::KeyPress ((int) juce::CharacterFunctions::toUpperCase (text[i]), {}, text[i]));
+        for (auto* c : box->getChildren())
+            if (auto* panel = dynamic_cast<RackCustomizePanel*> (c))
+                line = panel->filterForTest();
+        box->dismiss();
+    }
+    return line;
+}
+
 SynthyEditor::ModulesFilterProbe SynthyEditor::modulesFilterForTest (const juce::String& text, const juce::String& title)
 {
     ModulesFilterProbe out;

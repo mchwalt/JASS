@@ -113,7 +113,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   after FORMANT. **SPEED** is how fast a band falls, **LOOP** repeats the word under a held key,
   **MIX** blends against the layer's own sound. The word runs at its own speed whatever the key and
   starts with a key played while none is held (the pedal holds; ARP and STEP SEQ start it with
-  their first note only). The word is stored by name in presets and DAW projects, per layer.
+  their first note only); once it has ended, any key starts it again - a key that makes no sound
+  reads as a key that hangs (maintainer at the instrument). The word is stored by name in presets
+  and DAW projects, per layer.
   *Why:* the maintainer's picture of a vocoder starts at the microphone - record, and the voice is
   an instrument. *Why these figures:* four listening rounds with a real take. 16 bands with steep
   band-passes, followers of 5 / 40 ms and the word's hiss let through softly were 'the robot', on
