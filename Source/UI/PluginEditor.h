@@ -398,13 +398,14 @@ public:
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
     Takes::Service& takesForTest() noexcept { return takeService; }
     // Story 7.10: the MODULES panel, built off screen and played - `text` typed into it, the
-    // checkbox of the module titled `title` clicked, its row dragged, Esc pressed.
+    // checkbox of the module titled `title` clicked, Esc pressed, its row pulled (which moves nothing).
     struct ModulesFilterProbe
     {
         int allRows = 0, afterEsc = 0;
         juce::StringArray narrowed;       // the rows shown with the text typed (zone headers as "[ZONE]")
         bool toggled = false;             // the click on the checkbox changed the module's visibility
-        bool orderKeptWhileFiltered = false, dragMovesWhenEmpty = false;
+        juce::StringArray allTitles;      // every row of the whole list, in the list's order
+        bool dragLeavesOrder = false;     // a row pulled over its neighbours moves neither the rows nor the rack
     };
     ModulesFilterProbe modulesFilterForTest (const juce::String& text, const juce::String& title);
     // A double-click on MODULES hides every module that is switched off; the panel must not open

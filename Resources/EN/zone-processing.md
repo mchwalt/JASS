@@ -6,7 +6,7 @@ The effects chain — shapes and colours the mixed signal.
 > a modulation source.
 
 - Holds COMB FILTER, FILTER, FORMANT, VOCODER, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY and REVERB.
-- Processed in top-to-bottom order; reorder modules (drag in the MODULES panel) to change the chain.
+- Processed in a fixed order, whatever the order on screen.
 
 **Group header controls**
 - **Title** (triangle) — folds the group to this bar, a second click opens it. Its modules keep playing; a module that newly appears in it opens it.

@@ -443,7 +443,7 @@ suppresses the migration.
 |---|---|
 | Help language combo (header) | `ui-language.txt` |
 | Right-click on the title: version info, preset-format info, 3-D animation toggle | `title-anim.txt` |
-| MODULES panel: show/hide, reorder, zone move, L/R alignment, Reset layout | [`rackLayout`](Glossary.md#racklayout) property on [`apvts.state`](Glossary.md#apvts) → LiveState/preset `RackLayout` |
+| MODULES panel: show/hide, L/R alignment, Reset layout (order and zone: `RackLayout.json` by hand) | [`rackLayout`](Glossary.md#racklayout) property on [`apvts.state`](Glossary.md#apvts) → LiveState/preset `RackLayout` |
 | F1–F12 preset bank (single = load, double = assign) | `PresetBanks.json` |
 | Scale buttons `<<` `>>` (standalone: title bar, right; DAW: header) | `Settings.json` (`UiScale`) |
 | Audio/MIDI settings (standalone "Options" button — JUCE dialog): output device, sample rate, buffer, **MIDI input devices** | `JASS.settings` |

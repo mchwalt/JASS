@@ -156,7 +156,7 @@ info** so nothing is hidden and every control explains itself.
   per side of the keyboard
 - **19″ rack** with zones; every module and zone has **enable / reset / info**
   (context help in English and German)
-- **MODULES** panel — show or hide modules per zone, reorder them by drag & drop,
+- **MODULES** panel — show or hide modules per zone (listed A to Z),
   align them left or right within a row. The layout is saved; "Reset layout"
   restores the factory arrangement. A **double-click on MODULES** hides every
   module that is switched off.

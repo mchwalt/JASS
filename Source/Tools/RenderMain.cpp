@@ -6895,8 +6895,16 @@ namespace
             EditorDriver::pump (50);
             expect (lower == "sampler" && upper == "SAMPLER",
                     ("MODULES: keys typed at its window reach the filter line, small letters as capitals ('" + lower + "', '" + upper + "')").toRawUTF8());
-            expect (probe.toggled && probe.orderKeptWhileFiltered && probe.dragMovesWhenEmpty,
-                    "MODULES: a checkbox in the narrowed list shows / hides its module; a drag while filtered leaves the order alone, a drag in the whole list moves the row");
+            // 2026-12-30: the rows read A to Z under each zone header - a view, the rack's order stays.
+            bool byName = probe.allTitles.size() > 10;
+            juce::String firstOff;
+            for (int i = 1; i < probe.allTitles.size(); ++i)
+                if (! probe.allTitles[i - 1].startsWith ("[") && ! probe.allTitles[i].startsWith ("[")
+                    && probe.allTitles[i - 1].compareNatural (probe.allTitles[i], false) > 0)
+                { byName = false; if (firstOff.isEmpty()) firstOff = probe.allTitles[i - 1] + " before " + probe.allTitles[i]; }
+            expect (probe.toggled && byName && probe.dragLeavesOrder,
+                    ("MODULES: a checkbox in the narrowed list shows / hides its module; the rows of a zone read A to Z; a row pulled over its neighbours moves neither the list nor the rack"
+                     + (firstOff.isEmpty() ? juce::String() : " - " + firstOff)).toRawUTF8());
         }
     }
 
