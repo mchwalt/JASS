@@ -136,6 +136,11 @@ namespace rack
         // default and reports it, so the editor can write the file.
         juce::var defaultLayoutToVar() const;
         void setDefaultLayout (const juce::var& fileEntries);
+        // The SEED reads A to Z within each zone (maintainer 2026-12-30: 'A-Z as the factory
+        // state only'). Called once after the modules were added and before the file is merged:
+        // an installation without a RackLayout.json starts by name, a module the file does not
+        // know stands at its place by name, and a player's own saved default wins as before.
+        void seedOrderByName();
         void adoptCurrentAsDefault();
         std::function<void(const juce::var&)> onDefaultLayoutChanged;
 

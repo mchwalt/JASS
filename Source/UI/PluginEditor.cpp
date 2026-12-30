@@ -1110,6 +1110,7 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
         // it from the descriptor defaults so it is there to edit; afterwards the file wins, and
         // "Save as default" in the MODULES panel rewrites it. Done BEFORE the stored layout is
         // applied, because that is merged on top of the default.
+        rackBody->seedOrderByName();   // the seed reads A to Z per zone; a saved default wins (2026-12-30)
         if (auto fileLayout = PresetIO::loadRackLayout();
             fileLayout.isArray() || fileLayout.getDynamicObject() != nullptr)
         {

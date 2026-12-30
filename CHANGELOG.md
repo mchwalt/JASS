@@ -37,8 +37,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **SAMPLER MODE offers Sustain only for a set that brings loops;** picking a set without loops
   while MODE says Sustain puts MODE on One-Shot.
 - **GRAIN shown in MODULES brings a missing SAMPLER along,** switched off.
-- **MODULES lists each zone's modules A to Z.** The list is a view: the order in the rack stays,
-  and rows are no longer dragged - the rack's order is changed in `RackLayout.json`.
+- **The factory rack lists each zone's modules A to Z,** in MODULES and on screen. A layout saved
+  with 'Save as default' (`RackLayout.json`) wins as before.
 - **SAMPLER is louder (Story 12.14):** a set is levelled to -1 dBFS when it is loaded, AMP reaches 2.
   Presets with a set below full level get louder (orchestral sets about 5 dB); above AMP 1 the
   loudest notes can distort. GRAIN plays a set at the same level; RANDOM rolls AMP inside 0..1.

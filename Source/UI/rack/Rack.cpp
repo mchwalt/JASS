@@ -836,6 +836,30 @@ namespace rack
     juce::var Rack::layoutToVar() const        { return entriesToVar (layoutModel); }
     juce::var Rack::defaultLayoutToVar() const { return entriesToVar (defaultLayout); }
 
+    void Rack::seedOrderByName()
+    {
+        auto titleOf = [this] (const juce::String& id)
+        {
+            for (const auto& p : placed)
+                if (p.id == id && p.frame != nullptr) return p.frame->moduleTitle();
+            return id;
+        };
+        for (auto* model : { &defaultLayout, &layoutModel })
+        {
+            std::map<Zone, std::vector<RackLayoutEntry*>> byZone;
+            for (auto& e : *model) byZone[e.zone].push_back (&e);
+            for (auto& zoneEntries : byZone)
+            {
+                auto& v = zoneEntries.second;
+                std::stable_sort (v.begin(), v.end(), [&titleOf] (const RackLayoutEntry* a, const RackLayoutEntry* b)
+                                  { return titleOf (a->id).compareNatural (titleOf (b->id), false) < 0; });
+                int pos = 0;
+                for (auto* e : v) e->position = pos++;
+            }
+        }
+        relayout();
+    }
+
     void Rack::setDefaultLayout (const juce::var& fileEntries)
     {
         // Merge the file over the descriptor seed, by id. A module the file predates keeps its

@@ -6,7 +6,7 @@ Die Effektkette — formt und färbt das gemischte Signal.
 > Modulationsquelle.
 
 - Enthält COMB FILTER, FILTER, FORMANT, VOCODER, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY und REVERB.
-- Verarbeitung von oben nach unten; Module umsortieren (im MODULES-Panel ziehen) ändert die Kette.
+- Verarbeitung in fester Reihenfolge; wo ein Modul auf dem Bildschirm steht, ändert die Kette nicht.
 
 **Gruppenkopf-Bedienelemente**
 - **Titel** (Dreieck) — klappt die Gruppe auf diese Leiste ein, ein zweiter Klick klappt sie auf. Ihre Module spielen weiter; ein Modul, das neu darin erscheint, klappt sie auf.

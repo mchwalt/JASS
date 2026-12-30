@@ -6898,6 +6898,50 @@ namespace
             expect (probe.toggled && probe.orderKeptWhileFiltered && probe.dragMovesWhenEmpty,
                     "MODULES: a checkbox in the narrowed list shows / hides its module; a drag while filtered leaves the order alone, a drag in the whole list moves the row");
         }
+
+        // 2026-12-30: the factory state reads A to Z within each zone; a saved default wins.
+        {
+            const auto file = PresetIO::jassFolder().getChildFile ("RackLayout.json");
+            file.deleteFile();
+            EditorRig fresh;
+            auto& rk = fresh.rack();
+            auto unsortedZone = [&rk]
+            {
+                for (auto z : rk.zones())
+                {
+                    const auto mods = rk.modulesInZone (z);
+                    for (size_t i = 1; i < mods.size(); ++i)
+                        if (mods[i - 1].title.compareNatural (mods[i].title, false) > 0)
+                            return mods[i - 1].title + " before " + mods[i].title;
+                }
+                return juce::String();
+            };
+            rk.resetLayout();
+            const auto off = unsortedZone();
+            // the player's own order: the first two modules of the first zone that has two, swapped
+            std::vector<std::pair<juce::String, rack::Rack::Zone>> order;
+            bool swapped = false;
+            juce::String firstId, secondId;
+            for (auto z : rk.zones())
+            {
+                auto mods = rk.modulesInZone (z);
+                if (! swapped && mods.size() >= 2) { firstId = mods[1].id; secondId = mods[0].id; std::swap (mods[0], mods[1]); swapped = true; }
+                for (const auto& m : mods) order.push_back ({ m.id, z });
+            }
+            rk.applyLayoutOrder (order);
+            rk.adoptCurrentAsDefault();
+            rk.resetLayout();
+            bool kept = false;
+            for (auto z : rk.zones())
+            {
+                const auto mods = rk.modulesInZone (z);
+                if (mods.size() >= 2 && mods[0].id == firstId) kept = mods[1].id == secondId;
+            }
+            file.deleteFile();   // the next rig starts from the seed again
+            expect (off.isEmpty() && swapped && kept,
+                    ("without a RackLayout.json every zone lists its modules A to Z, in the list and in the rack; an order saved as default comes back at Reset layout"
+                     + (off.isEmpty() ? juce::String() : " - " + off)).toRawUTF8());
+        }
     }
 
     void editorScaleChecks()
