@@ -47,8 +47,9 @@ are easy to get wrong; the full picture is in [`docs/`](docs/) — start with
 - No AI attribution anywhere — no `Co-Authored-By`, no "Generated with"
   lines in commits or PRs.
 - Every user-visible change gets a [`CHANGELOG.md`](CHANGELOG.md) entry
-  under `## [Unreleased]`, carrying the *reasoning*, not just the what. It is
-  promoted to a `YYYY.MM.MICRO` section by the release PR.
+  under `## [Unreleased]` - **short**: what changed for the player, in one to
+  three lines. The *reasoning* goes into the commit message (maintainer,
+  2026-12-30). It is promoted to a `YYYY.MM.MICRO` section by the release PR.
 - On Windows PowerShell, keep **double quotes out of commit-message text** —
   they split the native argument and git fails with "pathspec did not match".
   Use single quotes inside the message.
