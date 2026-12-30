@@ -5835,7 +5835,7 @@ namespace
                 return nullptr;
             };
             const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.empty()
-                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 6 && h.body.size() == 6;   // SET, BANDS, SPEED, LOOP, MIX, the meter
+                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 7 && h.body.size() == 7;   // SET, BANDS, SPEED, SMOOTH, LOOP, MIX, the meter
             bool lit = false, dark = false, off = false;
             if (there)
             {
@@ -5849,6 +5849,144 @@ namespace
                 off = ! rec (a)->isOn() && store.getNumSets() == before + 1;
             }
             expect (there && lit && dark && off, "VOCODER carries REC in its title bar on both layers in the standalone and none in a host; it lights for the layer that records, the other layer's stays dark, and REC off adds the take to the library");
+        }
+        tmp.deleteRecursively();
+    }
+
+    // ---- Story 12.14: SAMPLER levels a set when it is loaded, and AMP reaches 2 ------------------
+    void samplerLevelChecks()
+    {
+        using namespace Parameters;
+        std::cout << "SAMPLER levels a set at load, AMP reaches 2 (Story 12.14)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-14");
+        tmp.deleteRecursively();
+        auto tone = [pi] (double amp, bool stereo = false)
+        {
+            juce::AudioBuffer<float> b (stereo ? 2 : 1, 48000);
+            for (int i = 0; i < 48000; ++i)
+            {
+                const float v = (float) (amp * std::sin (2.0 * pi * 220.0 * (double) i / 48000.0));
+                b.setSample (0, i, v);
+                if (stereo) b.setSample (1, i, 0.5f * v);   // the left channel carries the peak
+            }
+            return b;
+        };
+        auto zoneOf = [] (const juce::AudioBuffer<float>& b, float volumeDb = 0.0f)
+        {
+            SampleZone z;
+            for (int c = 0; c < b.getNumChannels(); ++c) z.data[c].assign (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples());
+            z.fileSampleRate = 48000.0;
+            z.gainLin = juce::Decibels::decibelsToGain (volumeDb);
+            z.measureRms();
+            return z;
+        };
+        auto gainOf = [] (std::vector<SampleZone> zs) { return SampleSet ("g", std::move (zs), true).getLevelGain(); };
+        auto one = [&] (SampleZone z) { std::vector<SampleZone> zs; zs.push_back (std::move (z)); return gainOf (std::move (zs)); };
+        const float target = SampleSet::kLevelTarget;
+        {
+            // The rule, on sets built in memory.
+            std::vector<SampleZone> pair;
+            pair.push_back (zoneOf (tone (0.05), 12.0f));   // 0.199 as played
+            pair.push_back (zoneOf (tone (0.4)));           // the loudest: 0.4
+            SampleZone broken = zoneOf (tone (0.3));
+            broken.peak = std::numeric_limits<float>::quiet_NaN();
+            broken.measureRms();                            // a measured zone never carries a NaN
+            const bool ok = std::abs (one (zoneOf (tone (0.25))) - target / 0.25f) < 1.0e-4f
+                         && one (zoneOf (tone (0.95))) == 1.0f                                  // above the target: never lowered
+                         && one (zoneOf (tone (0.0))) == 1.0f                                   // silence: nothing to level
+                         && one (zoneOf (tone (0.001))) == SampleSet::kLevelMaxGain             // +40 dB at most
+                         && std::abs (one (zoneOf (tone (0.25, true))) - target / 0.25f) < 1.0e-4f   // stereo: the louder channel
+                         && std::abs (one (zoneOf (tone (0.05), 12.0f)) - target / (0.05f * juce::Decibels::decibelsToGain (12.0f))) < 1.0e-3f   // volume= counts
+                         && std::abs (gainOf (std::move (pair)) - target / 0.4f) < 1.0e-4f     // one figure per set, by its loudest zone
+                         && std::isfinite (one (std::move (broken)));
+            expect (ok, "a set's level: its loudest zone as played (peak x volume=) goes to -1 dBFS - one figure per set, only upwards, +40 dB at most, silence gets none");
+        }
+
+        // Through the instrument: the same tone recorded at two levels plays at one.
+        auto& store = SampleBankStore::instance();
+        auto load = [&] (double amp, const char* name)
+        {
+            juce::String err;
+            return store.loadFile (Takes::writeTake (tone (amp), 48000.0, tmp, name), &err);
+        };
+        const int quiet = load (0.1, "Level Quiet"), full = load ((double) target, "Level Full");
+        if (quiet < 0 || full < 0) { expect (false, "12.14: the test tones go into the store"); return; }
+        auto play = [] (int set, float amp, bool route = false, bool viaKnob = false)
+        {
+            Rig r;
+            setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.set (ID::filterOn, 0.0f);
+            r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) set); r.set (ID::samplerMode, 1.0f);   // Loop
+            if (viaKnob) { if (auto* p = r.p->getAPVTS().getParameter (ID::samplerLevel)) p->setValueNotifyingHost (1.0f); }
+            else         r.set (ID::samplerLevel, amp);
+            if (route)
+            {   // a MOD MATRIX route on AMP with nothing to add: the knob's value must stand
+                r.set (ID::modMatrixOn, 1.0f);
+                setParam (*r.p, ID::modSlotSource (1), 0.0f);
+                setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("SAMPLER"));
+                setParam (*r.p, ID::modSlotParam (1), 0.0f);
+                setParam (*r.p, ID::modSlotAmount (1), 0.0f);
+            }
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+            r.run (0.1);
+            const auto x = renderLR (r, 0.3).l;
+            double e = 1.0e-30;
+            for (float v : x) e += (double) v * v;
+            return 10.0 * std::log10 (e / (double) x.size());
+        };
+        const double q = play (quiet, 0.5f), f = play (full, 0.5f), one1 = play (full, 1.0f), two = play (full, 2.0f),
+                     knob = play (full, 0.0f, false, true), mid = play (full, 1.5f), midRouted = play (full, 1.5f, true);
+        std::cout << "        a tone recorded at 0.1 and at 0.89: " << q << " dB and " << f << " dB at AMP 0.5; AMP 1: " << one1 << " dB, AMP 2: " << two
+                  << " dB; AMP 1.5 with a route: " << midRouted - mid << " dB off" << std::endl;
+        expect (std::abs (q - f) < 0.05 && f > -40.0, "a quiet recording plays as loud as the same one at full level");
+        expect (std::abs (one1 - f - 6.02) < 0.05, "AMP 0.5 is half of AMP 1, as before");
+        expect (two > one1 + 0.5 && std::abs (knob - two) < 0.01, "AMP reaches 2: louder than AMP 1 (up to the voice's limit), and the knob's end is 2");
+        expect (std::abs (midRouted - mid) < 0.05, "a MOD MATRIX route on AMP leaves a knob above 1 where it is");
+        {
+            // Saved values keep their meaning.
+            Rig built; built.set (ID::samplerLevel, 1.7f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "amp"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            Rig old;
+            auto v = juce::JSON::parse (json);
+            if (auto* s = v["LayerA"]["Sampler"].getDynamicObject()) s->setProperty ("Amp", 0.5);
+            PresetIO::applyVar (old.p->getAPVTS(), v);
+            expect (std::abs (fresh.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load() - 1.7f) < 1.0e-4f
+                    && std::abs (old.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load() - 0.5f) < 1.0e-4f,
+                    "a preset's AMP comes back as saved: 1.7 is 1.7, an older file's 0.5 is 0.5");
+        }
+        {
+            // PERC plays a kit as it is: the same recordings, levelled or not, are one sound.
+            auto kitOf = [&] (bool measured)
+            {
+                std::vector<SampleZone> zs;
+                for (int k = 35; k <= 50; ++k)
+                {
+                    SampleZone z;
+                    z.data[0].assign (4800, 0.25f);
+                    z.rootKey = k; z.loKey = k; z.hiKey = k;
+                    if (measured) z.measureRms();
+                    zs.push_back (std::move (z));
+                }
+                return SampleSet ("LevelKit", std::move (zs), true);
+            };
+            const SampleSet levelled = kitOf (true), plain = kitOf (false);
+            auto hit = [] (const SampleSet& kit)
+            {
+                Rig r;
+                r.p->setPercKitForTest (&kit);
+                r.p->getPatterns().perc.clear();
+                r.set (ID::percOn, 1.0f);
+                r.run (0.05);
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+                return std::vector<float> (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+            };
+            const auto a = hit (levelled), b = hit (plain);
+            float top = 0.0f; for (float v : a) top = std::max (top, std::abs (v));
+            expect (levelled.getLevelGain() > 3.0f && plain.getLevelGain() == 1.0f && top > 0.01f && a == b,
+                    "PERC plays a kit as it is recorded: a kit that SAMPLER would level sounds the same, sample for sample");
         }
         tmp.deleteRecursively();
     }
@@ -6085,6 +6223,12 @@ namespace
                     "the word starts with a key that arrives while none is held, at that key's sample, and goes on under a key played onto a held one");
             expect (ended && peakOf (tail) == 0.0f && loops, "the word ends and the layer is silent under the held key; with LOOP it repeats");
 
+            {   // SPEED is the word's tempo: at 2 it is twice as far after the same time
+                Rig fast; oneSaw (fast); fast.set (ID::vocoderOn, 1.0f); fast.set (ID::vocoderSpeed, 2.0f); fast.p->setVocoderWordForTest (false, spoken.get());
+                fast.block ({ { 0, on (45) } }); fast.run (0.3);
+                const double at = fast.p->vocoderForTest (false).wordPosition() / 44100.0;
+                expect (std::abs (at - 0.614) < 0.03, ("SPEED 2 plays the word twice as fast: 0.3 s in, it is at " + juce::String (at, 3) + " s").toRawUTF8());
+            }
             {   // a second key onto a held one, in the middle of the word, sounds: E3's third partial
                 // (494 Hz) is no partial of A2
                 auto partial = [] (const std::vector<float>& x) { std::vector<double> d (x.begin(), x.end()); return hannGoertzel (d, 3.0 * 164.814); };
@@ -6177,12 +6321,12 @@ namespace
                     "a word that is not there is missing for VOCODER alone (no SAMPLER, no KIT is touched), and a preset without a word ends it");
 
             // RANDOM leaves VOCODER as it is
-            Rig rnd; rnd.set (ID::vocoderSet, (float) (idx + 1)); rnd.set (ID::vocoderSpeed, 77.0f);
+            Rig rnd; rnd.set (ID::vocoderSet, (float) (idx + 1)); rnd.set (ID::vocoderSmooth, 77.0f); rnd.set (ID::vocoderSpeed, 2.0f);
             bool kept = true;
             for (int i = 0; i < 6; ++i)
             {
                 rnd.p->randomize();
-                kept = kept && raw (rnd, ID::vocoderOn) == 0 && raw (rnd, ID::vocoderSet) == idx + 1 && raw (rnd, ID::vocoderSpeed) == 77
+                kept = kept && raw (rnd, ID::vocoderOn) == 0 && raw (rnd, ID::vocoderSet) == idx + 1 && raw (rnd, ID::vocoderSmooth) == 77 && raw (rnd, ID::vocoderSpeed) == 2
                             && raw (rnd, bSet) == 0;
             }
             expect (kept, "RANDOM leaves VOCODER alone: off stays off, the word and SPEED stay");
@@ -16285,6 +16429,7 @@ int main (int argc, char* argv[])
         libraryGroupChecks(); // after it: adds grouped sets
         vocoderTakeChecks();  // adds takes
         vocoderBankChecks();  // 21.19 step B (puts a word into the store)
+        samplerLevelChecks(); // 12.14 (puts two tones into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
             expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());

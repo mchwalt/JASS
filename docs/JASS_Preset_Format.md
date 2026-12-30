@@ -62,7 +62,7 @@ nested format on load.
     "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0, "Slope": "12", "Drive": 0.0 },
     "Osc1":    { … },
     "Sampler": { …, "File": "Splendid" },
-    "Vocoder": { "Enabled": true, "Bands": "16", "Speed": 40.0, "Loop": false, "Mix": 1.0, "File": "Take 001" },   // File = the word, by name; absent = no set
+    "Vocoder": { "Enabled": true, "Bands": "16", "Speed": 1.0, "Smooth": 40.0, "Loop": false, "Mix": 1.0, "File": "Take 001" },   // File = the word, by name; absent = no set
     "ModMatrix": { "Enabled": true, "Slots": [ … ] },
     "StepSeq": { …, "LatchRoot": 46, "Steps": [ … ] }   // v12: the layer's own STEP SEQ (figure + latch)
     // … Osc2/3, Sub, Noise, Karplus, Wavetable, Grain, CrossMod, Adsr, PitchEnv, Glide,

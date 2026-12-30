@@ -78,5 +78,5 @@ void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
     }
     else
         meter->status = [] { return juce::String ("recording is in the JASS app - SET lists the takes"); };
-    d.body.push_back (rack::Display { host.own (std::move (meter)), 6 });
+    d.body.push_back (rack::Display { host.own (std::move (meter)), 5 });
 }

@@ -164,7 +164,9 @@ namespace Vocoder
         // One block of the word. `restartAt`: the sample at which the word starts again, or -1.
         // `voices`: how many voices will add the sibilance - it is the same signal in each, so it
         // is handed out at 1 / sqrt (voices) to stand where it stands under one voice.
-        void process (const SampleZone* zone, int choice, float releaseMs, bool loop, int numSamples, int restartAt, int voices = 1) noexcept
+        // `speed`: the word's tempo as a factor (2 = twice as fast). Its pitch is the layer's, so
+        // nothing else moves with it.
+        void process (const SampleZone* zone, int choice, float releaseMs, bool loop, int numSamples, int restartAt, int voices = 1, double speed = 1.0) noexcept
         {
             block = {};
             if (zone == nullptr || zone->getLength() < 2 || capacity <= 0 || numSamples <= 0)
@@ -185,7 +187,7 @@ namespace Vocoder
             const Coeffs& c = coeffs[choice];
             const int n = std::min (numSamples, capacity);
             const float gain = zone->rms > 0.0f ? std::min (1.0f / zone->rms, kMaxWordGain) : 0.0f;
-            const double step = zone->fileSampleRate / sampleRate;   // its own speed, whatever the key
+            const double step = zone->fileSampleRate / sampleRate * std::clamp (speed, 0.1, 8.0);   // its own tempo, whatever the key
             const double length = (double) zone->getLength();
             const float* l = zone->getData (0);
             const float* r = zone->isStereo() ? zone->getData (1) : nullptr;

@@ -59,6 +59,9 @@ public:
     }
     void setEnabled(bool e)                    { enabled = e; }
     void setLevel(double l)                    { level = l; }
+    // 12.14: play the set at its levelled gain (SampleSet::getLevelGain). SAMPLER does; PERC's
+    // lanes do not - a kit's beats keep the mix they were made with.
+    void setLevelled(bool on)                  { levelled = on; }
     void setRootKey(int k)                     { rootKey = k; }
     // 12.4: REL knob — the note-off fade for zones the .sfz gave no ampeg_release. 0 = OFF.
     void setReleaseFallback(double seconds)    { relFallback = std::clamp(seconds, 0.0, 8.0); }
@@ -429,6 +432,8 @@ private:
         stretch.setTransposeFactor((float) (pitchFactor * bend));
         const double x = lastVel / 127.0;
         noteGain = zone->gainLin * (float) (1.0 + zone->veltrack * (x * x - 1.0));
+        if (levelled && set != nullptr)
+            noteGain *= set->getLevelGain();
     }
 
     // Region read with the loop-join crossfade (equal-gain blend against material one
@@ -541,7 +546,8 @@ private:
     int    rootKey = 60;
     int    lastNote = 60;               // note that picked the zone (kept for SET switches)
     int    lastVel  = 127;              // velocity that picked the layer (12.5)
-    float  noteGain = 1.0f;             // zone volume= × amp_veltrack gain, fixed at note-on
+    float  noteGain = 1.0f;             // zone volume= × amp_veltrack gain (× the set's level, 12.14), fixed at note-on
+    bool   levelled = false;
     double lastRatio = 1.0;             // transposeRatio at note-on (kept for SET switches)
     double regionStart = 0.0, regionEnd = 1.0;
     Mode   mode = Mode::OneShot;

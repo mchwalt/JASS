@@ -2,7 +2,8 @@ A recording - the word - shapes the layer's sound: the layer speaks it on the no
 
 - **SET** — the word: any set of the library, your takes under **Vocoder**. **(no set)** leaves the sound as it is.
 - **BANDS** — 8, 16 or 24 bands. More bands: clearer words. Fewer: rougher, more machine.
-- **SPEED** — how fast a band falls, in ms. Short: every sound of the word stands apart. Long: they run into each other.
+- **SPEED** — the word's tempo: 2 is twice as fast, 0.5 half. The pitch stays the note you play.
+- **SMOOTH** — how fast a band falls, in ms. Short: every sound of the word stands apart. Long: they run into each other.
 - **LOOP** — the word repeats while a key is held. Off: it is spoken once, then the layer is silent until the next key.
 - **MIX** — the vocoded sound against the layer's own.
 - The word starts with a key played while no other is held; keys played onto a held one go on in it. Once it has ended, any key starts it again. ARP and STEP SEQ start it with their first note.

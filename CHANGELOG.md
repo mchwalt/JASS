@@ -81,6 +81,19 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Changed
 
+- **SAMPLER is louder: a set is levelled when it is loaded, and AMP reaches 2 (Story 12.14).** One
+  gain per set brings its loudest recording as played (the file's peak times the .sfz `volume=`)
+  to -1 dBFS - only upwards, at most +40 dB, and one figure for the whole set, so the balance
+  between keys and velocity layers stays the set's own. AMP's range is 0..2; 0.5 and every saved
+  value mean what they meant. **Presets with a set that was below full level get louder** (the
+  orchestral sets by about 5 dB, a quiet single recording by whatever it lacked).
+  *Why:* measured through the instrument, an orchestral set at full AMP stood about 11 dB under ONE
+  oscillator at its default AMP. Half of that was unused peak room, the rest is the material - a
+  recorded section has some 13 dB between peak and average, a saw 5 - and only more gain than
+  'full level' answers that. *The price:* above AMP 1 the loudest notes of a levelled set reach the
+  voice's limit and distort; the help says so. PERC plays a kit as it is recorded (its beats keep
+  their mix), GRAIN and VOCODER read the recording itself and are unchanged.
+
 - **CHORUS is one unit wider (W5) and TYPE is its first control**: with TYPE in front, a controller's
   knobs on CHORUS are TYPE, RATE, DEPTH, MIX - RATE, DEPTH and MIX moved from knobs 1-3 to 2-4.
 
@@ -110,7 +123,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   VOCODER's **SET**, and in SAMPLER under the group *Vocoder* to play it on the keys.
   **SET** picks the word, and the layer speaks it on the notes played: the word is split into
   **BANDS** (8 / 16 / 24), each band's level sets the level of the same band of every voice, right
-  after FORMANT. **SPEED** is how fast a band falls, **LOOP** repeats the word under a held key,
+  after FORMANT. **SPEED** is the word's tempo (as in SAMPLER; the pitch stays the layer's),
+  **SMOOTH** how fast a band falls, **LOOP** repeats the word under a held key,
   **MIX** blends against the layer's own sound. The word runs at its own speed whatever the key and
   starts with a key played while none is held (the pedal holds; ARP and STEP SEQ start it with
   their first note only); once it has ended, any key starts it again - a key that makes no sound

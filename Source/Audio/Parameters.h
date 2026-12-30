@@ -80,7 +80,8 @@ namespace Parameters
         constexpr const char* vocoderOn = "vocoderOn";   // VOCODER (Story 21.19, append-only)
         constexpr const char* vocoderSet   = "vocoderSet";     // the word: 0 = no set, else store index + 1 (as PERC's KIT)
         constexpr const char* vocoderBands = "vocoderBands";   // 8 / 16 / 24 (Vocoder::kBandChoices)
-        constexpr const char* vocoderSpeed = "vocoderSpeed";   // the followers' release, ms
+        constexpr const char* vocoderSpeed  = "vocoderSpeed";    // the word's tempo, a factor (as SAMPLER's SPEED)
+        constexpr const char* vocoderSmooth = "vocoderSmooth";   // the followers' release, ms
         constexpr const char* vocoderLoop  = "vocoderLoop";    // the word repeats
         constexpr const char* vocoderMix   = "vocoderMix";
         // Comb filter tuned to the played note (Story 21.17, append-only)
@@ -378,7 +379,7 @@ namespace Parameters
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
-        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderLoop) X(vocoderMix) \
+        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
@@ -656,6 +657,7 @@ namespace Parameters
         // Sampler (Story 12.1): source set + playback params. The set pointer stays valid for the
         // whole block (never-freed store, same contract as the wavetable bank below).
         sampler.setEnabled(*p.samplerOn > 0.5f);
+        sampler.setLevelled(true);            // 12.14: SAMPLER plays a set at its levelled gain
         sampler.setSource(p.samplerSource());
         sampler.setRootKey(static_cast<int>(*p.samplerRoot));
         sampler.setRegion(*p.samplerStart,

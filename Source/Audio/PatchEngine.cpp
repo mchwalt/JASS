@@ -116,8 +116,8 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
         vocoder.idle();
         return;
     }
-    vocoder.process (zone, (int) *p.vocoderBands, *p.vocoderSpeed, *p.vocoderLoop > 0.5f, numSamples,
-                     restartAt, juce::jlimit (1, (int) voiceRoster.size(), sounding + noteOns));
+    vocoder.process (zone, (int) *p.vocoderBands, *p.vocoderSmooth, *p.vocoderLoop > 0.5f, numSamples,
+                     restartAt, juce::jlimit (1, (int) voiceRoster.size(), sounding + noteOns), (double) *p.vocoderSpeed);
 }
 
 void PatchEngine::beginBlock (const BlockContext& ctx)

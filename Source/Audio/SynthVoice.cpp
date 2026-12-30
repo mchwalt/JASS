@@ -804,7 +804,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         if (tActive[(size_t) LFOTarget::NoiseLevel])
             noise.setAmplitude(std::clamp(baseNoiseAmp + modOffset[(size_t) LFOTarget::NoiseLevel] * 0.5, 0.0, 1.0));
         if (tActive[(size_t) LFOTarget::SamplerLevel])
-            sampler.setLevel(std::clamp(baseSamplerLevel + modOffset[(size_t) LFOTarget::SamplerLevel] * 0.5, 0.0, 1.0));
+            sampler.setLevel(std::clamp(baseSamplerLevel + modOffset[(size_t) LFOTarget::SamplerLevel] * 0.5, 0.0, 2.0));   // 12.14: AMP reaches 2
         // GRAIN (17.1): a new grain reads these at spawn time; grains in flight keep theirs.
         // POS additive (±half the zone), SIZE exponential (±2 octaves of length), PITCH centre
         // ±24 semitones (quantised with the spread inside the engine), AMP additive like the others.

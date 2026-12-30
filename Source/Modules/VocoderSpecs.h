@@ -17,7 +17,7 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "vocoder"; m.title = "VOCODER"; m.persistObject = "Vocoder"; m.enableParamId = "vocoderOn";
-        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W14H1;   // SET 3 + BANDS 2 + SPEED + LOOP + MIX + the take's meter 6
+        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W14H1;   // SET 3 + BANDS 2 + SPEED + SMOOTH + LOOP + MIX + the take's meter 5
         m.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set
         m.params.push_back ({ "vocoderOn", "Enabled", "", ParamSpec::Kind::Bool });
 
@@ -33,12 +33,19 @@ namespace Modules
         // 8 / 16 / 24 bands (Vocoder::kBandChoices - the same order). Heard: 16.
         // (keepsOrder: the order is the count, not the alphabet.)
         m.params.push_back (keepsOrder ({ "vocoderBands", "Bands", "BANDS", ParamSpec::Kind::Choice, {}, 1.0f, { "8", "16", "24" } }));
-        // SPEED = how fast a band's level falls (the followers' release), ms. Short = every sound of
+        // SPEED = the word's tempo, a factor - what SPEED is in SAMPLER (maintainer at the instrument,
+        // 2026-12-30: 'to play the word faster, SPEED does not help'). The pitch is the layer's.
+        {
+            juce::NormalisableRange<float> tempo (0.25f, 4.0f, 0.01f);
+            tempo.setSkewForCentre (1.0f);
+            m.params.push_back ({ "vocoderSpeed", "Speed", "SPEED", ParamSpec::Kind::Float, tempo, 1.0f });
+        }
+        // SMOOTH = how fast a band's level falls (the followers' release), ms. Short = every sound of
         // the word stands apart, long = they run into each other. Heard: 40 ms.
-        m.params.push_back ({ "vocoderSpeed", "Speed", "SPEED", ParamSpec::Kind::Float, juce::NormalisableRange<float> (5.0f, 200.0f, 1.0f, 0.5f), 40.0f });
+        m.params.push_back ({ "vocoderSmooth", "Smooth", "SMOOTH", ParamSpec::Kind::Float, juce::NormalisableRange<float> (5.0f, 200.0f, 1.0f, 0.5f), 40.0f });
         m.params.push_back ({ "vocoderLoop",  "Loop",  "LOOP",  ParamSpec::Kind::Bool, {}, 0.0f });
         m.params.push_back ({ "vocoderMix",   "Mix",   "MIX",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f });
-        m.bodyOrder = { "vocoderBands", "vocoderSpeed", "vocoderLoop", "vocoderMix" };   // SET stands in front, the meter behind (the bind adds both)
+        m.bodyOrder = { "vocoderBands", "vocoderSpeed", "vocoderSmooth", "vocoderLoop", "vocoderMix" };   // SET stands in front, the meter behind (the bind adds both)
         m.bind = &bindVocoder;
         return m;
     }

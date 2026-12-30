@@ -64,16 +64,25 @@ struct SampleZone
     // brings its word to one level with it, so a quiet take is not a quiet instrument. Measured
     // once at load (measureRms); 0 for a zone built without it.
     float rms = 0.0f;
+    // 12.14: the recording's highest sample (either channel) - SAMPLER levels a set by its loudest
+    // zone (SampleSet::getLevelGain). Measured with the RMS.
+    float peak = 0.0f;
 
     void measureRms()
     {
         const size_t n = data[0].size();
         double sum = 0.0;
+        float top = 0.0f;
         if (data[1].size() == n)
-            for (size_t i = 0; i < n; ++i) { const double m = 0.5 * ((double) data[0][i] + (double) data[1][i]); sum += m * m; }
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double m = 0.5 * ((double) data[0][i] + (double) data[1][i]); sum += m * m;
+                top = std::max ({ top, std::abs (data[0][i]), std::abs (data[1][i]) });
+            }
         else
-            for (size_t i = 0; i < n; ++i) sum += (double) data[0][i] * (double) data[0][i];
+            for (size_t i = 0; i < n; ++i) { sum += (double) data[0][i] * (double) data[0][i]; top = std::max (top, std::abs (data[0][i])); }
         rms = n > 0 ? (float) std::sqrt (sum / (double) n) : 0.0f;
+        peak = std::isfinite (top) ? top : 0.0f;
     }
 
     bool   hasLoop() const             { return loopEnd - loopStart >= 4; }
@@ -87,7 +96,22 @@ class SampleSet
 {
 public:
     SampleSet (juce::String setName, std::vector<SampleZone> zs, bool isMapped)
-        : name (std::move (setName)), zones (std::move (zs)), mapped (isMapped) {}
+        : name (std::move (setName)), zones (std::move (zs)), mapped (isMapped)
+    {
+        // 12.14: one gain for the whole set, so that its loudest zone AS PLAYED (the recording's
+        // peak times its volume=) stands at kLevelTarget. Only upwards, and one figure per set:
+        // the balance between keys and velocity layers is the set's own.
+        float loudest = 0.0f;
+        for (const auto& z : zones) loudest = std::max (loudest, z.peak * z.gainLin);
+        if (loudest > kLevelSilence)
+            levelGain = std::clamp (kLevelTarget / loudest, 1.0f, kLevelMaxGain);
+    }
+
+    static constexpr float kLevelTarget  = 0.8913f;   // -1 dBFS
+    static constexpr float kLevelMaxGain = 100.0f;    // a quiet recording is brought up by 40 dB at most
+    static constexpr float kLevelSilence = 1.0e-5f;   // below it there is nothing to level
+    // What SAMPLER plays the set's zones by (PERC plays a kit as it is: its beats keep their mix).
+    float getLevelGain() const noexcept { return levelGain; }
 
     const juce::String& getName() const { return name; }
     // Story 12.12: the GROUP the set lies in - the folder of the library it was found in
@@ -298,6 +322,7 @@ public:
                 for (auto& chan : z.data)
                     if (! chan.empty())
                         chan.erase (chan.begin(), chan.begin() + e.offsetFrames);
+                z.measureRms();   // 12.14: level and peak of what is played, not of what was cut off
             }
             if (loopFirst >= 0 && loopLast >= 0)
             {
@@ -333,6 +358,7 @@ public:
 
 private:
     juce::String name, group;
+    float levelGain = 1.0f;          // 12.14, see the constructor
     std::vector<SampleZone> zones;   // immutable after construction; addresses stable (never-free store)
     bool mapped = false;
 };
