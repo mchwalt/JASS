@@ -26,6 +26,7 @@ struct ModuleSpec
     // Frame facts that are plain data (Story 2.5): they belong to the module, not to the editor.
     bool visualOnly = false;             // nothing can be heard from it (OSCILLOSCOPE, SPECTRUM): hiding frees its height
     bool pinnedOnReset = false;          // back on screen after every MODULES reset (LAYERS)
+    std::vector<juce::String> showsWith; // modules put on screen with this one in MODULES, should they be missing (GRAIN: SAMPLER holds its SET)
     juce::String    collapseTitle;       // header latch that folds the module's display away ("WAVE", "CURVE"); empty = none
     rack::SizeClass collapsedSize = rack::SizeClass::W4H1;
     bool            startCollapsed = false;
@@ -68,7 +69,7 @@ inline rack::ModuleDescriptor makeModuleDescriptor (const ModuleSpec& m)
     d.defaultVisible = m.defaultVisible; d.id = m.id; d.helpId = m.helpId; d.title = m.title;
     d.enableParam = m.enableParamId;
     d.alignRight = m.alignRight; d.lockedWhenHosted = m.lockedWhenHosted;
-    d.visualOnly = m.visualOnly; d.pinnedOnReset = m.pinnedOnReset;
+    d.visualOnly = m.visualOnly; d.pinnedOnReset = m.pinnedOnReset; d.showsWith = m.showsWith;
     d.collapseTitle = m.collapseTitle; d.collapsedSize = m.collapsedSize; d.startCollapsed = m.startCollapsed;
 
     auto emit = [&d, &m] (const ParamSpec& p)

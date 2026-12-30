@@ -361,6 +361,11 @@ namespace rack
         // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
         // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.
         bool pinnedOnReset = false;
+        // Modules that come on screen with this one when the player shows it in MODULES and they
+        // are missing (maintainer 2026-12-30: GRAIN plays the SAMPLER's SET, so picking GRAIN
+        // brings the SAMPLER along). They arrive as a tick in the list would bring them - with
+        // their factory enable, so a SAMPLER shown this way stays silent. Hiding takes nothing along.
+        std::vector<juce::String> showsWith;
         // AD-13 (Story 18.1): in a DAW the host owns what this module sets (MASTER: mute, level,
         // tempo) - the rack locks its frame when it is told it is hosted (Rack::setHosted).
         bool lockedWhenHosted = false;

@@ -14,7 +14,8 @@
 //    nothing else sounds on the layer the ENVELOPE goes off (the sampler governs its own tail, 12.4),
 //    and if nothing sounds on the other layer either the output goes to Stereo-Pan, the one mode that
 //    renders a stereo recording untouched (user 2026-08-04). A preset load never runs it; a
-//    single-sample set never flips anything back. It WRITES adsrOn and outputMode and READS the other
+//    single-sample set never flips anything back - except MODE Sustain on a recording without a
+//    loop, which goes to One-Shot. It WRITES adsrOn and outputMode and READS the other
 //    generators' switches - declared foreign (P-MOD-5).
 //  - LOAD (file or .sfz) and FOLDER (12.2) import through PresetIO (a copy into the samples folder,
 //    so presets find the set by name), select the set and run the pick rule; a failure names the file.
@@ -43,7 +44,17 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
         // ... and a set that was missing (12.8) - in the A+B view layer B's as well.
         PresetIO::userPickedSet (*apvts, setId);
         const auto* s = SampleBankStore::instance().getSet (setIdx);
-        if (s == nullptr || ! s->isMapped()) return;
+        if (s == nullptr) return;
+        if (! s->isMapped())
+        {
+            // A single recording changes nothing - but one without a loop cannot stay in Sustain:
+            // the list does not offer that entry for it (below), so MODE goes to One-Shot, which is
+            // how it would play anyway (maintainer 2026-12-30).
+            if (auto* pm = apvts->getParameter (modeId))
+                if (! s->hasLoops() && juce::roundToInt (pm->convertFrom0to1 (pm->getValue())) == (int) SamplePlayer::Mode::Sustain)
+                    pm->setValueNotifyingHost (pm->convertTo0to1 ((float) (int) SamplePlayer::Mode::OneShot));
+            return;
+        }
 
         // One-Shot - or Sustain (12.9) when the set brings loops: its notes are meant to be held.
         if (auto* pm = apvts->getParameter (modeId))
@@ -125,6 +136,31 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
         };
         rel->fromDisplay = [] (double shown, double) { return shown; };
     }
+    // MODE offers Sustain only while the set brings loops (maintainer 2026-12-30: a plain WAV has
+    // nothing to hold, so the entry is not on its list). The list becomes a provider that leaves
+    // the entry out; Sustain is the LAST choice, so a row's place in the provided list is still its
+    // value and the by-name pass (7.11) maps it as it maps any list. A MODE that still says Sustain
+    // on such a set (a preset, the host) plays as One-Shot - and the box says so.
+    if (auto* mode = bindTools::combo (d, host.id (P::samplerMode)))
+        if (auto* all = std::get_if<juce::StringArray> (&mode->items))
+        {
+            const int sustain = (int) SamplePlayer::Mode::Sustain;
+            const juce::StringArray names = *all;   // a copy: assigning the provider below ends `all`
+            jassert (names.size() == sustain + 1);  // the rule above holds only for the last entry
+            const auto loops = [currentSet] { const auto* s = currentSet(); return s != nullptr && s->hasLoops(); };
+            mode->items = std::function<juce::StringArray()> ([names, loops, sustain]
+            {
+                auto shown = names;
+                if (! loops()) shown.remove (sustain);
+                return shown;
+            });
+            mode->providerVersion = [loops] { return loops() ? 1 : 0; };
+            mode->missingText = [names, loops, sustain, modeRaw = apvts->getRawParameterValue (host.id (P::samplerMode))]
+            {
+                return (! loops() && (int) modeRaw->load() == sustain) ? names[(int) SamplePlayer::Mode::OneShot] : juce::String();
+            };
+        }
+
     // 12.9: in MODE Sustain a looped set plays its recordings from their start and repeats their
     // own loops - START and END have no say there, and say so by greying.
     for (const char* id : { P::samplerStart, P::samplerEnd })

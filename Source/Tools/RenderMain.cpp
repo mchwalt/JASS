@@ -5522,6 +5522,15 @@ namespace
                 pick (plainIdx);
                 const int plainMode = mode();
                 const bool plainFree = ! dimmed ("START") && ! dimmed ("END");
+                // MODE's list on a set without loops: four entries, Sustain is not offered
+                auto modeRows = [&e]
+                {
+                    juce::StringArray rows;
+                    if (auto* mb = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "MODE").widget))
+                        for (int r = 0; r < mb->getNumItems(); ++r) rows.add (mb->getItemText (r));
+                    return rows;
+                };
+                const auto plainRows = modeRows();
                 pick (idx);
                 const int heldMode = mode();
                 const bool heldDim = dimmed ("START") && dimmed ("END");
@@ -5544,6 +5553,49 @@ namespace
                 expect (plainMode == 0 && heldMode == (int) SamplePlayer::Mode::Sustain && box != nullptr && box->getNumItems() == 5 && box->getItemText (4) == "Sustain",
                         ("a pick of a set with loops sets MODE Sustain (the fifth entry), a pick of one without sets One-Shot (" + juce::String (plainMode) + " / " + juce::String (heldMode) + ")").toRawUTF8());
                 expect (plainFree && heldDim && backFree, "START and END are dimmed while MODE Sustain plays a set with loops, and only then");
+                // 2026-12-30: Sustain is offered only while the set brings loops. A MODE that says
+                // Sustain on a set without (a preset, the host) plays as One-Shot, and the box says so;
+                // every row of the short list still writes the value of its name.
+                const auto heldRows = modeRows();
+                setParam (e.p(), ID::samplerSet, (float) plainIdx);
+                setParam (e.p(), ID::samplerMode, (float) (int) SamplePlayer::Mode::Sustain);
+                EditorDriver::pump (200); e.tick (3);
+                EditorDriver::pump (200); e.tick (3);
+                const auto forcedRows = modeRows();
+                const juce::String forcedText = box != nullptr ? box->getText() : juce::String();
+                bool rowsWrite = box != nullptr;
+                const juce::StringArray names { "One-Shot", "Loop", "Reverse", "Rev-Loop", "Sustain" };
+                for (int r = 0; rowsWrite && r < box->getNumItems(); ++r)
+                {
+                    box->setSelectedItemIndex (r, juce::sendNotificationSync);
+                    EditorDriver::pump (50);
+                    rowsWrite = names[mode()] == box->getItemText (r);
+                }
+                if (! (plainRows.size() == 4 && ! plainRows.contains ("Sustain") && heldRows.size() == 5 && forcedRows.size() == 4 && forcedText == "One-Shot" && rowsWrite))
+                    std::cout << "        plain '" << plainRows.joinIntoString (", ") << "' held '" << heldRows.joinIntoString (", ") << "' forced '" << forcedRows.joinIntoString (", ") << "' box '" << forcedText << "' rows write " << rowsWrite << std::endl;
+                expect (plainRows.size() == 4 && ! plainRows.contains ("Sustain") && heldRows.size() == 5 && forcedRows.size() == 4 && forcedText == "One-Shot" && rowsWrite,
+                        "MODE offers Sustain only while the set brings loops: four rows without, five with; a MODE left on Sustain shows One-Shot, and every row of the short list writes the value of its name");
+
+                // 2026-12-30: GRAIN plays the SAMPLER's SET - shown in MODULES, it brings the SAMPLER
+                // along (descriptor showsWith), switched off as its own tick would bring it.
+                auto shownInRack = [&e] (const char* id)
+                {
+                    for (auto z : e.rack().zones())
+                        for (const auto& m : e.rack().modulesInZone (z))
+                            if (m.id == id) return m.visible;
+                    return false;
+                };
+                e.rack().setModuleVisible ("grain", false);
+                e.rack().setModuleVisible ("sampler", false);
+                const bool bothGone = ! shownInRack ("grain") && ! shownInRack ("sampler");
+                e.rack().setModuleVisible ("grain", true);
+                EditorDriver::pump (50);
+                const bool bothCame = shownInRack ("grain") && shownInRack ("sampler");
+                const bool samplerSilent = e.p().getAPVTS().getRawParameterValue (ID::samplerOn)->load() < 0.5f;
+                e.rack().setModuleVisible ("grain", false);
+                const bool samplerStays = ! shownInRack ("grain") && shownInRack ("sampler");
+                expect (bothGone && bothCame && samplerSilent && samplerStays,
+                        "GRAIN shown in MODULES brings a missing SAMPLER along, switched off; hiding GRAIN leaves the SAMPLER where it is");
             }
         }
         tmp.deleteRecursively();
@@ -8705,6 +8757,9 @@ namespace
 
                 arm (pre); pick (single);
                 expect (state (pre) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set: nothing changes").toRawUTF8());
+
+                arm (pre); set (pre + ID::samplerMode, (float) (int) SamplePlayer::Mode::Sustain); pick (single);
+                expect (state (pre) == std::tuple<int, bool, float, bool, int> { 0, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set without a loop while MODE says Sustain: MODE goes to One-Shot, nothing else changes").toRawUTF8());
             }
         }
 
@@ -8915,7 +8970,8 @@ namespace
             };
             const bool cut = reads ("osc1", ID::oscWave (1), { "Sawtooth", "Sine", "Square", "SuperSaw", "Triangle" })
                           && reads ("lfo", "lfo1Wave", { "One-Shot", "S&H", "Sawtooth", "Sine", "Square", "Triangle" })
-                          && reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse", "Sustain" })
+                          && (reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse" })   // Sustain is listed only while the set brings loops (checked with 12.9)
+                              || reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse", "Sustain" }))
                           && reads ("distortion", "distortionType", { "Foldback", "Hard Clip", "Soft Clip" })
                           && reads ("mixmode", ID::mixMode, { "FM", "RingMod", "SYNC" })
                           && reads ("modmatrix", ID::modSlotSource (1), { "Chaos X", "Chaos Y", "Envelope", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Mod Wheel", "Velocity" })

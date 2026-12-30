@@ -345,7 +345,15 @@ namespace
                     rack.setZoneVisible (row.zone, target);
                     for (auto& r : rows) if (! r.header && r.zone == row.zone) r.visible = target;
                 }
-                else { row.visible = ! row.visible; rack.setModuleVisible (row.id, row.visible); }
+                else
+                {
+                    const bool target = ! row.visible;
+                    rack.setModuleVisible (row.id, target);
+                    // read every tick back: a module may bring others along (GRAIN shows SAMPLER)
+                    for (auto z : rack.zones())
+                        for (const auto& m : rack.modulesInZone (z))
+                            for (auto& r : rows) if (! r.header && r.id == m.id) r.visible = m.visible;
+                }
                 repaint();
                 return;
             }

@@ -442,6 +442,7 @@ namespace rack
         std::vector<char> currentViewPicks() const;
         void wireLayerSwitch (ModuleFrame& f, const juce::String& id);
         std::vector<juce::String> pinnedIds;       // descriptor pinnedOnReset (LAYERS)
+        std::map<juce::String, std::vector<juce::String>> showsWith;   // descriptor showsWith (GRAIN -> SAMPLER)
         // Pinned modules visible in `entries` — returns true if anything changed.
         bool showPinned (std::vector<RackLayoutEntry>& entries) const;
         // Both layers' frames of a module (B's only where one exists).
