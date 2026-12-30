@@ -361,6 +361,21 @@ public:
         }
 
         const double step = rate * speed * bend;   // SPEED rides on top of the key-derived rate, live; so does the bend (22.2)
+
+        // The end of a recording that is played once: fade its last ~6 ms. A file need not end at
+        // zero - SSO Horns stand on a small DC value there, about -65 dB, and the step from it to
+        // silence clicked in the quiet after the note (maintainer at the instrument, 2026-12-30).
+        // A region cut short by END ends in mid-tone and gets the same ramp. Not for a loop or a
+        // held note (they never reach an end), and a recording that ends in silence loses nothing.
+        if (! sus && ! looping && step > 0.0)
+        {
+            const double left = (rev ? pos - s0 : s1 - pos) / step;   // output samples until the end
+            if (left < (double) kXfadeSamples)
+            {
+                const float f = (float) std::max (0.0, left) / (float) kXfadeSamples;
+                outL *= f; outR *= f;
+            }
+        }
         pos += rev ? -step : step;
 
         if (sus)                    wrapSustain();

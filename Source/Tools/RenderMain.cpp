@@ -6017,6 +6017,33 @@ namespace
         expect (two > one1 + 0.5 && std::abs (knob - two) < 0.01, "AMP reaches 2: louder than AMP 1 (up to the voice's limit), and the knob's end is 2");
         expect (std::abs (midRouted - mid) < 0.05, "a MOD MATRIX route on AMP leaves a knob above 1 where it is");
         {
+            // 2026-12-30: a recording played once that does not end at zero ends in a short fade,
+            // not in a step (SSO Horns stand on a DC value at their end - a click after the note).
+            // A 30 Hz sine cut at its crest: the hardest end a file can have.
+            juce::AudioBuffer<float> cut (1, 24400);
+            for (int i = 0; i < 24400; ++i) cut.setSample (0, i, 0.5f * (float) std::sin (2.0 * pi * 30.0 * (double) i / 48000.0));
+            juce::String err;
+            const int crest = store.loadFile (Takes::writeTake (cut, 48000.0, tmp, "Level Crest"), &err);
+            if (crest < 0) expect (false, "the test recording that ends at its crest goes into the store");
+            else
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) crest); r.set (ID::samplerMode, 0.0f);   // One-Shot
+                r.set (ID::samplerLevel, 0.5f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 0.6).l;   // the recording ends inside this stretch, the key stays down
+                float peak = 0.0f, step = 0.0f, last = 0.0f;
+                for (size_t i = 1; i < x.size(); ++i) { peak = std::max (peak, std::abs (x[i])); step = std::max (step, std::abs (x[i] - x[i - 1])); }
+                for (size_t i = x.size() - 200; i < x.size(); ++i) last = std::max (last, std::abs (x[i]));
+                std::cout << "        a recording cut at its crest, One-Shot: peak " << peak << ", largest step " << step << ", level at the end " << last << std::endl;
+                expect (peak > 0.05f && last < 1.0e-4f && step < 0.05f * peak,
+                        "a recording that is played once and does not end at zero fades out over its last milliseconds - no step into silence");
+            }
+        }
+        {
             // Saved values keep their meaning.
             Rig built; built.set (ID::samplerLevel, 1.7f);
             const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "amp"), false, 12);
