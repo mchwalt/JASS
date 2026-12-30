@@ -6516,14 +6516,14 @@ namespace
                             && raw (rnd, bSet) == 0;
             }
             expect (kept, "RANDOM leaves VOCODER alone: off stays off, the word and SPEED stay");
-            {   // 12.14: ... and rolls SAMPLER's AMP inside the old 0..1
+            {   // 12.14: ... and rolls SAMPLER's AMP inside 0..1.5 (maintainer 2026-12-30)
                 float top = 0.0f;
-                for (int i = 0; i < 24; ++i)
+                for (int i = 0; i < 48; ++i)
                 {
                     rnd.p->randomize();
                     top = std::max (top, rnd.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load());
                 }
-                expect (top > 0.5f && top <= 1.0f, ("RANDOM rolls SAMPLER AMP up to 1, not up to 2 (highest of 24 rolls: " + juce::String (top, 2) + ")").toRawUTF8());
+                expect (top > 1.0f && top <= 1.5f, ("RANDOM rolls SAMPLER AMP up to 1.5, not up to 2 (highest of 48 rolls: " + juce::String (top, 2) + ")").toRawUTF8());
             }
         }
         {   // (10) what it costs: an 8-key chord with and without, against COMB as the yardstick

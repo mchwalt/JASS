@@ -1295,9 +1295,9 @@ void SynthyProcessor::randomizeLayerA()
             p->setValueNotifyingHost(p->convertTo0to1(raw));
     };
 
-    // 12.14: SAMPLER's AMP reaches 2 since sets are levelled - the roll stays in the old 0..1, or
-    // every random patch with a sampler in it would be 6 dB louder and at the voice's limit.
-    set (ID::samplerLevel, 0.5f * apvts.getRawParameterValue (ID::samplerLevel)->load());
+    // 12.14: SAMPLER's AMP reaches 2 since sets are levelled - the roll stops at 1.5 (maintainer
+    // 2026-12-30; first built as the old 0..1), short of the voice's limit at the knob's end.
+    set (ID::samplerLevel, 0.75f * apvts.getRawParameterValue (ID::samplerLevel)->load());
 
     // SET and KIT range over the store's 128 places (12.8), the library rarely fills them: a roll
     // beyond it would play the last entry with the box showing another. Roll inside what is there.

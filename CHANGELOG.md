@@ -41,7 +41,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   with 'Save as default' (`RackLayout.json`) wins as before.
 - **SAMPLER is louder (Story 12.14):** a set is levelled to -1 dBFS when it is loaded, AMP reaches 2.
   Presets with a set below full level get louder (orchestral sets about 5 dB); above AMP 1 the
-  loudest notes can distort. GRAIN plays a set at the same level; RANDOM rolls AMP inside 0..1.
+  loudest notes can distort. GRAIN plays a set at the same level; RANDOM rolls AMP inside 0..1.5.
 - **CHORUS is one unit wider and TYPE is its first control:** on a controller RATE, DEPTH and MIX
   moved from knobs 1-3 to 2-4.
 - **Lists are by name, A to Z (Story 7.11):** SET, KIT, OSC / LFO WAVE, SAMPLER MODE, DISTORTION
