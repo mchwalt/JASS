@@ -183,6 +183,8 @@ namespace Vocoder
                 lastZone = zone;
                 position = 0.0;
                 speaking = true;
+                state.reset();   // ... and not with the last word's levels
+                std::fill (std::begin (follow), std::end (follow), 0.0f);
             }
             const Coeffs& c = coeffs[choice];
             const int n = std::min (numSamples, capacity);
@@ -251,6 +253,19 @@ namespace Vocoder
         const Block&  current() const noexcept          { return block; }
         const Coeffs& coeffsFor (int choice) const noexcept { return coeffs[std::clamp (choice, 0, kNumBandChoices - 1)]; }
         bool   isSpeaking() const noexcept               { return speaking; }
+        // After how many samples the word, as the next process() will speak it, is over: 0 = it is
+        // over already, a very large figure = it loops. For the clock: a key that arrives in the
+        // block where the word ends is a key after its end (code review 2026-12-30).
+        int samplesToEnd (const SampleZone* zone, bool loop, double speed) const noexcept
+        {
+            if (zone == nullptr || zone->getLength() < 2 || sampleRate <= 0.0) return 0;
+            const bool fresh = zone != lastZone;
+            if (! fresh && ! speaking) return 0;
+            if (loop) return std::numeric_limits<int>::max();
+            const double step = zone->fileSampleRate / sampleRate * std::clamp (speed, 0.1, 8.0);
+            const double left = ((double) zone->getLength() - 1.0 - (fresh ? 0.0 : position)) / step;
+            return (int) std::clamp (std::ceil (left), 0.0, 1.0e9);
+        }
         double wordPosition() const noexcept             { return position; }   // frames of the recording
 
     private:

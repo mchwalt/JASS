@@ -5889,9 +5889,10 @@ namespace
             std::vector<SampleZone> pair;
             pair.push_back (zoneOf (tone (0.05), 12.0f));   // 0.199 as played
             pair.push_back (zoneOf (tone (0.4)));           // the loudest: 0.4
-            SampleZone broken = zoneOf (tone (0.3));
-            broken.peak = std::numeric_limits<float>::quiet_NaN();
-            broken.measureRms();                            // a measured zone never carries a NaN
+            // A recording with a broken sample in it: a NaN is passed over, an infinity is no level.
+            auto withSample = [&] (float bad) { auto b = tone (0.25); b.setSample (0, 100, bad); return zoneOf (b); };
+            SampleZone broken = withSample (std::numeric_limits<float>::quiet_NaN());
+            const float infGain = one (withSample (std::numeric_limits<float>::infinity()));
             const bool ok = std::abs (one (zoneOf (tone (0.25))) - target / 0.25f) < 1.0e-4f
                          && one (zoneOf (tone (0.95))) == 1.0f                                  // above the target: never lowered
                          && one (zoneOf (tone (0.0))) == 1.0f                                   // silence: nothing to level
@@ -5899,7 +5900,7 @@ namespace
                          && std::abs (one (zoneOf (tone (0.25, true))) - target / 0.25f) < 1.0e-4f   // stereo: the louder channel
                          && std::abs (one (zoneOf (tone (0.05), 12.0f)) - target / (0.05f * juce::Decibels::decibelsToGain (12.0f))) < 1.0e-3f   // volume= counts
                          && std::abs (gainOf (std::move (pair)) - target / 0.4f) < 1.0e-4f     // one figure per set, by its loudest zone
-                         && std::isfinite (one (std::move (broken)));
+                         && std::abs (one (std::move (broken)) - target / 0.25f) < 1.0e-4f && infGain == 1.0f;
             expect (ok, "a set's level: its loudest zone as played (peak x volume=) goes to -1 dBFS - one figure per set, only upwards, +40 dB at most, silence gets none");
         }
 
@@ -5921,12 +5922,13 @@ namespace
             if (viaKnob) { if (auto* p = r.p->getAPVTS().getParameter (ID::samplerLevel)) p->setValueNotifyingHost (1.0f); }
             else         r.set (ID::samplerLevel, amp);
             if (route)
-            {   // a MOD MATRIX route on AMP with nothing to add: the knob's value must stand
+            {   // a MOD MATRIX route on AMP that is live (an amount of 0 would be skipped) from a source
+                // at rest, the mod wheel: the knob's value must stand
                 r.set (ID::modMatrixOn, 1.0f);
-                setParam (*r.p, ID::modSlotSource (1), 0.0f);
+                setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::ModWheel);
                 setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("SAMPLER"));
                 setParam (*r.p, ID::modSlotParam (1), 0.0f);
-                setParam (*r.p, ID::modSlotAmount (1), 0.0f);
+                setParam (*r.p, ID::modSlotAmount (1), 1.0f);
             }
             r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
             r.run (0.1);
@@ -6213,6 +6215,17 @@ namespace
             const bool wakes = r.p->vocoderForTest (false).isSpeaking() && place (r) < 0.02 && peakOf (renderLR (r, 0.2).l) > 0.001f;
             r.block ({ { 0, off (55) } });
             expect (wakes, "a key played after the word has ended starts it again, also onto a held key - no key stays silent");
+            {   // ... and in the very block the word ends in
+                Rig e; oneSaw (e); e.set (ID::vocoderOn, 1.0f); e.p->setVocoderWordForTest (false, spoken.get());
+                e.block ({ { 0, on (45) } });
+                const double len = (double) spoken->zoneFor (60)->getLength();
+                auto& v = e.p->vocoderForTest (false);
+                for (int i = 0; i < 400 && v.isSpeaking() && len - 1.0 - v.wordPosition() > (double) (kBlock - 12); ++i) e.block();
+                const bool nearEnd = v.isSpeaking();
+                e.block ({ { kBlock - 2, on (52) } });
+                expect (nearEnd && v.isSpeaking() && v.wordPosition() < 8.0,
+                        "a key played in the block the word ends in, behind its end, starts it again");
+            }
             r.set (ID::vocoderLoop, 1.0f);
             r.block ({ { 0, off (50) } }); r.run (0.1);
             r.block ({ { 0, on (50) } }); r.run (1.4);
@@ -6330,6 +6343,15 @@ namespace
                             && raw (rnd, bSet) == 0;
             }
             expect (kept, "RANDOM leaves VOCODER alone: off stays off, the word and SPEED stay");
+            {   // 12.14: ... and rolls SAMPLER's AMP inside the old 0..1
+                float top = 0.0f;
+                for (int i = 0; i < 24; ++i)
+                {
+                    rnd.p->randomize();
+                    top = std::max (top, rnd.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load());
+                }
+                expect (top > 0.5f && top <= 1.0f, ("RANDOM rolls SAMPLER AMP up to 1, not up to 2 (highest of 24 rolls: " + juce::String (top, 2) + ")").toRawUTF8());
+            }
         }
         {   // (10) what it costs: an 8-key chord with and without, against COMB as the yardstick
             auto seconds = [&] (const char* onId)

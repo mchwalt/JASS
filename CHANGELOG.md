@@ -93,6 +93,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   'full level' answers that. *The price:* above AMP 1 the loudest notes of a levelled set reach the
   voice's limit and distort; the help says so. PERC plays a kit as it is recorded (its beats keep
   their mix), GRAIN and VOCODER read the recording itself and are unchanged.
+  RANDOM rolls AMP inside the old 0..1 - a random patch is not 6 dB louder for it.
 
 - **CHORUS is one unit wider (W5) and TYPE is its first control**: with TYPE in front, a controller's
   knobs on CHORUS are TYPE, RATE, DEPTH, MIX - RATE, DEPTH and MIX moved from knobs 1-3 to 2-4.

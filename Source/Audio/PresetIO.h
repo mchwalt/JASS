@@ -1430,6 +1430,8 @@ namespace PresetIO
         forgetChorusMemory(a, {});
         forgetChorusMemory(a, Modules::kLayerBPrefix);
         clearMissingSets(a);
+        resolveWordByName (a, {}, {});                       // 21.19: such a file knows no word - one
+        resolveWordByName (a, {}, Modules::kLayerBPrefix);   // still being fetched is not to land on it
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
         {

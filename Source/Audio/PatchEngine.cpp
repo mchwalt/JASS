@@ -60,6 +60,7 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
     if (zone == nullptr)
     {
         vocoder.idle();
+        vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // the lanes' pause runs on while VOCODER is off
         return;
     }
     // Keys held as the block starts: the voices say it (a key down, or held by the pedal). The HOLD
@@ -87,7 +88,8 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
     constexpr double kLaneGapSeconds = 1.0;
     // A word that has ended starts with ANY key, held ones or not: a key that makes no sound is
     // a key that hangs (maintainer at the instrument, 2026-12-30).
-    bool over = ! vocoder.isSpeaking();
+    // 'Ended' includes the block it ends in: a key behind the end is a key after it.
+    const int endsAt = vocoder.samplesToEnd (zone, *p.vocoderLoop > 0.5f, (double) *p.vocoderSpeed);
     int restartAt = -1, noteOns = 0;
     for (const auto meta : midi)
     {
@@ -99,11 +101,9 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
         {
             ++noteOns;
             const double quiet = vocoderLaneQuiet + (double) meta.samplePosition / vocoderRate;
+            const bool over = restartAt < 0 && meta.samplePosition >= endsAt;
             if (over || (held == 0 && (! lane || quiet >= kLaneGapSeconds)))
-            {
                 restartAt = meta.samplePosition;
-                over = false;
-            }
             if (! drone) ++held;
             if (lane) { vocoderLaneQuiet = -(double) numSamples / vocoderRate; laneSounds = true; }   // 0 after this block
         }
