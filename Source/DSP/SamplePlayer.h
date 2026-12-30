@@ -62,6 +62,7 @@ public:
     // 12.14: play the set at its levelled gain (SampleSet::getLevelGain). SAMPLER does; PERC's
     // lanes do not - a kit's beats keep the mix they were made with.
     void setLevelled(bool on)                  { levelled = on; }
+    float setLevelGain() const                 { return set != nullptr ? set->getLevelGain() : 1.0f; }   // for GRAIN, which reads the zone itself
     void setRootKey(int k)                     { rootKey = k; }
     // 12.4: REL knob — the note-off fade for zones the .sfz gave no ampeg_release. 0 = OFF.
     void setReleaseFallback(double seconds)    { relFallback = std::clamp(seconds, 0.0, 8.0); }

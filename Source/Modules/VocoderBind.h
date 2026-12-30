@@ -51,11 +51,7 @@ void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
     set.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // sets arrive in the background (12.6)
     set.onUserSelect = [apvts, setId] (int)
     {
-        auto& h = PresetIO::hooks (*apvts);
-        h.pendingFor (setId).clear();
-        PresetIO::setMissingSet (*apvts, setId, {});   // a pick ends 'missing'
-        if (h.cancelSamplerSet)
-            h.cancelSamplerSet (setId);                // ... and a fetch that would land on top of it
+        PresetIO::userPickedSet (*apvts, setId);   // a pick ends 'missing' and a fetch that would land on top of it
     };
     d.body.insert (d.body.begin(), rack::BodyElement { set });
 

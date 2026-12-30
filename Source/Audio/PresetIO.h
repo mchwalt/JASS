@@ -1394,6 +1394,25 @@ namespace PresetIO
         hooks(a).pendingFor (wordParam).clear();
         if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet (wordParam);
     }
+    // The player picked a set in a SET box: the pick is what counts from here - a name that was
+    // missing and a fetch that would land on top of it are withdrawn. In the A+B view the pick
+    // goes to layer B as well (the processor mirrors the value), so B's are withdrawn with it:
+    // without this B stayed silent and saved the old name (code review 2026-12-30).
+    inline void userPickedSet (APVTS& a, const juce::String& setId)
+    {
+        auto withdraw = [&a] (const juce::String& id)
+        {
+            auto& h = hooks (a);
+            h.pendingFor (id).clear();
+            setMissingSet (a, id, {});
+            if (h.cancelSamplerSet) h.cancelSamplerSet (id);
+        };
+        withdraw (setId);
+        const auto* focus = a.getRawParameterValue (Parameters::ID::layerFocus);
+        if (focus != nullptr && (int) focus->load() == 2
+            && (setId == Parameters::ID::samplerSet || setId == Parameters::ID::vocoderSet))
+            withdraw (juce::String (Modules::kLayerBPrefix) + setId);
+    }
     inline void resolveWord (APVTS& a, const juce::var& patch, const juce::String& layerPrefix)
     {
         juce::String name;

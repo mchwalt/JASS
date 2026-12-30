@@ -80,6 +80,9 @@ public:
     void setNoteHz (double hz) noexcept               { noteHz = std::clamp (hz, 8.0, 13000.0); }
 
     // ── material (note-on; pointers must outlive the grains — the store guarantees it) ─────────
+    // 12.14: the set's level gain (SampleSet::getLevelGain) - GRAIN plays a quiet set as loud as
+    // SAMPLER does. One figure per set, so the cloud's balance over the keys stays the set's.
+    void setMaterialGain (float g) noexcept           { materialGain = std::isfinite (g) && g > 0.0f ? g : 1.0f; }
     void setMaterial (const float* left, const float* right, int frames, double fileSampleRate) noexcept
     {
         matL = left;
@@ -147,7 +150,7 @@ public:
         // LEVEL stays a live per-sample factor (AMP modulation must breathe); the overlap norm is
         // baked into each grain at spawn, so turning DENS or SIZE never steps the grains already
         // sounding — the maintainer heard exactly that zipper on the first play (2026-09-21).
-        const float gain = (float) level;
+        const float gain = (float) level * materialGain;
         return { (float) outL * gain, (float) outR * gain };
     }
 
@@ -275,6 +278,7 @@ private:
     bool   enabled = false, keyMode = false, scheduling = true;
     double position = 0.0, spray = 0.1, sizeMs = 60.0, density = 20.0, noteHz = 261.6255653005986;
     double pitchSpread = 0.0, pitchCenter = 0.0, pitchFactor = 1.0, level = 0.5;
+    float  materialGain = 1.0f;
     int    quant = 0;
     double normExp = 0.5, lastNorm = 1.0;
 

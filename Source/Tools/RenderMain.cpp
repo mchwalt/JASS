@@ -5937,6 +5937,25 @@ namespace
             for (float v : x) e += (double) v * v;
             return 10.0 * std::log10 (e / (double) x.size());
         };
+        {   // GRAIN reads the recording itself: it plays the set at the level SAMPLER plays it
+            auto cloud = [] (int set)
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerSet, (float) set); r.set (ID::grainOn, 1.0f);
+                r.set (ID::grainSpray, 0.0f); r.set (ID::grainPitch, 0.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 0.5).l;
+                double e = 1.0e-30;
+                for (float v : x) e += (double) v * v;
+                return 10.0 * std::log10 (e / (double) x.size());
+            };
+            const double gq = cloud (quiet), gf = cloud (full);
+            expect (std::abs (gq - gf) < 0.5 && gf > -60.0,
+                    ("GRAIN plays a quiet recording as loud as the same one at full level (" + juce::String (gq, 1) + " dB and " + juce::String (gf, 1) + " dB)").toRawUTF8());
+        }
         const double q = play (quiet, 0.5f), f = play (full, 0.5f), one1 = play (full, 1.0f), two = play (full, 2.0f),
                      knob = play (full, 0.0f, false, true), mid = play (full, 1.5f), midRouted = play (full, 1.5f, true);
         std::cout << "        a tone recorded at 0.1 and at 0.89: " << q << " dB and " << f << " dB at AMP 0.5; AMP 1: " << one1 << " dB, AMP 2: " << two
@@ -6135,6 +6154,11 @@ namespace
             const double want = 12000.0 * 44100.0 / 48000.0;
             expect (loops && std::abs (big.wordPosition() - want) < 2.0 && big.current().count == 8192,
                     "LOOP repeats the word; a block of 12000 samples moves it by 12000 samples' time");
+            Vocoder::Analysis late; late.prepare (48000.0, 512);
+            late.process (zone, 1, 40.0f, false, 12000, 0);
+            late.process (zone, 1, 40.0f, false, 12000, 10000);   // a key behind the buffers' end
+            expect (late.isSpeaking() && std::abs (late.wordPosition() - 2000.0 * 44100.0 / 48000.0) < 2.0,
+                    "a key at sample 10000 of a block of 12000 starts the word there");
         }
 
         // The rest through the instrument: one saw, the word handed to layer A.
@@ -6225,6 +6249,40 @@ namespace
                 e.block ({ { kBlock - 2, on (52) } });
                 expect (nearEnd && v.isSpeaking() && v.wordPosition() < 8.0,
                         "a key played in the block the word ends in, behind its end, starts it again");
+            }
+            {   // The clock's own list of held keys, inside one block (LOOP on: the word never ends)
+                auto rig = [&] (Rig& k) { oneSaw (k); k.set (ID::vocoderOn, 1.0f); k.set (ID::vocoderLoop, 1.0f); k.p->setVocoderWordForTest (false, spoken.get()); };
+                auto cc = [] (int number, int value) { return juce::MidiMessage::controllerEvent (1, number, value); };
+                Rig a; rig (a);
+                a.block ({ { 0, on (45) } }); a.run (0.3);
+                a.block ({ { 0, off (70) }, { 100, on (52) } });       // a note-off for a key that was never played
+                const bool strayOff = place (a) > 0.25;
+                a.run (0.1);
+                a.block ({ { 0, juce::MidiMessage::allNotesOff (1) }, { 100, on (55) } });
+                const bool afterPanic = place (a) < 0.02;                // nothing is held after it: from the start
+                Rig b; rig (b);
+                b.block ({ { 0, cc (64, 127) }, { 0, on (45) } }); b.run (0.3);
+                b.block ({ { 0, off (45) }, { 100, on (52) } });       // released under the pedal: still held
+                const bool pedalHolds = place (b) > 0.25;
+                b.run (0.1);
+                b.block ({ { 0, off (52) }, { 50, cc (64, 0) }, { 100, on (55) } });   // pedal up: nothing is held
+                const bool pedalUp = place (b) < 0.02;
+                expect (strayOff && afterPanic && pedalHolds && pedalUp,
+                        ("held keys inside one block: a stray note-off takes none away (" + juce::String ((int) strayOff) + "), after all-notes-off a key starts the word ("
+                         + juce::String ((int) afterPanic) + "), the pedal holds (" + juce::String ((int) pedalHolds) + ") until it is up (" + juce::String ((int) pedalUp) + ")").toRawUTF8());
+
+                // The HOLD drone starts the word and holds nothing open: the next key starts it again.
+                Rig d; rig (d);
+                const int drone = SynthyProcessor::kDroneChannel;
+                d.block ({ { 0, on (48, drone) } });
+                const bool droneStarts = d.p->vocoderForTest (false).isSpeaking();
+                d.run (0.3);
+                d.block ({ { 0, on (52) } });
+                const bool keyRestarts = place (d) < 0.02;
+                d.run (0.3);
+                d.block ({ { 0, on (55) } });                             // onto the held key: goes on
+                expect (droneStarts && keyRestarts && place (d) > 0.25,
+                        "the HOLD drone starts the word but holds nothing open: a key starts it again, a second key joins");
             }
             r.set (ID::vocoderLoop, 1.0f);
             r.block ({ { 0, off (50) } }); r.run (0.1);
@@ -6332,6 +6390,42 @@ namespace
             PresetIO::applyVar (fresh.p->getAPVTS(), plain);
             expect (onlyVocoder && h.missingFor (ID::vocoderSet).isEmpty() && h.missingFor (bSet).isEmpty(),
                     "a word that is not there is missing for VOCODER alone (no SAMPLER, no KIT is touched), and a preset without a word ends it");
+
+            {   // a word that is still being fetched is withdrawn by a preset without one
+                Rig w;
+                auto& hw = PresetIO::hooks (w.p->getAPVTS());
+                hw.pendingFor (ID::vocoderSet) = "Still Loading"; hw.pendingFor (bSet) = "Still Loading";
+                PresetIO::applyVar (w.p->getAPVTS(), plain);
+                expect (hw.pendingFor (ID::vocoderSet).isEmpty() && hw.pendingFor (bSet).isEmpty(),
+                        "a preset without a word withdraws one that is still being fetched, on both layers");
+            }
+            {   // a pick in the A+B view is layer B's pick too: its missing name goes with it
+                auto pickEnds = [&] (const char* idA, float focus)
+                {
+                    Rig m;
+                    const juce::String idB = juce::String (Modules::kLayerBPrefix) + idA;
+                    setParam (*m.p, ID::layerFocus, focus);
+                    PresetIO::setMissingSet (m.p->getAPVTS(), idB, "Gone");
+                    PresetIO::hooks (m.p->getAPVTS()).pendingFor (idB) = "Gone";
+                    PresetIO::userPickedSet (m.p->getAPVTS(), idA);
+                    auto& hm = PresetIO::hooks (m.p->getAPVTS());
+                    return hm.missingFor (idB).isEmpty() && hm.pendingFor (idB).isEmpty();
+                };
+                expect (pickEnds (ID::vocoderSet, 2.0f) && pickEnds (ID::samplerSet, 2.0f) && ! pickEnds (ID::vocoderSet, 0.0f) && ! pickEnds (ID::samplerSet, 0.0f),
+                        "a SET picked in the A+B view ends layer B's missing set too (VOCODER and SAMPLER); with layer A alone in view B's stays");
+            }
+            {   // RANDOM with layer B in view
+                Rig rb; setParam (*rb.p, ID::layerFocus, 1.0f);
+                const juce::String bSmooth = juce::String (Modules::kLayerBPrefix) + ID::vocoderSmooth, bOn = juce::String (Modules::kLayerBPrefix) + ID::vocoderOn;
+                setParam (*rb.p, bSet, (float) (idx + 1)); setParam (*rb.p, bSmooth, 77.0f);
+                bool keptB = true;
+                for (int i = 0; i < 6; ++i)
+                {
+                    rb.p->randomize();
+                    keptB = keptB && raw (rb, bSet) == idx + 1 && raw (rb, bSmooth) == 77 && raw (rb, bOn) == 0;
+                }
+                expect (keptB, "RANDOM with layer B in view leaves B's VOCODER alone too");
+            }
 
             // RANDOM leaves VOCODER as it is
             Rig rnd; rnd.set (ID::vocoderSet, (float) (idx + 1)); rnd.set (ID::vocoderSmooth, 77.0f); rnd.set (ID::vocoderSpeed, 2.0f);

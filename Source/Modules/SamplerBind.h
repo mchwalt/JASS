@@ -40,8 +40,8 @@ void Modules::bindSampler (rack::ModuleDescriptor& d, ModuleHost& host)
                      adsrId = host.id (P::adsrOn), outId = host.id (P::outputMode)] (int setIdx)
     {
         // Picking a set by hand ends any pending restore (12.6): the user's choice is the one to save.
-        PresetIO::hooks (*apvts).pendingFor (setId).clear();
-        PresetIO::setMissingSet (*apvts, setId, {});   // 12.8: ... and a set that was missing
+        // ... and a set that was missing (12.8) - in the A+B view layer B's as well.
+        PresetIO::userPickedSet (*apvts, setId);
         const auto* s = SampleBankStore::instance().getSet (setIdx);
         if (s == nullptr || ! s->isMapped()) return;
 

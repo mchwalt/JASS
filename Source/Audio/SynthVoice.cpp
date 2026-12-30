@@ -138,6 +138,7 @@ void SynthVoice::startNote(int midiNoteNumber, float velocity,
     {
         grain.setMaterial(z->getData(0), z->isStereo() ? z->getData(1) : nullptr,
                           z->getLength(), z->fileSampleRate);
+        grain.setMaterialGain(sampler.setLevelGain());   // 12.14
         grainZoneFactor = sampler.pitchFactorForZone() / transposeRatio;   // f(C4)/f(zone root) · tune
         grain.setPitchFactor(grainZoneFactor * transposeRatio * bendMul);
         grain.setNoteHz(transposeRatio * kC4Hz * bendMul);   // 17.2 KEY: rate = note

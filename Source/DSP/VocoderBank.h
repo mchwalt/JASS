@@ -234,13 +234,19 @@ namespace Vocoder
                 hpY2 = h2;
                 sibilance[(size_t) i] = h2 * hissShare;
             }
-            if (numSamples > n && speaking)
-            {   // a block longer than the buffers: the voices repeat the last levels, the word keeps its time
-                position += step * (double) (numSamples - n);
-                if (position >= length - 1.0)
+            if (numSamples > n)
+            {   // a block longer than the buffers: the voices repeat the last levels, the word keeps
+                // its time - and a key behind the buffers' end still starts it
+                int rest = numSamples - n;
+                if (restartAt >= n && restartAt < numSamples) { position = 0.0; speaking = true; rest = numSamples - restartAt; }
+                if (speaking)
                 {
-                    if (loop) position = std::fmod (position, length - 1.0);
-                    else      { speaking = false; position = 0.0; }
+                    position += step * (double) rest;
+                    if (position >= length - 1.0)
+                    {
+                        if (loop) position = std::fmod (position, length - 1.0);
+                        else      { speaking = false; position = 0.0; }
+                    }
                 }
             }
             block.coeffs = &c;

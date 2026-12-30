@@ -57,61 +57,91 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
     const bool on = *p.vocoderOn > 0.5f && *p.vocoderMix > 0.0f;
     const SampleSet* word = ! on ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
     const SampleZone* zone = word != nullptr ? word->zoneFor (60) : nullptr;
-    if (zone == nullptr)
+
+    // Which keys are held: a list of the clock's own, kept from the notes as they pass (key down,
+    // or up and held by the pedal) - also while VOCODER is off, so it is right when it comes on.
+    // The voices correct it as each block starts: what they hold is on the list, and when none of
+    // them holds anything the list is empty (a panic, a preset, a note-off that never came). A
+    // key whose voice was stolen stays on it - the key is still down. The HOLD drone's key is
+    // down for good and holds nothing open; a lane's note keeps its lane 'running'.
+    auto channelOf = [] (const SynthVoice& v)
     {
-        vocoder.idle();
-        vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // the lanes' pause runs on while VOCODER is off
-        return;
-    }
-    // Keys held as the block starts: the voices say it (a key down, or held by the pedal). The HOLD
-    // drone's key is down for good and holds nothing open; a lane's note keeps its lane 'running'.
-    auto onLane = [this] (const SynthVoice& v)
-    {
-        for (int ch = 1; ch <= 16; ++ch)
-            if (((vocoderPatternMask >> ch) & 1u) != 0 && v.isPlayingChannel (ch)) return true;
-        return false;
+        for (int ch = 1; ch <= 16; ++ch) if (v.isPlayingChannel (ch)) return ch;
+        return 0;
     };
-    int sounding = 0, held = 0;
+    auto isLane = [this] (int ch) { return ch >= 1 && ch <= 16 && ((vocoderPatternMask >> ch) & 1u) != 0; };
+    int sounding = 0, voicesHeld = 0;
     bool laneSounds = false;
     for (auto* v : voiceRoster)
         if (v->isVoiceActive())
         {
             ++sounding;
-            const bool down = v->isKeyDown() || v->isSustainPedalDown();
-            if (down && ! (vocoderDroneChannel > 0 && v->isPlayingChannel (vocoderDroneChannel))) ++held;
-            if (down && onLane (*v)) laneSounds = true;
+            if (! (v->isKeyDown() || v->isSustainPedalDown())) continue;
+            const int ch = channelOf (*v), note = v->getCurrentlyPlayingNote();
+            if (ch == 0 || note < 0 || note > 127) continue;
+            if (ch != vocoderDroneChannel) ++voicesHeld;
+            if (isLane (ch)) laneSounds = true;
         }
+    if (voicesHeld == 0)
+        for (auto& c : vocoderKeys) { c.down.reset(); c.pedalled.reset(); }
+    else
+        for (auto* v : voiceRoster)
+            if (v->isVoiceActive() && (v->isKeyDown() || v->isSustainPedalDown()))
+            {
+                const int ch = channelOf (*v), note = v->getCurrentlyPlayingNote();
+                if (ch == 0 || note < 0 || note > 127) continue;
+                auto& c = vocoderKeys[(size_t) ch];
+                if (v->isKeyDown()) c.down.set ((size_t) note);
+                else                c.pedalled.set ((size_t) note);
+                if (v->isSustainPedalDown()) c.pedal = true;
+            }
+    auto heldKeys = [this]
+    {
+        int n = 0;
+        for (int ch = 1; ch <= 16; ++ch)
+            if (ch != vocoderDroneChannel)
+                n += (int) (vocoderKeys[(size_t) ch].down | vocoderKeys[(size_t) ch].pedalled).count();
+        return n;
+    };
     if (laneSounds) vocoderLaneQuiet = 0.0;
     // ... and from there through the block's events, in order: a key that arrives while none is
     // held starts the word at its sample. A lane (ARP, STEP SEQ) plays with gaps between its
     // notes - only a note after kLaneGapSeconds of quiet is its first.
     constexpr double kLaneGapSeconds = 1.0;
     // A word that has ended starts with ANY key, held ones or not: a key that makes no sound is
-    // a key that hangs (maintainer at the instrument, 2026-12-30).
-    // 'Ended' includes the block it ends in: a key behind the end is a key after it.
-    const int endsAt = vocoder.samplesToEnd (zone, *p.vocoderLoop > 0.5f, (double) *p.vocoderSpeed);
+    // a key that hangs (maintainer at the instrument, 2026-12-30). 'Ended' includes the block it
+    // ends in: a key behind the end is a key after it.
+    const int endsAt = zone != nullptr ? vocoder.samplesToEnd (zone, *p.vocoderLoop > 0.5f, (double) *p.vocoderSpeed) : 0;
     int restartAt = -1, noteOns = 0;
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         const int ch = m.getChannel();
-        const bool drone = ch == vocoderDroneChannel;
-        const bool lane = ch >= 1 && ch <= 16 && ((vocoderPatternMask >> ch) & 1u) != 0;
+        if (ch < 1 || ch > 16) continue;
+        auto& c = vocoderKeys[(size_t) ch];
+        const bool lane = isLane (ch);
         if (m.isNoteOn())
         {
             ++noteOns;
             const double quiet = vocoderLaneQuiet + (double) meta.samplePosition / vocoderRate;
             const bool over = restartAt < 0 && meta.samplePosition >= endsAt;
-            if (over || (held == 0 && (! lane || quiet >= kLaneGapSeconds)))
+            if (over || (heldKeys() == 0 && (! lane || quiet >= kLaneGapSeconds)))
                 restartAt = meta.samplePosition;
-            if (! drone) ++held;
+            c.down.set ((size_t) m.getNoteNumber());
+            c.pedalled.reset ((size_t) m.getNoteNumber());
             if (lane) { vocoderLaneQuiet = -(double) numSamples / vocoderRate; laneSounds = true; }   // 0 after this block
         }
-        else if (m.isNoteOff() && ! drone)
-            held = juce::jmax (0, held - 1);
+        else if (m.isNoteOff())
+        {   // a note-off for a key that is not down takes nothing away
+            const auto n = (size_t) m.getNoteNumber();
+            if (c.down.test (n)) { c.down.reset (n); if (c.pedal) c.pedalled.set (n); }
+        }
+        else if (m.isSustainPedalOn())  c.pedal = true;
+        else if (m.isSustainPedalOff()) { c.pedal = false; c.pedalled.reset(); }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { c.down.reset(); c.pedalled.reset(); }
     }
-    vocoderLaneQuiet += (double) numSamples / vocoderRate;
-    if (sounding == 0 && noteOns == 0)
+    vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // runs on while VOCODER is off, too
+    if (zone == nullptr || (sounding == 0 && noteOns == 0))
     {
         vocoder.idle();
         return;

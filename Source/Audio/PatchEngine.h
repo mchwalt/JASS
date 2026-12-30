@@ -1,4 +1,6 @@
 #pragma once
+#include <bitset>
+#include <array>
 #include <JuceHeader.h>
 #include "SynthVoice.h"
 #include "SynthSound.h"
@@ -242,6 +244,9 @@ private:
     std::uint32_t vocoderPatternMask = 0;
     double vocoderRate = 44100.0;
     double vocoderLaneQuiet = 1.0e9;   // seconds since a lane's note last sounded
+    // The clock's list of held keys per MIDI channel (index 1..16): down, or up and held by the pedal.
+    struct VocoderKeys { std::bitset<128> down, pedalled; bool pedal = false; };
+    std::array<VocoderKeys, 17> vocoderKeys;
     void analyseVocoder (const juce::MidiBuffer& midi, int numSamples);
 
     // Block-level values resolved in beginBlock, read again in endBlock and by refreshVoice.
