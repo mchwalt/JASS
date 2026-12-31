@@ -160,6 +160,7 @@ public:
                 dkPos    = pos;
                 dkStep   = ((mode == Mode::Reverse || mode == Mode::RevLoop) ? -1.0 : 1.0) * rate * speed * bend;
                 dkRemain = kXfadeSamples;
+                dkGain   = (float) level * noteGain * relGain * atkGain;
             }
             else
             {
@@ -298,6 +299,7 @@ public:
                 dkPos    = pos;
                 dkStep   = ((mode == Mode::Reverse || mode == Mode::RevLoop) ? -1.0 : 1.0) * rate * speed * bend;
                 dkRemain = kXfadeSamples;
+                dkGain   = (float) level * noteGain * relGain * atkGain;
             }
             else
             {
@@ -307,6 +309,19 @@ public:
         }
         active = false;
         drainRemaining = -1;
+    }
+
+    // The voice's envelope has run out: it is at zero and renders no more. The recording may still
+    // be running in here (no REL, or a fade longer than the envelope's) - end it and leave NOTHING
+    // for the next note: with the voice silent there is no step to smooth, and the old material
+    // blended into the next attack was a click after every pause (maintainer, 2026-12-31).
+    void silence()
+    {
+        active = false;
+        drainRemaining = -1;
+        dkRemain = 0;
+        clickL = clickR = 0.0f;
+        lastL = lastR = 0.0f;
     }
 
     Out nextSample()
@@ -349,11 +364,12 @@ public:
         float outL = sus ? readLoop(zone, pos, 0) : readXf(pos, 0, s0, s1, len, rev, looping);
         float outR = ! stereo ? outL : sus ? readLoop(zone, pos, 1) : readXf(pos, 1, s0, s1, len, rev, looping);
 
-        if (dkRemain > 0)   // blend ~6 ms of the pre-retrigger material over the new attack
-        {
+        outL *= g; outR *= g;
+        if (dkRemain > 0)   // blend ~6 ms of the pre-retrigger material over the new attack -
+        {                   // at the level IT had (its own fade included), not at the new note's
             const float f = (float) dkRemain / (float) kXfadeSamples;
-            const float oL = readZone(dkZone, dkPos, 0);
-            const float oR = dkZone->isStereo() ? readZone(dkZone, dkPos, 1) : oL;
+            const float oL = readZone(dkZone, dkPos, 0) * dkGain;
+            const float oR = dkZone->isStereo() ? readZone(dkZone, dkPos, 1) * dkGain : oL;
             outL = outL * (1.0f - f) + oL * f;
             outR = outR * (1.0f - f) + oR * f;
             dkPos += dkStep;
@@ -383,7 +399,7 @@ public:
         else if (rev && pos <  s0)  { if (looping) pos += len; else active = false; }
 
         advanceRelease();
-        lastL = outL * g; lastR = outR * g;
+        lastL = outL; lastR = outR;
         return { lastL, lastR };
     }
 
@@ -598,6 +614,7 @@ private:
     const SampleZone* dkZone = nullptr;   // old material continuing under the new attack (tape)
     double dkPos = 0.0, dkStep = 0.0;
     int    dkRemain = 0;
+    float  dkGain = 1.0f;                 // the gain the old material had when it was cut
     float  clickL = 0.0f, clickR = 0.0f;  // decaying output remnant (stretch retrigger)
     float  lastL = 0.0f, lastR = 0.0f;    // last emitted pair (captured at retrigger)
 };

@@ -56,6 +56,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 - **A click at the end of a recording played once (SAMPLER One-Shot, PERC).** A file that does not
   end at zero now fades out over its last 6 ms.
+- **A click at the start of a SAMPLER note after a pause,** with ENVELOPE on and its REL shorter
+  than the set's own fade: the note before it was blended into the new attack.
 - **PERC with KIT on '(no kit)' played the library's first entry.**
 - **RANDOM rolled SAMPLER's SET beyond the library.**
 - **A sample set that is not there is named, not replaced (Story 12.8):** SET / KIT show the name

@@ -6049,6 +6049,41 @@ namespace
             }
         }
         {
+            // 2026-12-31: a voice whose envelope has run out leaves nothing behind. The recording was
+            // still running inside it (no REL, a long file), and the next note on that voice blended
+            // 6 ms of it in at full level - a click at the start of every note after a pause
+            // (maintainer, listening to a line of VSCO Strings). 50 ms of silence, then a tone: the
+            // new note's first milliseconds are silence, so anything heard there is the old note.
+            juce::AudioBuffer<float> late (1, 96000);
+            late.clear();
+            for (int i = 2400; i < 96000; ++i) late.setSample (0, i, 0.5f * (float) std::sin (2.0 * pi * 440.0 * (double) i / 48000.0));
+            juce::String err;
+            const int lateSet = store.loadFile (Takes::writeTake (late, 48000.0, tmp, "Level Late"), &err);
+            if (lateSet < 0) expect (false, "the test recording that starts in silence goes into the store");
+            else
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) lateSet); r.set (ID::samplerMode, 0.0f);   // One-Shot
+                r.set (ID::samplerLevel, 0.5f); r.set (ID::samplerRelease, 0.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                float first = 0.0f;
+                for (float v : renderLR (r, 0.3).l) first = std::max (first, std::abs (v));
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 60) } });
+                r.run (1.2);                                   // the envelope runs out, the voice is free
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                float start = 0.0f;
+                for (int i = 0; i < kBlock; ++i) start = std::max (start, std::abs (r.buf.getSample (0, i)));
+                float second = 0.0f;
+                for (float v : renderLR (r, 0.3).l) second = std::max (second, std::abs (v));
+                std::cout << "        a note after a pause: peak of the first note " << first << ", of the second note's first " << kBlock
+                          << " samples " << start << ", of the second note " << second << std::endl;
+                expect (first > 0.01f && second > 0.01f && start < 1.0e-4f,
+                        "a note after a pause starts as the recording starts - nothing of the note before it in its first milliseconds");
+            }
+        }
+        {
             // Saved values keep their meaning.
             Rig built; built.set (ID::samplerLevel, 1.7f);
             const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "amp"), false, 12);

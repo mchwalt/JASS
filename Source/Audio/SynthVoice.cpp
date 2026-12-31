@@ -1260,6 +1260,7 @@ void SynthVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer,
         {
             grain.reset();   // 17.1: the envelope is at zero — drop the pool silently, so a later
                              // note on this voice does not resume stale grains of the old material
+            sampler.silence();   // and the recording ends with it, leaving nothing for the next attack
             clearCurrentNote();
             noteOn = false;
             break;
