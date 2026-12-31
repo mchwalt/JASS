@@ -10,6 +10,18 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.9] – 2026-12-31
+
+### Changed
+
+- **RANDOM turns only the modules its roll switches on,** and the rack then shows those and hides
+  the rest. A module the roll leaves off keeps its values.
+
+### Fixed
+
+- **RANDOM left hidden modules switched on:** routings rolled into a hidden MOD MATRIX switched
+  SUB, REVERB, CHAOS and others on behind the rack. A MOD MATRIX that is off now switches nothing on.
+
 ## [2026.12.8] – 2026-12-31
 
 ### Added

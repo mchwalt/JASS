@@ -275,6 +275,18 @@ namespace Modules
         return ids.contains (id);
     }
 
+    std::vector<ModuleParams> moduleParams()
+    {
+        std::vector<ModuleParams> out;
+        for (const auto& m : all())
+        {
+            ModuleParams mp { m.id, m.enableParamId, {} };
+            for (const auto& p : m.params) mp.paramIds.add (p.id);
+            out.push_back (std::move (mp));
+        }
+        return out;
+    }
+
     juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered)
     {
         // LFO 1 keeps the layout id "lfo" (LfoSpecs.h) while LFO 2..4 are "lfo2".."lfo4" and every

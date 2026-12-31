@@ -27,6 +27,7 @@
 #include "DSP/ChaosLorenz.h"     // LFO expansion — global Lorenz mod source (Chaos X/Y)
 #include <vector>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 class ControlChannel;   // Story 19.1 (Source/Control/ControlChannel.h)
@@ -267,7 +268,9 @@ public:
     // starts among themselves, no host lock (processBlock's `hosted` = false).
     void standaloneClockForTest() noexcept { standaloneClockForTestOn = true; }
 
-    // Randomize all parameters (with guards so the result stays audible).
+    // RANDOM: the roll picks among ALL modules which ones play, and turns only those - a module
+    // the roll leaves switched off keeps its knobs (maintainer 2026-12-31). Guards keep the
+    // result audible. The editor then shows the modules that are on and hides the others.
     void randomize();
 
     // Reset everything to defaults, then apply the Init patch (initPatchOverrides, both layers).
@@ -1251,7 +1254,7 @@ private:
     // AD-16 / Story 21.6 — couplings for both layers, linked editing (focus A+B), RANDOM by focus.
     juce::StringArray listenedParamIds() const;
     void mirrorToLayerB (const juce::String& idA, float deltaRaw);
-    void randomizeLayerA();
+    std::set<juce::String> randomizeLayerA();   // returns the ids it left alone (modules the roll has off)
     std::unordered_map<juce::String, int> linkIndex;   // layer-A patch param id -> slot in linkLastA (built once)
     std::vector<std::atomic<float>> linkLastA;         // A's last value per patch param (raw units; any thread)
     bool linkSuspended = false;                        // RANDOM / bulk writes: nothing to mirror

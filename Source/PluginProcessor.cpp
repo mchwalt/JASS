@@ -880,6 +880,11 @@ void SynthyProcessor::updateMatrixModuleEnables()
             else if (pre.isEmpty() || bOn)     claimed.insert(id);
         };
         auto L = [&pre] (const juce::String& id) { return Modules::isLayeredParamId(id) ? pre + id : id; };
+        // A MOD MATRIX that is switched off routes nothing, so it claims nothing (2026-12-31: RANDOM
+        // rolled routings into a hidden matrix, the rack switched it off, and its routings switched
+        // SUB, REVERB and CHAOS back on behind the rack).
+        if (*apvts.getRawParameterValue(L(ID::modMatrixOn)) < 0.5f)
+            continue;
         for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
         {
             const int mod = (int) *apvts.getRawParameterValue(L(ID::modSlotModule(n)));
@@ -1079,7 +1084,8 @@ void SynthyProcessor::parameterChanged(const juce::String& paramId, float newVal
 
     // Either layer's slots (21.6: "bmodSlot…"), and B switching on or off (its claims count only
     // while it plays).
-    if (paramId.startsWith("modSlot") || paramId.startsWith("bmodSlot") || paramId == Parameters::ID::layerMode || paramId == Parameters::ID::layerFocus)
+    if (paramId.startsWith("modSlot") || paramId.startsWith("bmodSlot") || paramId.endsWith(Parameters::ID::modMatrixOn)
+        || paramId == Parameters::ID::layerMode || paramId == Parameters::ID::layerFocus)
     {
         if (onMsgThread) updateMatrixModuleEnables();
         else             matrixEnablesDirty.store(true);
@@ -1199,7 +1205,7 @@ void SynthyProcessor::randomize()
         for (auto* p : getParameters()) keep.push_back(p->getValue());
         const auto memMatrix = matrixAutoEnabled;    // layer A's auto-enable memories before the roll
         const auto memCross  = crossModAutoEnabled;
-        randomizeLayerA();   // couplings run here, as for an A roll - the roll is post-coupling after
+        const auto left = randomizeLayerA();   // couplings run here, as for an A roll - the roll is post-coupling after
         const juce::String bp (Modules::kLayerBPrefix);
         {
             // The copy to B and the restore of A are snapshots, not gestures: no coupling may fire
@@ -1213,6 +1219,7 @@ void SynthyProcessor::randomize()
                 if (id.startsWith ("vocoder")) continue;   // 21.19: RANDOM leaves VOCODER alone, on B too
                 if (id == Parameters::ID::mixOversample) continue;   // 21.16: CROSS MOD HQ is a quality setting
                 if (id == Parameters::ID::bendRange) continue;   // 22.2: B's own BEND range is how B is played, too
+                if (left.count (id) > 0) continue;               // a module the roll has off: B keeps its knobs
                 if (auto* a = apvts.getParameter(id))
                     if (auto* b = apvts.getParameter(bp + id))
                         b->setValueNotifyingHost(a->getValue());
@@ -1223,7 +1230,8 @@ void SynthyProcessor::randomize()
                     if (! (rp->paramID.startsWith(bp) && Modules::isLayeredParamId(rp->paramID.substring(bp.length()))))
                         rp->setValueNotifyingHost(keep[(size_t) i]);
             presetLoading.store(false);
-            PresetIO::clearMissingSets (apvts, false, true, false, false);             // B took the roll's set (VOCODER is not rolled)
+            if (left.count (Parameters::ID::samplerSet) == 0)
+                PresetIO::clearMissingSets (apvts, false, true, false, false);         // B took the roll's set (VOCODER is not rolled)
             PresetIO::setMissingSet (apvts, Parameters::ID::samplerSet, missingA);     // A and PERC are as before
             PresetIO::setMissingSet (apvts, Parameters::ID::percKit, missingKit);
         }
@@ -1246,10 +1254,19 @@ void SynthyProcessor::randomize()
     markPresetClean();   // a fresh random patch is its own "clean" state
 }
 
-void SynthyProcessor::randomizeLayerA()
+std::set<juce::String> SynthyProcessor::randomizeLayerA()
 {
     using namespace Parameters;
     auto& rng = juce::Random::getSystemRandom();
+
+    // What every module's knobs read before the roll: a module the roll leaves off gets them back.
+    const auto modules = Modules::moduleParams();
+    std::map<juce::String, float> before;
+    for (const auto& m : modules)
+        for (const auto& id : m.paramIds)
+            if (auto* p = apvts.getParameter (id)) before[id] = p->getValue();
+    const juce::String missingSetBefore = PresetIO::hooks(apvts).missingFor (ID::samplerSet),
+                       missingKitBefore = PresetIO::hooks(apvts).missingFor (ID::percKit);
 
     // The whole MASTER BUS zone (MASTER + STEREO + COMPRESSOR) is mastering/output, not sound
     // design → RANDOM must leave it untouched. A random masterOn=off would MUTE the patch and a
@@ -1443,6 +1460,28 @@ void SynthyProcessor::randomizeLayerA()
     // random DEST FREQ is a crooked ratio; a number starts in tune (a matrix slot on the SRC's FREQ still bends it).
     if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f)
         set(ID::mixRatio, (float) rng.nextInt(juce::Range<int>(1, 10)));   // 1/2, 1..8
+
+    // The roll is done and every coupling has run: what is off now does not play. Its knobs go
+    // back to where they stood - a snapshot, not a gesture, so no coupling runs on it.
+    std::set<juce::String> left;
+    const bool wasLoading = presetLoading.exchange (true);
+    for (const auto& m : modules)
+    {
+        if (m.enableId.isEmpty() || *apvts.getRawParameterValue (m.enableId) > 0.5f) continue;
+        for (const auto& id : m.paramIds)
+        {
+            if (id == m.enableId) continue;
+            const auto was = before.find (id);
+            auto* p = apvts.getParameter (id);
+            if (was == before.end() || p == nullptr) continue;
+            p->setValueNotifyingHost (was->second);
+            left.insert (id);
+        }
+    }
+    presetLoading.store (wasLoading);
+    if (left.count (ID::samplerSet) > 0) PresetIO::setMissingSet (apvts, ID::samplerSet, missingSetBefore);
+    if (left.count (ID::percKit) > 0)    PresetIO::setMissingSet (apvts, ID::percKit, missingKitBefore);
+    return left;
 }
 
 const std::vector<std::pair<juce::String, float>>& SynthyProcessor::initPatchOverrides()
@@ -3226,6 +3265,7 @@ juce::StringArray SynthyProcessor::listenedParamIds() const
         ids.add(bp + ID::modSlotSource(n));
         ids.add(bp + ID::modSlotModule(n));
     }
+    ids.add(bp + ID::modMatrixOn);   // a matrix that is off claims nothing
     ids.add(ID::layerMode);    // which layers play (Split: both) …
     ids.add(ID::layerFocus);   // … and outside a Split the selection
     ids.add(bp + ID::seqOn);   // 21.8: B's own STEP SEQ / ARP — exclusion, and B sounds (matrix claims)
