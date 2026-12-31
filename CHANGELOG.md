@@ -10,6 +10,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ## [Unreleased]
 
+## [2026.12.8] – 2026-12-31
+
 ### Added
 
 - **SAMPLER MODE Sustain (Story 12.9):** a set with loops holds a note while the key is down and

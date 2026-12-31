@@ -80,10 +80,13 @@ info** so nothing is hidden and every control explains itself.
 - **Noise** — white / pink / brown / blue
 - **Karplus-Strong** — plucked string
 - **SAMPLER** — your own recordings (WAV/AIFF/FLAC/MP3, ≤60 s) through the whole
-  chain: One-Shot / Loop / Reverse, SPEED 0.25×–4×, beat-locked crossfaded loops.
-  **Multisampling** from a folder of `Name_C3.wav` files or a basic `.sfz`, with
+  chain: One-Shot / Loop / Reverse / **Sustain** (a set with loops holds the note
+  while the key is down), SPEED 0.25×–4×, beat-locked crossfaded loops.
+  **Multisampling** from a folder of `Name_C3.wav` files or an `.sfz`, with
   velocity layers. **STRETCH** decouples pitch from tempo (Signalsmith Stretch).
-  Sets load in the background.
+  The library holds 128 sets; a folder in the Samples folder is a group, and SET
+  lists each group under its heading. A set is levelled when it is loaded. Sets
+  load in the background.
   - 🎹 Two multisampled grand pianos are free downloads — see
     **[Optional piano multisample sets](#optional-piano-multisample-sets)**.
 - **GRAIN** — granular synthesis on the SAMPLER's set: POS/SPRAY, SIZE (5–300 ms),
@@ -117,7 +120,7 @@ info** so nothing is hidden and every control explains itself.
   random. X and Y ride the same orbit, so two routings drift together but not alike
 - **Modulation matrix** — **8 slots**, two-step **MODULE → PARAM** routing with a
   bipolar amount and a live modulation ring on the target knob. Sources: LFO 1–4,
-  envelope, velocity, Chaos X/Y. Targets: nearly every continuous knob, a single
+  envelope, velocity, Chaos X/Y, mod wheel. Targets: nearly every continuous knob, a single
   oscillator or all of them at once. **QUANT** per row snaps a pitch routing to a
   scale. A routing switches on the modules it needs.
 
@@ -126,6 +129,9 @@ info** so nothing is hidden and every control explains itself.
   resonance, keytracking) + **formant filter**
 - **Comb filter** tuned to the played note: noise becomes a blown tone, a sweep
   bites
+- **VOCODER** (on trial) — a recording, "the word", shapes the layer's sound: the
+  layer speaks it on the notes you play. **REC** takes the word from the microphone
+  (JASS app only); 8 / 16 / 24 bands, SPEED, SMOOTH, LOOP, MIX
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
 - **Compressor**, **phaser / flanger**, **chorus / ensemble** (the string machine), **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,
@@ -160,6 +166,8 @@ info** so nothing is hidden and every control explains itself.
   align them left or right within a row. The layout is saved; "Reset layout"
   restores the factory arrangement. A **double-click on MODULES** hides every
   module that is switched off.
+- **Lists by name** — selection lists read A to Z, and a list of more than 12
+  entries (SET, KIT, the matrix lists) and the MODULES panel narrow to what you type
 - **One fixed size** — `<<` / `>>` at the top right step the whole window through
   0.6 … 1.0; it never shrinks because more modules are shown. A rack taller than
   the screen **scrolls**, and a click on a **zone's title** folds the zone to its

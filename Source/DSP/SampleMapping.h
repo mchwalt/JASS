@@ -10,10 +10,12 @@
 // (file, rootKey, loKey, hiKey):
 //   1. a folder of files named  <anything>_<note>.wav  (note = "C3"/"A#4" or a MIDI number),
 //      ranges split halfway between neighbouring roots;
-//   2. a minimal .sfz subset — <group>/<region> headers and the opcodes sample / key / lokey /
-//      hikey / pitch_keycenter / lovel / hivel (velocity layers, 12.5) / offset / ampeg_release /
-//      amp_veltrack / volume / tune, plus `#define $NAME value` macro substitution. EVERY other
-//      opcode is ignored, silently, and a region whose sample is a generated source (`*silence`,
+//   2. an .sfz subset — <global>/<master>/<group>/<region> headers, `#include` and `#define`, and
+//      the opcodes sample / default_path / key / lokey / hikey / pitch_keycenter / transpose /
+//      lovel / hivel (velocity layers, 12.5) / offset / ampeg_attack / ampeg_release /
+//      amp_veltrack / volume (as the file writes it, no limit of ours) / tune / loop_start /
+//      loop_end / loop_mode (12.9) / group / off_by. Every other opcode is not played and is
+//      named in the SfzReport; a region whose sample is a generated source (`*silence`,
 //      `*sine`, …) is skipped rather than looked up as a file.
 // Note names resolve with C4 = MIDI 60 — the pitch-model convention used everywhere in JASS
 // (keyboard labelling, "FREQ knobs define the sound AT C4"). MESSAGE THREAD only.

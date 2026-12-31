@@ -37,8 +37,10 @@ module's UI body is hand-written in the editor ([§6](#6-host-bind-and-ports)).
 The core compatibility contract everywhere in this system is
 **[append-only](Glossary.md#append-only)**:
 
-- `Modules::all()` order **is** the APVTS parameter order — new modules are
-  appended at the end, never inserted.
+- `Modules::all()` is the order the specs are walked (preset read / write) — new
+  modules are appended at the end, never inserted. The host-facing parameter
+  order is sorted by zone and title since Story 18.5; VST3 ids are hashes of
+  the id strings, so neither order is an index contract.
 - Within a spec, new parameters are appended at the end of `params`.
 - A Choice parameter's `choices` are in the parameter's enum order and never move: the index is
   the value that is persisted and played.
@@ -50,7 +52,7 @@ The core compatibility contract everywhere in this system is
   carries `itemValues` (row -> value) and leaves the
   [`ComboBoxAttachment`](Glossary.md#attachment), which can only map a row to its own index. A
   Combo that brings its own `itemValues` has declared its order (MOD MATRIX MOD, SAMPLER SET,
-  PERC KIT, WAVETABLE BANK). A new list that says nothing is sorted.
+  VOCODER SET, PERC KIT, WAVETABLE BANK). A new list that says nothing is sorted.
 - Mod-target enums and the matrix catalog are append-only (indices are
   persisted).
 - Preset fields are never renamed; missing ⇒ factory default.
@@ -80,6 +82,8 @@ init, so the order matters):
 | 14 | `bool automatable` | `false` ⇒ exported **without** `kCanAutomate`. The value still travels in the plugin state; the DAW just offers no automation lane. Used for the internal LFO `Target`. Set by name. |
 | 15 | `std::function<juce::String (double)> textFromValue` | Optional value-box read-out instead of the plain number (LFO `RATE` shows seconds per cycle below 0.1 Hz). Set by name. |
 | 16 | `std::function<double (const juce::String&)> valueFromText` | Its inverse for the editable value box (LFO `RATE`: "167 s" typed back becomes 1/167 Hz). Unset ⇒ the text parses as a plain number in the parameter's unit. Set by name. |
+| - | `float absentInFile` | What a file means that carries the module but not this key, when that is not the default (CHORUS `Type`: default Ensemble, absent ⇒ Chorus). `< 0` ⇒ the default. Set by name. |
+| - | `bool keepOrder`, `int lead` | Story 7.11 row order, set through `keepsOrder()` / `leads()` (§1). |
 
 **Pattern cells (AD-14).** The STEP SEQ figure and the PERC grid are *content*, not
 parameters: they live in `Source/Audio/PatternStore.h` (`StepPattern`, `PercPattern` —
@@ -132,6 +136,7 @@ Notes:
 | `alignRight` | Pack right within the zone row (MASTER BUS modules). |
 | `params` | The `ParamSpec` list. |
 | `lockedWhenHosted` | The host owns this module in a DAW (MASTER, AD-13): the rack locks its frame when it is told it is hosted. |
+| `showsWith` | Modules put on screen with this one in MODULES when they are missing (GRAIN names SAMPLER, which holds its SET); they arrive switched off. |
 
 `makeModuleDescriptor(spec)` copies the identity fields and builds the body:
 the enable param becomes the header toggle (never a body cell), `showInBody ==
@@ -157,14 +162,14 @@ with `slotActivity.groupSize` gets one bank per group. Details:
 
 ## 4. Registry (`ModuleRegistry`, `AllModules.h`)
 
-- `Modules::all()` (`AllModules.h`) returns the ordered list of **38 module
+- `Modules::all()` (`AllModules.h`) returns the ordered list of **41 module
   specs** (several thousand APVTS parameters — the STEP SEQ and PERC step
   arrays dominate), built fresh on each call:
   17 simple modules (filter … pitchEnv), `osc(1..3)`, `crossmod`,
   `lfo(1..4)`, `modMatrix`, `string`, `wavetable`, `adsr`, the three displays,
-  then `presetBank`, `sampler`, `stepSeq`, `perc`, `chaos`, `grain` — every
-  later module *appended* after everything else because `all()` order is the
-  APVTS order (append-only keeps old presets valid).
+  then `presetBank`, `sampler`, `stepSeq`, `perc`, `chaos`, `grain`, `layers`, `comb`,
+  `vocoder` — every later module *appended* after everything else
+  (append-only keeps old presets valid).
 - `ModuleRegistry.h` declares the three audio-safe entry points
   (`createParameterLayout`, `writeState`, `readState`); `ModuleRegistry.cpp` is
   the **single TU** that includes `AllModules.h` (and thereby the UI headers).
@@ -194,7 +199,7 @@ ModuleSpec ──makeModuleDescriptor()──► rack::ModuleDescriptor ──Ra
 | Element | Fields / behaviour |
 |---|---|
 | `Knob` | `paramId, label, toDisplay/fromDisplay` (all-or-nothing guarded pair; `ratio ≤ 0` ⇒ identity + no write-back), `modTarget`, `activeWhen` (per-knob relevance predicate → dimmed at α 0.35, e.g. PAN knobs in Mono/Pseudo-Stereo). |
-| `Combo` | `paramId, label, items` = static `StringArray` **or** provider `function<StringArray()>` (dynamic), `indexIsValue` — writes the item index straight to the param, bypassing `ComboBoxParameterAttachment` (whose `index/(numItems−1)` mapping breaks for a varying item count); such combos are re-synced param→combo by the frame timer. Spans 2 layout slots. |
+| `Combo` | `paramId, label, items` = static `StringArray` **or** provider `function<StringArray()>` (dynamic), `indexIsValue` — writes the item index straight to the param, bypassing `ComboBoxParameterAttachment` (whose `index/(numItems−1)` mapping breaks for a varying item count); such combos are re-synced param→combo by the frame timer. From 13 items up the list opens as a search list (`SearchList.h`); `missingText` shows a name the library does not hold. Spans 2 layout slots. |
 | `Toggle` | `paramId, label`. |
 | `Action` | button; `label, onClick, refreshes` (list of combo param-IDs to re-poll afterwards). |
 | `FileAction` | file-dialog button (asked through `UI/Dialogs.h`); `label, onChoose(File), refreshes, startFolder, wildcard, pickDirectory, rememberKey, slots` — `slots` (default 1) is the number of grid cells the button spans: a word that does not fit a one-cell button on one line takes two (`LOAD WAV`, `FOLDER`); the selftest's layout check fails a squeezed or two-line word. |
@@ -380,12 +385,13 @@ clean-rebuild rule below):
 
 Written by `PresetIO::toVar` / read by `PresetIO::applyVar`
 (`Source/Audio/PresetIO.h`); the per-module work is spec-driven
-(`Modules::writeState/readState`). Shape ([FormatVersion](Glossary.md#formatversion) **10**;
-the field-by-field contract lives in [`JASS_Preset_Format.md`](JASS_Preset_Format.md)):
+(`Modules::writeState/readState`). Shape of one module object ([FormatVersion](Glossary.md#formatversion) **12**:
+the file groups the objects below under `Instrument` / `LayerA` / `LayerB` - the grouping and the
+field-by-field contract live in [`JASS_Preset_Format.md`](JASS_Preset_Format.md)):
 
 ```jsonc
 {
-  "FormatVersion": 10, "Name": "…", "Modified": false,
+  "FormatVersion": 12, "Name": "…", "Modified": false,
   "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5 },
   "Osc1":    { "Enabled": true, "Wave": "Sawtooth", "Freq": 261.63, … },   // numbered objects, not arrays
   "Lfo1":    { … }, … "Lfo4": { … },
@@ -414,8 +420,8 @@ Rules:
   [`JASS_Preset_Format.md`](JASS_Preset_Format.md)).
 - Non-spec side channels handled directly by `PresetIO`:
   [`RackLayout`](Glossary.md#racklayout) (mirrored from the `apvts.state`
-  string property), `Sampler.File` (re-resolved by name from
-  `%AppData%\JASS\Samples` on load), [`PresetBanks.json`](Glossary.md#preset-bank)
+  string property), `Sampler.File`, `Perc.File` and `Vocoder.File` (re-resolved
+  by name from `%AppData%\JASS\Samples` on load), [`PresetBanks.json`](Glossary.md#preset-bank)
   (global app file, not part of presets).
 
 ---
