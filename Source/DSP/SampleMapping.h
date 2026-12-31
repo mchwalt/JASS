@@ -526,15 +526,18 @@ namespace SampleMapping
                 }
                 else if (opcode == "amp_veltrack")    // velocity→gain amount (12.5); negative
                     s.vt = juce::jlimit (0.0f, 100.0f, value.getFloatValue());   // tracking: unsupported
-                else if (opcode == "volume")          // per-zone gain in dB (12.5: layer balancing)
-                    s.vol = juce::jlimit (-60.0f, 12.0f, value.getFloatValue());
+                else if (opcode == "volume")          // per-zone gain in dB (12.5: layer balancing) -
+                {                                     // taken as the file writes it, no limit of ours
+                    const float v = value.getFloatValue();          // (maintainer, 2026-12-31)
+                    if (std::isfinite (v)) s.vol = v;
+                }
                 // READ but NOT APPLIED (12.9, decided without the maintainer's ear): the installed
                 // drum kit carries up to -16 dB per drum here, and applying it would rebalance every
                 // beat that plays it. Kept in the entry and in a resolved copy, said in the report.
                 else if (opcode == "group_volume" || opcode == "master_volume" || opcode == "global_volume")
                 {
-                    s.volGroup = (s.volGroup == kUnsetF ? 0.0f : s.volGroup)
-                               + juce::jlimit (-60.0f, 12.0f, value.getFloatValue());
+                    const float v = value.getFloatValue();
+                    s.volGroup = (s.volGroup == kUnsetF ? 0.0f : s.volGroup) + (std::isfinite (v) ? v : 0.0f);
                     ++report.notPlayed["the file's balance between its groups (group_volume / master_volume) is not applied"];
                 }
                 else if (opcode == "tune")            // per-zone cents (12.5: stretch tuning)

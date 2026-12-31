@@ -5422,6 +5422,11 @@ namespace
                 && lv[2].volumeDb == 0.0f  && std::abs (lv[2].groupVolumeDb + 1.0f) < 0.01f && lv[2].veltrack == 100.0f && lv[2].releaseSeconds == 1.5f
                 && lv[2].transpose == -1 && lv[2].tuneCents == 10;
             expect (levels, "<global>, <master> and <group> are three levels: a <group> ends the group before it, not what <master> and <global> said (group_volume is carried, not applied)");
+
+            const auto wide = SampleMapping::entriesFromSfz (sfz ("wide.sfz",
+                "<region> sample=sine.wav key=60 volume=16.7\n<region> sample=sine.wav key=61 volume=-72.5\n<region> sample=sine.wav key=62 volume=1e60\n"));
+            expect (wide.size() == 3 && std::abs (wide[0].volumeDb - 16.7f) < 0.001f && std::abs (wide[1].volumeDb + 72.5f) < 0.001f && wide[2].volumeDb == 0.0f,
+                    "volume= is taken as the file writes it - +16.7 and -72.5 dB stay, a value that is no number counts as not written");
         }
 
         // 4. what is not a note of its own is left out and counted
