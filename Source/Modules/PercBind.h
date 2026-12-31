@@ -95,8 +95,8 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
                       {
                           juce::StringArray items { "(no kit)" };
                           const auto& store = SampleBankStore::instance();
-                          for (int i = 0; i < store.getNumSets(); ++i)
-                              if (const auto* s = store.getSet (i); s != nullptr && s->isMapped())
+                          for (const int i : store.indicesByName (true))   // by name, A to Z
+                              if (const auto* s = store.getSet (i))
                                   items.add (s->getName());
                           return items;
                       }) };
@@ -104,17 +104,29 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
     {
         juce::Array<int> values { 0 };   // 0 = "(no kit)"
         const auto& store = SampleBankStore::instance();
-        for (int i = 0; i < store.getNumSets(); ++i)
-            if (const auto* s = store.getSet (i); s != nullptr && s->isMapped())
-                values.add (i + 1);      // the parameter stays store index + 1
+        for (const int i : store.indicesByName (true))
+            values.add (i + 1);          // the parameter stays store index + 1
         return values;
     };
+    kit.itemGroups = []   // 12.12: a heading per group that holds a kit; '(no kit)' stands above them
+    {
+        const auto& store = SampleBankStore::instance();
+        juce::StringArray groups { juce::String() };
+        groups.addArray (store.groupsOf (store.indicesByName (true)));
+        return groups;
+    };
     kit.indexIsValue = true;   // ... with itemValues supplying the value per position
+    kit.missingText = [apvts]   // 12.8: the kit asked for is not there
+    {
+        const auto& name = PresetIO::hooks (*apvts).missingFor (P::percKit);
+        return name.isEmpty() ? juce::String() : name + " (missing)";
+    };
     kit.providerVersion = [] { return SampleBankStore::instance().getNumSets(); };   // kits arrive in the background (12.6)
     kit.onUserSelect = [apvts] (int)
     {
         auto& h = PresetIO::hooks (*apvts);
         h.pendingFor (P::percKit).clear();
+        PresetIO::setMissingSet (*apvts, P::percKit, {});   // 12.8: a pick ends 'missing'
         if (h.cancelSamplerSet)
             h.cancelSamplerSet (P::percKit);   // drops the fetch, clears the pending kit
     };
@@ -145,7 +157,8 @@ void Modules::bindPerc (rack::ModuleDescriptor& d, ModuleHost& host)
             if (k->paramId.startsWith ("percNote"))
                 k->textFromValue = [kitRaw = host.raw (P::percKit)] (double v)
                 {
-                    const auto* set = SampleBankStore::instance().getSet (static_cast<int> (kitRaw->load()) - 1);
+                    const int kit = static_cast<int> (kitRaw->load()) - 1;   // -1 = '(no kit)': General MIDI names
+                    const auto* set = kit >= 0 ? SampleBankStore::instance().getSet (kit) : nullptr;
                     return PercNames::forNote (set, (int) v) + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String ((int) v);   // the middle dot as UTF-8 escape
                 };
             else if (k->paramId == P::percLength)

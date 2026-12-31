@@ -1,5 +1,6 @@
 #pragma once
 #include "ModuleSpec.h"
+#include "../DSP/SampleBank.h"   // SampleBankStore::MaxSets: the selector's range is the store's
 #include "../DSP/SyncDivision.h"    // SYNC combo, fed verbatim
 #include "../DSP/PercSequencer.h"   // kLanes / kMaxSteps — one definition for DSP and UI
 
@@ -41,12 +42,13 @@ namespace Modules
         // SAMPLER's SET — otherwise a sampled instrument and a drum kit could not coexist, which is
         // exactly the case this module exists for. Not shown from the spec: the editor builds the
         // dynamic combo (indexIsValue), as it does for the SAMPLER.
-        // 0 = NO KIT, 1..32 = store index + 1. A module that ships pointing at whatever sample sits
+        // 0 = NO KIT, 1..MaxSets = store index + 1. A module that ships pointing at whatever sample sits
         // at index 0 is simply wrong — the maintainer's fresh install offered "Drums_110BPM", a
         // one-shot loop, as its drum kit. With no kit chosen PERC has nothing to play and says so.
         ParamSpec kit { "percKit", "Kit", "", ParamSpec::Kind::Float,
-                        juce::NormalisableRange<float> (0.0f, 32.0f, 1.0f), 0.0f };
+                        juce::NormalisableRange<float> (0.0f, (float) SampleBankStore::MaxSets, 1.0f), 0.0f };
         kit.showInBody = false;
+        kit.automatable = false;   // 12.8: a session-local index, as SAMPLER's SET - no DAW lane
         m.params.push_back (kit);
 
         // Same clock the LFOs, DELAY and STEP SEQ ride on, so a bass on eighths and a beat on
@@ -67,7 +69,7 @@ namespace Modules
         m.params.push_back ({ "percAmp", "Amp", "VOL", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f });
         m.params.back().hostName = "AMP";
-        m.params.push_back ({ "percSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 5.0f, SyncDivision::kNames });
+        m.params.push_back (keepsOrder ({ "percSync", "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 5.0f, SyncDivision::kNames }));
         m.params.push_back ({ "percRate", "Rate", "RATE", ParamSpec::Kind::Float,
                               juce::NormalisableRange<float> (0.5f, 32.0f, 0.1f), 8.0f });   // steps/s when Free
         m.params.push_back ({ "percLength", "Length", "LEN", ParamSpec::Kind::Int,

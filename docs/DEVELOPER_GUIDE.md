@@ -204,7 +204,8 @@ and **clean-rebuild** (the table size is compiled into the voice).
 | `Samples/` | example WAVs / FLACs and SFZ kits + `generate_samples.py` | seeded to `Samples\`, pre-loaded into the SAMPLER SET combo |
 
 Seeding is **idempotent** — an existing (possibly user-edited) file is never
-overwritten. Consequence: after re-tuning a shipped demo preset you must
+overwritten. Samples go further: each shipped file is written once per
+installation (`SamplesSeeded`), so a deleted set stays deleted. Consequence: after re-tuning a shipped demo preset you must
 replace the AppData copy manually (or delete it and restart).
 
 ### 3.4 Python tooling (offline only — never part of the build)
@@ -422,7 +423,8 @@ Two independent version numbers — don't conflate them:
 | `Presets\*.jass` | named presets (SAVE/LOAD dialogs default here) |
 | [`LiveState.jass`](Glossary.md#livestate) | auto-saved working state (Standalone; loaded at startup, saved debounced ~1.5 s and on exit) |
 | `Wavetables\*.wav` | seeded examples + user WAV imports (LOAD WAV opens here) |
-| `Samples\*.wav` | seeded examples + user samples (SAMPLER LOAD **copies** files here so presets can re-resolve by name) |
+| `Samples\*.wav` | seeded examples + user samples (SAMPLER LOAD **copies** files here so presets can re-resolve by name). Seeded ONCE per installation (`Settings.json` → `SamplesSeeded`, Story 12.12). A folder is one set (an .sfz, or note-named files) or a GROUP of sets and single recordings - `PresetIO::listLibrary`; a set is found by name in any group (`locateSet`) |
+| `Samples\Vocoder\*.wav` | takes recorded with VOCODER's REC (standalone); a group of the library like any folder |
 | [`PresetBanks.json`](Glossary.md#preset-bank) | global F1–F12 assignments (array of preset names) |
 | `ui-language.txt` | help language (`EN`/`DE`; written once changed) |
 | `title-anim.txt` | 3-D title animation flag (`0` = off) |
@@ -879,7 +881,7 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
 | `kDroneChannel` / `kDroneNote` | 16 / 60 | `PluginProcessor.h` |
 | `kMaxPitchOct` (freq-mod clamp) | ±4 oct | `Audio/SynthVoice.cpp` |
 | LiveState autosave debounce | 1500 ms | `PluginProcessor.cpp` |
-| `PresetIO::kFormatVersion` | 6 | `Audio/PresetIO.h` |
+| `PresetIO::kFormatVersion` | 12 | `Audio/PresetIO.h` |
 | `kNumPresetSlots` | 12 | `Audio/PresetIO.h` |
 
 ### Sampler / wavetable stores
@@ -889,8 +891,9 @@ a header struct embedded in `SynthVoice` requires a clean rebuild**
 | `SampleSet::kMaxSeconds` | 60 s (over-cap files rejected, never truncated) | `DSP/SampleBank.h` |
 | `SampleSet::kMaxSetSeconds` | 3600 s per set (raised in 12.5 for 4-layer pianos) | `DSP/SampleBank.h` |
 | `kMaxSampleStoreBytes` | 4 GiB global budget | `DSP/SampleBank.h` |
-| `SampleBankStore::MaxSets` | 32 | `DSP/SampleBank.h` |
-| `SamplePlayer::kXfadeSamples` (loop crossfade) | 256 | `DSP/SamplePlayer.h` |
+| `SampleBankStore::MaxSets` | 128 | `DSP/SampleBank.h` |
+| `SamplePlayer::kXfadeSamples` (loop join, retrigger declick, fade at the end of a recording played once; ~6 ms at 44.1 kHz) | 256 | `DSP/SamplePlayer.h` |
+| `SampleSet::kLevelTarget` / `kLevelMaxGain` (a set's level at load, Story 12.14) | 0.8913 (-1 dBFS) / 100 (+40 dB) | `DSP/SampleBank.h` |
 | `WavetableBankStore::MaxBanks` | 64 | `DSP/WavetableBank.h` |
 | `WavetableBank::DefaultFrameSize/Count` | 2048 / 16 | `DSP/WavetableBank.h` |
 

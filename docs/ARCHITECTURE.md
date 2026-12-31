@@ -140,7 +140,7 @@ stays within the collector's reserved storage and touches no engine. Rules, all 
   `SynthVoice::prepareToPlay`, so switching to a stereo output mode later never
   allocates.
 - **Store contract (never-free)**: `WavetableBankStore` (`MaxBanks = 64`) and
-  `SampleBankStore` (`MaxSets = 32`) are append-only slot arrays with an
+  `SampleBankStore` (`MaxSets = 128`) are append-only slot arrays with an
   atomic `count` (release/acquire). A voice caches a raw
   `WavetableBank*`/`SampleSet*` (and since Story 12.2 a `SampleZone*` picked at
   note-on) for a whole render block or longer, so entries are **never freed** —
@@ -149,7 +149,9 @@ stays within the collector's reserved storage and touches no engine. Rules, all 
   budget — raised in Story 12.5 for velocity-layered pianos), so never-free
   stays a bounded policy, not a leak.
 - **Sample loading is off the message thread** (Story 12.6): a background
-  thread in the processor scans the Samples folder, and a preset asks for the
+  thread in the processor scans the Samples folder (since Story 12.12 through
+  `PresetIO::listLibrary`: set or group, the group and the name are read from the
+  directory listing before anything is decoded), and a preset asks for the
   set it needs by NAME through `PresetIO::requestSamplerSet` instead of
   decoding it inline — the loader pulls that set to the front of its queue and
   selects it when it lands. `SampleBankStore::writerLock` serialises only
@@ -757,9 +759,21 @@ Per sample:
    `ChannelStrip`, so a left-panned generator also reverberates left:
 
    ```
-   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → ×envGain
+   applyFxMods → wavefolder → ×ampGain → comb → filter → formant → vocoder → ×envGain
    → distortion → bitcrusher → phaser → chorus → delay → reverb → clamp(±1)
    ```
+
+   VOCODER (Story 21.19, `DSP/VocoderBank.h`) has two halves. The word's side - the recording
+   through the band-pass bank into one level follower per band - runs once per layer and block in
+   `PatchEngine::analyseVocoder`, before the voices render; it also owns the word's clock (a key
+   that arrives while none is held starts the word; the HOLD drone starts it but holds nothing
+   open; a pattern lane starts it with its first note only). Each strip runs the same bank over
+   the voice's sound and sums the bands at the word's levels. Off, at MIX 0, with no set and with
+   a set that is missing or still being fetched the strip is not touched.
+
+   CHORUS (Story 21.18) has two types: Chorus (one modulated copy) and Ensemble (three delay
+   lines, the string machine). The Ensemble's phase is one clock per layer
+   (`PatchEngine::ensemblePhase`), running always at RATE; a voice takes it at note-on.
 
 **[`DSP/ChannelStrip.h`](Glossary.md#channelstrip)** is the channel-agnostic voice bus:
 `kMaxOutChannels = 2` (a later surround phase raises it),
@@ -937,21 +951,25 @@ light only the targeted oscillator's knob.
   hides non-automatable parameters or shows units as folders is the host's
   call (Cubase does both; Bitwig flattens the list).
 - **Preset format**: nested JSON per module,
-  [`PresetIO::kFormatVersion = 10`](Glossary.md#formatversion),
+  [`PresetIO::kFormatVersion = 12`](Glossary.md#formatversion),
   load = *factory-reset everything first, then layer the file on top* —
   missing fields land on factory defaults. [Migration](Glossary.md#migration) chain v<3 (flat) → v3
   (nested) → v4 (LFO target folded into slots) → v5 (DEST split
   MODULE + PARAM) → v6 (catalog A→Z param remap), with backups to
   `%AppData%\JASS\PresetsBackup`; v7–v10 changed the *spelling* of the
   step, lane and slot arrays and write every field, and need no value
-  migration. Details: [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
+  migration; v11 grouped the file by Instrument / LayerA / LayerB, v12 moved
+  STEP SEQ and ARP into the layers. Details: [`JASS_Preset_Format.md`](JASS_Preset_Format.md).
 
 Side channels the module specs deliberately do not cover: `RackLayout`
 (above), `Sampler.File` (sample set referenced **by name**, re-resolved on
 load — since Story 12.2 the name may also resolve to a multisample subfolder
 `Samples\<SetName>\`; since 12.6 the resolution is handed to the background
-loader instead of decoding inline), and `PresetBanks.json` (F1–F12
-assignments — a global app setting, not part of any preset).
+loader instead of decoding inline), `Perc.File` and `Vocoder.File` (PERC's
+kit and VOCODER's word, by name the same way; a name that is not in the
+library is kept and shown as '(missing)', the module stays silent - Story
+12.8), and `PresetBanks.json` (F1–F12 assignments — a global app setting,
+not part of any preset).
 
 One preset-authoring trap worth naming: picking a mapped set BY HAND in the
 SET combo runs `oneShotForMappedSet`, which sets MODE, STRETCH, ENVELOPE,
@@ -960,6 +978,41 @@ deliberately does not run it**, so a sampler preset must carry `Release`
 itself where its `.sfz` does not supply `ampeg_release` on every region
 (Splendid has it on its six lowest regions per layer only; Salamander on all
 of them). Without it the notes cut off at note-off.
+
+**A held note (Story 12.9).** A zone may carry the recording's own sustain
+loop (`SampleZone::loopStart / loopEnd`, from the `.sfz` opcodes or - when
+the `.sfz` says nothing - from the WAV's `smpl` chunk; never for a single
+file or a folder set). Only **MODE Sustain** plays it: the note starts at
+frame 0, repeats the loop without a crossfade for as long as the voice
+lives, and ignores START / END. Loop and Rev-Loop keep their meaning
+(START..END on the shared clock) and ignore zone loops, so PERC - which
+plays One-Shot - never hangs on one. The reader (`SampleMapping.h`)
+resolves `#include` with sequential `#define`, keeps `<global>` /
+`<master>` / `<group>` apart, and returns an `SfzReport` of what it did
+not play; `JASS_Render --check-set` prints it. `group_volume` /
+`master_volume` are carried in the entry but **not applied** - they would
+rebalance the installed drum kit, which is a decision for the ear. LOAD of
+an `.sfz` that is not self-contained writes a resolved copy
+(`PresetIO::copySfzResolved`). The same pick-rule trap applies: a preset
+load does not set MODE Sustain, the preset carries it.
+
+**Level, ends and the loop clock.** A set is levelled once when it is
+loaded (Story 12.14): one gain per set brings its loudest zone (peak times
+its `volume=`) to -1 dBFS, upwards only and by 40 dB at most
+(`SampleSet::getLevelGain`); GRAIN plays the set at the same gain. An
+`.sfz` `volume=` is taken as written, without a limit of ours. MODE Sustain
+is offered only while the set brings loops. A recording played once fades
+over its last `kXfadeSamples` (~6 ms); a voice whose envelope has run out
+ends its recording (`SamplePlayer::silence`), so nothing of it is blended
+into the next note, and a retrigger blends the old material at the gain it
+had. Loop / Rev-Loop follow one clock per layer (`PatchEngine`, anchored on
+the zone C4 plays). With STRETCH every zone walks its recording in that
+zone's time (`loopFit`), so all keys of a set end and repeat together; tape
+cannot (length and pitch are one thing there) and keeps the resync alone.
+The resync at a wrap aims at the engine's feed - the heard place plus the
+engine's ~60 ms lead - and a clock parked because no key is held is not a
+wrap. Switching STRETCH under a sounding note pre-rolls the engine and
+carries the step between the two regimes on as a remnant of ~5 ms.
 
 ---
 
@@ -1104,11 +1157,18 @@ its viewport only if it is still taller than the window.
 
 - **MODULES panel** (`RackCustomizePanel` in a CallOutBox): show/hide modules
   and zones (visibility ↔ enable coupled on the transition: hiding disables,
-  revealing restores the *factory default* enable), drag to reorder, drag
+  revealing restores the *factory default* enable; a module's `showsWith`
+  brings the modules it names along), drag to reorder (the list's order is
+  the rack's; the seed is A to Z per zone, `Rack::seedOrderByName`), drag
   across a zone header to move zones, L/R alignment tags, "Reset layout".
+- **Long lists** (Story 7.10, `UI/rack/SearchList.h`): a combo with 13 or
+  more items opens as a modal search list, a child of the editor - typing
+  narrows it to the items that contain the text, group headings (Story
+  12.12) stay as rows that cannot be picked. The MODULES panel uses the same
+  filter.
 - **[PRESETS bank](Glossary.md#preset-bank)** (`PresetBankPanel`, 12 slots): F1–F12 — single press loads,
-  double press assigns; stored globally in `PresetBanks.json`, F1–F7
-  pre-assigned to the shipped demo presets.
+  double press assigns; stored globally in `PresetBanks.json`, F1–F12
+  pre-assigned to shipped demo presets.
 
 ---
 
@@ -1343,8 +1403,8 @@ in [`PRINCIPLES.md`](PRINCIPLES.md). One-line summaries:
   keyboard) gives that.
 - **The rule.**
   1. **Two identical layers, A and B.** Every *patch module* exists twice; layer B is not a
-     reduced copy. Patch modules (30 specs since 21.17): OSC 1–3, SUB, NOISE, STRING,
-     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, COMB FILTER, FILTER, FORMANT, ADSR, PITCH ENV, GLIDE, LFO 1–4,
+     reduced copy. Patch modules (31 specs since 21.19): OSC 1–3, SUB, NOISE, STRING,
+     WAVETABLE, SAMPLER, GRAIN, CROSS MOD, COMB FILTER, FILTER, FORMANT, VOCODER, ADSR, PITCH ENV, GLIDE, LFO 1–4,
      MOD MATRIX, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY, REVERB, STEP SEQ, ARP.
   2. **Instrument modules stay single** and serve both layers: MASTER, COMPRESSOR,
      STEREO (output mode, width, room), PERC, CHAOS, OSCILLOSCOPE, SPECTRUM, KEYBOARD,

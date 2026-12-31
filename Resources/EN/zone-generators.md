@@ -1,6 +1,6 @@
 The sound sources — everything that makes tone.
 
-- Holds the oscillators (OSC 1–3), SUB, NOISE, STRING-KARPLUS, WAVETABLE and CROSS MOD.
+- Holds the oscillators (OSC 1–3), SUB, NOISE, STRING-KARPLUS, WAVETABLE, SAMPLER, GRAIN and CROSS MOD.
 - These feed the rest of the rack; without at least one enabled generator there is no sound.
 
 **Group header controls**

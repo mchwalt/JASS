@@ -238,7 +238,14 @@ public:
     // the voices that render / that the pedal holds, the channels a new note would be held on, the
     // keyboards whose pedal is down (bit = carrier channel) and their pedalled keys.
     void injectOverflowMidiForTest (const juce::MidiMessage& m, int offset);
+    static constexpr int kPickSettleTicksForTest = 9;   // == kPickSettleTicks (static_assert below it)
     int  activeVoicesForTest (bool layerB) const             { return (layerB ? engineB : engineA).activeVoices(); }
+    // 21.19: a word for VOCODER that is not in the store, and the word's clock
+    void setVocoderWordForTest (bool layerB, const SampleSet* word) noexcept { (layerB ? engineB : engineA).setVocoderWordForTest (word); }
+    const Vocoder::Analysis& vocoderForTest (bool layerB) const noexcept { return (layerB ? engineB : engineA).vocoderForTest(); }
+    const Parameters::PatchParams& params (bool layerB) const noexcept   { return (layerB ? engineB : engineA).params(); }
+    void setVocoderSetPendingForTest (const juce::String& id, bool pending) { setVocoderSetPending (id, pending); }
+    std::vector<double> ensemblePhasesForTest (bool layerB) const { return (layerB ? engineB : engineA).ensemblePhasesForTest(); }   // 21.18
     int  pedalHeldVoicesForTest (bool layerB) const          { return (layerB ? engineB : engineA).pedalHeldVoices(); }
     std::uint32_t sustainedChannelsForTest (bool layerB)     { return (layerB ? engineB : engineA).sustainedChannelsForTest(); }
     std::uint32_t carrierPedalsForTest() const noexcept      { return carrierPedalMask.load(); }
@@ -669,6 +676,9 @@ public:
     int  getControlPort() const noexcept;          // 0 = channel off
     // 19.1 stage 2: render refuses while a preset's PERC kit is still being fetched (any thread).
     bool isPercKitPending() const noexcept { return percKitPending.load(); }
+    bool isPercKitMissing() const noexcept { return percKitMissing.load(); }   // 12.8
+    // 12.8: a selector whose set was called missing gets it when the store has it after all. Message thread.
+    void retryMissingSets();
     // 19.1 stage 2: bumped by every prepareToPlay - render aborts when it changes mid-render.
     int getPrepareGeneration() const noexcept { return prepareGeneration.load(); }
     // The title strip's tag: " [control :7788]" (+ " · session"), " [control :7788 failed]",
@@ -723,6 +733,8 @@ private:
     // Select a sample set by index (message thread). Used by the loader once a requested set
     // has arrived; `generation` guards against a preset that was loaded in the meantime.
     void selectSamplerSet (int index, int generation, const juce::String& targetParamId);
+    // 21.19: VOCODER's word is being fetched for this selector (no other id does anything).
+    void setVocoderSetPending (const juce::String& targetParamId, bool pending);
 
     juce::AudioProcessorValueTreeState apvts;
     // The two patches (AD-16; Story 21.4 made the engine, 21.5 the second one): voices, glide,
@@ -944,6 +956,7 @@ private:
     // index still points at whatever set sits there, and playing a random one — a drum loop, a
     // piano — is worse than playing nothing (maintainer heard exactly that, 2026-08-11).
     std::atomic<bool> percKitPending { false };
+    std::atomic<bool> percKitMissing { false };   // 12.8: the kit asked for is not there - PERC plays nothing
     std::atomic<int> prepareGeneration { 0 };   // 19.1 stage 2, see getPrepareGeneration
     juce::MidiBuffer arpKeptScratch;       // RT-safety (11.1): reused per block instead of a fresh
                                            // MidiBuffer (the chord filter); glide's lives in the engine
@@ -1441,6 +1454,7 @@ private:
         int origin = 0, value = 0, quietTicks = 0;
     };
     static constexpr int kPickSettleTicks = 9;
+    static_assert (kPickSettleTicks == kPickSettleTicksForTest);
     std::vector<PendingPick> pendingPicks;
     void notePick (const juce::String& paramId, const std::function<void (int)>& hook, int origin, int value);
     void settlePicks();

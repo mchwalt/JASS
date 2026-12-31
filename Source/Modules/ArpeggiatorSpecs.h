@@ -16,7 +16,7 @@ namespace Modules
         m.type = rack::ModuleType::Modulator; m.zone = rack::Zone::Modulation; m.size = rack::SizeClass::W8H1;   // W6 until SYNC (2 slots) came, 2026-11-23
         m.params = {
             { "arpOn",      "Enabled", "",     ParamSpec::Kind::Bool },
-            { "arpMode",    "Mode",    "MODE", ParamSpec::Kind::Choice, {}, 0.0f, { "Up", "Down", "UpDown", "Random" } },
+            keepsOrder ({ "arpMode",    "Mode",    "MODE", ParamSpec::Kind::Choice, {}, 0.0f, { "Up", "Down", "UpDown", "Random" } }),
             { "arpRate",    "Rate",    "RATE", ParamSpec::Kind::Float, juce::NormalisableRange<float> (1.0f, 16.0f, 0.1f), 8.0f },
             { "arpOctaves", "Octaves", "OCT",  ParamSpec::Kind::Int,   juce::NormalisableRange<float> (1.0f, 4.0f, 1.0f),  2.0f },
             { "arpGate",    "Gate",    "GATE", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.05f, 1.0f, 0.01f), 0.5f },
@@ -24,7 +24,7 @@ namespace Modules
             // SYNC (Story 21.9, appended): the step as a note value against the tempo (MASTER, or the
             // host's), like STEP SEQ, PERC, the LFOs and DELAY; Free = RATE in steps/s. Default Free,
             // so every existing preset plays as before. Fed VERBATIM from SyncDivision::kNames.
-            { "arpSync",    "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 0.0f, SyncDivision::kNames },
+            keepsOrder ({ "arpSync",    "SyncDiv", "SYNC", ParamSpec::Kind::Choice, {}, 0.0f, SyncDivision::kNames }),
         };
         m.bodyOrder = { "arpMode", "arpSync", "arpRate", "arpOctaves", "arpGate" };
         m.bind = &bindArpeggiator;

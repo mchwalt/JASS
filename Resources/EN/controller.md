@@ -12,7 +12,7 @@ Knobs, faders and pads of a MIDI controller play JASS in the standalone app; in 
 
 - **Knobs 1–7** — the controls of the marked module, left to right: knobs, combos (turning steps through their items) and switches (a clear turn right is on, left is off); SET, BANK and KIT switch immediately; step cells are skipped
 - **SET by knob** — a mapped piano set also switches MODE, STRETCH, REL, ENVELOPE and OUTPUT like a mouse pick, once the knob rests
-- **BANK, SET** — knob 1 in WAVETABLE and SAMPLER; the other knobs follow one place right (WAVETABLE's last knob is on bank 2)
+- **BANK, SET, TYPE** — knob 1 in WAVETABLE, SAMPLER and CHORUS; the other knobs follow one place right (WAVETABLE's last knob is on bank 2)
 - **LEN** — on the MiniLab's endless knobs: a short turn is the next multiple of 8 (1, 8, 16 …), a fast turn skips further; hold Shift for single steps
 - **Nothing marked** — knobs 1–7: Cutoff, Resonance, LFO 1 Rate, LFO 1 Depth, Chorus, Delay, Reverb; the same while the marked module is hidden in its own layer (a B module the view A merely hides stays marked); the marks are kept across a restart
 - **Mark a module** — with the MiniLab 3 profile: click its title bar or one of its controls, or turn knob 8 right / left for the next / previous module; the marked module has a frame in its layer's colour (A cyan, B violet) and its controls carry the number of their knob; a greyed-out control has none and is not moved

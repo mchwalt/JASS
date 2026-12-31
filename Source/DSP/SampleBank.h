@@ -55,7 +55,37 @@ struct SampleZone
     // when it starts. 0 = none on either side, which is every zone in the sets we ship except a
     // drum kit's hi-hats. A closed hat carries both (group=1 off_by=1) — hats choke each other.
     int group = 0, offBy = 0;
+    // 12.9 the recording's own sustain loop, in frames of `data` (offset= already taken off):
+    // [loopStart, loopEnd) repeats while a note is held in MODE Sustain. loopEnd == 0 ⇒ no loop.
+    int   loopStart = 0, loopEnd = 0;
+    float attackSeconds    = 0.0f;   // sfz ampeg_attack — fade-in at note-on
+    float velAttackSeconds = 0.0f;   // sfz ampeg_vel2attack — added at full velocity (mostly negative)
+    // 21.19: the recording's RMS over its whole length (the mean of both channels) - VOCODER
+    // brings its word to one level with it, so a quiet take is not a quiet instrument. Measured
+    // once at load (measureRms); 0 for a zone built without it.
+    float rms = 0.0f;
+    // 12.14: the recording's highest sample (either channel) - SAMPLER levels a set by its loudest
+    // zone (SampleSet::getLevelGain). Measured with the RMS.
+    float peak = 0.0f;
 
+    void measureRms()
+    {
+        const size_t n = data[0].size();
+        double sum = 0.0;
+        float top = 0.0f;
+        if (data[1].size() == n)
+            for (size_t i = 0; i < n; ++i)
+            {
+                const double m = 0.5 * ((double) data[0][i] + (double) data[1][i]); sum += m * m;
+                top = std::max ({ top, std::abs (data[0][i]), std::abs (data[1][i]) });
+            }
+        else
+            for (size_t i = 0; i < n; ++i) { sum += (double) data[0][i] * (double) data[0][i]; top = std::max (top, std::abs (data[0][i])); }
+        rms = n > 0 ? (float) std::sqrt (sum / (double) n) : 0.0f;
+        peak = std::isfinite (top) ? top : 0.0f;
+    }
+
+    bool   hasLoop() const             { return loopEnd - loopStart >= 4; }
     bool   isStereo() const            { return ! data[1].empty(); }
     const float* getData (int ch) const { return data[isStereo() && ch != 0 ? 1 : 0].data(); }
     int    getLength() const           { return (int) data[0].size(); }
@@ -66,9 +96,35 @@ class SampleSet
 {
 public:
     SampleSet (juce::String setName, std::vector<SampleZone> zs, bool isMapped)
-        : name (std::move (setName)), zones (std::move (zs)), mapped (isMapped) {}
+        : name (std::move (setName)), zones (std::move (zs)), mapped (isMapped)
+    {
+        // 12.14: one gain for the whole set, so that its loudest zone AS PLAYED (the recording's
+        // peak times its volume=) stands at kLevelTarget. Only upwards, and one figure per set:
+        // the balance between keys and velocity layers is the set's own.
+        float loudest = 0.0f;
+        for (const auto& z : zones) loudest = std::max (loudest, z.peak * z.gainLin);
+        if (loudest > kLevelSilence)
+            levelGain = std::clamp (kLevelTarget / loudest, 1.0f, kLevelMaxGain);
+    }
+
+    static constexpr float kLevelTarget  = 0.8913f;   // -1 dBFS
+    static constexpr float kLevelMaxGain = 100.0f;    // a quiet recording is brought up by 40 dB at most
+    static constexpr float kLevelSilence = 1.0e-5f;   // below it there is nothing to level
+    // What SAMPLER plays the set's zones by (PERC plays a kit as it is: its beats keep their mix).
+    float getLevelGain() const noexcept { return levelGain; }
 
     const juce::String& getName() const { return name; }
+    // Story 12.12: the GROUP the set lies in - the folder of the library it was found in
+    // ('Brass'), empty for a set in the library's root. A label for the lists and nothing else:
+    // a set is found, saved and restored by its NAME, wherever it lies.
+    const juce::String& getGroup() const { return group; }
+    // Where the library has this set: under which name (a second set of a name is 'Name (2)')
+    // and in which group. BEFORE the set is published only - afterwards other threads read it.
+    void placeAs (const juce::String& asName, const juce::String& inGroup)
+    {
+        if (asName.isNotEmpty()) name = asName;
+        group = inGroup;
+    }
     bool isMapped() const               { return mapped; }
     int  getNumZones() const            { return (int) zones.size(); }
 
@@ -102,6 +158,14 @@ public:
             if (n > bestCount) { bestCount = n; best = candidate.releaseSeconds; }
         }
         return best;
+    }
+    // 12.9: does any zone bring a sustain loop? Then a pick sets MODE Sustain and START / END
+    // have nothing to say in that mode (the loop is the recording's, not the player's).
+    bool hasLoops() const
+    {
+        for (const auto& z : zones)
+            if (z.hasLoop()) return true;
+        return false;
     }
     bool isStereo() const               // any-zone stereo: drives the L/R pan-slot spread
     {
@@ -148,7 +212,10 @@ public:
 
     // Load one WAV/AIFF whole (first two channels) as a zone. Empty vectors on unreadable /
     // zero-length / over-cap files (no silent truncation).
-    static bool loadZone (const juce::File& file, SampleZone& out)
+    // `wavLoop` (12.9): the first loop of a WAV 'smpl' chunk as [start, last] frames, {-1,-1}
+    // without one. Only an .sfz set acts on it - a single file or a folder set never loops by
+    // itself (MODE Loop is the player's own tool for that).
+    static bool loadZone (const juce::File& file, SampleZone& out, std::pair<int, int>* wavLoop = nullptr)
     {
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
@@ -166,6 +233,14 @@ public:
             || bytes > (juce::int64) kMaxSampleStoreBytes)
             return false;
 
+        if (wavLoop != nullptr)
+        {
+            const auto& meta = reader->metadataValues;
+            *wavLoop = { -1, -1 };
+            if (meta.getValue ("NumSampleLoops", "0").getIntValue() > 0
+                && meta.containsKey ("Loop0Start") && meta.containsKey ("Loop0End"))
+                *wavLoop = { meta["Loop0Start"].getIntValue(), meta["Loop0End"].getIntValue() };
+        }
         const int total = (int) reader->lengthInSamples;
         const int nCh   = juce::jmax (1, (int) reader->numChannels);
         juce::AudioBuffer<float> buf (nCh, total);
@@ -176,6 +251,7 @@ public:
         if (nCh > 1)
             out.data[1].assign (buf.getReadPointer (1), buf.getReadPointer (1) + total);
         out.fileSampleRate = reader->sampleRate;
+        out.measureRms();   // 21.19
         return true;
     }
 
@@ -217,19 +293,45 @@ public:
                 return nullptr;
             }
             SampleZone z;
-            if (! loadZone (e.file, z))
+            std::pair<int, int> wavLoop { -1, -1 };
+            if (! loadZone (e.file, z, &wavLoop))
             {   // one bad/over-cap file rejects the set — no truncation surprises
                 error = "\"" + e.file.getFileName() + "\" is missing, unreadable, or longer than 60 s"
                       + (e.file.existsAsFile() ? juce::String() : juce::String(" (not found at "
                             + e.file.getFullPathName() + ")"));
                 return nullptr;
             }
+            // 12.9 the sustain loop, in FILE frames first: the .sfz says it (loop_mode on, points
+            // from the opcodes or else from the WAV), or the .sfz says nothing and the WAV brings
+            // one - that is how the players read it, and how string and horn sections are written.
+            int loopFirst = -1, loopLast = -1;
+            const bool sfzLoops = e.loopMode == SampleMapping::Entry::LoopOn;
+            const bool wavLoops = e.loopMode == SampleMapping::Entry::LoopUnset && e.wavLoopAllowed;
+            if (sfzLoops || wavLoops)
+            {
+                loopFirst = (sfzLoops && e.loopStart >= 0) ? e.loopStart : wavLoop.first;
+                loopLast  = (sfzLoops && e.loopEnd   >= 0) ? e.loopEnd   : wavLoop.second;
+                if (sfzLoops && loopFirst < 0 && loopLast >= 0) loopFirst = 0;
+            }
             // sfz offset=: drop pre-attack frames the library wants skipped (applied at load
-            // time so playback code stays offset-free).
+            // time so playback code stays offset-free). The loop points move with it.
+            int offsetTaken = 0;
             if (e.offsetFrames > 0 && e.offsetFrames < z.getLength() - 4)
+            {
+                offsetTaken = e.offsetFrames;
                 for (auto& chan : z.data)
                     if (! chan.empty())
                         chan.erase (chan.begin(), chan.begin() + e.offsetFrames);
+                z.measureRms();   // 12.14: level and peak of what is played, not of what was cut off
+            }
+            if (loopFirst >= 0 && loopLast >= 0)
+            {
+                z.loopStart = juce::jlimit (0, z.getLength(), loopFirst - offsetTaken);
+                z.loopEnd   = juce::jlimit (0, z.getLength(), loopLast + 1 - offsetTaken);
+                if (! z.hasLoop()) z.loopStart = z.loopEnd = 0;
+            }
+            z.attackSeconds    = e.attackSeconds;
+            z.velAttackSeconds = e.velAttackSeconds;
             z.name    = e.file.getFileNameWithoutExtension();   // 16.1: "Kick", for PERC's NOTE read-out
             z.rootKey = e.rootKey;
             z.loKey   = e.loKey;
@@ -239,7 +341,7 @@ public:
             z.hiVel   = e.hiVel;
             z.veltrack  = juce::jlimit (0.0f, 100.0f, e.veltrack) / 100.0f;
             z.gainLin   = juce::Decibels::decibelsToGain (e.volumeDb);
-            z.tuneRatio = std::pow (2.0, e.tuneCents / 1200.0);
+            z.tuneRatio = std::pow (2.0, (e.tuneCents + 100 * e.transpose) / 1200.0);
             z.group     = e.group;
             z.offBy     = e.offBy;
             totalSeconds += (double) z.getLength() / z.fileSampleRate;
@@ -255,7 +357,8 @@ public:
     }
 
 private:
-    juce::String name;
+    juce::String name, group;
+    float levelGain = 1.0f;          // 12.14, see the constructor
     std::vector<SampleZone> zones;   // immutable after construction; addresses stable (never-free store)
     bool mapped = false;
 };
@@ -264,7 +367,13 @@ private:
 class SampleBankStore
 {
 public:
-    static constexpr int MaxSets = 32;   // set-count cap (12.1 AC3, kept)
+    // Set-count cap. 32 until Story 12.8 (a cap from the days when a set was one WAV; a library of
+    // 40 entries lost its last folders without a word). Fixed, not a growing vector: the audio
+    // thread reads the array behind the atomic count without a lock, and the store never frees.
+    // SAMPLER's SET and PERC's KIT derive their ranges from it.
+    static constexpr int MaxSets = 128;
+    bool isFull() const { return count.load (std::memory_order_acquire) >= MaxSets; }
+    static juce::String fullText() { return "the sample list is full (" + juce::String (MaxSets) + " sets)"; }
     static constexpr size_t kMaxStoreBytes = kMaxSampleStoreBytes;   // budget: see namespace const
 
     static SampleBankStore& instance()
@@ -292,6 +401,42 @@ public:
         return names;
     }
 
+    // The store's indices in the order a list shows them: by name, A to Z, case ignored and
+    // numbers by their value ('Set 2' before 'Set 10'); two equal names keep their store order.
+    // The store itself is append-only - an index is what a parameter holds - so the order is a
+    // view (maintainer 2026-12-29: the lists are sorted by name). mappedOnly: PERC's kits.
+    // Story 12.12: by name WITHIN a group - the sets without a group first, then the groups A to
+    // Z, each with its sets A to Z. groupsOf gives the heading per entry of such an order.
+    juce::Array<int> indicesByName (bool mappedOnly = false) const
+    {
+        juce::Array<int> order;
+        const int n = count.load (std::memory_order_acquire);
+        for (int i = 0; i < n; ++i)
+            if (! mappedOnly || sets[(size_t) i]->isMapped())
+                order.add (i);
+        std::stable_sort (order.begin(), order.end(), [this] (int a, int b)
+        {
+            const auto& sa = *sets[(size_t) a];
+            const auto& sb = *sets[(size_t) b];
+            if (sa.getGroup().isEmpty() != sb.getGroup().isEmpty()) return sa.getGroup().isEmpty();
+            if (const int g = sa.getGroup().compareNatural (sb.getGroup(), false); g != 0) return g < 0;
+            return sa.getName().compareNatural (sb.getName(), false) < 0;
+        });
+        return order;
+    }
+
+    juce::StringArray groupsOf (const juce::Array<int>& order) const
+    {
+        juce::StringArray groups;
+        for (const int i : order)
+            groups.add (getSet (i) != nullptr ? getSet (i)->getGroup() : juce::String());
+        return groups;
+    }
+
+    // Where the library has a set (Story 12.12): the name it goes by when that is not the
+    // file's / folder's own ('Horns (2)'), and its group. Empty: the root, the own name.
+    struct Place { juce::String name, group; };
+
     // Find a loaded set by name (case-insensitive). -1 if absent.
     int indexOf (const juce::String& name) const
     {
@@ -307,64 +452,75 @@ public:
     // Duplicate-safe by name. Runs on ANY non-audio thread: since 12.6 the startup preload
     // works through a background thread while the message thread may import a file or resolve
     // a preset's set, so the load paths are serialised by `writerLock` (see below).
-    int loadFile (const juce::File& file, juce::String* error = nullptr)
+    int loadFile (const juce::File& file, juce::String* error = nullptr, const Place& place = {})
     {
         // Duplicate-safe by name — but only within the SAME kind (review 2026-08-04): silently
         // returning a mapped set for a single-file load (or vice versa) flips a preset's set
         // identity across sessions, because preload order decides who claims the name first.
-        const int existing = indexOf (file.getFileNameWithoutExtension());
+        const auto setName = place.name.isNotEmpty() ? place.name : file.getFileNameWithoutExtension();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (! getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a multisample set named \"" + file.getFileNameWithoutExtension()
+            if (error) *error = "a multisample set named \"" + setName
                               + "\" is already loaded — rename the file";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         auto set = SampleSet::loadFromFile (file);
         if (set == nullptr)
         {
             if (error) *error = "\"" + file.getFileName() + "\" is unreadable or longer than 60 s";
             return -1;
         }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 
     // 12.2: load a folder of "<anything>_<note>.wav" files as ONE mapped set named after the
     // folder. Files without a note suffix are skipped; no parsable file ⇒ -1.
     int loadFolder (const juce::File& dir, juce::String* error = nullptr,
-                    const std::function<bool()>& shouldAbort = {})
+                    const std::function<bool()>& shouldAbort = {}, const Place& place = {})
     {
-        const int existing = indexOf (dir.getFileName());
+        const auto setName = place.name.isNotEmpty() ? place.name : dir.getFileName();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a single sample named \"" + dir.getFileName()
+            if (error) *error = "a single sample named \"" + setName
                               + "\" is already loaded — rename the folder";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
-        auto set = SampleSet::loadFromEntries (dir.getFileName(),
+        auto set = SampleSet::loadFromEntries (setName,
                                                SampleMapping::entriesFromFolder (dir), err, shouldAbort);
         if (set == nullptr) { if (error) *error = err; return -1; }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 
     // 12.2: import a minimal .sfz as ONE mapped set named after the file.
     int loadSfz (const juce::File& sfzFile, juce::String* error = nullptr,
-                 const std::function<bool()>& shouldAbort = {})
+                 const std::function<bool()>& shouldAbort = {}, const Place& place = {})
     {
-        const int existing = indexOf (sfzFile.getFileNameWithoutExtension());
+        const auto setName = place.name.isNotEmpty() ? place.name : sfzFile.getFileNameWithoutExtension();
+        const int existing = indexOf (setName);
         if (existing >= 0)
         {
             if (getSet (existing)->isMapped()) return existing;
-            if (error) *error = "a single sample named \"" + sfzFile.getFileNameWithoutExtension()
+            if (error) *error = "a single sample named \"" + setName
                               + "\" is already loaded — rename the .sfz";
             return -1;
         }
+        if (isFull()) { if (error) *error = fullText(); return -1; }   // 12.8: before decoding, not after
         juce::String err;
-        auto set = SampleSet::loadFromEntries (sfzFile.getFileNameWithoutExtension(),
-                                               SampleMapping::entriesFromSfz (sfzFile), err, shouldAbort);
+        SampleMapping::SfzReport report;
+        const auto entries = SampleMapping::entriesFromSfz (sfzFile, &report);
+        if (report.error.isNotEmpty()) { if (error) *error = report.error; return -1; }
+        auto set = SampleSet::loadFromEntries (setName, entries, err, shouldAbort);
         if (set == nullptr) { if (error) *error = err; return -1; }
+        set->placeAs (setName, place.group);
         return append (std::move (set), error);
     }
 
@@ -392,7 +548,7 @@ private:
         int n = count.load (std::memory_order_acquire);
         if (n >= MaxSets)
         {
-            if (error) *error = "the sample list is full (32 sets)";
+            if (error) *error = fullText();
             return -1;
         }
         if (bytesLoaded + set->totalBytes() > kMaxStoreBytes)

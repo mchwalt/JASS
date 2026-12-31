@@ -1,4 +1,6 @@
 #pragma once
+#include <bitset>
+#include <array>
 #include <JuceHeader.h>
 #include "SynthVoice.h"
 #include "SynthSound.h"
@@ -84,7 +86,19 @@ public:
         for (auto* v : voiceRoster) v->setUnbentChannels (mask);
     }
 
+    // Story 21.19: the channels VOCODER's clock treats apart - the HOLD drone (it starts the word
+    // but holds no key open) and the ARP / STEP SEQ lanes (only a lane's first note starts it).
+    void setVocoderClockChannels (int drone, std::uint32_t patternMask) noexcept { vocoderDroneChannel = drone; vocoderPatternMask = patternMask; }
+    void setVocoderSetPending (bool pending) noexcept { p.vocoderSetPending.store (pending); }   // message thread
+
     const Parameters::PatchParams& params() const noexcept { return p; }
+    void setSamplerSetMissing (bool missing) noexcept { p.samplerSetMissing.store (missing); }   // 12.8, message thread
+    void setVocoderSetMissing (bool missing) noexcept { p.vocoderSetMissing.store (missing); }   // 21.19, message thread
+    // VOCODER (21.19): the layer's word for this block - what its voices read while they render.
+    const Vocoder::Block& vocoderBlock() const noexcept { return vocoder.current(); }
+    const Vocoder::Analysis& vocoderForTest() const noexcept { return vocoder; }
+    // JASS_Render --selftest: a word without the store (as PERC's kit). Not while rendering.
+    void setVocoderWordForTest (const SampleSet* word) noexcept { vocoderWordForTest = word; }
 
     // ── block, in call order ─────────────────────────────────────────────────────────────────
     void killAllVoices()                     { synth.allNotesOff (0, false); }
@@ -174,6 +188,7 @@ public:
     void processGlide (juce::MidiBuffer& midi, int droneChannel);
     void render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi)
     {
+        analyseVocoder (midi, buffer.getNumSamples());   // 21.19: the word's levels, before the voices read them
         synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
     }
     // Advance the display / GLOBAL LFOs (20.1) — after the render, as before.
@@ -182,6 +197,14 @@ public:
     // A voice the block push skipped starts a note inside the block: give it the push now.
     // Called from SynthVoice::startNote on the audio thread (inside render).
     void refreshVoice (SynthVoice& voice);
+    double ensemblePhaseNow() const noexcept { return ensemblePhase; }   // 21.18
+    std::vector<double> ensemblePhasesForTest() const   // of the sounding voices, strip 0
+    {
+        std::vector<double> v;
+        for (auto* voice : voiceRoster)
+            if (voice->isVoiceActive()) v.push_back (voice->getStrips()[0].chorus.ensemblePhaseForTest());
+        return v;
+    }
 
     // ── editor / instrument reads ───────────────────────────────────────────────────────────
     float getLfoDisplayValue (int i) const   { return lfoDisplayValues[i].load(); }
@@ -209,6 +232,24 @@ private:
     std::vector<SynthVoice*> voiceRoster;
 
     double samplerMasterFrac = 0.0;   // Story 12.1: shared SAMPLER loop phase (see beginBlock)
+    double samplerRoundSeconds = 0.0; // that round's length at SPEED 1 (the recording C4 plays); 0 = no set
+    bool   samplerClockRuns = false;  // false: no key held, the clock is parked at START (not a wrap)
+    // Story 21.18: the layer's ONE ensemble phase (cycles of CHORUS Ensemble's slow LFO). A string
+    // machine has one ensemble for all notes; here the effect runs per voice, so every voice takes
+    // this phase at note-on and runs on at the same rate - the chord moves together.
+    double ensemblePhase = 0.0;
+    // Story 21.19: the layer's ONE word. VOCODER's bank runs per voice, but the word it speaks is
+    // analysed here once per block - every voice of the layer reads the same levels.
+    Vocoder::Analysis vocoder;
+    const SampleSet* vocoderWordForTest = nullptr;
+    int vocoderDroneChannel = 0;
+    std::uint32_t vocoderPatternMask = 0;
+    double vocoderRate = 44100.0;
+    double vocoderLaneQuiet = 1.0e9;   // seconds since a lane's note last sounded
+    // The clock's list of held keys per MIDI channel (index 1..16): down, or up and held by the pedal.
+    struct VocoderKeys { std::bitset<128> down, pedalled; bool pedal = false; };
+    std::array<VocoderKeys, 17> vocoderKeys;
+    void analyseVocoder (const juce::MidiBuffer& midi, int numSamples);
 
     // Block-level values resolved in beginBlock, read again in endBlock and by refreshVoice.
     double lfoRateHz[kNumLFOs] {};

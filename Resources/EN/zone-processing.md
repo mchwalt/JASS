@@ -5,8 +5,8 @@ The effects chain — shapes and colours the mixed signal.
 > (via the MOD MATRIX). An internal LFO inside a Phaser/Chorus is part of the effect, not
 > a modulation source.
 
-- Holds COMB FILTER, FILTER, FORMANT, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY and REVERB.
-- Processed in top-to-bottom order; reorder modules (drag in the MODULES panel) to change the chain.
+- Holds COMB FILTER, FILTER, FORMANT, VOCODER, DISTORTION, WAVEFOLD, BITCRUSH, PHASER, CHORUS, DELAY and REVERB.
+- Processed in a fixed order; where a module stands on screen does not change the chain.
 
 **Group header controls**
 - **Title** (triangle) — folds the group to this bar, a second click opens it. Its modules keep playing; a module that newly appears in it opens it.

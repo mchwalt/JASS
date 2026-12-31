@@ -29,7 +29,7 @@ namespace Modules
             { "mixSrcB",   "SrcB", "DEST", ParamSpec::Kind::Choice, {}, 1.0f, { "OSC 1", "OSC 2", "OSC 3" } },   // default OSC 2
             // 21.15: SRC locked to DEST x ratio; FREE = the SRC's own FREQ. Last, so the controller
             // numbers of MODE / SRC / DEST stay. Order == mixRatioFactor (DSP/Oscillator.h).
-            { "mixRatio",  "Ratio", "RATIO", ParamSpec::Kind::Choice, {}, 0.0f, { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" } },
+            keepsOrder ({ "mixRatio",  "Ratio", "RATIO", ParamSpec::Kind::Choice, {}, 0.0f, { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" } }),
             // 21.16: SRC and DEST at 8 x the sample rate - less aliasing, more CPU. Off by default: the
             // sound of every older preset. A quality setting, so no automation lane and RANDOM keeps it.
             { "mixOversample", "Oversample", "HQ", ParamSpec::Kind::Bool },

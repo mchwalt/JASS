@@ -215,6 +215,11 @@ namespace rack
         // Lets a descriptor react to the gesture (SAMPLER SET → auto One-Shot for mapped sets)
         // without fighting preset restores. Supported for indexIsValue combos.
         std::function<void(int)> onUserSelect;
+        // Story 12.8: what the box shows INSTEAD of an item while the thing the parameter was asked
+        // for is not in the list (a sample set that is not installed). Polled with the frame's
+        // tick; a non-empty text stands in the box and no item is selected, an empty one hands the
+        // box back to the parameter. For indexIsValue combos.
+        std::function<juce::String()> missingText;
         // Optional PER-COMBO relevance predicate — the combo counterpart of Knob::activeWhen
         // (same contract, same condKnobs polling path): when set and false, this one combo is
         // disabled and dimmed while the module stays live. MOD MATRIX QUANT uses it — the mask
@@ -226,6 +231,16 @@ namespace rack
         // set count, whose sets arrive from a background thread (12.6): a list that grows is
         // followed, a set replaced in place at the same count is not (as before 2.6).
         std::function<int()> providerVersion;
+        // Story 7.11: a list is shown by name (UI/rack/ListOrder.h). keepOrder: the order as listed
+        // is the meaning. lead: the first entries are the 'none' group and stay on top. A Combo
+        // with its own itemValues has declared its order and is not touched.
+        bool keepOrder = false;
+        int  lead = 0;
+        // Story 12.12: the GROUP each item stands under, parallel to the items ('' = none). The
+        // box shows a heading where the group changes - a heading is not an item: it has no
+        // position, no value, and neither a pick nor a controller step lands on it. The items
+        // must come with a group's members side by side (the order is the descriptor's).
+        std::function<juce::StringArray()> itemGroups;
     };
 
     struct Toggle
@@ -346,6 +361,11 @@ namespace rack
         // default layout, whatever RackLayout.json says (LAYERS, maintainer 2026-11-16: "muss bei
         // globalem Reset bzw. bei Modules-Reset ausgewählt sein"). It can still be hidden by hand.
         bool pinnedOnReset = false;
+        // Modules that come on screen with this one when the player shows it in MODULES and they
+        // are missing (maintainer 2026-12-30: GRAIN plays the SAMPLER's SET, so picking GRAIN
+        // brings the SAMPLER along). They arrive as a tick in the list would bring them - with
+        // their factory enable, so a SAMPLER shown this way stays silent. Hiding takes nothing along.
+        std::vector<juce::String> showsWith;
         // AD-13 (Story 18.1): in a DAW the host owns what this module sets (MASTER: mute, level,
         // tempo) - the rack locks its frame when it is told it is hosted (Rack::setHosted).
         bool lockedWhenHosted = false;

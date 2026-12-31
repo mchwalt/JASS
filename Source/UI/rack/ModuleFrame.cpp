@@ -1,6 +1,7 @@
 #include "ModuleFrame.h"
 #include "../HelpTextStore.h"
 #include "../RackScroller.h"              // WheelClaim (Story 7.7)
+#include "SearchList.h"                   // SearchCombo: a long list is searched by typing (Story 7.10)
 #include "../../DSP/ModMatrixCatalog.h"   // ModDest::oscParamSlot — per-OSC ring routing
 #include "../../Audio/PresetIO.h"         // presetBaseline01 — double-click = the preset's value
 #include "../../Audio/PatternStore.h"     // StepPattern — what a pattern cell binds to (AD-14)
@@ -989,13 +990,15 @@ namespace rack
             }
             else if (auto* c = std::get_if<Combo> (&el))
             {
-                auto* box = static_cast<juce::ComboBox*> (ownedWidgets.add (new juce::ComboBox()));
+                auto* box = static_cast<juce::ComboBox*> (ownedWidgets.add (new SearchCombo()));   // 7.10: from 13 items up its list is searched by typing
+                const auto groupsNow = [c] { return c->itemGroups ? c->itemGroups() : juce::StringArray(); };   // 12.12: headings
                 if (auto* statik = std::get_if<juce::StringArray> (&c->items))
-                    box->addItemList (*statik, 1);
+                    fillBoxItems (*box, *statik, groupsNow());
                 else if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items))
                 {
-                    if (*provider) box->addItemList ((*provider)(), 1);
+                    if (*provider) fillBoxItems (*box, (*provider)(), groupsNow());
                     dynCombos.push_back ({ c->paramId, box, *provider, c->providerVersion });   // re-pollable via refreshCombo
+                    dynCombos.back().groups = c->itemGroups;
                 }
                 addAndMakeVisible (*box);
                 if (c->itemValues)
@@ -1019,11 +1022,17 @@ namespace rack
                         const auto vals = valuesFor (pid);
                         const int value = juce::isPositiveAndBelow (pos, vals.size()) ? vals[pos] : pos;
                         if (auto* pp = apvts.getParameter (pid))
+                        {
+                            pp->beginChangeGesture();   // as every other writer does; the attachment had it (7.11)
                             pp->setValueNotifyingHost (pp->convertTo0to1 ((float) value));
+                            pp->endChangeGesture();
+                        }
                         if (userHook)
                             userHook (value);
                     };
                     indexValueCombos.push_back ({ c->paramId, box });   // timer resyncs it from the param
+                    if (c->missingText)
+                        missingCombos.push_back ({ box, c->missingText, false });
                 }
                 else
                     comboAtt.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
@@ -1181,6 +1190,7 @@ namespace rack
         laneKnobs.clear();
         dynCombos.clear();
         indexValueCombos.clear();
+        missingCombos.clear();
         comboValues.clear();
         actionButtons.clear();
         markerCells.clear();
@@ -1962,9 +1972,28 @@ namespace rack
 
         // Resync indexIsValue combos whose param changed WITHOUT a MODULE change (preset load / host
         // automation) — they have no attachment, so nothing else would update their displayed item.
+        // 12.8: a box whose set is missing shows the missing name, not the item the index points at.
+        for (auto& m : missingCombos)
+        {
+            const juce::String text = m.text ? m.text() : juce::String();
+            if (text.isNotEmpty())
+            {
+                if (! m.showing || m.box->getText() != text)
+                    m.box->setText (text, juce::dontSendNotification);   // no item selected
+                m.showing = true;
+            }
+            else if (m.showing)
+            {
+                m.showing = false;
+                m.box->setSelectedItemIndex (-1, juce::dontSendNotification);   // the resync below puts the item back
+            }
+        }
         for (auto& iv : indexValueCombos)
         {
             if (iv.second == nullptr) continue;
+            if (std::any_of (missingCombos.begin(), missingCombos.end(),
+                             [&iv] (const MissingCombo& m) { return m.showing && m.box == iv.second; }))
+                continue;
             if (auto* raw = apvts.getRawParameterValue (iv.first))
             {
                 const int want = comboPositionFor (iv.first, (int) raw->load());
@@ -2189,7 +2218,7 @@ namespace rack
                 continue;
 
             dc.box->clear (juce::dontSendNotification);
-            dc.box->addItemList (dc.provider(), 1);   // item ids are 1-based (index + 1)
+            fillBoxItems (*dc.box, dc.provider(), dc.groups ? dc.groups() : juce::StringArray());   // item ids are 1-based (index + 1)
 
             // Re-apply the param's current selection so the ComboBoxAttachment and the box
             // don't drift after we repopulated the items (clearing doesn't touch the param).

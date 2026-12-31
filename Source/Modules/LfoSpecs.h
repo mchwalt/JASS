@@ -34,8 +34,8 @@ namespace Modules
             // TARGET is now INTERNAL (no UI): the LFO is a pure MOD MATRIX source — route it there
             // instead. The param is kept (hidden) only to gate the LFO on/off and to migrate old
             // presets' built-in routings into matrix slots. See PresetIO::convertOldPresets.
-            { p + "Target",  "Target",   "",       ParamSpec::Kind::Choice, {}, 0.0f, { "Frequency", "Amplitude", "Filter Cutoff", "Wavetable Pos", "Formant Vowel", "Filter Reso", "Wavefold Drive" } },
-            { p + "SyncDiv", "SyncDiv",  "SYNC",   ParamSpec::Kind::Choice, {}, 0.0f, SyncDivision::kNames },
+            keepsOrder ({ p + "Target",  "Target",   "",       ParamSpec::Kind::Choice, {}, 0.0f, { "Frequency", "Amplitude", "Filter Cutoff", "Wavetable Pos", "Formant Vowel", "Filter Reso", "Wavefold Drive" } }),
+            keepsOrder ({ p + "SyncDiv", "SyncDiv",  "SYNC",   ParamSpec::Kind::Choice, {}, 0.0f, SyncDivision::kNames }),
             // RATE floor 0.005 Hz (a 200 s period) since Story 20.1, was 0.1 Hz: a GLOBAL LFO on the
             // filter is a sweep of minutes, not a vibrato. Skew 0.3 keeps 2 Hz at mid-travel and the
             // old 0.1..20 Hz stretch on the upper ~75 % of the knob; the slow end reads as seconds.

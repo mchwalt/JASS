@@ -77,6 +77,13 @@ namespace Parameters
         constexpr const char* filterSlope  = "filterSlope";   // 21.1: 12 | 24 dB/oct (append-only)
         constexpr const char* filterDrive  = "filterDrive";   // 21.1: saturation into the filter (append-only)
 
+        constexpr const char* vocoderOn = "vocoderOn";   // VOCODER (Story 21.19, append-only)
+        constexpr const char* vocoderSet   = "vocoderSet";     // the word: 0 = no set, else store index + 1 (as PERC's KIT)
+        constexpr const char* vocoderBands = "vocoderBands";   // 8 / 16 / 24 (Vocoder::kBandChoices)
+        constexpr const char* vocoderSpeed  = "vocoderSpeed";    // the word's tempo, a factor (as SAMPLER's SPEED)
+        constexpr const char* vocoderSmooth = "vocoderSmooth";   // the followers' release, ms
+        constexpr const char* vocoderLoop  = "vocoderLoop";    // the word repeats
+        constexpr const char* vocoderMix   = "vocoderMix";
         // Comb filter tuned to the played note (Story 21.17, append-only)
         constexpr const char* combOn   = "combOn";
         constexpr const char* combTune = "combTune";
@@ -213,6 +220,7 @@ namespace Parameters
         constexpr const char* chorusRate  = "chorusRate";
         constexpr const char* chorusDepth = "chorusDepth";
         constexpr const char* chorusMix   = "chorusMix";
+        constexpr const char* chorusType  = "chorusType";   // 21.18: Chorus | Ensemble
 
         // LFO — indexed 1..kNumLFOs, exactly like the oscillators (oscOn(i) …). lfoOn(1)="lfo1On".
         // A new LFO = bump kNumLFOs (LFO.h) + append a ModSource; every layer loops over these.
@@ -288,7 +296,7 @@ namespace Parameters
         constexpr const char* samplerRoot  = "samplerRoot";    // MIDI key at original speed
         constexpr const char* samplerStart = "samplerStart";
         constexpr const char* samplerEnd   = "samplerEnd";
-        constexpr const char* samplerMode  = "samplerMode";    // One-Shot / Loop / Reverse / Rev-Loop
+        constexpr const char* samplerMode  = "samplerMode";    // One-Shot / Loop / Reverse / Rev-Loop / Sustain (12.9, appended)
         constexpr const char* samplerLevel = "samplerLevel";
         constexpr const char* samplerPan   = "samplerPan";
         constexpr const char* samplerSpeed = "samplerSpeed";   // playback-rate multiplier (tape-style)
@@ -371,11 +379,12 @@ namespace Parameters
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
+        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
         X(delayOn) X(delayFeedback) X(delayMix) X(chorusOn) X(chorusRate) X(chorusDepth) \
-        X(chorusMix) X(reverbOn) X(reverbRoom) X(reverbDamp) X(reverbMix) X(formantOn) \
+        X(chorusMix) X(chorusType) X(reverbOn) X(reverbRoom) X(reverbDamp) X(reverbMix) X(formantOn) \
         X(formantVowel) X(formantReso) X(formantMix) X(outputMode) X(subPan) X(noisePan) \
         X(karplusPan) X(wavetablePan) X(samplerPan) X(samplerSet) X(grainPan) X(noiseOn) \
         X(noiseType) X(noiseAmp) X(karplusOn) X(karplusFreq) X(karplusAmp) X(karplusDamping) \
@@ -406,6 +415,27 @@ namespace Parameters
         #undef JASS_DECL_S
         #undef JASS_DECL_I
 
+        // 12.8: this layer's SAMPLER was asked for a set that is not there - it plays nothing
+        // rather than the neighbour its stale index points at. Set from the message thread.
+        std::atomic<bool> samplerSetMissing { false };
+        const SampleSet* samplerSource() const
+        {
+            return samplerSetMissing.load (std::memory_order_relaxed) ? nullptr
+                 : SampleBankStore::instance().getSet (static_cast<int> (*samplerSet));
+        }
+
+        // 21.19: VOCODER's word, the same way. SET counts from 1 - 0 is '(no set)'.
+        // While the word is still being fetched (pending) or is not there (missing) the index
+        // points at some other set: VOCODER then does not run, as with no set.
+        std::atomic<bool> vocoderSetMissing { false }, vocoderSetPending { false };
+        const SampleSet* vocoderSource() const
+        {
+            const int index = static_cast<int> (*vocoderSet) - 1;
+            return index < 0 || vocoderSetMissing.load (std::memory_order_relaxed)
+                             || vocoderSetPending.load (std::memory_order_relaxed) ? nullptr
+                 : SampleBankStore::instance().getSet (index);
+        }
+
         // Message thread, once (processor constructor). A missing id is a startup assert, not a
         // silent zero on the audio thread.
         void resolve (juce::AudioProcessorValueTreeState& apvts, const juce::String& prefix)
@@ -435,6 +465,8 @@ namespace Parameters
                               LFO* lfos, NoiseGenerator& noise,
                               KarplusStrong& karplus, WavetableOscillator& wavetable,
                               SamplePlayer& sampler, double samplerLoopFrac,   // Story 12.1 (+ shared loop clock)
+                              double samplerRoundSeconds,                      // that clock's round at SPEED 1
+                              bool samplerClockRuns,                           // false: parked at START, no key held
                               GrainEngine& grain,                              // Story 17.1
                               MixMode& mixMode, Oscillator& subOsc, int& subOctave,
                               bool& adsrOn, bool& mixModeOn, int& mixSrcA, int& mixSrcB, int& mixRatio,
@@ -552,6 +584,7 @@ namespace Parameters
         chorus.rate    = *p.chorusRate;
         chorus.depth   = *p.chorusDepth;
         chorus.mix     = *p.chorusMix;
+        chorus.type    = static_cast<ChorusType>(static_cast<int>(*p.chorusType));
 
         reverb.enabled  = *p.reverbOn > 0.5f;
         reverb.roomSize = *p.reverbRoom;
@@ -562,6 +595,9 @@ namespace Parameters
         formant.vowel     = *p.formantVowel;
         formant.resonance = *p.formantReso;
         formant.mix       = *p.formantMix;
+
+        strip.vocoder.enabled = *p.vocoderOn > 0.5f;   // 21.19: the word itself is the engine's (PatchEngine)
+        strip.vocoder.mix     = *p.vocoderMix;
         }   // end per-strip effect config (Epic 10)
 
         // Spatialization (Epic 10): output mode + the 7 generator pans → the voice (used at the top of
@@ -586,8 +622,7 @@ namespace Parameters
         // by ITD/HRIR before summing (no coherent comb), and the ±0.5 image is the 12.1 choice.
         {
             const float sPan   = *p.samplerPan;
-            const auto* set    = SampleBankStore::instance().getSet(
-                                     static_cast<int>(*p.samplerSet));
+            const auto* set    = p.samplerSource();
             const auto  mode   = static_cast<OutputMode>(outputModeOut);
             const bool  hrir   = (mode == OutputMode::Binaural || mode == OutputMode::Kunstkopf);
             const float spread = (set != nullptr && set->isStereo()) ? (hrir ? 0.5f : 1.0f) : 0.0f;
@@ -624,8 +659,8 @@ namespace Parameters
         // Sampler (Story 12.1): source set + playback params. The set pointer stays valid for the
         // whole block (never-freed store, same contract as the wavetable bank below).
         sampler.setEnabled(*p.samplerOn > 0.5f);
-        sampler.setSource(SampleBankStore::instance().getSet(
-            static_cast<int>(*p.samplerSet)));
+        sampler.setLevelled(true);            // 12.14: SAMPLER plays a set at its levelled gain
+        sampler.setSource(p.samplerSource());
         sampler.setRootKey(static_cast<int>(*p.samplerRoot));
         sampler.setRegion(*p.samplerStart,
                           *p.samplerEnd);
@@ -635,7 +670,7 @@ namespace Parameters
         sampler.setSpeed(*p.samplerSpeed);
         sampler.setStretchMode(*p.samplerStretch > 0.5f);   // 12.3
         sampler.setReleaseFallback(*p.samplerRelease);      // 12.4
-        sampler.setLoopSyncPhase(samplerLoopFrac);
+        sampler.setLoopSyncPhase(samplerLoopFrac, samplerRoundSeconds, samplerClockRuns);
 
         // GRAIN (Story 17.1): the cloud's per-block parameters. Its material (zone + pitch factor)
         // is set at note-on by the voice from the sampler's zone pick — nothing to do here.

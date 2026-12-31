@@ -9,6 +9,7 @@ Each slot maps to the matching function key on your keyboard.
 - The loaded preset's name appears in the header, as usual.
 - With **B alone** lit in LAYERS a key or button loads only the sound into B (see the LAYERS help).
 - The rack shows what the preset uses: modules it leaves switched off are hidden. MASTER BUS, KEYBOARD and the displays stay. **MODULES** in the header brings any module back; a **double-click** on it hides every module that is switched off and folds the zones left empty.
+- In the **MODULES** panel, typing narrows the rows to the modules whose name contains the text; **Esc** brings all back. Rows are dragged in the whole list only.
 - A rack taller than the screen scrolls: turn the wheel over a title, a zone header or free rack, or drag the bar at the right edge. Over a knob the wheel turns the knob.
 - **<<** / **>>** at the top right of the window (in a DAW: in the header) make everything one step smaller or larger (0.6 to 1.0). The size no longer depends on how many modules are shown.
 
@@ -28,6 +29,6 @@ The assignments are a **global** setting (stored in `PresetBanks.json`), indepen
 
 If a slot's preset file was renamed or deleted on disk, pressing the key says so once and clears the slot. The header **DELETE** button removes a preset file entirely (to the recycle bin) and clears its key with it.
 
-Out of the box, **F1–F4 come pre-assigned with the four demo presets** (Matrix Demo, Matrix Demo 2, FX Motion, Helikopter). This module's **Shift + ↺** restores the factory bank — so does the header **RESET**, which resets every module at once.
+Out of the box, **F1–F12 come pre-assigned with demo presets**. This module's **Shift + ↺** restores the factory bank — so does the header **RESET**, which resets every module at once.
 
 **MIDI lives at the STEP SEQ.** These dialogs handle whole presets (`.jass`) only. To load or save just the sequencer's figure as a MIDI file, use **LOAD MIDI / SAVE MIDI** in the STEP SEQ module's title bar.

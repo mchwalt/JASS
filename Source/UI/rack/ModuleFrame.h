@@ -379,6 +379,7 @@ namespace rack
             juce::String paramId; juce::ComboBox* box; std::function<juce::StringArray()> provider;
             std::function<int()> version;                               // Combo::providerVersion, polled per tick
             int lastVersion = std::numeric_limits<int>::min();          // unread: the first tick re-lists
+            std::function<juce::StringArray()> groups;                  // Combo::itemGroups (12.12), may be empty
         };
         std::vector<DynCombo> dynCombos;
 
@@ -396,6 +397,10 @@ namespace rack
         // changes without a MODULE change (preset load / host automation). The timer polls these and
         // re-selects the item matching the param value.
         std::vector<std::pair<juce::String, juce::ComboBox*>> indexValueCombos;
+        // 12.8: combos with a missingText - while `showing`, the box carries that text and the
+        // parameter resync leaves it alone.
+        struct MissingCombo { juce::ComboBox* box = nullptr; std::function<juce::String()> text; bool showing = false; };
+        std::vector<MissingCombo> missingCombos;
 
         // Optional value list per indexIsValue combo (Knob-free equivalent of a lookup table). When
         // a combo declares one, the parameter stores values[position] instead of the position, so a

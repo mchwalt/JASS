@@ -58,10 +58,11 @@ nested format on load.
                     "ALevel": 1.0, "BLevel": 1.0, "APan": 0.0, "BPan": 0.0 }
     // … Chaos, Scope, Spectrum, Keyboard, PresetBank
   },
-  "LayerA": {               // layer A's patch: the 30 patch modules (incl. StepSeq, Arp)
+  "LayerA": {               // layer A's patch: the 31 patch modules (incl. StepSeq, Arp, Vocoder)
     "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0, "Slope": "12", "Drive": 0.0 },
     "Osc1":    { … },
     "Sampler": { …, "File": "Splendid" },
+    "Vocoder": { "Enabled": true, "Bands": "16", "Speed": 1.0, "Smooth": 40.0, "Loop": false, "Mix": 1.0, "File": "Take 001" },   // File = the word, by name; absent = no set
     "ModMatrix": { "Enabled": true, "Slots": [ … ] },
     "StepSeq": { …, "LatchRoot": 46, "Steps": [ … ] }   // v12: the layer's own STEP SEQ (figure + latch)
     // … Osc2/3, Sub, Noise, Karplus, Wavetable, Grain, CrossMod, Adsr, PitchEnv, Glide,
@@ -99,6 +100,10 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 
 | Field | Since | Meaning |
 |---|---|---|
+| `Vocoder` (object) | 2026-12-30 (Story 21.19) | `Enabled`, `Set`, `Bands` (`"8"` / `"16"` / `"24"`), `Speed`, `Smooth`, `Loop`, `Mix`, and `File` (below). Absent ⇒ off. Per layer. |
+| `Sampler.Amp` above 1 | 2026-12-30 (Story 12.14) | The range is 0..2 (was 0..1). What a value sounds like moved without a version bump: a set is levelled to -1 dBFS when it is loaded, so a file with a set below full level plays louder than before. |
+| `Sampler.Mode` = `"Sustain"` | 2026-12-29 (Story 12.9) | A fifth label beside `"One-Shot"`, `"Loop"`, `"Reverse"`, `"Rev-Loop"`: the set's own loop holds the note. An older JASS does not know it and plays its default. |
+| `Chorus.Type` | 2026-12-28 (Story 21.18) | `"Chorus"` or `"Ensemble"` (three delay lines, the string machine). **Absent ⇒ `"Chorus"`**, the sound of every older file - although the parameter's default is `"Ensemble"` (the one key where absent is not the default: `ParamSpec::absentInFile`). An older JASS ignores the key and plays the chorus. Per layer. |
 | `CrossMod.Mode` = `"SYNC"` | 2026-12-23 (Story 21.16) | A third label beside `"RingMod"` and `"FM"`: hard sync. An older JASS does not know it and plays its default, `"RingMod"`. |
 | `CrossMod.Oversample` | 2026-12-23 (Story 21.16) | CROSS MOD's HQ switch: `true` runs SRC and DEST at 8 times the sample rate. **Absent ⇒ `false`**, the sound of every older file. Per layer. |
 | `CrossMod.Ratio` | 2026-12-22 (Story 21.15) | CROSS MOD's RATIO, by label: `"FREE"`, `"1/2"`, `"1"` … `"8"` (always a string). A number runs the SRC at DEST's frequency × that number instead of its own `Frequency`; **absent ⇒ `"FREE"`**. Per layer. |
@@ -109,12 +114,13 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 
 ### Fields that are not parameters
 
-Three fields sit next to the spec-driven ones because what they carry has no knob:
+These fields sit next to the spec-driven ones because what they carry has no knob:
 
 | Field | Meaning |
 |---|---|
-| `Sampler.File` | Name of the selected sample **set**. `Sampler.Set` is a session-local index into whatever is installed, so the name is what actually survives a move to another machine; it is re-resolved on load, and fetched in the background if the set is not loaded yet. |
+| `Sampler.File` | Name of the selected sample **set**. `Sampler.Set` is a session-local index into whatever is installed, so the name is what actually survives a move to another machine; it is re-resolved on load, and fetched in the background if the set is not loaded yet. A set is found by its name in any group. A name the library does not hold is kept: the list shows it with '(missing)', the module is silent, and saving writes the name back (Story 12.8). |
 | `Perc.File` | The same for PERC's drum **kit** (`Perc.Kit` is the index; 0 means "no kit"). A preset carrying only the index would point at whatever set happens to sit there — for a drum pattern, usually a piano. |
+| `Vocoder.File` | The same for VOCODER's word (`Vocoder.Set` is the index; 0 means "no set"). Absent = no set. |
 | `StepSeq.LatchRoot` | MIDI note the STEP SEQ figure is **latched** to, or the field is absent. Since the latch outlives the key that started it, a patch can be saved while a figure is running — and this is what makes it come back running, on the same note. **Absent ⇒ the patch loads silent** *and* clears whatever the previous patch left running. |
 | `StepSeq.Steps` | **v7 (story 15.2):** the 32 steps as an **array of note objects** — `{ "On": true, "Note": 46, "Name": "Bb1", "Accent": true }` — replacing the flat `Pitch1`/`Step1`/… keys (still read from older files). `Note` is the **absolute MIDI note and canonical**; `Name` is generated for the reader's eyes and ignored on load, so the two can never diverge; `Accent` is omitted when plain in v7–v9 files (since v10 every field is always written). Absolute pitch is resolved against `LatchRoot` (or C3 = 48 when absent), and the engine keeps root-relative offsets internally — the figure still transposes with the played key. **v8 (story 15.7)** adds `"Gate"` to the step object: an integer **5–100** (percent of the step, scaled by the module's global GATE) or the string **`"TIE"`** (held through the boundary; the next step takes over without a retrigger) or **`"SLIDE"`** (the same, gliding — the 303). **Omitted ⇒ 100** (v8/v9 files omit it at 100; since v10 it is always written), which is exactly the pre-v8 behaviour, so every v7 file loads bit-identically. |
 | `Perc.Lanes` | **v9:** the drum lanes (four; eight since Story 16.4) as an **array of lane objects** — `{ "Note": 36, "Name": "Bass Drum 1", "Amp": 0.8, "Pan": 0.15, "Steps": "X...X...X...X..." }` — replacing the flat `Note1`/`Amp1`/`Pan1`/`Step1_1`… keys (still read from older files). `Note` is the kit key and canonical; `Name` is the GM drum name, generated for the reader and ignored on load; `Pan` was omitted when centred in v9 files (always written since v10); `Steps` is the lane's step row as one string, `X` = hit, `.` = rest — exactly the row the PERC grid shows. |

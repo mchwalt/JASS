@@ -28,6 +28,9 @@ namespace Modules
     bool isLayeredParamId (const juce::String& id);
     // Every patch-module parameter id, unprefixed (layer A's spelling), in spec order.
     const juce::StringArray& layeredParamIds();
+    // The plain value a parameter reads as from a file that has its module but not its key
+    // (ParamSpec::absentInFile), by its unprefixed id; below 0 = the parameter has none.
+    float absentInFileValue (const juce::String& id);
     // Is `id` (unprefixed) the on/off switch of a patch module (oscOn1, filterOn, ...)? Linked editing
     // leaves these alone: in A+B a module's switch acts on the layer on screen (maintainer 2026-11-23).
     bool isLayeredEnableParamId (const juce::String& id);

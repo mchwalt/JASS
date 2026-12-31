@@ -457,6 +457,7 @@ namespace rack
         const bool alignR = desc.alignRight;                // per-module H-alignment within the zone
         if (auto& tap = descriptorTap()) tap (desc);
         if (desc.pinnedOnReset) pinnedIds.push_back (id);
+        if (! desc.showsWith.empty()) showsWith[id] = desc.showsWith;
         auto* f = frames.add (new ModuleFrame (apvts, std::move (desc)));
         if (hosted && f->lockedWhenHosted()) f->lockForHost();   // added to a rack that already is hosted (see setHosted)
         addAndMakeVisible (*f);
@@ -680,6 +681,12 @@ namespace rack
                 changed = true;
             }
         if (! changed) return;
+        // A module shown by hand brings the ones it declares along (descriptor showsWith), each as
+        // its own tick would - before this one, so the reveal below ends on the module asked for.
+        if (visible)
+            if (const auto it = showsWith.find (id); it != showsWith.end())
+                for (const auto& other : it->second)
+                    if (other != id) setModuleVisible (other, true);
         const bool unfolded = unfoldNewlyShown (before);   // 7.8
         driveEnable (id, visible);   // the edited layer's enable
         relayout();
@@ -828,6 +835,30 @@ namespace rack
 
     juce::var Rack::layoutToVar() const        { return entriesToVar (layoutModel); }
     juce::var Rack::defaultLayoutToVar() const { return entriesToVar (defaultLayout); }
+
+    void Rack::seedOrderByName()
+    {
+        auto titleOf = [this] (const juce::String& id)
+        {
+            for (const auto& p : placed)
+                if (p.id == id && p.frame != nullptr) return p.frame->moduleTitle();
+            return id;
+        };
+        for (auto* model : { &defaultLayout, &layoutModel })
+        {
+            std::map<Zone, std::vector<RackLayoutEntry*>> byZone;
+            for (auto& e : *model) byZone[e.zone].push_back (&e);
+            for (auto& zoneEntries : byZone)
+            {
+                auto& v = zoneEntries.second;
+                std::stable_sort (v.begin(), v.end(), [&titleOf] (const RackLayoutEntry* a, const RackLayoutEntry* b)
+                                  { return titleOf (a->id).compareNatural (titleOf (b->id), false) < 0; });
+                int pos = 0;
+                for (auto* e : v) e->position = pos++;
+            }
+        }
+        relayout();
+    }
 
     void Rack::setDefaultLayout (const juce::var& fileEntries)
     {

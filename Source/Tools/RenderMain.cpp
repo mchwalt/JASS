@@ -33,11 +33,14 @@
 #include <thread>
 #include "../PluginProcessor.h"
 #include "../Audio/PresetIO.h"
+#include "../Audio/TakeService.h"   // Story 21.19: vocoderTakeChecks
+#include "../Modules/VocoderPort.h"
 #include "../Audio/SeqMidiIO.h"   // review group 2: MIDI import / export per lane
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
 #include "../Modules/AllModules.h"         // Story 22.5: countable controls of real module descriptors
 #include "../UI/rack/ModuleFrame.h"        // Story 16.4: the selected-lane knob rebinds
 #include "../UI/rack/ActiveRules.h"        // activeRuleChecks: the editor's greying rules
+#include "../UI/rack/SearchList.h"         // Story 7.10: the search list
 #include "../Modules/ModuleBuild.h"        // Story 2.5: the generic path, asked without an editor
 #include "../Modules/KarplusPort.h"
 #include "../Modules/LayersPort.h"
@@ -93,6 +96,7 @@ namespace
         juce::File saveTo;
         bool       overInit = false; // load like the app with A+B lit, on top of Init (LoadScope::Whole)
         int        note     = -1;    // --note: play only this note instead of the fixed script
+        juce::File notes;            // --notes: a text file, one note per line: <on s> <off s> <note> <velocity 0..1>
     };
 
     void setParam (SynthyProcessor& p, const juce::String& id, float raw)
@@ -182,8 +186,9 @@ namespace
         void timerCallback() override
         {
             auto& h = PresetIO::hooks (proc->getAPVTS());
-            const bool pending = h.pendingSamplerSetName.isNotEmpty() || h.pendingPercKitName.isNotEmpty()
-                              || h.pendingBSamplerSetName.isNotEmpty();
+            bool pending = false;
+            for (const auto& id : PresetIO::setSelectorIds())   // SAMPLER A / B, PERC, VOCODER A / B
+                pending = pending || h.pendingFor (id).isNotEmpty();
             if (pending && juce::Time::getMillisecondCounterHiRes() - started < 180000.0)
                 return;                              // sample sets still arriving
             stopTimer();
@@ -221,7 +226,21 @@ namespace
 
         void render()
         {
-            const auto script = midiScript (opt.note);
+            auto script = midiScript (opt.note);
+            if (opt.notes != juce::File())   // a listening example's own notes ('#' starts a comment)
+            {
+                script.clear();
+                for (const auto& line : juce::StringArray::fromLines (opt.notes.loadFileAsString()))
+                {
+                    juce::StringArray t;
+                    t.addTokens (line.upToFirstOccurrenceOf ("#", false, false), " \t", "");
+                    t.removeEmptyStrings();
+                    if (t.size() < 4) continue;
+                    script.push_back ({ t[0].getDoubleValue(), t[2].getIntValue(), t[3].getFloatValue(), true });
+                    script.push_back ({ t[1].getDoubleValue(), t[2].getIntValue(), 0.0f, false });
+                }
+                std::stable_sort (script.begin(), script.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; });
+            }
             const int total = (int) std::ceil (seconds * kSampleRate);
             juce::AudioBuffer<float> all (2, total);
             all.clear();
@@ -2774,7 +2793,7 @@ namespace
             for (auto* h : { &hostA, &hostB })
             {
                 h->serve (&karplus); h->serve (&layers); h->serve (&bank); h->serve (&capture);
-                h->serve (&keyboard); h->serve (&seq); h->serve (&perc);
+                h->serve (&keyboard); h->serve (&seq); h->serve (&perc); h->serve (&vocoder);
             }
         }
         ModuleHost& host (bool layerB) { return layerB ? static_cast<ModuleHost&> (hostB) : hostA; }
@@ -2805,6 +2824,7 @@ namespace
         Modules::KeyboardPort keyboard;
         Modules::StepSeqPort seq;
         Modules::PercPort perc;
+        Modules::VocoderPort vocoder;
         FillWidthKeyboard keys;
         PitchModWheels wheels;
         HeadlessModuleHost hostA, hostB;
@@ -3185,19 +3205,30 @@ namespace
             expect (followsStore ("sampler", false, ID::samplerSet) && followsStore ("sampler", true, bp + ID::samplerSet) && followsStore ("perc", false, ID::percKit),
                     "SAMPLER SET (A and B) and PERC KIT carry a providerVersion: the sample store's set count");
 
-            // WAVETABLE's BANK (A and B): a list from the bank store, item index == value (22.9's deferral).
+            // WAVETABLE's BANK (A and B): a list from the bank store (22.9's deferral); 7.11: the shipped
+            // banks by name, under them the loaded ones by name, each row standing for its store index.
             auto bankFollowsStore = [&heads] (bool layerB, const juce::String& paramId)
             {
                 const auto d = heads.build ("wavetable", layerB);
                 for (const auto& el : d.body)
                     if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId)
                         if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c->items); provider != nullptr && *provider)
-                            return c->label == "BANK" && c->indexIsValue
-                                   && (*provider)() == WavetableBankStore::instance().getNames() && (*provider)().size() > 0;
+                        {
+                            const auto& store = WavetableBankStore::instance();
+                            const auto names = store.getNames(), rows = (*provider)();
+                            const auto values = c->itemValues ? c->itemValues() : juce::Array<int>();
+                            const int shipped = store.getBuiltInCount();
+                            bool ok = c->label == "BANK" && c->indexIsValue && rows.size() == names.size() && values.size() == names.size() && rows.size() > 0;
+                            for (int i = 0; ok && i < rows.size(); ++i)
+                                ok = juce::isPositiveAndBelow (values[i], names.size()) && rows[i] == names[values[i]]
+                                  && (values[i] < shipped) == (i < shipped)                                               // the shipped group first
+                                  && (i == 0 || i == shipped || rows[i - 1].compareNatural (rows[i], false) <= 0);        // by name inside a group
+                            return ok;
+                        }
                 return false;
             };
             expect (bankFollowsStore (false, ID::wavetableBank) && bankFollowsStore (true, bp + ID::wavetableBank),
-                    "WAVETABLE BANK (A and B): the bank store's names, item index == parameter value");
+                    "WAVETABLE BANK (A and B): the shipped banks by name, then the loaded ones by name; each row stands for its store index");
 
             // VOL is the knob's caption; a DAW project knows the parameter as PERC AMP.
             auto* amp = r.p->getAPVTS().getParameter (ID::percAmp);
@@ -4848,6 +4879,10 @@ namespace
         using namespace Parameters;
         const juce::String bp (Modules::kLayerBPrefix);
         auto inB = [&] (const juce::String& id) { return id.startsWith (bp) && p.getAPVTS().getParameter (id.substring (bp.length())) != nullptr; };
+        // A MOD MATRIX slot with a Chaos source switches CHAOS on - the instrument's module, whichever
+        // layer the slot is in (7.11: SRC by name puts Chaos X first, a knob's first step reaches it).
+        if ((inB (target) ? target.substring (bp.length()) : target).startsWith ("modSlot") && moved == ID::chaosOn)
+            return true;
         if (inB (target) != inB (moved))
             return false;
         if (inB (target)) { target = target.substring (bp.length()); moved = moved.substring (bp.length()); }
@@ -4863,6 +4898,9 @@ namespace
             const auto slot = "modSlot" + target.substring (7).initialSectionContainingOnly ("0123456789");
             return moved.endsWith ("On") || (moved.startsWith (slot) && ! juce::CharacterFunctions::isDigit (moved[slot.length()]));
         }
+        // CHORUS: each TYPE has its own RATE, DEPTH and MIX - a pick brings the picked type's (ChorusBind.h).
+        if (target == ID::chorusType)
+            return moved == ID::chorusRate || moved == ID::chorusDepth || moved == ID::chorusMix;
         return false;
     }
 
@@ -4920,6 +4958,11 @@ namespace
                 hands.turn (*knob, false);
                 const auto left = values();
                 hands.turn (*knob, true);
+                // A list's pick rule runs once the knob rests (22.9); wait for it here, so what it
+                // moves is seen on ITS knob (and judged by knobCoupling), not on the next one.
+                if (hasTarget && c->kind == Kind::List && c->onPick)
+                    for (int i = 0; i < SynthyProcessor::kPickSettleTicksForTest + 1; ++i)
+                        e.p().pollControllersForTest();
                 const auto right = values();
                 ++knobTurns;
                 const juce::String where = title + ", bank " + juce::String (bank + 1) + ", knob " + juce::String (n) + ": ";
@@ -5217,6 +5260,1907 @@ namespace
     }
 
     // Story 7.9: one fixed scale - the installation's, never the rack's.
+    // Story 12.8, part 2: a set that is not there is said, not swallowed.
+    // ── Story 12.9: a held note holds ──
+    void sustainLoopChecks()
+    {
+        using namespace Parameters;
+        using E = SampleMapping::Entry;
+        std::cout << "A held note holds: the set's own loops, #include, the fade-in, MODE Sustain (Story 12.9)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-9");
+        tmp.deleteRecursively();
+        const int kLen = 44100;                       // 1 s; the sine has a period of exactly 100 frames
+        const float kStep = 0.8f * juce::MathConstants<float>::twoPi / 100.0f;   // the sine's own largest step
+        auto writeWav = [kLen] (const juce::File& f, int loopFirst = -1, int loopLast = -1, int silentFrom = 1 << 30)
+        {
+            f.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> buf (1, kLen);
+            for (int i = 0; i < kLen; ++i)
+                buf.setSample (0, i, i >= silentFrom ? 0.0f : 0.8f * std::sin (juce::MathConstants<float>::twoPi * (float) (i % 100) / 100.0f));
+            juce::StringPairArray meta;
+            if (loopFirst >= 0)
+            {
+                meta.set ("NumSampleLoops", "1");
+                meta.set ("Loop0Start", juce::String (loopFirst));
+                meta.set ("Loop0End", juce::String (loopLast));
+                meta.set ("Loop0Type", "0"); meta.set ("Loop0Identifier", "0");
+                meta.set ("Loop0Fraction", "0"); meta.set ("Loop0PlayCount", "0");
+                meta.set ("MidiUnityNote", "60"); meta.set ("Manufacturer", "0"); meta.set ("Product", "0");
+                meta.set ("SamplePeriod", "22675"); meta.set ("MidiPitchFraction", "0"); meta.set ("SmpteFormat", "0");
+                meta.set ("SmpteOffset", "0"); meta.set ("SamplerData", "0");
+            }
+            juce::WavAudioFormat fmt;
+            if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 24, meta, 0)))
+                { out.release(); w->writeFromAudioSampleBuffer (buf, 0, kLen); }
+        };
+        auto sfz = [&tmp] (const juce::String& rel, const juce::String& text)
+        {
+            const auto f = tmp.getChildFile (rel);
+            f.getParentDirectory().createDirectory();
+            f.replaceWithText (text, false, false, "\n");
+            return f;
+        };
+        auto loadSet = [] (const juce::File& f, SampleMapping::SfzReport* rep = nullptr)
+        {
+            juce::String err;
+            return SampleSet::loadFromEntries (f.getFileNameWithoutExtension(), SampleMapping::entriesFromSfz (f, rep), err);
+        };
+        // One note of `seconds`, key released after `held` seconds; the samples of the left channel.
+        auto play = [] (const SampleSet* set, SamplePlayer::Mode mode, double seconds, double held = 1.0e9,
+                        bool stretch = false, double ratio = 1.0, int vel = 127)
+        {
+            auto player = std::make_unique<SamplePlayer>();
+            player->setSampleRate (44100.0);
+            player->setEnabled (true);
+            player->setLevel (1.0);
+            player->setMode (mode);
+            player->setStretchMode (stretch);
+            player->setReleaseFallback (0.3);
+            player->setSource (set);
+            SamplePlayer::resetSeekBudget();
+            player->trigger (ratio, 60, vel);
+            std::vector<float> out ((size_t) (seconds * 44100.0));
+            for (size_t i = 0; i < out.size(); ++i)
+            {
+                if ((double) i == std::floor (held * 44100.0)) player->gateOff();
+                out[i] = player->nextSample().l;
+            }
+            return out;
+        };
+        auto peakIn = [] (const std::vector<float>& v, double from, double to)
+        {
+            float top = 0.0f;
+            for (size_t i = (size_t) (from * 44100.0); i < std::min (v.size(), (size_t) (to * 44100.0)); ++i) top = std::max (top, std::abs (v[i]));
+            return top;
+        };
+        auto maxStep = [] (const std::vector<float>& v)
+        {
+            float top = 0.0f;
+            for (size_t i = 1; i < v.size(); ++i) top = std::max (top, std::abs (v[i] - v[i - 1]));
+            return top;
+        };
+
+        writeWav (tmp.getChildFile ("sine.wav"));
+        writeWav (tmp.getChildFile ("looped.wav"), 10000, 19999);
+
+        // 1. the loop the .sfz writes
+        const auto looped = loadSet (sfz ("opcodes.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"));
+        const auto plain  = loadSet (sfz ("plain.sfz",   "<region> sample=sine.wav key=60 amp_veltrack=0\n"));
+        const bool loaded = looped != nullptr && plain != nullptr;
+        expect (loaded && looped->hasLoops() && ! plain->hasLoops() && looped->zoneFor (60)->loopStart == 10000 && looped->zoneFor (60)->loopEnd == 20000,
+                "loop_mode / loop_start / loop_end of an .sfz become the zone's loop (the last frame is part of it)");
+        if (! loaded) { tmp.deleteRecursively(); return; }
+        {
+            const auto held = play (looped.get(), SamplePlayer::Mode::Sustain, 12.0);
+            const float last = peakIn (held, 11.0, 12.0), step = maxStep (held);
+            expect (last > 0.7f && step <= kStep * 1.02f,
+                    ("MODE Sustain: a note held 12 s over a 1 s recording still sounds in its last second (peak " + juce::String (last, 2)
+                     + ") and the loop joins without a step (largest " + juce::String (step, 4) + ", the sine's own " + juce::String (kStep, 4) + ")").toRawUTF8());
+            // the recording ends right behind its loop, at the wave's crest: a read that looks past the
+            // loop's end instead of at its start finds silence there
+            writeWav (tmp.getChildFile ("cut.wav"), -1, -1, 20025);
+            const auto cut = loadSet (sfz ("cut.sfz", "<region> sample=cut.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10025 loop_end=20024\n"));
+            const auto up = cut != nullptr ? play (cut.get(), SamplePlayer::Mode::Sustain, 6.0, 1.0e9, false, 1.4983) : std::vector<float> (2);
+            expect (peakIn (up, 5.0, 6.0) > 0.7f && maxStep (up) <= kStep * 1.4983f * 1.05f,
+                    ("... and a fifth higher, where the read falls between the frames (largest step " + juce::String (maxStep (up), 4) + ")").toRawUTF8());
+            const auto once = play (looped.get(), SamplePlayer::Mode::OneShot, 3.0);
+            const auto noLoop = play (plain.get(), SamplePlayer::Mode::Sustain, 3.0);
+            expect (peakIn (once, 1.5, 3.0) == 0.0f && peakIn (noLoop, 1.5, 3.0) == 0.0f && peakIn (noLoop, 0.0, 0.9) > 0.7f,
+                    "MODE One-Shot plays the looped recording once; MODE Sustain plays a recording without a loop once");
+            const auto a = play (looped.get(), SamplePlayer::Mode::Loop, 3.0), b = play (plain.get(), SamplePlayer::Mode::Loop, 3.0);
+            const auto ra = play (looped.get(), SamplePlayer::Mode::RevLoop, 3.0), rb = play (plain.get(), SamplePlayer::Mode::RevLoop, 3.0);
+            expect (a == b && ra == rb, "MODE Loop and Rev-Loop on a set with loops play exactly what they play without them");
+            const auto rel = play (looped.get(), SamplePlayer::Mode::Sustain, 6.0, 3.0);
+            expect (peakIn (rel, 2.0, 3.0) > 0.7f && peakIn (rel, 3.0, 3.05) > 0.3f && peakIn (rel, 5.5, 6.0) == 0.0f,
+                    "a held note rings through the release (the zone's or REL's) and then ends");
+            const auto st = play (looped.get(), SamplePlayer::Mode::Sustain, 12.0, 1.0e9, true);
+            expect (peakIn (st, 11.0, 12.0) > 0.5f, ("STRETCH on: the held note holds as well (last second peak " + juce::String (peakIn (st, 11.0, 12.0), 2) + ")").toRawUTF8());
+        }
+
+        // 2. the loop the WAV carries, and who may use it
+        {
+            const auto fromWav = loadSet (sfz ("wavloop.sfz", "<region> sample=looped.wav key=60\n"));
+            const auto oneShot = loadSet (sfz ("wavoneshot.sfz", "<region> sample=looped.wav key=60 loop_mode=one_shot\n"));
+            const auto noLoop  = loadSet (sfz ("wavnoloop.sfz", "<region> sample=looped.wav key=60 loop_mode=no_loop\n"));
+            const auto single  = SampleSet::loadFromFile (tmp.getChildFile ("looped.wav"));
+            writeWav (tmp.getChildFile ("folder").getChildFile ("tone_C4.wav"), 10000, 19999);
+            juce::String err;
+            const auto folder = SampleSet::loadFromEntries ("folder", SampleMapping::entriesFromFolder (tmp.getChildFile ("folder")), err);
+            const bool wav = fromWav != nullptr && fromWav->zoneFor (60)->loopStart == 10000 && fromWav->zoneFor (60)->loopEnd == 20000;
+            expect (wav, "an .sfz that says nothing about looping takes the loop its WAV carries ('smpl' chunk)");
+            expect (oneShot != nullptr && noLoop != nullptr && single != nullptr && folder != nullptr
+                    && ! oneShot->hasLoops() && ! noLoop->hasLoops() && ! single->hasLoops() && ! folder->hasLoops(),
+                    "loop_mode=one_shot / no_loop switch the WAV's loop off; a single file and a folder set never loop by themselves");
+        }
+
+        // 3. #include, macros in order, three header levels
+        {
+            sfz ("inc/part.sfz", "<region> sample=sine.wav key=$K\n#include \"inc/deep.sfz\"\n");
+            sfz ("inc/deep.sfz", "<region> sample=sine.wav key=$K lovel=1 hivel=20 transpose=-1\n<region> sample=sine.wav key=70\n");
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (sfz ("main.sfz", "// credit line\n#define $K 60\n#include \"inc/part.sfz\"\n#define $K 62\n#include \"inc/part.sfz\"\n"), &rep);
+            juce::String keys;
+            for (const auto& e : es) keys << e.loKey << " ";
+            expect (rep.error.isEmpty() && rep.usedInclude && keys == "60 70 62 " && rep.layered == 3,
+                    ("#include is read, nested, and a macro set again between two includes counts from there (keys " + keys + "; " + juce::String (rep.layered) + " regions behind an earlier one)").toRawUTF8());
+            SampleMapping::SfzReport loop, gone;
+            sfz ("self.sfz", "#include \"self.sfz\"\n");
+            SampleMapping::entriesFromSfz (tmp.getChildFile ("self.sfz"), &loop);
+            SampleMapping::entriesFromSfz (sfz ("gone.sfz", "#include \"inc/not-there.sfz\"\n"), &gone);
+            juce::String storeErr;
+            const int idx = SampleBankStore::instance().loadSfz (tmp.getChildFile ("self.sfz"), &storeErr);
+            expect (loop.error.contains ("self.sfz") && gone.error.contains ("not-there.sfz") && idx < 0 && storeErr.contains ("self.sfz"),
+                    ("a file that includes itself, or one that is not there, is rejected by name ('" + loop.error + "' / '" + gone.error + "')").toRawUTF8());
+
+            const auto lv = SampleMapping::entriesFromSfz (sfz ("levels.sfz",
+                "<global> ampeg_release=1.5 global_volume=-1\n<master> master_volume=-2 amp_veltrack=30\n<group> group_volume=-3 volume=-4\n<region> sample=sine.wav key=60\n"
+                "<group>\n<region> sample=sine.wav key=61\n<master>\n<region> sample=sine.wav key=62 transpose=-1 tune=10\n"));
+            const bool levels = lv.size() == 3
+                && lv[0].volumeDb == -4.0f && std::abs (lv[0].groupVolumeDb + 6.0f) < 0.01f && lv[0].veltrack == 30.0f && lv[0].releaseSeconds == 1.5f
+                && lv[1].volumeDb == 0.0f  && std::abs (lv[1].groupVolumeDb + 3.0f) < 0.01f && lv[1].veltrack == 30.0f && lv[1].releaseSeconds == 1.5f
+                && lv[2].volumeDb == 0.0f  && std::abs (lv[2].groupVolumeDb + 1.0f) < 0.01f && lv[2].veltrack == 100.0f && lv[2].releaseSeconds == 1.5f
+                && lv[2].transpose == -1 && lv[2].tuneCents == 10;
+            expect (levels, "<global>, <master> and <group> are three levels: a <group> ends the group before it, not what <master> and <global> said (group_volume is carried, not applied)");
+
+            const auto wide = SampleMapping::entriesFromSfz (sfz ("wide.sfz",
+                "<region> sample=sine.wav key=60 volume=16.7\n<region> sample=sine.wav key=61 volume=-72.5\n<region> sample=sine.wav key=62 volume=1e60\n"));
+            expect (wide.size() == 3 && std::abs (wide[0].volumeDb - 16.7f) < 0.001f && std::abs (wide[1].volumeDb + 72.5f) < 0.001f && wide[2].volumeDb == 0.0f,
+                    "volume= is taken as the file writes it - +16.7 and -72.5 dB stay, a value that is no number counts as not written");
+        }
+
+        // 4. what is not a note of its own is left out and counted
+        {
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (sfz ("skip.sfz",
+                "<region> sample=sine.wav key=60 cutoff=120 fil_veltrack=11000 pan=20\n<region> sample=sine.wav key=61 trigger=release\n"
+                "<region> sample=sine.wav key=62 trigger=release_key\n<region> sample=sine.wav key=63 trigger=legato\n"
+                "<group> seq_length=2 seq_position=2\n<region> sample=sine.wav key=64\n<group> seq_length=2 seq_position=1 trigger=first\n<region> sample=sine.wav key=64\n"), &rep);
+            expect (es.size() == 2 && es[1].loKey == 64 && rep.skippedTrigger == 3 && rep.skippedRoundRobin == 1 && rep.lines().size() == 4,
+                    ("release, legato and later round-robin regions are not mapped, and the report says what is not played (" + rep.lines().joinIntoString (" | ") + ")").toRawUTF8());
+        }
+
+        // 5. offset moves the loop with it; the fade-in
+        {
+            const auto off = loadSet (sfz ("offset.sfz", "<region> sample=sine.wav key=60 offset=5000 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"));
+            const auto* z = off != nullptr ? off->zoneFor (60) : nullptr;
+            expect (z != nullptr && z->getLength() == kLen - 5000 && z->loopStart == 5000 && z->loopEnd == 15000,
+                    "offset= skips the start of the file and the loop points move with it");
+            const auto fade = loadSet (sfz ("fade.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 ampeg_attack=0.5 ampeg_vel2attack=-0.5\n"));
+            if (fade != nullptr)
+            {
+                const auto soft = play (fade.get(), SamplePlayer::Mode::OneShot, 0.9, 1.0e9, false, 1.0, 1);
+                const auto hard = play (fade.get(), SamplePlayer::Mode::OneShot, 0.9, 1.0e9, false, 1.0, 127);
+                const float mid = peakIn (soft, 0.24, 0.25), full = peakIn (soft, 0.6, 0.7), first = peakIn (hard, 0.0, 0.005);
+                expect (std::abs (mid / 0.8f - 0.5f) < 0.03f && full > 0.79f && first > 0.75f && peakIn (soft, 0.0, 0.005) < 0.02f,
+                        ("ampeg_attack fades a soft note in (" + juce::String (mid / 0.8f, 2) + " of the level after half the time), ampeg_vel2attack lets a hard one start at once (" + juce::String (first, 2) + ")").toRawUTF8());
+            }
+            else
+                expect (false, "the set with a fade-in loads");
+        }
+
+        // 6. LOAD of a library file: a copy that stands on its own
+        {
+            writeWav (tmp.getChildFile ("lib/Samples/Horns/horn.wav"), 10000, 19999);
+            writeWav (tmp.getChildFile ("lib/Samples/Trumpets/horn.wav"));
+            sfz ("lib/Brass/includes/horns.sfz", "<region> sample=../Samples/Horns/horn.wav lokey=0 hikey=65 pitch_keycenter=60 ampeg_attack=0.2\n");
+            const auto src = sfz ("lib/Brass/Library Horns.sfz",
+                "// Library Horns - Creative Commons, the library's credit\n// second credit line\n\n<group> ampeg_release=0.9\n#include \"includes/horns.sfz\"\n"
+                "<region> sample=../Samples/Trumpets/horn.wav lokey=66 hikey=127 pitch_keycenter=72 loop_mode=loop_continuous loop_start=100 loop_end=1099 offset=50\n");
+            const auto dest = tmp.getChildFile ("installed").getChildFile ("Library Horns");
+            PresetIO::copySfzPortable (src, dest);
+            const auto copy = dest.getChildFile ("Library Horns.sfz");
+            SampleMapping::SfzReport rep;
+            const auto es = SampleMapping::entriesFromSfz (copy, &rep);
+            bool inside = es.size() == 2;
+            for (const auto& e : es) inside = inside && e.file.existsAsFile() && e.file.isAChildOf (dest);
+            const auto set = loadSet (copy);
+            const bool same = inside && ! rep.usedInclude && es[0].file != es[1].file && es[0].hiKey == 65 && es[0].attackSeconds == 0.2f && es[0].releaseSeconds == 0.9f
+                && es[1].rootKey == 72 && es[1].loopStart == 100 && es[1].loopEnd == 1099 && es[1].offsetFrames == 50 && es[1].loopMode == E::LoopOn
+                && set != nullptr && set->zoneFor (60)->hasLoop() && set->zoneFor (80)->loopStart == 50;
+            expect (same && copy.loadFileAsString().startsWith ("// Library Horns - Creative Commons"),
+                    "an .sfz with #include and samples outside its folder is installed resolved: the copy needs nothing outside its folder, maps the same keys and loops, and keeps the credit lines");
+            // an include alone is reason enough: the fragment would not travel with a plain copy
+            writeWav (tmp.getChildFile ("near/tone.wav"));
+            sfz ("near/part.sfz", "<region> sample=tone.wav key=60\n");
+            PresetIO::copySfzPortable (sfz ("near/Near Set.sfz", "#include \"part.sfz\"\n"), tmp.getChildFile ("installed").getChildFile ("Near Set"));
+            const auto nearCopy = tmp.getChildFile ("installed/Near Set/Near Set.sfz");
+            const auto nearSet = loadSet (nearCopy);
+            expect (nearSet != nullptr && ! nearCopy.loadFileAsString().contains ("#include"),
+                    "an .sfz that only includes a file beside it is installed resolved as well");
+            const auto own = sfz ("own/Own Set.sfz", "<region> sample=tone.wav key=60 some_future_opcode=1\n");
+            writeWav (tmp.getChildFile ("own/tone.wav"));
+            PresetIO::copySfzPortable (own, tmp.getChildFile ("installed").getChildFile ("Own Set"));
+            expect (tmp.getChildFile ("installed/Own Set/Own Set.sfz").loadFileAsString() == own.loadFileAsString() && tmp.getChildFile ("installed/Own Set/tone.wav").existsAsFile(),
+                    "an .sfz that stands on its own is copied as it is, as before");
+        }
+
+        // 7. at the module: a pick of a set with loops sets MODE Sustain, START and END step back
+        {
+            auto& store = SampleBankStore::instance();
+            juce::String err;
+            const int idx = store.isFull() ? -1 : store.loadSfz (sfz ("Selftest Held 12-9.sfz", "<region> sample=sine.wav key=60 amp_veltrack=0 loop_mode=loop_continuous loop_start=10000 loop_end=19999\n"), &err);
+            int plainIdx = -1;
+            for (int i = 0; i < store.getNumSets(); ++i)
+                if (const auto* s = store.getSet (i); s != nullptr && s->isMapped() && ! s->hasLoops()) { plainIdx = i; break; }
+            if (idx < 0 || plainIdx < 0)
+                std::cout << "        (the store has no room for the test set, or no mapped set without loops: " << err << ")" << std::endl;
+            else
+            {
+                EditorRig e ({ "sampler" });
+                auto mode = [&e] { return (int) e.p().getAPVTS().getRawParameterValue (ID::samplerMode)->load(); };
+                auto pick = [&e] (int i)
+                {
+                    EditorDriver::pump (200);
+                    e.tick (3);
+                    if (auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "SET").widget))
+                        box->setSelectedItemIndex (SampleBankStore::instance().indicesByName().indexOf (i), juce::sendNotificationSync);   // the list is by name, i is the store's index
+                    EditorDriver::pump (200);
+                    e.tick (3);
+                };
+                auto dimmed = [&e] (const char* caption)
+                {
+                    auto* w = e.control ("sampler", caption).widget;
+                    return w != nullptr && (! w->isEnabled() || w->getAlpha() < 0.99f);
+                };
+                setParam (e.p(), ID::samplerOn, 1.0f);
+                pick (plainIdx);
+                const int plainMode = mode();
+                const bool plainFree = ! dimmed ("START") && ! dimmed ("END");
+                // MODE's list on a set without loops: four entries, Sustain is not offered
+                auto modeRows = [&e]
+                {
+                    juce::StringArray rows;
+                    if (auto* mb = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "MODE").widget))
+                        for (int r = 0; r < mb->getNumItems(); ++r) rows.add (mb->getItemText (r));
+                    return rows;
+                };
+                const auto plainRows = modeRows();
+                pick (idx);
+                const int heldMode = mode();
+                const bool heldDim = dimmed ("START") && dimmed ("END");
+                // the preset carries the entry by name, and a load brings it back
+                const juce::var saved = PresetIO::toVar (e.p().getAPVTS(), "held");
+                const juce::String written = (saved["LayerA"]["Sampler"].isObject() ? saved["LayerA"]["Sampler"] : saved["Sampler"])["Mode"].toString();
+                const auto presetFile = juce::File::createTempFile (".jass");
+                presetFile.replaceWithText (juce::JSON::toString (saved));
+                setParam (e.p(), ID::samplerMode, 1.0f);
+                PresetIO::loadPreset (e.p().getAPVTS(), presetFile, PresetIO::LoadScope::Whole);
+                for (int i = 0; i < 100 && PresetIO::hooks (e.p().getAPVTS()).pendingSamplerSetName.isNotEmpty(); ++i) EditorDriver::pump (10);
+                EditorDriver::pump (200); e.tick (3);
+                presetFile.deleteFile();
+                expect (written == "Sustain" && mode() == (int) SamplePlayer::Mode::Sustain,
+                        ("a preset writes MODE as '" + written + "' and a load brings Sustain back").toRawUTF8());
+                setParam (e.p(), ID::samplerMode, 0.0f);
+                EditorDriver::pump (200); e.tick (3);
+                const bool backFree = ! dimmed ("START") && ! dimmed ("END");
+                auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "MODE").widget);
+                expect (plainMode == 0 && heldMode == (int) SamplePlayer::Mode::Sustain && box != nullptr && box->getNumItems() == 5 && box->getItemText (4) == "Sustain",
+                        ("a pick of a set with loops sets MODE Sustain (the fifth entry), a pick of one without sets One-Shot (" + juce::String (plainMode) + " / " + juce::String (heldMode) + ")").toRawUTF8());
+                expect (plainFree && heldDim && backFree, "START and END are dimmed while MODE Sustain plays a set with loops, and only then");
+                // 2026-12-30: Sustain is offered only while the set brings loops. A MODE that says
+                // Sustain on a set without (a preset, the host) plays as One-Shot, and the box says so;
+                // every row of the short list still writes the value of its name.
+                const auto heldRows = modeRows();
+                setParam (e.p(), ID::samplerSet, (float) plainIdx);
+                setParam (e.p(), ID::samplerMode, (float) (int) SamplePlayer::Mode::Sustain);
+                EditorDriver::pump (200); e.tick (3);
+                EditorDriver::pump (200); e.tick (3);
+                const auto forcedRows = modeRows();
+                const juce::String forcedText = box != nullptr ? box->getText() : juce::String();
+                bool rowsWrite = box != nullptr;
+                const juce::StringArray names { "One-Shot", "Loop", "Reverse", "Rev-Loop", "Sustain" };
+                for (int r = 0; rowsWrite && r < box->getNumItems(); ++r)
+                {
+                    box->setSelectedItemIndex (r, juce::sendNotificationSync);
+                    EditorDriver::pump (50);
+                    rowsWrite = names[mode()] == box->getItemText (r);
+                }
+                if (! (plainRows.size() == 4 && ! plainRows.contains ("Sustain") && heldRows.size() == 5 && forcedRows.size() == 4 && forcedText == "One-Shot" && rowsWrite))
+                    std::cout << "        plain '" << plainRows.joinIntoString (", ") << "' held '" << heldRows.joinIntoString (", ") << "' forced '" << forcedRows.joinIntoString (", ") << "' box '" << forcedText << "' rows write " << rowsWrite << std::endl;
+                expect (plainRows.size() == 4 && ! plainRows.contains ("Sustain") && heldRows.size() == 5 && forcedRows.size() == 4 && forcedText == "One-Shot" && rowsWrite,
+                        "MODE offers Sustain only while the set brings loops: four rows without, five with; a MODE left on Sustain shows One-Shot, and every row of the short list writes the value of its name");
+
+                // 2026-12-30: GRAIN plays the SAMPLER's SET - shown in MODULES, it brings the SAMPLER
+                // along (descriptor showsWith), switched off as its own tick would bring it.
+                auto shownInRack = [&e] (const char* id)
+                {
+                    for (auto z : e.rack().zones())
+                        for (const auto& m : e.rack().modulesInZone (z))
+                            if (m.id == id) return m.visible;
+                    return false;
+                };
+                e.rack().setModuleVisible ("grain", false);
+                e.rack().setModuleVisible ("sampler", false);
+                const bool bothGone = ! shownInRack ("grain") && ! shownInRack ("sampler");
+                e.rack().setModuleVisible ("grain", true);
+                EditorDriver::pump (50);
+                const bool bothCame = shownInRack ("grain") && shownInRack ("sampler");
+                const bool samplerSilent = e.p().getAPVTS().getRawParameterValue (ID::samplerOn)->load() < 0.5f;
+                e.rack().setModuleVisible ("grain", false);
+                const bool samplerStays = ! shownInRack ("grain") && shownInRack ("sampler");
+                expect (bothGone && bothCame && samplerSilent && samplerStays,
+                        "GRAIN shown in MODULES brings a missing SAMPLER along, switched off; hiding GRAIN leaves the SAMPLER where it is");
+            }
+        }
+        tmp.deleteRecursively();
+    }
+
+    void missingSetChecks()
+    {
+        using namespace Parameters;
+        std::cout << "A sample set that is not there is named, not replaced (Story 12.8)" << std::endl;
+        EditorRig e ({ "sampler", "perc" });
+        auto& a = e.p().getAPVTS();
+        auto& h = PresetIO::hooks (a);
+        const juce::String bSet = juce::String (Modules::kLayerBPrefix) + ID::samplerSet;
+        auto set = [&e] (const juce::String& id, float v) { setParam (e.p(), id, v); };
+        auto settle = [&] (bool wantMissing)
+        {
+            for (int i = 0; i < 600; ++i)
+            {
+                EditorDriver::pump (10);
+                const bool pending = h.pendingSamplerSetName.isNotEmpty() || h.pendingPercKitName.isNotEmpty() || h.pendingBSamplerSetName.isNotEmpty();
+                if (! pending && (! wantMissing || (h.missingSamplerSetName.isNotEmpty() && h.missingPercKitName.isNotEmpty()))) break;
+            }
+            e.tick (2);
+        };
+        // the sampler alone, loud enough to tell sound from silence
+        auto peak = [&e]
+        {
+            juce::AudioBuffer<float> buf (2, kBlock);
+            float top = 0.0f;
+            for (int i = 0; i < 40; ++i)
+            {
+                juce::MidiBuffer m;
+                if (i == 0)  e.p().getKeyboardState().noteOn (1, 60, 1.0f);
+                if (i == 20) e.p().getKeyboardState().noteOff (1, 60, 0.0f);
+                buf.clear();
+                e.p().processBlock (buf, m);
+                if (i < 20) top = std::max (top, buf.getMagnitude (0, kBlock));
+            }
+            return top;
+        };
+        const int sets = SampleBankStore::instance().getNumSets();
+        for (int i = 1; i <= 3; ++i) set (ID::oscOn (i), 0.0f);
+        set (ID::samplerOn, 1.0f); set (ID::samplerSet, 0.0f); set (ID::percOn, 1.0f); set (ID::percKit, 1.0f);
+        e.tick (2);
+        const float loud = peak();
+
+        // a preset that names a set and a kit which are not on disk
+        juce::var v = PresetIO::toVar (a, "missing set");
+        auto moduleOf = [&v] (const char* layer, const char* module) -> juce::DynamicObject*
+        {
+            if (auto* m = v[layer][module].getDynamicObject()) return m;
+            return v[module].getDynamicObject();
+        };
+        auto* sampler = moduleOf ("LayerA", "Sampler");
+        auto* perc = moduleOf ("Instrument", "Perc");
+        const juce::String noSet ("No Such Set 12-8"), noKit ("No Such Kit 12-8");
+        if (sampler != nullptr) sampler->setProperty ("File", noSet);
+        if (perc != nullptr)    perc->setProperty ("File", noKit);
+        const auto file = juce::File::createTempFile (".jass");
+        file.replaceWithText (juce::JSON::toString (v));
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (true);
+        auto boxText = [&e] (const char* module, const char* caption)
+        {
+            EditorDriver::pump (200);   // the frames poll on their own 20 Hz timer
+            e.tick (3);
+            auto* box = dynamic_cast<juce::ComboBox*> (e.control (module, caption).widget);
+            return box != nullptr ? box->getText() : juce::String ("<no box>");
+        };
+        const bool named = h.missingSamplerSetName == noSet && h.missingPercKitName == noKit && h.missingBSamplerSetName.isEmpty();
+        const juce::String setBox = boxText ("sampler", "SET"), kitBox = boxText ("perc", "KIT");
+        const float quiet = peak();
+        expect (sets > 0 && sampler != nullptr && perc != nullptr && named && setBox == noSet + " (missing)" && kitBox == noKit + " (missing)",
+                ("a preset whose set and kit are not installed: SET shows '" + setBox + "', KIT shows '" + kitBox + "' - no neighbour is selected").toRawUTF8());
+        expect (loud > 0.01f && quiet < loud * 0.01f && e.p().isPercKitMissing(),
+                ("while the set is missing the SAMPLER plays nothing (peak " + juce::String (quiet, 5) + ", " + juce::String (loud, 3) + " with a set) and PERC gets no kit").toRawUTF8());
+
+        // the patch keeps its instrument: SAVE, LiveState and a DAW project write the asked name
+        const juce::var saved = PresetIO::toVar (a, "missing set");
+        auto fileOf = [&saved] (const char* layer, const char* module)
+        {
+            const juce::var m = saved[layer][module].isObject() ? saved[layer][module] : saved[module];
+            return m["File"].toString();
+        };
+        juce::MemoryBlock state;
+        e.p().getStateInformation (state);
+        const bool inState = state.toString().contains (noSet) || juce::String::createStringFromData (state.getData(), (int) state.getSize()).contains (noSet);
+        expect (fileOf ("LayerA", "Sampler") == noSet && fileOf ("Instrument", "Perc") == noKit
+                && PresetIO::currentSetName (a, ID::samplerSet) == noSet,
+                ("a save while the set is missing keeps the asked names ('" + fileOf ("LayerA", "Sampler") + "', '" + fileOf ("Instrument", "Perc") + "'), not a neighbour's").toRawUTF8());
+
+        // a DAW project naming the missing set takes the same path
+        PresetIO::clearMissingSets (a);
+        e.p().setStateInformation (state.getData(), (int) state.getSize());
+        settle (true);
+        const bool viaState = h.missingSamplerSetName == noSet && h.missingPercKitName == noKit;
+        juce::ignoreUnused (inState);
+        const bool stateBox = boxText ("sampler", "SET") == noSet + " (missing)";   // the frame has polled: the box is where the pick finds it
+        expect (viaState && stateBox, "a DAW project that names a set which is not installed: the same - named as missing");
+
+        // a pick ends it: the box shows the item, the sampler plays
+        if (auto* box = dynamic_cast<juce::ComboBox*> (e.control ("sampler", "SET").widget))
+            box->setSelectedItemIndex (0, juce::sendNotificationSync);
+        e.tick (2);
+        const float again = peak();
+        const bool picked = h.missingSamplerSetName.isEmpty() && boxText ("sampler", "SET") == SampleBankStore::instance().getNames()[0]
+                         && h.missingPercKitName == noKit;
+        expect (picked && again > 0.01f, ("a pick of SET ends 'missing' for that selector only: the box shows '" + boxText ("sampler", "SET") + "', the SAMPLER plays (peak " + juce::String (again, 3) + "), KIT is still missing").toRawUTF8());
+
+        // RESET asks for no set; a preset with a set that IS there clears it too
+        e.p().resetToDefault();
+        e.tick (2);
+        const bool reset = h.missingPercKitName.isEmpty() && ! e.p().isPercKitMissing() && ! boxText ("perc", "KIT").contains ("missing");
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (true);
+        if (sampler != nullptr) sampler->setProperty ("File", SampleBankStore::instance().getNames()[0]);
+        if (perc != nullptr)    perc->removeProperty ("File");
+        file.replaceWithText (juce::JSON::toString (v));
+        PresetIO::loadPreset (a, file, PresetIO::LoadScope::Whole);
+        settle (false);
+        file.deleteFile();
+        {
+            // A set called missing that the library scan brings after all (its folder is named
+            // differently from its .sfz): asked again, it is selected.
+            const auto names = SampleBankStore::instance().getNames();
+            const int last = names.size() - 1;
+            set (ID::samplerSet, 0.0f);
+            PresetIO::setMissingSet (a, ID::samplerSet, names[last]);
+            PresetIO::setMissingSet (a, bSet, "No Such Set 12-8");
+            e.p().retryMissingSets();
+            const bool found = last > 0 && h.missingSamplerSetName.isEmpty() && (int) a.getRawParameterValue (ID::samplerSet)->load() == last
+                            && h.missingBSamplerSetName.isNotEmpty();
+            PresetIO::clearMissingSets (a);
+            expect (found, "a set called missing that is in the library after the scan is selected; one that is not stays missing");
+        }
+        expect (reset && h.missingSamplerSetName.isEmpty() && h.missingPercKitName.isEmpty(),
+                "RESET ends 'missing'; so does a preset whose set is installed");
+    }
+
+    // Story 7.10: a long list is searched by typing.
+    // Story 21.19, step A: VOCODER records a take. No device here: the recorder is fed by hand.
+    void vocoderTakeChecks()
+    {
+        std::cout << "VOCODER records a take (Story 21.19, step A)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-21-19");
+        tmp.deleteRecursively();
+        const double rate = 48000.0;
+        // A known signal: 0.5 s of silence, then 3 s of a 24-bit-exact ramp tone.
+        std::vector<float> in ((size_t) (3.5 * rate), 0.0f);
+        for (size_t i = (size_t) (0.5 * rate); i < in.size(); ++i)
+            in[i] = (float) juce::roundToInt (0.25 * std::sin ((double) i * 0.03) * 8388607.0) / 8388608.0f;
+
+        {
+            Takes::Recorder r;
+            r.prepare (rate, 60.0);
+            const float* where = r.memory();
+            int at = 0, block = 1;
+            while (at < (int) in.size())   // uneven blocks, as a device gives them
+            {
+                const int n = juce::jmin (block, (int) in.size() - at);
+                r.process (in.data() + at, n);
+                at += n; block = block * 3 % 1021 + 1;
+            }
+            const auto take = r.finish (true, false);
+            int first = 0;
+            float peak = 0.0f;
+            for (const float x : in) peak = juce::jmax (peak, std::abs (x));
+            while (first < (int) in.size() && std::abs (in[(size_t) first]) < juce::jmax (Takes::kSilencePeak, peak * 0.02f)) ++first;
+            const int from = first - (int) std::lround (Takes::kLeadSeconds * rate);
+            bool same = take.getNumSamples() == (int) in.size() - from && r.memory() == where && r.frames() == (int) in.size();
+            for (int i = 0; same && i < take.getNumSamples(); ++i) same = take.getSample (0, i) == in[(size_t) (from + i)];
+            const auto loud = r.finish (true, true);
+            expect (same && std::abs (loud.getMagnitude (0, loud.getNumSamples()) - Takes::kTargetPeak) < 1.0e-4f,
+                    ("the recorder keeps what it is fed in uneven blocks, sample for sample, in memory reserved beforehand; the take starts 5 ms before the first sound (" + juce::String (from) + " frames of silence cut) and its level is brought to -3 dB").toRawUTF8());
+
+            const auto file = Takes::writeTake (take, rate, tmp, "Take 001");
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+            bool written = reader != nullptr && reader->lengthInSamples == take.getNumSamples() && reader->sampleRate == rate
+                        && reader->numChannels == 1 && reader->bitsPerSample == 24 && file.getParentDirectory().getFileName() == "Vocoder";
+            if (written)
+            {
+                juce::AudioBuffer<float> back (1, take.getNumSamples());
+                reader->read (&back, 0, take.getNumSamples(), 0, true, false);
+                for (int i = 0; written && i < take.getNumSamples(); ++i) written = back.getSample (0, i) == take.getSample (0, i);
+            }
+            expect (written, "the take is written as a 24-bit mono WAV into Samples/Vocoder and reads back bit for bit");
+
+            Takes::Recorder longOne;
+            longOne.prepare (8000.0, 60.0);
+            std::vector<float> second (8000, 0.3f);
+            for (int s = 0; s < 61; ++s) longOne.process (second.data(), 8000);
+            Takes::Recorder quiet;
+            quiet.prepare (rate, 60.0);
+            std::vector<float> hush ((size_t) rate, 0.0004f);
+            quiet.process (hush.data(), (int) hush.size());
+            expect (longOne.full() && longOne.frames() == 480000 && std::abs (longOne.seconds() - 60.0) < 1.0e-9 && quiet.finish (true, true).getNumSamples() == 0,
+                    "a take ends at 60 s - what comes after is not kept; a take that never rises above -60 dB is no take");
+        }
+
+        // Names: one above the highest number the library or the store knows, gaps never filled.
+        {
+            const auto lib = tmp.getChildFile ("names");
+            lib.createDirectory();
+            const bool empty = Takes::nextTakeName (lib, {}) == "Take 001";
+            lib.getChildFile ("Vocoder").createDirectory();
+            lib.getChildFile ("Vocoder/Take 002.wav").create();
+            lib.getChildFile ("FX").createDirectory();
+            lib.getChildFile ("FX/Take 004.flac").create();
+            lib.getChildFile ("Vocoder/Take five.wav").create();
+            expect (empty && Takes::nextTakeName (lib, {}) == "Take 005" && Takes::nextTakeName (lib, { "Organ", "take 009", "Take 1x" }) == "Take 010"
+                    && Takes::takeNumber ("Take 012") == 12 && Takes::takeNumber ("Take") == -1 && Takes::takeNumber ("Mistake 3") == -1,
+                    "the next take is 'Take 001' in an empty library, else one above the highest number anywhere in the library or in the store - a deleted take's number is not used again");
+        }
+
+        // The service with a source of its own: start, the read-out, stop -> a set in the store under [Vocoder].
+        struct FakeSource : Takes::Source
+        {
+            juce::String error; double rate = 48000.0; bool gone = false, closed = false;
+            std::function<void (const float*, int)> sink;
+            juce::String open (double& r) override { r = rate; return error; }
+            void start (std::function<void (const float*, int)> s) override { sink = std::move (s); }
+            void close() override { closed = true; sink = {}; }
+            bool stopped() const override { return gone; }
+        };
+        auto& store = SampleBankStore::instance();
+        const auto lib = tmp.getChildFile ("lib");
+        lib.createDirectory();
+        Takes::Service service;
+        FakeSource* fake = nullptr;
+        juce::String openError;
+        juce::StringArray said;
+        service.libraryRoot = [lib] { return lib; };
+        service.say = [&said] (const char* reason, const juce::String&) { said.add (reason); };
+        service.makeSource = [&] { auto s = std::make_unique<FakeSource>(); s->error = openError; fake = s.get(); return std::unique_ptr<Takes::Source> (std::move (s)); };
+
+        openError = "no recording device";
+        const bool refused = ! service.start ("") && ! service.isRecording() && said == juce::StringArray { "vocoder.rec.no-input" };
+        openError.clear();
+        said.clear();
+        const bool started = service.start ("b") && service.isRecording ("b") && ! service.isRecording ("") && ! service.start ("");
+        if (started) fake->sink (in.data(), (int) in.size());
+        const auto during = service.readout();
+        const int sets = store.getNumSets();
+        const auto expected = Takes::nextTakeName (lib, store.getNames());
+        const int index = service.stop();
+        const auto* set = store.getSet (index);
+        const bool landed = index >= 0 && set != nullptr && set->getName() == expected && set->getGroup() == "Vocoder" && ! set->isMapped()
+                         && store.getNumSets() == sets + 1 && lib.getChildFile ("Vocoder").getChildFile (expected + ".wav").existsAsFile()
+                         && service.lastTake() == expected && ! service.isRecording() && said.isEmpty();
+        if (! (refused && started && landed)) std::cout << "        refused " << refused << " started " << started << " landed " << landed << " index " << index << " read-out '" << during << "'" << std::endl;
+        expect (refused && started && during.startsWith ("0:03 ") && during.endsWith (" dB") && landed,
+                ("a source that does not open gets the box and records nothing; REC on layer B runs for B alone and a second REC is refused; the read-out counts ('" + during + "'); REC off puts '" + expected + "' into the store under the group Vocoder").toRawUTF8());
+
+        // Silence only -> the box, no file; a source that goes away ends the take with what is there.
+        said.clear();
+        service.start ("");
+        std::vector<float> hush (48000, 0.0f);
+        fake->sink (hush.data(), (int) hush.size());
+        const int files = lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles);
+        const bool silent = service.stop() < 0 && said == juce::StringArray { "vocoder.rec.silent" }
+                         && lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles) == files;
+        said.clear();
+        service.start ("");
+        fake->sink (in.data(), (int) in.size());
+        fake->gone = true;
+        service.pollForTest();
+        const bool ended = ! service.isRecording() && said.isEmpty() && service.lastTake() != expected
+                        && lib.getChildFile ("Vocoder").getNumberOfChildFiles (juce::File::findFiles) == files + 1;
+        expect (silent && ended, "a take of silence gets the box and writes no file; a device that goes away ends the take with what was sung, under the next number");
+
+        // The module: REC stands in the title bar of the standalone's VOCODER, per layer, and lights for its
+        // layer; a hosted VOCODER has no REC. The port is wired to a service as the editor wires it.
+        {
+            StandaloneRig r;
+            HeadlessRack alone (*r.p, false), hosted (*r.p);
+            Takes::Service takes;
+            FakeSource* f2 = nullptr;
+            takes.libraryRoot = [lib] { return lib; };
+            takes.makeSource = [&] { auto src = std::make_unique<FakeSource>(); f2 = src.get(); return std::unique_ptr<Takes::Source> (std::move (src)); };
+            alone.vocoder.record      = [&takes] (bool on, const juce::String& layer) { if (on) takes.start (layer); else takes.stop(); };
+            alone.vocoder.isRecording = [&takes] (const juce::String& layer) { return takes.isRecording (layer); };
+            alone.vocoder.readout     = [&takes] { return takes.readout(); };
+            alone.vocoder.level       = [&takes] { return takes.level(); };
+            const auto a = alone.build ("vocoder"), b = alone.build ("vocoder", true), h = hosted.build ("vocoder");
+            auto rec = [] (const rack::ModuleDescriptor& d) -> const rack::ModuleDescriptor::HeaderAction*
+            {
+                for (const auto& act : d.headerActions) if (act.title == "REC") return &act;
+                return nullptr;
+            };
+            const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.empty()
+                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 7 && h.body.size() == 7;   // SET, BANDS, SPEED, SMOOTH, LOOP, MIX, the meter
+            bool lit = false, dark = false, off = false;
+            if (there)
+            {
+                rec (a)->onToggle (true);
+                lit = rec (a)->isOn() && ! rec (b)->isOn();
+                if (f2 != nullptr && f2->sink) f2->sink (in.data(), (int) in.size());
+                rec (b)->onToggle (true);            // B's REC while A records: refused, A goes on
+                dark = rec (a)->isOn() && ! rec (b)->isOn();
+                const int before = store.getNumSets();
+                rec (a)->onToggle (false);
+                off = ! rec (a)->isOn() && store.getNumSets() == before + 1;
+            }
+            expect (there && lit && dark && off, "VOCODER carries REC in its title bar on both layers in the standalone and none in a host; it lights for the layer that records, the other layer's stays dark, and REC off adds the take to the library");
+        }
+        tmp.deleteRecursively();
+    }
+
+    // ---- Story 12.14: SAMPLER levels a set when it is loaded, and AMP reaches 2 ------------------
+    void samplerLevelChecks()
+    {
+        using namespace Parameters;
+        std::cout << "SAMPLER levels a set at load, AMP reaches 2 (Story 12.14)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-14");
+        tmp.deleteRecursively();
+        auto tone = [pi] (double amp, bool stereo = false)
+        {
+            juce::AudioBuffer<float> b (stereo ? 2 : 1, 48000);
+            for (int i = 0; i < 48000; ++i)
+            {
+                const float v = (float) (amp * std::sin (2.0 * pi * 220.0 * (double) i / 48000.0));
+                b.setSample (0, i, v);
+                if (stereo) b.setSample (1, i, 0.5f * v);   // the left channel carries the peak
+            }
+            return b;
+        };
+        auto zoneOf = [] (const juce::AudioBuffer<float>& b, float volumeDb = 0.0f)
+        {
+            SampleZone z;
+            for (int c = 0; c < b.getNumChannels(); ++c) z.data[c].assign (b.getReadPointer (c), b.getReadPointer (c) + b.getNumSamples());
+            z.fileSampleRate = 48000.0;
+            z.gainLin = juce::Decibels::decibelsToGain (volumeDb);
+            z.measureRms();
+            return z;
+        };
+        auto gainOf = [] (std::vector<SampleZone> zs) { return SampleSet ("g", std::move (zs), true).getLevelGain(); };
+        auto one = [&] (SampleZone z) { std::vector<SampleZone> zs; zs.push_back (std::move (z)); return gainOf (std::move (zs)); };
+        const float target = SampleSet::kLevelTarget;
+        {
+            // The rule, on sets built in memory.
+            std::vector<SampleZone> pair;
+            pair.push_back (zoneOf (tone (0.05), 12.0f));   // 0.199 as played
+            pair.push_back (zoneOf (tone (0.4)));           // the loudest: 0.4
+            // A recording with a broken sample in it: a NaN is passed over, an infinity is no level.
+            auto withSample = [&] (float bad) { auto b = tone (0.25); b.setSample (0, 100, bad); return zoneOf (b); };
+            SampleZone broken = withSample (std::numeric_limits<float>::quiet_NaN());
+            const float infGain = one (withSample (std::numeric_limits<float>::infinity()));
+            const bool ok = std::abs (one (zoneOf (tone (0.25))) - target / 0.25f) < 1.0e-4f
+                         && one (zoneOf (tone (0.95))) == 1.0f                                  // above the target: never lowered
+                         && one (zoneOf (tone (0.0))) == 1.0f                                   // silence: nothing to level
+                         && one (zoneOf (tone (0.001))) == SampleSet::kLevelMaxGain             // +40 dB at most
+                         && std::abs (one (zoneOf (tone (0.25, true))) - target / 0.25f) < 1.0e-4f   // stereo: the louder channel
+                         && std::abs (one (zoneOf (tone (0.05), 12.0f)) - target / (0.05f * juce::Decibels::decibelsToGain (12.0f))) < 1.0e-3f   // volume= counts
+                         && std::abs (gainOf (std::move (pair)) - target / 0.4f) < 1.0e-4f     // one figure per set, by its loudest zone
+                         && std::abs (one (std::move (broken)) - target / 0.25f) < 1.0e-4f && infGain == 1.0f;
+            expect (ok, "a set's level: its loudest zone as played (peak x volume=) goes to -1 dBFS - one figure per set, only upwards, +40 dB at most, silence gets none");
+        }
+
+        // Through the instrument: the same tone recorded at two levels plays at one.
+        auto& store = SampleBankStore::instance();
+        auto load = [&] (double amp, const char* name)
+        {
+            juce::String err;
+            return store.loadFile (Takes::writeTake (tone (amp), 48000.0, tmp, name), &err);
+        };
+        const int quiet = load (0.1, "Level Quiet"), full = load ((double) target, "Level Full");
+        if (quiet < 0 || full < 0) { expect (false, "12.14: the test tones go into the store"); return; }
+        auto play = [] (int set, float amp, bool route = false, bool viaKnob = false)
+        {
+            Rig r;
+            setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.set (ID::filterOn, 0.0f);
+            r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) set); r.set (ID::samplerMode, 1.0f);   // Loop
+            if (viaKnob) { if (auto* p = r.p->getAPVTS().getParameter (ID::samplerLevel)) p->setValueNotifyingHost (1.0f); }
+            else         r.set (ID::samplerLevel, amp);
+            if (route)
+            {   // a MOD MATRIX route on AMP that is live (an amount of 0 would be skipped) from a source
+                // at rest, the mod wheel: the knob's value must stand
+                r.set (ID::modMatrixOn, 1.0f);
+                setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::ModWheel);
+                setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("SAMPLER"));
+                setParam (*r.p, ID::modSlotParam (1), 0.0f);
+                setParam (*r.p, ID::modSlotAmount (1), 1.0f);
+            }
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+            r.run (0.1);
+            const auto x = renderLR (r, 0.3).l;
+            double e = 1.0e-30;
+            for (float v : x) e += (double) v * v;
+            return 10.0 * std::log10 (e / (double) x.size());
+        };
+        {   // GRAIN reads the recording itself: it plays the set at the level SAMPLER plays it
+            auto cloud = [] (int set)
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerSet, (float) set); r.set (ID::grainOn, 1.0f);
+                r.set (ID::grainSpray, 0.0f); r.set (ID::grainPitch, 0.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 0.5).l;
+                double e = 1.0e-30;
+                for (float v : x) e += (double) v * v;
+                return 10.0 * std::log10 (e / (double) x.size());
+            };
+            const double gq = cloud (quiet), gf = cloud (full);
+            expect (std::abs (gq - gf) < 0.5 && gf > -60.0,
+                    ("GRAIN plays a quiet recording as loud as the same one at full level (" + juce::String (gq, 1) + " dB and " + juce::String (gf, 1) + " dB)").toRawUTF8());
+        }
+        const double q = play (quiet, 0.5f), f = play (full, 0.5f), one1 = play (full, 1.0f), two = play (full, 2.0f),
+                     knob = play (full, 0.0f, false, true), mid = play (full, 1.5f), midRouted = play (full, 1.5f, true);
+        std::cout << "        a tone recorded at 0.1 and at 0.89: " << q << " dB and " << f << " dB at AMP 0.5; AMP 1: " << one1 << " dB, AMP 2: " << two
+                  << " dB; AMP 1.5 with a route: " << midRouted - mid << " dB off" << std::endl;
+        expect (std::abs (q - f) < 0.05 && f > -40.0, "a quiet recording plays as loud as the same one at full level");
+        expect (std::abs (one1 - f - 6.02) < 0.05, "AMP 0.5 is half of AMP 1, as before");
+        expect (two > one1 + 0.5 && std::abs (knob - two) < 0.01, "AMP reaches 2: louder than AMP 1 (up to the voice's limit), and the knob's end is 2");
+        expect (std::abs (midRouted - mid) < 0.05, "a MOD MATRIX route on AMP leaves a knob above 1 where it is");
+        {
+            // 2026-12-30: a recording played once that does not end at zero ends in a short fade,
+            // not in a step (SSO Horns stand on a DC value at their end - a click after the note).
+            // A 30 Hz sine cut at its crest: the hardest end a file can have.
+            juce::AudioBuffer<float> cut (1, 24400);
+            for (int i = 0; i < 24400; ++i) cut.setSample (0, i, 0.5f * (float) std::sin (2.0 * pi * 30.0 * (double) i / 48000.0));
+            juce::String err;
+            const int crest = store.loadFile (Takes::writeTake (cut, 48000.0, tmp, "Level Crest"), &err);
+            if (crest < 0) expect (false, "the test recording that ends at its crest goes into the store");
+            else
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) crest); r.set (ID::samplerMode, 0.0f);   // One-Shot
+                r.set (ID::samplerLevel, 0.5f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                r.run (0.2);
+                const auto x = renderLR (r, 0.6).l;   // the recording ends inside this stretch, the key stays down
+                float peak = 0.0f, step = 0.0f, last = 0.0f;
+                for (size_t i = 1; i < x.size(); ++i) { peak = std::max (peak, std::abs (x[i])); step = std::max (step, std::abs (x[i] - x[i - 1])); }
+                for (size_t i = x.size() - 200; i < x.size(); ++i) last = std::max (last, std::abs (x[i]));
+                std::cout << "        a recording cut at its crest, One-Shot: peak " << peak << ", largest step " << step << ", level at the end " << last << std::endl;
+                expect (peak > 0.05f && last < 1.0e-4f && step < 0.05f * peak,
+                        "a recording that is played once and does not end at zero fades out over its last milliseconds - no step into silence");
+            }
+        }
+        {
+            // 2026-12-31: a voice whose envelope has run out leaves nothing behind. The recording was
+            // still running inside it (no REL, a long file), and the next note on that voice blended
+            // 6 ms of it in at full level - a click at the start of every note after a pause
+            // (maintainer, listening to a line of VSCO Strings). 50 ms of silence, then a tone: the
+            // new note's first milliseconds are silence, so anything heard there is the old note.
+            juce::AudioBuffer<float> late (1, 96000);
+            late.clear();
+            for (int i = 2400; i < 96000; ++i) late.setSample (0, i, 0.5f * (float) std::sin (2.0 * pi * 440.0 * (double) i / 48000.0));
+            juce::String err;
+            const int lateSet = store.loadFile (Takes::writeTake (late, 48000.0, tmp, "Level Late"), &err);
+            if (lateSet < 0) expect (false, "the test recording that starts in silence goes into the store");
+            else
+            {
+                Rig r;
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) lateSet); r.set (ID::samplerMode, 0.0f);   // One-Shot
+                r.set (ID::samplerLevel, 0.5f); r.set (ID::samplerRelease, 0.0f);
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                float first = 0.0f;
+                for (float v : renderLR (r, 0.3).l) first = std::max (first, std::abs (v));
+                r.block ({ { 0, juce::MidiMessage::noteOff (1, 60) } });
+                r.run (1.2);                                   // the envelope runs out, the voice is free
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                float start = 0.0f;
+                for (int i = 0; i < kBlock; ++i) start = std::max (start, std::abs (r.buf.getSample (0, i)));
+                float second = 0.0f;
+                for (float v : renderLR (r, 0.3).l) second = std::max (second, std::abs (v));
+                std::cout << "        a note after a pause: peak of the first note " << first << ", of the second note's first " << kBlock
+                          << " samples " << start << ", of the second note " << second << std::endl;
+                expect (first > 0.01f && second > 0.01f && start < 1.0e-4f,
+                        "a note after a pause starts as the recording starts - nothing of the note before it in its first milliseconds");
+            }
+        }
+        {
+            // 2026-12-31: MODE Loop. A recording that is silent but for one short burst - every burst
+            // heard is one start of the recording, so starts can be counted and timed.
+            //  - STRETCH: one start per round, also at the note's FIRST wrap (the resync pulled the
+            //    engine's feed back there and the start was heard twice, the note 60 ms late after it);
+            //  - STRETCH on a set of two recordings of different length: the other recording runs the
+            //    round's length too (it ran its own, wrapped by itself and was cut by the resync);
+            //  - the last key going up parks the clock, and a note ringing out does not jump to START.
+            auto burst = [pi] (int frames, int at)
+            {
+                juce::AudioBuffer<float> b (1, frames);
+                b.clear();
+                for (int i = 0; i < 480; ++i)   // 10 ms of 2 kHz under a Hann window
+                    b.setSample (0, at + i, 0.5f * (float) (std::sin (2.0 * pi * 2000.0 * (double) i / 48000.0)
+                                                             * (0.5 - 0.5 * std::cos (2.0 * pi * (double) i / 479.0))));
+                return b;
+            };
+            // the times (s) at which the level rises through a third of its peak, 5 ms apart at least
+            auto starts = [] (const std::vector<float>& x)
+            {
+                const int w = 240;
+                std::vector<float> env;
+                for (size_t i = 0; i + w <= x.size(); i += w)
+                {
+                    float p = 0.0f;
+                    for (int k = 0; k < w; ++k) p = std::max (p, std::abs (x[i + (size_t) k]));
+                    env.push_back (p);
+                }
+                float peak = 0.0f;
+                for (float v : env) peak = std::max (peak, v);
+                std::vector<double> t;
+                bool up = false;
+                int quiet = 100;
+                for (size_t i = 0; i < env.size(); ++i)
+                {
+                    const bool now = env[i] > peak * 0.33f;
+                    if (now && ! up && quiet >= 4) t.push_back ((double) i * w / kSampleRate);
+                    quiet = now ? 0 : quiet + 1;
+                    up = now;
+                }
+                return std::make_pair (t, peak);
+            };
+            auto list = [] (const std::vector<double>& t)
+            {
+                juce::String s;
+                for (double v : t) s << juce::String (v, 3) << " ";
+                return s.trimEnd();
+            };
+            auto loopRig = [] (Rig& r, int set, bool stretch)
+            {
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f); r.set (ID::adsrOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) set); r.set (ID::samplerMode, 1.0f);   // Loop
+                r.set (ID::samplerStretch, stretch ? 1.0f : 0.0f); r.set (ID::samplerLevel, 0.5f);
+            };
+            juce::String err;
+            const auto longFile  = Takes::writeTake (burst (48000, 1440), 48000.0, tmp, "Loop Long");    // 1.0 s, burst at 30 ms
+            const auto shortFile = Takes::writeTake (burst (33600, 1008), 48000.0, tmp, "Loop Short");   // 0.7 s, burst at 21 ms = the same place in it
+            const int one = store.loadFile (longFile, &err);
+            const auto mapFile = tmp.getChildFile ("Loop Pair.sfz");
+            auto rel = [&tmp] (const juce::File& f) { return f.getRelativePathFrom (tmp).replaceCharacter ('\\', '/'); };
+            mapFile.replaceWithText ("<region> sample=" + rel (longFile) + " lokey=0 hikey=65 pitch_keycenter=60\n"
+                                     "<region> sample=" + rel (shortFile) + " lokey=66 hikey=127 pitch_keycenter=72\n", false, false, "\n");
+            const int pair = store.loadSfz (mapFile, &err);
+            if (one < 0 || pair < 0) expect (false, ("the loop test recordings go into the store (" + err + ")").toRawUTF8());
+            else
+            {
+                auto held = [&] (int set, int note, bool stretch)
+                {
+                    Rig r;
+                    loopRig (r, set, stretch);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) 127) } });
+                    std::vector<float> x (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+                    const auto rest = renderLR (r, 3.6).l;
+                    x.insert (x.end(), rest.begin(), rest.end());
+                    return starts (x).first;
+                };
+                auto everySecond = [] (const std::vector<double>& t)
+                {
+                    if (t.size() != 4) return false;
+                    for (size_t i = 1; i < t.size(); ++i)
+                        if (std::abs (t[i] - t[i - 1] - 1.0) > 0.012) return false;
+                    return true;
+                };
+                const auto tape = held (one, 60, false), str = held (one, 60, true), other = held (pair, 72, true), root = held (pair, 60, true);
+                std::cout << "        Loop, starts heard in 3.6 s: tape " << list (tape) << " | STRETCH " << list (str)
+                          << " | STRETCH, the set's other recording (0.7 s in a round of 1 s) " << list (other) << " | its C4 recording " << list (root) << std::endl;
+                expect (everySecond (tape), "Loop: a recording of 1 s starts once a second");
+                expect (everySecond (str), "Loop with STRETCH: one start per round, at the note's first wrap too - no doubled attack, no note running late");
+                expect (everySecond (other) && everySecond (root) && std::abs (other.front() - root.front()) < 0.012,
+                        "Loop with STRETCH on a set of several recordings: a shorter recording runs the round's length - the keys end and start together");
+
+                for (int stretch = 0; stretch < 2; ++stretch)
+                {
+                    Rig r;
+                    loopRig (r, one, stretch != 0);
+                    r.set (ID::samplerRelease, 0.5f);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                    std::vector<float> x (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+                    const auto head = renderLR (r, 0.7).l;          // the clock stands past its half
+                    x.insert (x.end(), head.begin(), head.end());
+                    const float first = starts (x).second;
+                    r.block ({ { 0, juce::MidiMessage::noteOff (1, 60) } });
+                    float tail = 0.0f;
+                    for (float v : renderLR (r, 0.2).l) tail = std::max (tail, std::abs (v));   // the 200 ms after the key went up
+                    std::cout << "        Loop" << (stretch != 0 ? " with STRETCH" : "") << ", key up at 0.7 s: the start's peak " << first
+                              << ", peak in the 200 ms after the key " << tail << std::endl;
+                    expect (first > 0.01f && tail < 0.1f * first,
+                            (juce::String ("Loop") + (stretch != 0 ? " with STRETCH" : "") + ": a note ringing out does not start again when the last key goes up").toRawUTF8());
+                }
+                {
+                    // STRETCH switched under a held note (maintainer: 'it clicks, on and off'): the tone
+                    // goes on without a gap and without a step. A 220 Hz tone, so a step is a step.
+                    Rig r;
+                    loopRig (r, full, false);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                    r.run (0.3);
+                    float prev = r.buf.getSample (0, kBlock - 1);
+                    struct Seen { float step, rms; };
+                    auto look = [&r, &prev] (double seconds, double rmsOver)
+                    {
+                        const auto x = renderLR (r, seconds).l;
+                        Seen s { 0.0f, 0.0f };
+                        double e = 0.0;
+                        const size_t n = std::min (x.size(), (size_t) (rmsOver * kSampleRate));
+                        for (size_t i = 0; i < x.size(); ++i)
+                        {
+                            s.step = std::max (s.step, std::abs (x[i] - prev));
+                            prev = x[i];
+                            if (i < n) e += (double) x[i] * x[i];
+                        }
+                        s.rms = (float) std::sqrt (e / (double) std::max<size_t> (n, 1));
+                        return s;
+                    };
+                    const Seen tapeSteady = look (0.3, 0.3);
+                    r.set (ID::samplerStretch, 1.0f);
+                    const Seen on = look (0.1, 0.05);
+                    const Seen strSteady = look (0.3, 0.3);
+                    r.set (ID::samplerStretch, 0.0f);
+                    const Seen off = look (0.1, 0.05);
+                    const float own = std::max (tapeSteady.step, strSteady.step);
+                    std::cout << "        STRETCH switched under a held tone: largest step held " << tapeSteady.step << " (tape) / " << strSteady.step
+                              << " (STRETCH), at switching on " << on.step << ", off " << off.step << "; level held " << tapeSteady.rms
+                              << ", in the 50 ms after switching on " << on.rms << ", off " << off.rms << std::endl;
+                    expect (tapeSteady.rms > 0.01f && on.step < 3.0f * own && off.step < 3.0f * own
+                                && on.rms > 0.7f * tapeSteady.rms && off.rms > 0.7f * tapeSteady.rms,
+                            "STRETCH switched on or off under a held note: the tone goes on - no gap, no step");
+                }
+            }
+        }
+        {
+            // Saved values keep their meaning.
+            Rig built; built.set (ID::samplerLevel, 1.7f);
+            const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "amp"), false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            Rig old;
+            auto v = juce::JSON::parse (json);
+            if (auto* s = v["LayerA"]["Sampler"].getDynamicObject()) s->setProperty ("Amp", 0.5);
+            PresetIO::applyVar (old.p->getAPVTS(), v);
+            expect (std::abs (fresh.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load() - 1.7f) < 1.0e-4f
+                    && std::abs (old.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load() - 0.5f) < 1.0e-4f,
+                    "a preset's AMP comes back as saved: 1.7 is 1.7, an older file's 0.5 is 0.5");
+        }
+        {
+            // PERC plays a kit as it is: the same recordings, levelled or not, are one sound.
+            auto kitOf = [&] (bool measured)
+            {
+                std::vector<SampleZone> zs;
+                for (int k = 35; k <= 50; ++k)
+                {
+                    SampleZone z;
+                    z.data[0].assign (4800, 0.25f);
+                    z.rootKey = k; z.loKey = k; z.hiKey = k;
+                    if (measured) z.measureRms();
+                    zs.push_back (std::move (z));
+                }
+                return SampleSet ("LevelKit", std::move (zs), true);
+            };
+            const SampleSet levelled = kitOf (true), plain = kitOf (false);
+            auto hit = [] (const SampleSet& kit)
+            {
+                Rig r;
+                r.p->setPercKitForTest (&kit);
+                r.p->getPatterns().perc.clear();
+                r.set (ID::percOn, 1.0f);
+                r.run (0.05);
+                r.block ({ { 0, juce::MidiMessage::noteOn (10, 36, (juce::uint8) 127) } });
+                return std::vector<float> (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+            };
+            const auto a = hit (levelled), b = hit (plain);
+            float top = 0.0f; for (float v : a) top = std::max (top, std::abs (v));
+            expect (levelled.getLevelGain() > 3.0f && plain.getLevelGain() == 1.0f && top > 0.01f && a == b,
+                    "PERC plays a kit as it is recorded: a kit that SAMPLER would level sounds the same, sample for sample");
+        }
+        tmp.deleteRecursively();
+    }
+
+    // ---- Story 21.19, step B: the filter bank inside VOCODER ------------------------------------
+    void vocoderBankChecks()
+    {
+        using namespace Parameters;
+        std::cout << "VOCODER shapes the layer's sound with a word (Story 21.19, step B)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-21-19-b");
+        tmp.deleteRecursively();
+        auto makeWord = [&tmp] (const std::vector<float>& x, double rate, const juce::String& name)
+        {
+            juce::AudioBuffer<float> b (1, (int) x.size());
+            b.copyFrom (0, 0, x.data(), (int) x.size());
+            return SampleSet::loadFromFile (Takes::writeTake (b, rate, tmp, name));
+        };
+        auto sine = [pi] (double hz, double seconds, double rate, double amp = 0.5)
+        {
+            std::vector<float> x ((size_t) (seconds * rate));
+            for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (amp * std::sin (2.0 * pi * hz * (double) i / rate));
+            return x;
+        };
+        // Something like speech: a buzz at 130 Hz under two moving formants, in four syllables.
+        auto speech = [pi] (double seconds, double rate)
+        {
+            std::vector<float> x ((size_t) (seconds * rate));
+            for (size_t i = 0; i < x.size(); ++i)
+            {
+                const double t = (double) i / rate, syl = std::fmod (t * 4.0 / seconds, 1.0);
+                const double env = std::pow (std::sin (pi * syl), 0.6);
+                const double f1 = 400.0 + 500.0 * std::sin (2.0 * pi * 0.7 * t), f2 = 1300.0 + 900.0 * std::sin (2.0 * pi * 1.1 * t + 1.0);
+                double v = 0.0;
+                for (int h = 1; h * 130.0 < 7000.0; ++h)
+                {
+                    const double f = h * 130.0;
+                    const double g = std::exp (-std::pow ((f - f1) / 180.0, 2.0)) + 0.6 * std::exp (-std::pow ((f - f2) / 260.0, 2.0)) + 0.02;
+                    v += g * std::sin (2.0 * pi * f * t);
+                }
+                x[i] = (float) (0.1 * env * v);
+            }
+            return x;
+        };
+        auto rmsDbOf = [] (const std::vector<float>& x, size_t from, size_t to)
+        {
+            double e = 1.0e-30;
+            for (size_t n = from; n < to && n < x.size(); ++n) e += (double) x[n] * x[n];
+            return 10.0 * std::log10 (e / (double) juce::jmax ((size_t) 1, to - from));
+        };
+        auto peakOf = [] (const std::vector<float>& x) { float p = 0.0f; for (float v : x) p = std::max (p, std::abs (v)); return p; };
+        auto finite = [] (const std::vector<float>& x) { for (float v : x) if (! std::isfinite (v)) return false; return true; };
+
+        {   // (1) the bank: a band passes its centre at 0 dB and meets its neighbour at -3 dB, at 44.1
+            // and 96 kHz; the float memory of the lowest band stays with a double one.
+            double worstCentre = 0.0, worstCross = 0.0, worstNoise = -999.0;
+            for (double rate : { 44100.0, 96000.0 })
+                for (int choice = 0; choice < Vocoder::kNumBandChoices; ++choice)
+                {
+                    Vocoder::Coeffs c; c.set (choice, rate);
+                    auto levelOf = [&] (double hz, int band)
+                    {
+                        Vocoder::BankState st; float y[Vocoder::kMaxBands];
+                        const int n = (int) (0.6 * rate);
+                        double e = 0.0; int count = 0;
+                        for (int i = 0; i < n; ++i)
+                        {
+                            Vocoder::runBank (c, st, (float) std::sin (2.0 * pi * hz * (double) i / rate), y);
+                            if (i >= n / 2) { e += (double) y[band] * y[band]; ++count; }
+                        }
+                        return 10.0 * std::log10 (2.0 * e / (double) count);
+                    };
+                    for (int k : { 0, c.bands / 2, c.bands - 2 })
+                    {
+                        worstCentre = std::max (worstCentre, std::abs (levelOf (c.centreHz[k], k)));
+                        const double cross = std::sqrt ((double) c.centreHz[k] * (double) c.centreHz[k + 1]);
+                        worstCross = std::max ({ worstCross, std::abs (levelOf (cross, k) + 3.0), std::abs (levelOf (cross, k + 1) + 3.0) });
+                    }
+                    // band 0 in float against the same cascade in double, on a full-scale saw at 55 Hz
+                    Vocoder::BankState st; float y[Vocoder::kMaxBands];
+                    double d1[Vocoder::kStages] {}, d2[Vocoder::kStages] {}, err = 0.0, sig = 1.0e-30;
+                    for (int i = 0; i < (int) rate; ++i)
+                    {
+                        const double ph = 55.0 * (double) i / rate;
+                        const float x = (float) (2.0 * (ph - std::floor (ph)) - 1.0);
+                        Vocoder::runBank (c, st, x, y);
+                        double v = x;
+                        for (int s = 0; s < Vocoder::kStages; ++s)
+                        {
+                            const double out = (double) c.b0[0] * v + d1[s];
+                            d1[s] = d2[s] - (double) c.a1[0] * out;
+                            d2[s] = -(double) c.b0[0] * v - (double) c.a2[0] * out;
+                            v = out;
+                        }
+                        err += (v - y[0]) * (v - y[0]); sig += v * v;
+                    }
+                    worstNoise = std::max (worstNoise, 10.0 * std::log10 (err / sig + 1.0e-30));
+                }
+            std::cout << "        centre " << worstCentre << " dB off 0, crossing " << worstCross << " dB off -3, float against double " << worstNoise << " dB" << std::endl;
+            expect (worstCentre < 0.3 && worstCross < 1.5, "the bank: a band passes its centre at 0 dB and meets its neighbour at -3 dB, give or take 1.5 dB (8 / 16 / 24 bands, 44.1 and 96 kHz)");
+            expect (worstNoise < -70.0, "the bank: the lowest band's float memory stays 70 dB under its signal, at 96 kHz too");
+        }
+
+        {   // (2) the followers: up in about 5 ms, down in SPEED; the word runs at its own speed at any
+            // rate, ends, repeats with LOOP, and keeps its time through a block longer than the buffers.
+            const auto burst = makeWord (sine (1000.0, 0.5, 44100.0), 44100.0, "Burst");
+            const auto* zone = burst != nullptr ? burst->zoneFor (60) : nullptr;
+            if (zone == nullptr) { expect (false, "21.19: a take loads as a word"); return; }
+            auto fall = [&] (double rate, float speedMs, double& riseMs, double& lengthS)
+            {
+                Vocoder::Analysis a; a.prepare (rate, 512);
+                const auto& c = a.coeffsFor (1);
+                int band = 0;
+                for (int k = 0; k < c.bands; ++k) if (std::abs (std::log2 (c.centreHz[k] / 1000.0)) < std::abs (std::log2 (c.centreHz[band] / 1000.0))) band = k;
+                std::vector<float> lv;
+                int ended = -1;
+                for (int b = 0; b < (int) (1.5 * rate / 512); ++b)
+                {
+                    a.process (zone, 1, speedMs, false, 512, b == 0 ? 0 : -1);
+                    for (int i = 0; i < 512; ++i) lv.push_back (a.current().levelsAt (i)[band]);
+                    if (ended < 0 && ! a.isSpeaking()) ended = (b + 1) * 512;
+                }
+                lengthS = (double) ended / rate;
+                float top = 0.0f;
+                for (size_t i = (size_t) (0.2 * rate); i < (size_t) (0.4 * rate); ++i) top = std::max (top, lv[i]);
+                size_t up = 0; while (up < lv.size() && lv[up] < 0.63f * top) ++up;
+                riseMs = 1000.0 * (double) up / rate;
+                size_t down = (size_t) (0.5 * rate); while (down < lv.size() && lv[down] > 0.37f * top) ++down;
+                return 1000.0 * ((double) down / rate - 0.5);
+            };
+            double rise = 0.0, len48 = 0.0, len96 = 0.0, unused = 0.0;
+            const double f40 = fall (48000.0, 40.0f, rise, len48), f200 = fall (48000.0, 200.0f, unused, unused), f96 = fall (96000.0, 40.0f, unused, len96);
+            std::cout << "        up in " << rise << " ms, down in " << f40 << " ms at SPEED 40 (" << f96 << " at 96 kHz), " << f200 << " ms at SPEED 200; the 0.5 s word takes "
+                      << len48 << " s at 48 kHz, " << len96 << " s at 96 kHz" << std::endl;
+            expect (rise > 2.0 && rise < 20.0 && f40 > 34.0 && f40 < 60.0 && std::abs (f96 - f40) < 4.0 && f200 > 180.0 && f200 < 250.0,
+                    "the followers rise in a few ms and fall in SPEED, the same at 96 kHz");
+            expect (std::abs (len48 - 0.5) < 0.012 && std::abs (len96 - 0.5) < 0.006, "the word takes its own time at 48 and 96 kHz - a 44.1 kHz take of 0.5 s is 0.5 s");
+            Vocoder::Analysis a; a.prepare (48000.0, 512);
+            a.process (zone, 1, 40.0f, true, 512, 0);
+            for (int b = 0; b < 100; ++b) a.process (zone, 1, 40.0f, true, 512, -1);
+            const bool loops = a.isSpeaking();
+            Vocoder::Analysis big; big.prepare (48000.0, 512);
+            big.process (zone, 1, 40.0f, false, 12000, 0);
+            const double want = 12000.0 * 44100.0 / 48000.0;
+            expect (loops && std::abs (big.wordPosition() - want) < 2.0 && big.current().count == 8192,
+                    "LOOP repeats the word; a block of 12000 samples moves it by 12000 samples' time");
+            Vocoder::Analysis late; late.prepare (48000.0, 512);
+            late.process (zone, 1, 40.0f, false, 12000, 0);
+            late.process (zone, 1, 40.0f, false, 12000, 10000);   // a key behind the buffers' end
+            expect (late.isSpeaking() && std::abs (late.wordPosition() - 2000.0 * 44100.0 / 48000.0) < 2.0,
+                    "a key at sample 10000 of a block of 12000 starts the word there");
+        }
+
+        // The rest through the instrument: one saw, the word handed to layer A.
+        auto oneSaw = [] (Rig& r)
+        {
+            setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.set (ID::filterOn, 0.0f);   // the whole saw: VOCODER can only shape what the layer gives it
+        };
+        auto note = [] (Rig& r, int n, double seconds)
+        {
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, n, 0.8f) } });
+            return renderLR (r, seconds).l;
+        };
+        // Energy below and above 1 kHz, on a grid fine enough to miss no partial wherever it stands
+        // (half a second under a Hann window: its main lobe is 8 Hz wide, the grid steps by 4).
+        auto split = [&] (const std::vector<float>& x, double& lowDb, double& highDb)
+        {
+            const size_t from = x.size() / 4, len = (size_t) (0.5 * kSampleRate);
+            std::vector<double> d (x.begin() + (std::ptrdiff_t) from, x.begin() + (std::ptrdiff_t) (from + len));
+            double lo = 1.0e-30, hi = 1.0e-30;
+            for (double hz = 40.0; hz < 10000.0; hz += 4.0)
+            {
+                const double m = hannGoertzel (d, hz);
+                (hz < 1000.0 ? lo : hi) += m * m;
+            }
+            lowDb = 10.0 * std::log10 (lo); highDb = 10.0 * std::log10 (hi);
+        };
+        const auto lowWord  = makeWord (sine (300.0, 2.0, 48000.0), 48000.0, "Low");
+        const auto highWord = makeWord (sine (3000.0, 2.0, 48000.0), 48000.0, "High");
+        const auto silent   = makeWord (std::vector<float> (48000, 0.0f), 48000.0, "Silent");
+        const auto spoken   = makeWord (speech (1.0, 44100.0), 44100.0, "Spoken");
+        if (lowWord == nullptr || highWord == nullptr || silent == nullptr || spoken == nullptr) { expect (false, "21.19: the test words load"); return; }
+
+        {   // (3) the word's colour is the sound's: a low word leaves the low partials, a high one the high.
+            double lo1, hi1, lo2, hi2;
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, lowWord.get());  split (note (r, 45, 1.0), lo1, hi1); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, highWord.get()); split (note (r, 45, 1.0), lo2, hi2); }
+            std::cout << "        a 300 Hz word: " << lo1 - hi1 << " dB more below 1 kHz; a 3 kHz word: " << hi2 - lo2 << " dB more above" << std::endl;
+            expect (lo1 - hi1 > 15.0 && hi2 - lo2 > 15.0, "the word's bands are the sound's: a 300 Hz word leaves the partials below 1 kHz, a 3 kHz word those above");
+        }
+        {   // (4) off, MIX 0, no set and a set that is missing or still fetched are the sound without VOCODER, sample for sample
+            std::vector<float> ref, on, mix0, off, missing, pending;
+            { Rig r; oneSaw (r); ref = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); on = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderMix, 0.0f); r.p->setVocoderWordForTest (false, spoken.get()); mix0 = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.p->setVocoderWordForTest (false, spoken.get()); off = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderSet, 1.0f); PresetIO::setMissingSet (r.p->getAPVTS(), ID::vocoderSet, "Nowhere"); missing = note (r, 45, 0.5); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderSet, 1.0f); r.p->setVocoderSetPendingForTest (ID::vocoderSet, true); pending = note (r, 45, 0.5); }
+            expect (peakOf (ref) > 0.01f && on == ref && mix0 == ref && off == ref && missing == ref && pending == ref,
+                    "VOCODER off, at MIX 0, with no set, with a set that is missing or still being fetched: the sound without it, sample for sample");
+        }
+        {   // (5) a silent word is silence (exact zeros, no noise from a division), and nothing is ever not a number
+            Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, silent.get());
+            const auto x = note (r, 45, 0.5);
+            expect (peakOf (x) == 0.0f, "a silent word is silence: exact zeros");
+        }
+        {   // (6) the clock. The word is 1 s at 44.1 kHz: its place is counted in its own frames.
+            auto place = [] (Rig& r) { return r.p->vocoderForTest (false).wordPosition() / 44100.0; };
+            auto on  = [] (int n, int ch = 1) { return juce::MidiMessage::noteOn (ch, n, 0.8f); };
+            auto off = [] (int n, int ch = 1) { return juce::MidiMessage::noteOff (ch, n); };
+            Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, spoken.get());
+            r.block ({ { 100, on (45) } }); r.run (0.3);
+            const double first = place (r);
+            r.block ({ { 0, on (52) } }); r.run (0.2);                        // a key onto a held one: the word goes on
+            const double legato = place (r);
+            r.block ({ { 0, off (45) }, { 0, off (52) } }); r.run (0.1);
+            r.block ({ { 200, on (48) } });                                    // a key after all were released: from the start
+            const double again = place (r);
+            const bool startsInBlock = std::abs (again - (double) (kBlock - 200) / kSampleRate) < 0.002;
+            r.run (0.2);
+            r.block ({ { 0, off (48) }, { 300, on (50) } });                   // release and key inside one block: from the start too
+            const double sameBlock = place (r);
+            r.run (1.1);
+            const bool ended = ! r.p->vocoderForTest (false).isSpeaking();
+            r.run (1.0);                                                       // ... and the last band has fallen to nothing
+            const auto tail = renderLR (r, 0.3).l;                             // the key is still held: the word is over, the layer is silent
+            r.block ({ { 0, on (55) } });                                      // a key onto the held one, after the end: the word again
+            const bool wakes = r.p->vocoderForTest (false).isSpeaking() && place (r) < 0.02 && peakOf (renderLR (r, 0.2).l) > 0.001f;
+            r.block ({ { 0, off (55) } });
+            expect (wakes, "a key played after the word has ended starts it again, also onto a held key - no key stays silent");
+            {   // ... and in the very block the word ends in
+                Rig e; oneSaw (e); e.set (ID::vocoderOn, 1.0f); e.p->setVocoderWordForTest (false, spoken.get());
+                e.block ({ { 0, on (45) } });
+                const double len = (double) spoken->zoneFor (60)->getLength();
+                auto& v = e.p->vocoderForTest (false);
+                for (int i = 0; i < 400 && v.isSpeaking() && len - 1.0 - v.wordPosition() > (double) (kBlock - 12); ++i) e.block();
+                const bool nearEnd = v.isSpeaking();
+                e.block ({ { kBlock - 2, on (52) } });
+                expect (nearEnd && v.isSpeaking() && v.wordPosition() < 8.0,
+                        "a key played in the block the word ends in, behind its end, starts it again");
+            }
+            {   // The clock's own list of held keys, inside one block (LOOP on: the word never ends)
+                auto rig = [&] (Rig& k) { oneSaw (k); k.set (ID::vocoderOn, 1.0f); k.set (ID::vocoderLoop, 1.0f); k.p->setVocoderWordForTest (false, spoken.get()); };
+                auto cc = [] (int number, int value) { return juce::MidiMessage::controllerEvent (1, number, value); };
+                Rig a; rig (a);
+                a.block ({ { 0, on (45) } }); a.run (0.3);
+                a.block ({ { 0, off (70) }, { 100, on (52) } });       // a note-off for a key that was never played
+                const bool strayOff = place (a) > 0.25;
+                a.run (0.1);
+                a.block ({ { 0, juce::MidiMessage::allNotesOff (1) }, { 100, on (55) } });
+                const bool afterPanic = place (a) < 0.02;                // nothing is held after it: from the start
+                Rig b; rig (b);
+                b.block ({ { 0, cc (64, 127) }, { 0, on (45) } }); b.run (0.3);
+                b.block ({ { 0, off (45) }, { 100, on (52) } });       // released under the pedal: still held
+                const bool pedalHolds = place (b) > 0.25;
+                b.run (0.1);
+                b.block ({ { 0, off (52) }, { 50, cc (64, 0) }, { 100, on (55) } });   // pedal up: nothing is held
+                const bool pedalUp = place (b) < 0.02;
+                expect (strayOff && afterPanic && pedalHolds && pedalUp,
+                        ("held keys inside one block: a stray note-off takes none away (" + juce::String ((int) strayOff) + "), after all-notes-off a key starts the word ("
+                         + juce::String ((int) afterPanic) + "), the pedal holds (" + juce::String ((int) pedalHolds) + ") until it is up (" + juce::String ((int) pedalUp) + ")").toRawUTF8());
+
+                // The HOLD drone starts the word and holds nothing open: the next key starts it again.
+                Rig d; rig (d);
+                const int drone = SynthyProcessor::kDroneChannel;
+                d.block ({ { 0, on (48, drone) } });
+                const bool droneStarts = d.p->vocoderForTest (false).isSpeaking();
+                d.run (0.3);
+                d.block ({ { 0, on (52) } });
+                const bool keyRestarts = place (d) < 0.02;
+                d.run (0.3);
+                d.block ({ { 0, on (55) } });                             // onto the held key: goes on
+                expect (droneStarts && keyRestarts && place (d) > 0.25,
+                        "the HOLD drone starts the word but holds nothing open: a key starts it again, a second key joins");
+            }
+            r.set (ID::vocoderLoop, 1.0f);
+            r.block ({ { 0, off (50) } }); r.run (0.1);
+            r.block ({ { 0, on (50) } }); r.run (1.4);
+            const bool loops = r.p->vocoderForTest (false).isSpeaking();
+            std::cout << "        place after 0.3 s: " << first << " s, after a second key 0.2 s on: " << legato << " s, after a new key: " << again
+                      << " s, release and key in one block: " << sameBlock << " s" << std::endl;
+            expect (std::abs (first - 0.31) < 0.02 && std::abs (legato - 0.52) < 0.03 && startsInBlock && sameBlock < 0.006,
+                    "the word starts with a key that arrives while none is held, at that key's sample, and goes on under a key played onto a held one");
+            expect (ended && peakOf (tail) == 0.0f && loops, "the word ends and the layer is silent under the held key; with LOOP it repeats");
+
+            {   // SPEED is the word's tempo: at 2 it is twice as far after the same time
+                Rig fast; oneSaw (fast); fast.set (ID::vocoderOn, 1.0f); fast.set (ID::vocoderSpeed, 2.0f); fast.p->setVocoderWordForTest (false, spoken.get());
+                fast.block ({ { 0, on (45) } }); fast.run (0.3);
+                const double at = fast.p->vocoderForTest (false).wordPosition() / 44100.0;
+                expect (std::abs (at - 0.614) < 0.03, ("SPEED 2 plays the word twice as fast: 0.3 s in, it is at " + juce::String (at, 3) + " s").toRawUTF8());
+            }
+            {   // a second key onto a held one, in the middle of the word, sounds: E3's third partial
+                // (494 Hz) is no partial of A2
+                auto partial = [] (const std::vector<float>& x) { std::vector<double> d (x.begin(), x.end()); return hannGoertzel (d, 3.0 * 164.814); };
+                Rig one; oneSaw (one); one.set (ID::vocoderOn, 1.0f); one.set (ID::vocoderLoop, 1.0f); one.p->setVocoderWordForTest (false, spoken.get());
+                one.block ({ { 0, on (45) } }); one.run (0.3);
+                const double alone = partial (renderLR (one, 0.5).l);
+                Rig two; oneSaw (two); two.set (ID::vocoderOn, 1.0f); two.set (ID::vocoderLoop, 1.0f); two.p->setVocoderWordForTest (false, spoken.get());
+                two.block ({ { 0, on (45) } }); two.run (0.3);
+                two.block ({ { 0, on (52) } });
+                const double joined = partial (renderLR (two, 0.5).l);
+                std::cout << "        a second key onto a held one: its partial stands " << 20.0 * std::log10 (joined / (alone + 1.0e-12)) << " dB over the one-key sound" << std::endl;
+                expect (joined > 10.0 * alone && two.p->activeVoicesForTest (false) == 2, "a second key played onto a held one sounds with it: a chord speaks the word");
+            }
+            // the pedal holds: a key after the release under the pedal does not start the word again
+            Rig ped; oneSaw (ped); ped.set (ID::vocoderOn, 1.0f); ped.p->setVocoderWordForTest (false, spoken.get());
+            ped.block ({ { 0, on (45) } }); ped.run (0.2);
+            ped.block ({ { 0, juce::MidiMessage::controllerEvent (1, 64, 127) }, { 10, off (45) } }); ped.run (0.1);
+            ped.block ({ { 0, on (47) } }); ped.run (0.1);
+            const double pedal = ped.p->vocoderForTest (false).wordPosition() / 44100.0;
+            // the ARP's steps have gaps: only its first note starts the word
+            Rig arp; oneSaw (arp); arp.set (ID::vocoderOn, 1.0f); arp.p->setVocoderWordForTest (false, spoken.get());
+            arp.set (ID::arpOn, 1.0f);
+            arp.block ({ { 0, on (45) }, { 0, on (52) } }); arp.run (0.7);
+            const double stepped = arp.p->vocoderForTest (false).wordPosition() / 44100.0;
+            std::cout << "        under the pedal: " << pedal << " s after 0.4 s; under the ARP: " << stepped << " s after 0.7 s" << std::endl;
+            expect (std::abs (pedal - 0.42) < 0.03, "a key held by the pedal counts as held: the word goes on");
+            expect (std::abs (stepped - 0.71) < 0.05, "an ARP's steps do not start the word again and again: its first note does");
+        }
+        {   // (7) the level: 6 dB under the dry saw while the word speaks, and one oscillator at its
+            // default AMP stays inside the voice's limit of +/- 1; an 8-key chord's sibilance stands
+            // where one key's does.
+            std::vector<float> dry, wet;
+            { Rig r; oneSaw (r); dry = note (r, 45, 1.0); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.p->setVocoderWordForTest (false, spoken.get()); wet = note (r, 45, 1.0); }
+            const size_t a = (size_t) (0.05 * kSampleRate), b = (size_t) (0.95 * kSampleRate);
+            const double level = rmsDbOf (wet, a, b) - rmsDbOf (dry, a, b);
+            std::cout << "        the word against the dry saw: " << level << " dB, peak " << peakOf (wet) << " (dry " << peakOf (dry) << ")" << std::endl;
+            expect (level > -11.0 && level < -2.0, "the vocoded sound stands about 6 dB under the dry one while the word speaks");
+            expect (peakOf (wet) < 0.98f, "one oscillator at its default AMP does not reach the voice's limit");
+        }
+        {   // (8) BANDS switched under a held chord, the output mode too: nothing breaks
+            Rig r; r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderLoop, 1.0f); r.p->setVocoderWordForTest (false, spoken.get());
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 45, 0.9f) }, { 0, juce::MidiMessage::noteOn (1, 52, 0.9f) }, { 0, juce::MidiMessage::noteOn (1, 57, 0.9f) } });
+            std::vector<float> all;
+            for (int i = 0; i < 60; ++i)
+            {
+                r.set (ID::vocoderBands, (float) (i % 3));
+                if (i % 7 == 0) r.set (ID::outputMode, (float) ((i / 7) % 3));
+                const auto x = renderLR (r, 0.02);
+                all.insert (all.end(), x.l.begin(), x.l.end());
+                all.insert (all.end(), x.r.begin(), x.r.end());
+            }
+            expect (finite (all) && peakOf (all) > 0.001f && peakOf (all) < 8.0f, "BANDS and the output mode switched under a held chord: every sample is a number, and none runs away");
+        }
+        {   // (9) by name: SET goes into the preset and comes back, per layer; '(no set)' writes none;
+            // a set that is not there is 'missing' for VOCODER alone; a preset from before ends it.
+            auto& store = SampleBankStore::instance();
+            juce::String err;
+            const int idx = store.loadFile (tmp.getChildFile ("Vocoder").getChildFile ("Spoken.wav"), &err);
+            if (idx < 0) { expect (false, ("21.19: the word goes into the store: " + err).toRawUTF8()); return; }
+            const juce::String name = store.getSet (idx)->getName();
+            const juce::String bSet = PresetIO::vocoderSetId (true);
+            Rig built;
+            const auto plain = PresetIO::toVar (built.p->getAPVTS(), "plain");
+            const bool noName = plain["LayerA"]["Vocoder"]["File"].toString().isEmpty();
+            built.set (ID::vocoderOn, 1.0f); built.set (ID::vocoderSet, (float) (idx + 1));
+            setParam (*built.p, bSet, (float) (idx + 1)); setParam (*built.p, juce::String (Modules::kLayerBPrefix) + ID::vocoderBands, 2.0f);
+            const auto v = PresetIO::toVar (built.p->getAPVTS(), "word");
+            const auto json = juce::JSON::toString (v, false, 12);
+            Rig fresh;
+            PresetIO::applyVar (fresh.p->getAPVTS(), juce::JSON::parse (json));
+            auto raw = [] (Rig& r, const juce::String& id) { return (int) r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            expect (noName && v["LayerA"]["Vocoder"]["File"].toString() == name && v["LayerB"]["Vocoder"]["File"].toString() == name
+                    && raw (fresh, ID::vocoderSet) == idx + 1 && raw (fresh, bSet) == idx + 1
+                    && raw (fresh, juce::String (Modules::kLayerBPrefix) + ID::vocoderBands) == 2 && raw (fresh, ID::vocoderOn) == 1,
+                    "SET is stored by name ('Vocoder.File', per layer) and comes back; '(no set)' writes no name");
+
+            auto gone = juce::JSON::parse (json.replace ("\"" + name + "\"", "\"No Such Word\""));
+            PresetIO::applyVar (fresh.p->getAPVTS(), gone);
+            auto& h = PresetIO::hooks (fresh.p->getAPVTS());
+            const bool waits = fresh.p->params (false).vocoderSource() == nullptr;   // being fetched: not some other set's word
+            for (int i = 0; i < 600 && (h.pendingFor (ID::vocoderSet).isNotEmpty() || h.pendingFor (bSet).isNotEmpty()); ++i)
+                EditorDriver::pump (10);
+            const juce::String bSampler = juce::String (Modules::kLayerBPrefix) + ID::samplerSet;
+            const bool onlyVocoder = waits && h.missingFor (ID::vocoderSet) == "No Such Word" && h.missingFor (bSet) == "No Such Word"
+                                  && h.missingFor (ID::samplerSet).isEmpty() && h.missingFor (bSampler).isEmpty() && h.missingFor (ID::percKit).isEmpty()
+                                  && fresh.p->params (false).vocoderSource() == nullptr && ! fresh.p->params (true).samplerSetMissing.load();
+            PresetIO::applyVar (fresh.p->getAPVTS(), plain);
+            expect (onlyVocoder && h.missingFor (ID::vocoderSet).isEmpty() && h.missingFor (bSet).isEmpty(),
+                    "a word that is not there is missing for VOCODER alone (no SAMPLER, no KIT is touched), and a preset without a word ends it");
+
+            {   // a word that is still being fetched is withdrawn by a preset without one
+                Rig w;
+                auto& hw = PresetIO::hooks (w.p->getAPVTS());
+                hw.pendingFor (ID::vocoderSet) = "Still Loading"; hw.pendingFor (bSet) = "Still Loading";
+                PresetIO::applyVar (w.p->getAPVTS(), plain);
+                expect (hw.pendingFor (ID::vocoderSet).isEmpty() && hw.pendingFor (bSet).isEmpty(),
+                        "a preset without a word withdraws one that is still being fetched, on both layers");
+            }
+            {   // a pick in the A+B view is layer B's pick too: its missing name goes with it
+                auto pickEnds = [&] (const char* idA, float focus)
+                {
+                    Rig m;
+                    const juce::String idB = juce::String (Modules::kLayerBPrefix) + idA;
+                    setParam (*m.p, ID::layerFocus, focus);
+                    PresetIO::setMissingSet (m.p->getAPVTS(), idB, "Gone");
+                    PresetIO::hooks (m.p->getAPVTS()).pendingFor (idB) = "Gone";
+                    PresetIO::userPickedSet (m.p->getAPVTS(), idA);
+                    auto& hm = PresetIO::hooks (m.p->getAPVTS());
+                    return hm.missingFor (idB).isEmpty() && hm.pendingFor (idB).isEmpty();
+                };
+                expect (pickEnds (ID::vocoderSet, 2.0f) && pickEnds (ID::samplerSet, 2.0f) && ! pickEnds (ID::vocoderSet, 0.0f) && ! pickEnds (ID::samplerSet, 0.0f),
+                        "a SET picked in the A+B view ends layer B's missing set too (VOCODER and SAMPLER); with layer A alone in view B's stays");
+            }
+            {   // RANDOM with layer B in view
+                Rig rb; setParam (*rb.p, ID::layerFocus, 1.0f);
+                const juce::String bSmooth = juce::String (Modules::kLayerBPrefix) + ID::vocoderSmooth, bOn = juce::String (Modules::kLayerBPrefix) + ID::vocoderOn;
+                setParam (*rb.p, bSet, (float) (idx + 1)); setParam (*rb.p, bSmooth, 77.0f);
+                bool keptB = true;
+                for (int i = 0; i < 6; ++i)
+                {
+                    rb.p->randomize();
+                    keptB = keptB && raw (rb, bSet) == idx + 1 && raw (rb, bSmooth) == 77 && raw (rb, bOn) == 0;
+                }
+                expect (keptB, "RANDOM with layer B in view leaves B's VOCODER alone too");
+            }
+
+            // RANDOM leaves VOCODER as it is
+            Rig rnd; rnd.set (ID::vocoderSet, (float) (idx + 1)); rnd.set (ID::vocoderSmooth, 77.0f); rnd.set (ID::vocoderSpeed, 2.0f);
+            bool kept = true;
+            for (int i = 0; i < 6; ++i)
+            {
+                rnd.p->randomize();
+                kept = kept && raw (rnd, ID::vocoderOn) == 0 && raw (rnd, ID::vocoderSet) == idx + 1 && raw (rnd, ID::vocoderSmooth) == 77 && raw (rnd, ID::vocoderSpeed) == 2
+                            && raw (rnd, bSet) == 0;
+            }
+            expect (kept, "RANDOM leaves VOCODER alone: off stays off, the word and SPEED stay");
+            {   // 12.14: ... and rolls SAMPLER's AMP inside 0..1.5 (maintainer 2026-12-30)
+                float top = 0.0f;
+                for (int i = 0; i < 48; ++i)
+                {
+                    rnd.p->randomize();
+                    top = std::max (top, rnd.p->getAPVTS().getRawParameterValue (ID::samplerLevel)->load());
+                }
+                expect (top > 1.0f && top <= 1.5f, ("RANDOM rolls SAMPLER AMP up to 1.5, not up to 2 (highest of 48 rolls: " + juce::String (top, 2) + ")").toRawUTF8());
+            }
+        }
+        {   // (10) what it costs: an 8-key chord with and without, against COMB as the yardstick
+            auto seconds = [&] (const char* onId)
+            {
+                Rig r;
+                if (onId != nullptr) r.set (onId, 1.0f);
+                r.set (ID::vocoderLoop, 1.0f);
+                r.p->setVocoderWordForTest (false, spoken.get());
+                juce::MidiBuffer chord;
+                r.block ({ { 0, juce::MidiMessage::noteOn (1, 40, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 45, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 52, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 55, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 57, 0.8f) },
+                           { 0, juce::MidiMessage::noteOn (1, 60, 0.8f) }, { 0, juce::MidiMessage::noteOn (1, 64, 0.8f) } });
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                r.run (4.0);
+                return juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+            };
+            const double base = seconds (nullptr), comb = seconds (ID::combOn), voc = seconds (ID::vocoderOn);
+            const double share = 100.0 * (voc - base) / 4.0;
+            std::cout << "        4 s of an 8-key chord: " << base << " s without, " << comb << " s with COMB, " << voc << " s with VOCODER - VOCODER takes "
+                      << share << " % of one core" << std::endl;
+            expect (share < 25.0, "VOCODER on an 8-key chord takes less than a quarter of one core");
+        }
+        tmp.deleteRecursively();
+    }
+
+    // Story 12.12: the sample library has groups. Runs last: it adds sets to the session's store.
+    void libraryGroupChecks()
+    {
+        using namespace Parameters;
+        std::cout << "The sample library has groups (Story 12.12)" << std::endl;
+        const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-12-12");
+        tmp.deleteRecursively();
+        auto writeWav = [] (const juce::File& f)
+        {
+            f.getParentDirectory().createDirectory();
+            juce::AudioBuffer<float> buf (1, 2048);
+            for (int i = 0; i < 2048; ++i) buf.setSample (0, i, std::sin ((float) i * 0.05f));
+            juce::WavAudioFormat fmt;
+            if (auto out = std::unique_ptr<juce::FileOutputStream> (f.createOutputStream()))
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (out.get(), 44100.0, 1, 16, {}, 0)))
+                { out.release(); w->writeFromAudioSampleBuffer (buf, 0, 2048); }
+        };
+
+        // -- the listing: set or group, the group, the name - from the directory alone ---------------
+        {
+            const auto lib = tmp.getChildFile ("lib");
+            for (const char* f : { "Bell_C4.wav", "Horns.wav",
+                                   "EP12/EP_C2.wav", "EP12/EP_C3.wav",
+                                   "Horns (2)/Y_C2.wav", "Horns (2)/Y_C3.wav",
+                                   "Organ12/Samples/o1.wav", "Organ12/Samples/o2.wav",
+                                   "Brass12/A Horns12/H_C3.wav", "Brass12/A Horns12/H_C4.wav",
+                                   "Brass12/Horns/X_C2.wav", "Brass12/Horns/X_C3.wav",
+                                   "Brass12/Deep/Inner/x.wav",
+                                   "Choir12/Horns/Z_C2.wav", "Choir12/Horns/Z_F#2.wav",
+                                   "FX12/Dog_Bark.wav", "FX12/Door.wav", "FX12/Sequence_1.wav", "FX12/Sequence_2.wav",
+                                   "Takes12/Take_1.wav", "Takes12/Take_2.wav",
+                                   "Twins12/Sweep_C4.wav", "Twins12/Texture_C4.wav" })
+                writeWav (lib.getChildFile (f));
+            lib.getChildFile ("Empty12").createDirectory();
+            lib.getChildFile ("Organ12/Organ12.sfz").replaceWithText ("<region> sample=Samples/o1.wav key=60\n<region> sample=Samples/o2.wav key=62\n");
+
+            juce::StringArray notes, got;
+            const auto all = PresetIO::listLibrary (lib, &notes);
+            for (const auto& e : all)
+                got.add (e.name + "|" + e.group + "|" + (e.kind == PresetIO::LibraryEntry::Kind::Single ? "single" : e.kind == PresetIO::LibraryEntry::Kind::Sfz ? "sfz" : "folder"));
+            const juce::StringArray want {
+                "Bell_C4||single", "Horns||single",
+                "EP12||folder", "Horns (2)||folder", "Organ12||sfz",
+                "A Horns12|Brass12|folder", "Horns (3)|Brass12|folder",
+                "Horns (4)|Choir12|folder",
+                "Dog_Bark|FX12|single", "Door|FX12|single", "Sequence_1|FX12|single", "Sequence_2|FX12|single",
+                "Take_1|Takes12|single", "Take_2|Takes12|single",
+                "Sweep_C4|Twins12|single", "Texture_C4|Twins12|single" };
+            if (got != want) std::cout << "        listing: " << got.joinIntoString (", ") << std::endl;
+            expect (got == want,
+                    "the listing reads a folder with an .sfz and a folder of note-named files as ONE set (its subfolders unread), any other folder as a group whose files are single samples - numbered takes and two files on one key are no instrument");
+            bool said = notes.size() == 4;
+            int twice = 0, unread = 0, empty = 0;
+            for (const auto& line : notes)
+            {
+                twice  += line.contains ("comes more than once") ? 1 : 0;
+                unread += line.contains ("Brass12/Deep") ? 1 : 0;
+                empty  += line.contains ("Empty12") ? 1 : 0;
+            }
+            if (! (said && twice == 2 && unread == 1 && empty == 1)) std::cout << "        notes: " << notes.joinIntoString (" / ") << std::endl;
+            expect (said && twice == 2 && unread == 1 && empty == 1,
+                    "a name that comes again is listed as 'Horns (3)', 'Horns (4)' - the folder really called 'Horns (2)' keeps its name - and the listing says so; a folder inside a group that is no instrument and an empty group are named, not loaded");
+
+            PresetIO::LibraryEntry e3, e1, none;
+            const bool found3 = PresetIO::locateSet ("horns (3)", e3, lib) && e3.source == lib.getChildFile ("Brass12/Horns") && e3.group == "Brass12";
+            const bool found1 = PresetIO::locateSet ("Horns", e1, lib) && e1.source == lib.getChildFile ("Horns.wav");
+            const bool again  = PresetIO::listLibrary (lib).size() == all.size() && PresetIO::listLibrary (lib)[6].name == "Horns (3)";
+            expect (found3 && found1 && again && ! PresetIO::locateSet ("Brass12", none, lib) && ! PresetIO::locateSet ("Samples", none, lib),
+                    "a set is located by its name wherever it lies - in a group, under its appendix, the same at every listing; a group's name and a set's own subfolder are no set");
+        }
+
+        // -- the store and the lists ------------------------------------------------------------------
+        auto& store = SampleBankStore::instance();
+        const auto lib2 = tmp.getChildFile ("lib2");
+        for (const char* f : { "zz12 Root.wav",
+                               "zz12 Brass/zz12 B Trumpets/T_C3.wav", "zz12 Brass/zz12 B Trumpets/T_C4.wav",
+                               "zz12 Brass/zz12 A Horns/H_C3.wav", "zz12 Brass/zz12 A Horns/H_C4.wav",
+                               "zz12 FX/zz12 Dog.wav", "zz12 FX/zz12 Door.wav" })
+            writeWav (lib2.getChildFile (f));
+        int loaded = 0;
+        juce::String why;
+        for (const auto& e : PresetIO::listLibrary (lib2))
+            loaded += PresetIO::loadLibraryEntry (e, &why) >= 0 ? 1 : 0;
+        if (loaded != 5)
+        {
+            std::cout << "        store holds " << store.getNumSets() << " sets; staged " << loaded << " of 5: " << why << std::endl;
+            expect (false, "five staged sets load into the store (three groups' worth)");
+            tmp.deleteRecursively();
+            return;
+        }
+        const auto order = store.indicesByName();
+        const auto groups = store.groupsOf (order);
+        {
+            bool ok = order.size() == store.getNumSets();
+            bool grouped = false;
+            for (int i = 1; i < order.size() && ok; ++i)
+            {
+                grouped = grouped || groups[i - 1].isNotEmpty();
+                ok = ! (grouped && groups[i].isEmpty())                                         // no ungrouped set after a group
+                  && (groups[i - 1] == groups[i] ? store.getSet (order[i - 1])->getName().compareNatural (store.getSet (order[i])->getName(), false) <= 0
+                                                 : groups[i - 1].compareNatural (groups[i], false) < 0);
+            }
+            auto at = [&] (const char* name) { return order.indexOf (store.indexOf (name)); };
+            const bool placed = at ("zz12 A Horns") + 1 == at ("zz12 B Trumpets") && groups[at ("zz12 A Horns")] == "zz12 Brass" && groups[at ("zz12 B Trumpets")] == "zz12 Brass"
+                             && at ("zz12 Dog") + 1 == at ("zz12 Door") && groups[at ("zz12 Dog")] == "zz12 FX" && at ("zz12 B Trumpets") < at ("zz12 Dog")
+                             && groups[at ("zz12 Root")].isEmpty() && at ("zz12 Root") < at ("zz12 A Horns")
+                             && store.getSet (store.indexOf ("zz12 A Horns"))->isMapped() && ! store.getSet (store.indexOf ("zz12 Dog"))->isMapped();
+            expect (ok && placed, "the store's list order: the sets without a group first, then the groups A to Z, in each its sets A to Z - a group's single recordings among them");
+        }
+
+        rack::SearchCombo::menusSuppressedForTest() = true;
+        {
+            EditorRig e ({ "sampler", "perc" });
+            e.tick (3);
+            EditorDriver::pump (200);
+            auto* set = dynamic_cast<rack::SearchCombo*> (e.control ("sampler", "SET").widget);
+            auto* kit = dynamic_cast<juce::ComboBox*> (e.control ("perc", "KIT").widget);
+            expect (set != nullptr && kit != nullptr, "SAMPLER SET and PERC KIT are there");
+            if (set != nullptr && kit != nullptr)
+            {
+                juce::StringArray items, heads, kitItems, kitHeads;
+                rack::readBoxItems (*set, items, heads);
+                rack::readBoxItems (*kit, kitItems, kitHeads);
+                bool same = items.size() == order.size() && set->getNumItems() == order.size() && heads == groups;
+                for (int i = 0; i < items.size() && same; ++i) same = items[i] == store.getSet (order[i])->getName();
+                const auto kits = store.indicesByName (true);
+                bool kitOk = kitItems.size() == kits.size() + 1 && kit->getNumItems() == kits.size() + 1 && kitItems[0] == "(no kit)" && kitHeads[0].isEmpty()
+                          && ! kitHeads.contains ("zz12 FX") && kitHeads.contains ("zz12 Brass") && ! kitItems.contains ("zz12 Dog");
+                for (int i = 0; i < kits.size() && kitOk; ++i) kitOk = kitHeads[i + 1] == store.getSet (kits[i])->getGroup();
+                expect (same && kitOk,
+                        ("SET shows a heading per group over the group's sets and counts the " + juce::String (order.size()) + " sets alone - a heading is no item; KIT shows only the groups that hold a kit").toRawUTF8());
+
+                auto raw = [&e] (const char* id) { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (id)->load()); };
+                auto list = [] { return rack::SearchList::current(); };
+                auto type = [&e] (const juce::String& text) { for (int i = 0; i < text.length(); ++i) e.tap ((int) text[i], text[i]); };
+                set->showPopup();
+                EditorDriver::pump();
+                if (list() == nullptr)
+                    expect (set->getNumItems() < rack::SearchCombo::kSearchFrom, "SET opens the search list from 13 sets up (fewer here: the headings are the menu's own)");
+                else
+                {
+                    const auto rows = list()->shownRows();
+                    const int head = rows.indexOf ("[zz12 Brass]");
+                    const bool open = list()->shownItems().size() == order.size() && head >= 0 && rows[head + 1] == "zz12 A Horns" && rows[head + 2] == "zz12 B Trumpets"
+                                   && rows.indexOf ("[zz12 FX]") == head + 3 && list()->markedItem() == set->getSelectedItemIndex();
+                    type ("zz12 fx");
+                    const bool byGroup = list()->shownRows() == juce::StringArray { "[zz12 FX]", "zz12 Dog", "zz12 Door" } && list()->markedItem() == items.indexOf ("zz12 Dog");
+                    e.tap (juce::KeyPress::upKey);     // nothing above the first item but its heading
+                    const bool upStays = list()->markedItem() == items.indexOf ("zz12 Dog");
+                    e.tap (juce::KeyPress::downKey);
+                    const bool down = list()->markedItem() == items.indexOf ("zz12 Door");
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("12 a h");
+                    const bool byName = list()->shownRows() == juce::StringArray { "[zz12 Brass]", "zz12 A Horns" };
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("zz12");
+                    // Down from the root set walks every staged set and never a heading.
+                    juce::StringArray walked;
+                    for (int i = 0; i < 5; ++i) { walked.add (items[list()->markedItem()]); e.tap (juce::KeyPress::downKey); }
+                    const bool walk = walked == juce::StringArray { "zz12 Root", "zz12 A Horns", "zz12 B Trumpets", "zz12 Dog", "zz12 Door" };
+                    e.tap (juce::KeyPress::escapeKey);
+                    type ("12 a h");
+                    e.tap (juce::KeyPress::returnKey);
+                    EditorDriver::pump();
+                    e.tick (2);
+                    const bool picked = list() == nullptr && raw (ID::samplerSet) == store.indexOf ("zz12 A Horns") && set->getText() == "zz12 A Horns";
+                    if (! (open && byGroup && upStays && down && byName && walk && picked))
+                        std::cout << "        open " << open << " byGroup " << byGroup << " up " << upStays << " down " << down << " byName " << byName << " walk " << walk << " (" << walked.joinIntoString (", ") << ") picked " << picked << std::endl;
+                    expect (open && byGroup && upStays && down && byName && walk && picked,
+                            "the search list shows the headings as rows; typing a group's name leaves the whole group, typing a set's name the set under its heading; Up / Down step from set to set over the headings; Enter picks the set by its value, and the box shows its name alone");
+                    if (list() != nullptr) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+                }
+            }
+        }
+        rack::SearchCombo::menusSuppressedForTest() = false;
+        tmp.deleteRecursively();
+    }
+
+    void searchListChecks()
+    {
+        using namespace Parameters;
+        std::cout << "A long list is searched by typing (Story 7.10)" << std::endl;
+        {
+            // The filter rule and the text line, by themselves.
+            const juce::StringArray names { "Bass_E2", "VSCO Strings", "String Machine", "CH_01", "Organ" };
+            const juce::StringArray& utf = names;
+            juce::String line;
+            bool ok = rack::searchMatches (utf, "str") == juce::Array<int> { 1, 2 } && rack::searchMatches (utf, "").size() == 5
+                   && rack::searchMatches (utf, "01") == juce::Array<int> { 3 } && rack::searchMatches (utf, "zzz").isEmpty();
+            ok = ok && rack::searchTextKey (line, juce::KeyPress ('s', {}, 's')) && rack::searchTextKey (line, juce::KeyPress ('1', {}, '1')) && line == "s1";
+            ok = ok && rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && line == "s";
+            ok = ok && rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && ! rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::backspaceKey)) && line.isEmpty();
+            ok = ok && ! rack::searchTextKey (line, juce::KeyPress (juce::KeyPress::upKey)) && ! rack::searchTextKey (line, juce::KeyPress ('a', juce::ModifierKeys::ctrlModifier, 1));
+            expect (ok, "the filter keeps the items that contain the text, case ignored, anywhere in the name; letters and digits go into the line, Backspace takes one back and stops at the empty line");
+        }
+
+        rack::SearchCombo::menusSuppressedForTest() = true;   // a short list would open a desktop menu
+        EditorRig e ({ "sampler", "filter" });
+        e.tick (3);
+        auto comboOf = [&e] (const juce::String& module, const juce::String& caption) -> rack::SearchCombo*
+        {
+            return dynamic_cast<rack::SearchCombo*> (e.control (module, caption).widget);
+        };
+        auto* set = comboOf ("sampler", "SET");
+        auto* type = comboOf ("filter", "TYPE");
+        const int n = set != nullptr ? set->getNumItems() : 0;
+        expect (set != nullptr && type != nullptr && n >= rack::SearchCombo::kSearchFrom && type->getNumItems() < rack::SearchCombo::kSearchFrom,
+                ("SAMPLER SET lists " + juce::String (n) + " entries and FILTER TYPE " + juce::String (type != nullptr ? type->getNumItems() : 0) + " - one long list and one short one to open").toRawUTF8());
+        if (set == nullptr || type == nullptr || n < rack::SearchCombo::kSearchFrom)
+        {
+            rack::SearchCombo::menusSuppressedForTest() = false;
+            return;
+        }
+        auto raw = [&e] (const char* id) { return juce::roundToInt (e.p().getAPVTS().getRawParameterValue (id)->load()); };
+        auto list = [] { return rack::SearchList::current(); };
+
+        type->showPopup();
+        const bool shortWentToMenu = type->lastOpened == rack::SearchCombo::Opened::Menu && list() == nullptr;
+        set->showPopup();
+        EditorDriver::pump();
+        const bool longWentToSearch = set->lastOpened == rack::SearchCombo::Opened::Search && list() != nullptr;
+        expect (shortWentToMenu && longWentToSearch, "a list of up to 12 items opens the plain menu, a longer one the search list");
+        if (list() == nullptr) { rack::SearchCombo::menusSuppressedForTest() = false; return; }
+
+        // The library's lists are by name, A to Z (maintainer 2026-12-29); the value stays the store index.
+        {
+            const auto& store = SampleBankStore::instance();
+            const auto order = store.indicesByName(), kits = store.indicesByName (true);
+            bool sorted = order.size() == store.getNumSets() && n == order.size(), kitsSorted = true, differs = false;
+            for (int i = 0; i < order.size() && sorted; ++i)
+            {
+                sorted = set->getItemText (i) == store.getSet (order[i])->getName()
+                      && (i == 0 || store.getSet (order[i - 1])->getGroup() != store.getSet (order[i])->getGroup()   // 12.12: by name within a group
+                          || set->getItemText (i - 1).compareNatural (set->getItemText (i), false) <= 0);
+                differs = differs || order[i] != i;
+            }
+            for (int i = 0; i < kits.size(); ++i)
+                kitsSorted = kitsSorted && store.getSet (kits[i])->isMapped()
+                          && (i == 0 || store.getSet (kits[i - 1])->getGroup() != store.getSet (kits[i])->getGroup() || store.getSet (kits[i - 1])->getName().compareNatural (store.getSet (kits[i])->getName(), false) <= 0);
+            expect (sorted && kitsSorted && differs,
+                    ("SAMPLER SET lists the " + juce::String (n) + " sets by name, A to Z, each position standing for its store index (an order other than the store's); the " + juce::String (kits.size()) + " kits likewise").toRawUTF8());
+        }
+
+        // Inside the editor, all entries shown, the current one marked.
+        const int before = raw (ID::samplerSet);
+        expect (e.editor->getLocalBounds().contains (list()->getBounds()) && list()->shownItems().size() == n
+                && list()->markedItem() == set->getSelectedItemIndex() && ! list()->keysArrived(),
+                "the open list lies inside the editor, shows every entry, marks the current one, and shows no caret before a key arrives");
+
+        // Typing: a text from the middle of a name that is not the current one. Letters play no note, digits switch no layer.
+        int target = (set->getSelectedItemIndex() + n / 2) % n;
+        juce::String name = set->getItemText (target), needle = name.substring (juce::jmax (0, name.length() / 2 - 2)).substring (0, 3).toLowerCase();
+        const float focusBefore = e.p().getAPVTS().getRawParameterValue (ID::layerFocus)->load();
+        for (int i = 0; i < needle.length(); ++i)
+            e.tap ((int) needle[i], needle[i]);   // the key code the note keys are read by
+        e.tap ('2', '2');   // would switch to layer B on the editor
+        e.tick (2);
+        const int notesWhileTyping = e.notesHeld();
+        const bool digitStayed = list() != nullptr && list()->text() == needle + "2"
+                              && e.p().getAPVTS().getRawParameterValue (ID::layerFocus)->load() == focusBefore;
+        e.tap (juce::KeyPress::backspaceKey);
+        bool narrowed = list() != nullptr && list()->text() == needle;
+        if (narrowed)
+        {
+            const auto shown = list()->shownItems();
+            narrowed = shown.size() >= 1 && shown.size() < n && shown.contains (name);
+            for (const auto& sName : shown) narrowed = narrowed && sName.containsIgnoreCase (needle);
+        }
+        expect (narrowed && digitStayed && notesWhileTyping == 0,
+                ("typing '" + needle + "' leaves only the entries that contain it; the letters play no note (" + juce::String (notesWhileTyping)
+                 + " held) and a digit goes into the line instead of switching the layer").toRawUTF8());
+
+        // Esc ends the filter; a second Esc closes without a change, and the box opens again.
+        e.tap (juce::KeyPress::escapeKey);
+        const bool cleared = list() != nullptr && list()->text().isEmpty() && list()->shownItems().size() == n;
+        e.tap (juce::KeyPress::escapeKey);
+        EditorDriver::pump();
+        const bool closed = list() == nullptr && raw (ID::samplerSet) == before;
+        set->showPopup();
+        EditorDriver::pump();
+        expect (cleared && closed && list() != nullptr,
+                "Esc with text clears the line and brings every entry back; Esc again closes without a change; the box opens again");
+
+        // Enter on no match changes nothing; Enter on the marked entry picks it - by its value.
+        if (list() != nullptr)
+        {
+            for (const char ch : { 'q', 'q', 'q', 'x', 'x' }) e.tap ((int) ch, (juce::juce_wchar) ch);
+            const bool none = list() != nullptr && list()->shownItems().isEmpty() && list()->markedItem() < 0;
+            e.tap (juce::KeyPress::returnKey);
+            const bool stillOpen = list() != nullptr && raw (ID::samplerSet) == before;
+            e.tap (juce::KeyPress::escapeKey);
+            for (int i = 0; i < needle.length(); ++i)
+                e.tap ((int) needle[i], needle[i]);   // the key code the note keys are read by
+            // down to the wanted entry, then Enter
+            for (int i = 0; i < n && list() != nullptr && list()->markedItem() != target; ++i) e.tap (juce::KeyPress::downKey);
+            const bool marked = list() != nullptr && list()->markedItem() == target;
+            e.tap (juce::KeyPress::returnKey);
+            EditorDriver::pump();
+            e.tick (2);
+            // The list is by name: the entry's position is not the parameter's value (the store index).
+            expect (none && stillOpen && marked && list() == nullptr && raw (ID::samplerSet) == SampleBankStore::instance().indicesByName()[target] && set->getText() == name,
+                    ("Enter on 'no match' changes nothing; Down and Enter pick the marked entry: SET is '" + set->getText() + "' (wanted '" + name + "')").toRawUTF8());
+        }
+
+        // After closing a letter key plays its note again.
+        e.keyDown ('a', 'a');
+        e.tick (2);
+        const int held = e.notesHeld();
+        e.keyUp ('a');
+        e.tick (2);
+        set->showPopup();
+        EditorDriver::pump();
+        const bool third = list() != nullptr;
+        if (third) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+        expect (held == 1 && e.notesHeld() == 0 && third && list() == nullptr,
+                "with the list closed a letter key plays its note again, and the box opens a third time (after a pick)");
+        // The LAST entry chosen (maintainer 2026-12-29, 'VSCO Violas'): the list opens with its rows full,
+        // not with that one entry on top and nothing under it.
+        {
+            set->setSelectedItemIndex (n - 1, juce::sendNotificationSync);
+            e.tick (2);
+            set->showPopup();
+            EditorDriver::pump();
+            const int rows = list() != nullptr ? list()->rowCount() : 0;
+            const auto seen = list() != nullptr ? list()->visibleItems() : juce::StringArray();
+            const bool full = rows > 1 && seen.size() == juce::jmin (rows, n) && seen.contains (set->getItemText (n - 1))
+                           && list()->text().isEmpty() && list()->markedItem() == n - 1;
+            if (list() != nullptr) { e.tap (juce::KeyPress::escapeKey); EditorDriver::pump(); }
+            expect (full, ("with the last entry chosen the list opens with all its " + juce::String (rows) + " rows filled (" + juce::String (seen.size())
+                           + " shown), the chosen one among them and marked").toRawUTF8());
+        }
+        rack::SearchCombo::menusSuppressedForTest() = false;
+
+        // 7.11: a list sorted against its parameter's order, at the frame - a pick writes the value
+        // the row's NAME has, and a value set from outside shows its name in the box.
+        {
+            EditorRig w ({ "osc1" });
+            w.tick (3);
+            auto* wave = dynamic_cast<juce::ComboBox*> (w.control ("osc1", "WAVE").widget);
+            auto* choice = dynamic_cast<juce::AudioParameterChoice*> (w.p().getAPVTS().getParameter (ID::oscWave (1)));
+            bool picks = wave != nullptr && choice != nullptr && wave->getNumItems() == choice->choices.size() && wave->getItemText (0) == "Sawtooth", shows = picks;
+            for (int row = 0; picks && row < wave->getNumItems(); ++row)
+            {
+                wave->setSelectedItemIndex (row, juce::sendNotificationSync);
+                picks = choice->getCurrentChoiceName() == wave->getItemText (row);
+            }
+            for (int v = 0; shows && v < choice->choices.size(); ++v)
+            {
+                setParam (w.p(), ID::oscWave (1), (float) v);
+                EditorDriver::pump (200);
+                w.tick (3);
+                shows = wave->getText() == choice->choices[v];
+            }
+            expect (picks && shows, "OSC 1 WAVE, sorted against its parameter's order: every row picked writes the value of its name, every value set shows its name in the box");
+        }
+
+        // MODULES: the same filter over its rows.
+        {
+            const auto probe = e.editor->modulesFilterForTest ("cho", "CHORUS");
+            bool onlyChorus = probe.narrowed.size() >= 2 && probe.narrowed.size() < probe.allRows;
+            int modulesShown = 0;
+            for (const auto& t : probe.narrowed)
+                if (! t.startsWith ("[")) { ++modulesShown; onlyChorus = onlyChorus && t.containsIgnoreCase ("cho"); }
+            expect (onlyChorus && modulesShown >= 1 && probe.narrowed.contains ("CHORUS") && probe.afterEsc == probe.allRows,
+                    ("MODULES: 'cho' typed leaves the rows whose title contains it under their zone header (" + probe.narrowed.joinIntoString (", ")
+                     + "); Esc brings all " + juce::String (probe.allRows) + " rows back").toRawUTF8());
+            const auto lower = e.editor->modulesTypedThroughWindowForTest ("sampler");
+            EditorDriver::pump (50);
+            const auto upper = e.editor->modulesTypedThroughWindowForTest ("SAMPLER");
+            EditorDriver::pump (50);
+            expect (lower == "sampler" && upper == "SAMPLER",
+                    ("MODULES: keys typed at its window reach the filter line, small letters as capitals ('" + lower + "', '" + upper + "')").toRawUTF8());
+            expect (probe.toggled && probe.orderKeptWhileFiltered && probe.dragMovesWhenEmpty,
+                    "MODULES: a checkbox in the narrowed list shows / hides its module; a drag while filtered leaves the order alone, a drag in the whole list moves the row");
+        }
+
+        // 2026-12-30: the factory state reads A to Z within each zone; a saved default wins.
+        {
+            const auto file = PresetIO::jassFolder().getChildFile ("RackLayout.json");
+            file.deleteFile();
+            EditorRig fresh;
+            auto& rk = fresh.rack();
+            auto unsortedZone = [&rk]
+            {
+                for (auto z : rk.zones())
+                {
+                    const auto mods = rk.modulesInZone (z);
+                    for (size_t i = 1; i < mods.size(); ++i)
+                        if (mods[i - 1].title.compareNatural (mods[i].title, false) > 0)
+                            return mods[i - 1].title + " before " + mods[i].title;
+                }
+                return juce::String();
+            };
+            rk.resetLayout();
+            const auto off = unsortedZone();
+            // the player's own order: the first two modules of the first zone that has two, swapped
+            std::vector<std::pair<juce::String, rack::Rack::Zone>> order;
+            bool swapped = false;
+            juce::String firstId, secondId;
+            for (auto z : rk.zones())
+            {
+                auto mods = rk.modulesInZone (z);
+                if (! swapped && mods.size() >= 2) { firstId = mods[1].id; secondId = mods[0].id; std::swap (mods[0], mods[1]); swapped = true; }
+                for (const auto& m : mods) order.push_back ({ m.id, z });
+            }
+            rk.applyLayoutOrder (order);
+            rk.adoptCurrentAsDefault();
+            rk.resetLayout();
+            bool kept = false;
+            for (auto z : rk.zones())
+            {
+                const auto mods = rk.modulesInZone (z);
+                if (mods.size() >= 2 && mods[0].id == firstId) kept = mods[1].id == secondId;
+            }
+            file.deleteFile();   // the next rig starts from the seed again
+            expect (off.isEmpty() && swapped && kept,
+                    ("without a RackLayout.json every zone lists its modules A to Z, in the list and in the rack; an order saved as default comes back at Reset layout"
+                     + (off.isEmpty() ? juce::String() : " - " + off)).toRawUTF8());
+        }
+    }
+
     void editorScaleChecks()
     {
         using namespace Parameters;
@@ -6886,6 +8830,113 @@ namespace
         };
         auto pickA = pickOf ("sampler", ID::samplerSet), pickB = pickOf ("bsampler", bp + ID::samplerSet);
         expect (pickA != nullptr && pickB != nullptr, "SAMPLER A and B: SET carries a pick hook");
+        {
+            // CHORUS (21.18): each TYPE has its own RATE, DEPTH and MIX; a pick swaps them, per layer.
+            auto typeA = pickOf ("chorus", ID::chorusType), typeB = pickOf ("bchorus", bp + ID::chorusType);
+            bool ok = typeA != nullptr && typeB != nullptr;
+            auto near = [&raw] (const juce::String& id, float v) { return std::abs (raw (id) - v) < 1.0e-4f; };
+            if (ok)
+            {
+                // the Ensemble plays (the default), dialled to 0.8 Hz / 9 ms / MIX 1
+                set (ID::chorusRate, 0.8f); set (ID::chorusDepth, 0.009f); set (ID::chorusMix, 1.0f);
+                set (ID::chorusType, 0.0f); typeA (0);
+                const bool first = near (ID::chorusRate, 1.5f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.5f);   // never used: factory
+                set (ID::chorusRate, 3.0f); set (ID::chorusMix, 0.2f);
+                set (ID::chorusType, 1.0f); typeA (1);
+                const bool back = near (ID::chorusRate, 0.8f) && near (ID::chorusDepth, 0.009f) && near (ID::chorusMix, 1.0f);
+                set (ID::chorusType, 0.0f); typeA (0);
+                const bool again = near (ID::chorusRate, 3.0f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.2f);
+                const bool otherLayer = near (bp + ID::chorusRate, 1.5f) && near (bp + ID::chorusMix, 0.5f);
+                // a preset load forgets what was put away: the other type starts at the factory setting
+                const auto tmp = juce::File::createTempFile (".jass");
+                PresetIO::saveToFile (r.p->getAPVTS(), tmp, "chorus memory");
+                PresetIO::loadPreset (r.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+                tmp.deleteFile();
+                set (ID::chorusType, 1.0f); typeA (1);
+                const bool forgotten = near (ID::chorusRate, 1.5f) && near (ID::chorusDepth, 0.005f) && near (ID::chorusMix, 0.5f);
+                ok = first && back && again && otherLayer && forgotten;
+                if (! ok) std::cout << "        first " << first << " back " << back << " again " << again << " other layer " << otherLayer << " forgotten " << forgotten << std::endl;
+                for (const auto& pre : { juce::String(), bp })
+                { set (pre + ID::chorusType, 1.0f); set (pre + ID::chorusRate, 1.5f); set (pre + ID::chorusDepth, 0.005f); set (pre + ID::chorusMix, 0.5f); }
+                r.p->getAPVTS().state.removeProperty ("chorusOtherType", nullptr);
+            }
+            expect (ok, "CHORUS: a pick of TYPE puts the left type's RATE, DEPTH and MIX away and brings the picked type's back - the factory setting the first time and after a preset load; layer B untouched");
+
+            // Review 2026-12-29. The A+B view: the pick on A's frame switches B with B's OWN memory;
+            // linked editing does not drag B's knobs by A's distance.
+            {
+                auto& st = r.p->getAPVTS().state;
+                bool linked = typeA != nullptr;
+                if (linked)
+                {
+                    set (ID::chorusMix, 1.0f); set (bp + ID::chorusMix, 0.4f);          // both play the Ensemble
+                    set (ID::layerFocus, 2.0f);
+                    set (ID::chorusType, 0.0f); typeA (0);
+                    const bool toChorus = near (ID::chorusMix, 0.5f) && near (bp + ID::chorusMix, 0.5f) && near (bp + ID::chorusType, 0.0f);
+                    set (ID::chorusType, 1.0f); typeA (1);
+                    const bool backBoth = near (ID::chorusMix, 1.0f) && near (bp + ID::chorusMix, 0.4f) && near (bp + ID::chorusType, 1.0f);
+                    // B already plays the picked type: its knobs stay where they are
+                    set (ID::layerFocus, 0.0f);
+                    set (ID::chorusType, 0.0f); typeA (0);                               // A alone goes to Chorus
+                    set (ID::layerFocus, 2.0f);
+                    set (ID::chorusType, 1.0f); typeA (1);                               // A joins B's Ensemble
+                    const bool bStays = near (bp + ID::chorusMix, 0.4f) && near (bp + ID::chorusRate, 1.5f) && near (ID::chorusMix, 1.0f);
+                    set (ID::layerFocus, 0.0f);
+                    linked = toChorus && backBoth && bStays;
+                    if (! linked) std::cout << "        to chorus " << toChorus << " back " << backBoth << " b stays " << bStays << std::endl;
+                    // RESET and a load into one layer forget what was put away, like a preset load
+                    const bool kept = st.hasProperty ("chorusOtherType") && st.hasProperty ("chorusOtherTypeb");
+                    const auto tmp = juce::File::createTempFile (".jass");
+                    PresetIO::saveToFile (r.p->getAPVTS(), tmp, "chorus memory");
+                    PresetIO::loadIntoLayerB (r.p->getAPVTS(), tmp);
+                    tmp.deleteFile();
+                    const bool layerLoad = st.hasProperty ("chorusOtherType") && ! st.hasProperty ("chorusOtherTypeb");
+                    r.p->resetToDefault();
+                    const bool reset = ! st.hasProperty ("chorusOtherType");
+                    linked = linked && kept && layerLoad && reset;
+                    if (! (kept && layerLoad && reset)) std::cout << "        kept " << kept << " layer load " << layerLoad << " reset " << reset << std::endl;
+                }
+                expect (linked, "CHORUS in the A+B view: a pick of TYPE switches B with B's own RATE, DEPTH and MIX, a B that already plays the type keeps its knobs; a load into layer B forgets B's put-away type, RESET both");
+            }
+            // An older DAW project reads B's TYPE as Chorus: that B is still untouched (no LayerB in a saved preset).
+            {
+                r.p->resetToDefault();
+                const bool fresh = PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusType, 0.0f);
+                const bool older = PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusOn, 1.0f);
+                const bool used = ! PresetIO::layerBIsDefault (r.p->getAPVTS());
+                set (bp + ID::chorusOn, 0.0f); set (bp + ID::chorusType, 1.0f);
+                expect (fresh && older && used, "a layer B whose only difference is the TYPE an older project reads as (Chorus) is still an untouched B; with its CHORUS on it is not");
+            }
+            // A flat legacy file is from before TYPE: the Chorus, on every way in (the batch conversion too).
+            {
+                auto* flat = new juce::DynamicObject();
+                flat->setProperty ("FormatVersion", 2);
+                flat->setProperty ("ChorusEnabled", true);
+                PresetIO::applyVarFlatLegacy (r.p->getAPVTS(), juce::var (flat));
+                const bool chorus = near (ID::chorusType, 0.0f) && raw (ID::chorusOn) > 0.5f;
+                r.p->resetToDefault();
+                expect (chorus && near (ID::chorusType, 1.0f), "a flat legacy preset with its chorus on plays the Chorus, not the Ensemble");
+            }
+            // '(no kit)' has no name; RANDOM stays inside the library.
+            {
+                const int sets = SampleBankStore::instance().getNumSets();
+                set (ID::percKit, 0.0f);
+                const bool noName = PresetIO::currentSetName (r.p->getAPVTS(), ID::percKit).isEmpty();
+                const auto saved = PresetIO::toVar (r.p->getAPVTS(), "no kit");
+                const bool noFile = ! saved["LayerA"]["Perc"].hasProperty ("File") && ! saved["Instrument"]["Perc"].hasProperty ("File") && ! saved["Perc"].hasProperty ("File");
+                bool inside = true;
+                for (int i = 0; i < 24; ++i)
+                {
+                    r.p->randomize();
+                    inside = inside && (int) raw (ID::samplerSet) < juce::jmax (1, sets) && (int) raw (ID::percKit) <= sets;
+                }
+                r.p->resetToDefault();
+                expect (sets > 0 && noName && noFile && inside,
+                        ("KIT '(no kit)' has no name and writes none into a preset; 24 RANDOM rolls keep SET and KIT inside the library of " + juce::String (sets)).toRawUTF8());
+            }
+        }
         if (pickA && pickB)
         {
             auto& store = SampleBankStore::instance();
@@ -6910,7 +8961,7 @@ namespace
             // set of each kind that is already there, stage only the kind that is missing.
             int single = -1, mapped = -1;
             for (int i = 0; i < store.getNames().size(); ++i)
-                if (const auto* st = store.getSet (i))
+                if (const auto* st = store.getSet (i); st != nullptr && ! st->hasLoops())   // a set with loops picks MODE Sustain (12.9, checked there)
                     (st->isMapped() ? mapped : single) = i;
             juce::String err1, err2;
             if (single < 0) single = store.loadFile (tmp.getChildFile ("selftest-single.wav"), &err1);
@@ -6967,6 +9018,9 @@ namespace
 
                 arm (pre); pick (single);
                 expect (state (pre) == std::tuple<int, bool, float, bool, int> { 1, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set: nothing changes").toRawUTF8());
+
+                arm (pre); set (pre + ID::samplerMode, (float) (int) SamplePlayer::Mode::Sustain); pick (single);
+                expect (state (pre) == std::tuple<int, bool, float, bool, int> { 0, true, 0.0f, true, kk }, ("SAMPLER " + name + ", single-sample set without a loop while MODE says Sustain: MODE goes to One-Shot, nothing else changes").toRawUTF8());
             }
         }
 
@@ -7020,7 +9074,9 @@ namespace
                 if (ModDest::numParams (m) > ModDest::numParams (bigModule))   bigModule = m;
                 if (ModDest::numParams (m) < ModDest::numParams (smallModule)) smallModule = m;
             }
-            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true;
+            bool lists = true, clamps = true, keeps = true, sorted = true, quant = true, active = true, picks = true;
+            int pickCases = 0, knobCases = 0;
+            bool knobPicks = true;
             lists = lists && (int) d.comboDeps.size() == ModMatrixConfig::kNumSlots && d.slotActivity.groupSize == 5 && d.slotActivity.isActive != nullptr;
             for (int n = 1; n <= ModMatrixConfig::kNumSlots && lists; ++n)
             {
@@ -7049,8 +9105,11 @@ namespace
                 {
                     set (modId, (float) m);
                     const auto items = (*provider)();
-                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m);
-                    for (int q = 0; lists && q < items.size(); ++q) lists = items[q] == ModDest::paramLabel (m, q);
+                    const auto values = parCombo->itemValues ? parCombo->itemValues() : juce::Array<int>();
+                    lists = lists && parCombo->indexIsValue && items.size() == ModDest::numParams (m) && values.size() == items.size();
+                    for (int q = 0; lists && q < items.size(); ++q)   // 7.11: by name, each row standing for its catalog index
+                        lists = juce::isPositiveAndBelow (values[q], items.size()) && items[q] == ModDest::paramLabel (m, values[q])
+                             && (q == 0 || items[q - 1].compareNatural (items[q], false) <= 0);
                     active = active && d.slotActivity.isActive (n - 1) == (m != 0);
                 }
                 set (other + ID::modSlotModule (n), 0.0f);
@@ -7065,6 +9124,39 @@ namespace
                 clamps = clamps && ((int) raw (parId) == (last < ModDest::numParams (smallModule) ? last : 0))
                                 && (int) raw (other + ID::modSlotParam (n)) == last;   // the other layer's slot is not this one's
 
+                // 7.11: a PICK of MOD keeps the parameter of the same name, else goes to the module's first.
+                if (modCombo->onUserSelect == nullptr) picks = false;
+                for (int a = 1; picks && a < ModDest::kNumModules; ++a)
+                    for (int b = 1; picks && b < ModDest::kNumModules; ++b)
+                        for (int q = 0; picks && a != b && q < ModDest::numParams (a); ++q)
+                        {
+                            int same = -1;
+                            for (int t = 0; t < ModDest::numParams (b); ++t)
+                                if (juce::String (ModDest::paramLabel (b, t)) == ModDest::paramLabel (a, q)) { same = t; break; }
+                            if (same == q || (same < 0 && q == 0)) continue;   // a case the rule does not move
+                            set (modId, (float) a); set (parId, (float) q);
+                            dep.onWatchChanged (a);                             // the frame's tick: PARAM is listed for a
+                            set (modId, (float) b);
+                            modCombo->onUserSelect (b);
+                            picks = (int) raw (parId) == (same >= 0 ? same : 0);
+                            ++pickCases;
+                            dep.onWatchChanged (b);
+                            // The same under a controller knob (22.9): the knob steps MOD through a
+                            // third module to b, the frame re-lists at each step, and the hook comes
+                            // only when the knob rests - PARAM still goes by what stood there first.
+                            if (! picks || (a + b + q) % 7 != 0) continue;   // every 7th case: the walk is long
+                            const int c = 1 + (a + b) % (ModDest::kNumModules - 1);
+                            set (modId, (float) a);
+                            dep.onWatchChanged (a);
+                            modCombo->onUserSelect (a);                         // the knob rests on a: this run is over
+                            set (parId, (float) q);
+                            set (modId, (float) c); dep.onWatchChanged (c);
+                            set (modId, (float) b); dep.onWatchChanged (b);
+                            modCombo->onUserSelect (b);
+                            knobPicks = knobPicks && (int) raw (parId) == (same >= 0 ? same : 0);
+                            ++knobCases;
+                        }
+
                 // QUANT is live on a FREQ routing only
                 for (int m = 1; m < ModDest::kNumModules; ++m)
                     for (int q = 0; q < ModDest::numParams (m); ++q)
@@ -7075,11 +9167,85 @@ namespace
                 set (modId, 0.0f); set (parId, 0.0f); set (other + ID::modSlotParam (n), 0.0f);
             }
             const juce::String name = li == 0 ? "A" : "B";
-            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows").toRawUTF8());
+            expect (lists,  ("MOD MATRIX " + name + ": every slot's PARAM lists the parameters of the module its MOD shows, by name, each row standing for its catalog index").toRawUTF8());
+            expect (picks && pickCases > 0, ("MOD MATRIX " + name + ": a pick of MOD keeps the parameter of the same name where the new module has one, else PARAM is its first (" + juce::String (pickCases) + " changes of module and parameter)").toRawUTF8());
+            expect (knobPicks && knobCases > 0, ("MOD MATRIX " + name + ": the same when MOD is stepped by a controller knob - the rule goes by the module and parameter the turn started from (" + juce::String (knobCases) + " turns through a third module)").toRawUTF8());
             expect (sorted, ("MOD MATRIX " + name + ": MOD shows Off, then every catalog module by name, mapped back to its index").toRawUTF8());
             expect (keeps && clamps, ("MOD MATRIX " + name + ": a MOD change snaps a PARAM beyond the new module's list to 0, leaves one in range and the other layer alone").toRawUTF8());
             expect (quant,  ("MOD MATRIX " + name + ": QUANT is live exactly on a FREQ routing").toRawUTF8());
             expect (active, ("MOD MATRIX " + name + ": a slot counts as active when its MOD is not Off").toRawUTF8());
+        }
+        // -- Story 7.11: a list is by name ------------------------------------------------------------
+        {
+            std::cout << "A list is by name (Story 7.11)" << std::endl;
+            auto rowsOf = [] (const rack::Combo& c)
+            {
+                if (auto* statik = std::get_if<juce::StringArray> (&c.items)) return *statik;
+                if (auto* provider = std::get_if<std::function<juce::StringArray()>> (&c.items); provider != nullptr && *provider) return (*provider)();
+                return juce::StringArray();
+            };
+            auto find = [&mods] (const juce::String& moduleId, const juce::String& paramId) -> const rack::Combo*
+            {
+                for (const auto& el : mods[moduleId].body)
+                    if (auto* c = std::get_if<rack::Combo> (&el); c != nullptr && c->paramId == paramId) return c;
+                return nullptr;
+            };
+            int byName = 0, kept = 0, mapped = 0;
+            juce::StringArray unsorted, wrongValue;
+            for (const auto& [id, d] : mods)
+                for (const auto& el : d.body)
+                {
+                    auto* c = std::get_if<rack::Combo> (&el);
+                    if (c == nullptr) continue;
+                    const auto rows = rowsOf (*c);
+                    const auto values = c->itemValues ? c->itemValues() : juce::Array<int>();
+                    if (c->keepOrder) { ++kept; if (c->itemValues) unsorted.add (id + " " + c->label + " (keeps its order, yet is mapped)"); continue; }
+                    if (c->label == "BANK") continue;   // two groups, checked with the WAVETABLE
+                    // 'none' on top: what the list says (lead), or the first row of a list that orders itself (MOD: Off, KIT: no kit)
+                    const int from = juce::jmax (c->lead, (c->label == "MOD" || c->label == "KIT") ? 1 : 0);
+                    ++byName;
+                    for (int i = from + 1; i < rows.size(); ++i)
+                        if (rows[i - 1].compareNatural (rows[i], false) > 0) { unsorted.addIfNotAlreadyThere (id + " " + c->label + ": " + rows[i - 1] + " before " + rows[i]); break; }
+                    // a row's value is the value its NAME has in the parameter (a Choice's own list)
+                    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (r.p->getAPVTS().getParameter (c->paramId)); choice != nullptr && c->itemValues)
+                    {
+                        ++mapped;
+                        for (int i = 0; i < rows.size(); ++i)
+                            if (! juce::isPositiveAndBelow (i, values.size()) || ! juce::isPositiveAndBelow (values[i], choice->choices.size())
+                                || choice->choices[values[i]].removeCharacters (" ") != rows[i].removeCharacters (" "))
+                            { wrongValue.addIfNotAlreadyThere (id + " " + c->label + ": row " + rows[i]); break; }
+                    }
+                }
+            expect (unsorted.isEmpty() && byName > 0 && kept > 0,
+                    ("every list of every module in A and B reads by name behind its 'none' entry (" + juce::String (byName) + " lists), or keeps the order it says is its meaning ("
+                     + juce::String (kept) + " lists)" + (unsorted.isEmpty() ? juce::String() : " - " + unsorted.joinIntoString ("; ").substring (0, 300))).toRawUTF8());
+            expect (wrongValue.isEmpty() && mapped > 0,
+                    ("a row of a sorted list stands for the value its name has in the parameter (" + juce::String (mapped) + " lists moved against their parameter's order)"
+                     + (wrongValue.isEmpty() ? juce::String() : " - " + wrongValue.joinIntoString ("; ").substring (0, 300))).toRawUTF8());
+
+            // The maintainer's cut of 2026-12-29, word for word.
+            auto reads = [&] (const juce::String& moduleId, const juce::String& paramId, const juce::StringArray& want)
+            {
+                const auto* c = find (moduleId, paramId);
+                return c != nullptr && rowsOf (*c) == want;
+            };
+            const bool cut = reads ("osc1", ID::oscWave (1), { "Sawtooth", "Sine", "Square", "SuperSaw", "Triangle" })
+                          && reads ("lfo", "lfo1Wave", { "One-Shot", "S&H", "Sawtooth", "Sine", "Square", "Triangle" })
+                          && (reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse" })   // Sustain is listed only while the set brings loops (checked with 12.9)
+                              || reads ("sampler", ID::samplerMode, { "Loop", "One-Shot", "Rev-Loop", "Reverse", "Sustain" }))
+                          && reads ("distortion", "distortionType", { "Foldback", "Hard Clip", "Soft Clip" })
+                          && reads ("mixmode", ID::mixMode, { "FM", "RingMod", "SYNC" })
+                          && reads ("modmatrix", ID::modSlotSource (1), { "Chaos X", "Chaos Y", "Envelope", "LFO 1", "LFO 2", "LFO 3", "LFO 4", "Mod Wheel", "Velocity" })
+                          && reads ("bosc2", bp + ID::oscWave (2), { "Sawtooth", "Sine", "Square", "SuperSaw", "Triangle" });
+            const bool stay = reads ("stereo", ID::outputMode, { "Mono", "Pseudo-Stereo", "Stereo-Pan", "Binaural", "Kunstkopf (HRTF)" })
+                           && reads ("filter", "filterType", { "Lowpass", "Highpass" }) && reads ("filter", "filterSlope", { "12", "24" })
+                           && reads ("arpeggiator", "arpMode", { "Up", "Down", "UpDown", "Random" })
+                           && reads ("noise", "noiseType", { "White", "Pink", "Brown", "Blue" })
+                           && reads ("phaser", "phaserType", { "Phaser", "Flanger" })
+                           && reads ("mixmode", ID::mixRatio, { "FREE", "1/2", "1", "2", "3", "4", "5", "6", "7", "8" })
+                           && reads ("grain", "grainQuant", { "Off", "Chrom", "Major", "Minor", "Penta" });
+            expect (cut,  "OSC WAVE, LFO WAVE, SAMPLER MODE, DISTORTION TYPE, CROSS MOD MODE and MOD MATRIX SRC read A to Z, in A and in B");
+            expect (stay, "STEREO MODE, FILTER TYPE and SLOPE, ARP MODE, NOISE TYPE, PHASER TYPE and CROSS MOD RATIO read as before; QUANT keeps Off on top");
         }
         mods.clear();     // the copies' closures point into the editor
         editor.reset();
@@ -7739,6 +9905,218 @@ namespace
     }
 
     // COMB (Story 21.17): the filter by itself, then the module in the synth.
+    // Story 21.18: CHORUS TYPE Ensemble.
+    void ensembleChecks()
+    {
+        using namespace Parameters;
+        std::cout << "CHORUS Ensemble (Story 21.18)" << std::endl;
+        {
+            // Review 2026-12-29: CHORUS switched on under a held note. Off, the clock still runs and
+            // the line does not keep the sound from before.
+            ChorusEffect e;
+            e.prepare (48000.0);
+            e.type = ChorusType::Ensemble; e.rate = 1.5; e.depth = 0.005; e.mix = 1.0;
+            e.enabled = true;
+            e.noteStart (0.0);
+            for (int i = 0; i < 4800; ++i) e.process (std::sin ((float) i * 0.3f));
+            const double before = e.ensemblePhaseForTest();
+            e.enabled = false;
+            for (int i = 0; i < 4800; ++i) e.process (1.0f);
+            const double advanced = e.ensemblePhaseForTest() - before;
+            const double want = 4800.0 * 1.5 * ChorusEffect::kEnsembleRate / 48000.0;
+            e.enabled = true;
+            float stale = 0.0f;
+            for (int i = 0; i < 2400; ++i) stale = std::max (stale, std::abs (e.process (0.0f)));
+            expect (std::abs (advanced - want) < 1.0e-9 && stale == 0.0f,
+                    ("CHORUS switched off: the ensemble's clock still runs (" + juce::String (advanced, 6) + " of " + juce::String (want, 6)
+                     + " cycles); switched on again its line is empty (loudest sample " + juce::String (stale, 6) + ")").toRawUTF8());
+        }
+        const double pi = juce::MathConstants<double>::pi, sr = kSampleRate;
+        const int n = (int) (2.0 * sr);
+        std::vector<float> in ((size_t) n);
+        for (int i = 0; i < n; ++i)   // three partials that fit no LFO
+            in[(size_t) i] = (float) (0.3 * std::sin (2 * pi * 233.0 * i / sr) + 0.2 * std::sin (2 * pi * 1171.0 * i / sr + 0.4) + 0.1 * std::sin (2 * pi * 3907.0 * i / sr + 1.1));
+        auto run = [&] (ChorusEffect& fx)
+        {
+            std::vector<float> out ((size_t) n);
+            for (int i = 0; i < n; ++i) out[(size_t) i] = fx.process (in[(size_t) i]);
+            return out;
+        };
+        auto make = [&] (ChorusType type, int channel, int channels, double mix)
+        {
+            ChorusEffect fx;
+            fx.prepare (sr);
+            fx.enabled = true; fx.type = type; fx.channel = channel; fx.channels = channels; fx.mix = mix;
+            return fx;
+        };
+        // The listening model, written out: line k is delayed by 5 ms + 1 ms sin (2 pi (0.6 t + k/3))
+        // + 0.15 ms sin (2 pi (6 t + k/3)), read with linear interpolation.
+        auto modelLine = [&] (int k)
+        {
+            std::vector<double> y ((size_t) n);
+            for (int i = 0; i < n; ++i)
+            {
+                const double t = i / sr;
+                const double d = (0.005 + 0.001 * std::sin (2 * pi * (0.6 * t + k / 3.0)) + 0.00015 * std::sin (2 * pi * (6.0 * t + k / 3.0))) * sr;
+                const double idx = i - d, fl = std::floor (idx), fr = idx - fl;
+                const int i0 = (int) fl;
+                auto at = [&] (int j) { return j < 0 ? 0.0 : (double) in[(size_t) j]; };
+                y[(size_t) i] = at (i0) * (1.0 - fr) + at (i0 + 1) * fr;
+            }
+            return y;
+        };
+        const auto l1 = modelLine (0), l2 = modelLine (1), l3 = modelLine (2);
+        auto worst = [&] (const std::vector<float>& got, auto&& want)
+        {
+            double w = 0.0;
+            for (int i = 0; i < n; ++i) w = std::max (w, std::abs ((double) got[(size_t) i] - want (i)));
+            return w;
+        };
+        {
+            auto left = make (ChorusType::Ensemble, 0, 2, 1.0), right = make (ChorusType::Ensemble, 1, 2, 1.0), mono = make (ChorusType::Ensemble, 0, 1, 1.0);
+            const auto L = run (left), R = run (right), M = run (mono);
+            const double eL = worst (L, [&] (int i) { return 0.5 * (l1[(size_t) i] + l2[(size_t) i]); });
+            const double eR = worst (R, [&] (int i) { return 0.5 * (l2[(size_t) i] + l3[(size_t) i]); });
+            const double eM = worst (M, [&] (int i) { return (l1[(size_t) i] + l2[(size_t) i] + l3[(size_t) i]) / 3.0; });
+            const double apart = worst (L, [&] (int i) { return (double) R[(size_t) i]; });
+            expect (eL < 1.0e-5 && eR < 1.0e-5 && eM < 1.0e-5 && apart > 0.05,
+                    (juce::String ("Ensemble at RATE 1.5, DEPTH 5 ms, MIX 1 is the listening model: left = lines 1 + 2, right = lines 2 + 3, one channel = all three (worst difference ")
+                     + juce::String (std::max ({ eL, eR, eM }), 8) + "), and left differs from right (" + juce::String (apart, 3) + ")").toRawUTF8());
+            auto half = make (ChorusType::Ensemble, 0, 2, 0.5);
+            const auto H = run (half);
+            expect (worst (H, [&] (int i) { return 0.5 * in[(size_t) i] + 0.25 * (l1[(size_t) i] + l2[(size_t) i]); }) < 1.0e-5, "Ensemble: MIX is dry against wet");
+        }
+        {
+            // TYPE Chorus is the effect as it was - the old lines, written out here once more.
+            auto fx = make (ChorusType::Chorus, 0, 2, 0.5);
+            const auto got = run (fx);
+            std::vector<float> buffer ((size_t) (int) (0.05 * sr), 0.0f);
+            const int size = (int) buffer.size();
+            int w = 0; double phase = 0.0; bool same = true;
+            for (int i = 0; i < n && same; ++i)
+            {
+                buffer[(size_t) w] = in[(size_t) i];
+                const double lfo = std::sin (2.0 * pi * phase);
+                phase += 1.5 / sr; if (phase >= 1.0) phase -= 1.0;
+                const double ds = (0.005 * (1.0 + lfo) * 0.5 + 0.001) * sr;
+                const int r1 = static_cast<int> (w - ds + size * 2) % size, r2 = (r1 + 1) % size;
+                const double frac = ds - static_cast<int> (ds);
+                const float delayed = static_cast<float> (buffer[(size_t) r1] * (1.0 - frac) + buffer[(size_t) r2] * frac);
+                w = (w + 1) % size;
+                same = got[(size_t) i] == in[(size_t) i] * (1.0f - 0.5f) + delayed * 0.5f;
+            }
+            expect (same, "TYPE Chorus renders bit for bit what CHORUS rendered before it had a TYPE");
+        }
+        {
+            // A TYPE switch under a sounding signal: no step larger than either type makes by itself.
+            auto step = [&] (const std::vector<float>& x, int from, int to)
+            {
+                double s = 0.0;
+                for (int i = juce::jmax (1, from); i < to; ++i) s = std::max (s, std::abs ((double) x[(size_t) i] - x[(size_t) i - 1]));
+                return s;
+            };
+            auto a = make (ChorusType::Chorus, 0, 2, 1.0), b = make (ChorusType::Ensemble, 0, 2, 1.0), sw = make (ChorusType::Chorus, 0, 2, 1.0);
+            const auto A = run (a), B = run (b);
+            std::vector<float> S ((size_t) n);
+            const int at = n / 2, fade = (int) (0.010 * sr);
+            for (int i = 0; i < n; ++i) { if (i == at) sw.type = ChorusType::Ensemble; S[(size_t) i] = sw.process (in[(size_t) i]); }
+            const double steady = std::max (step (A, 0, n), step (B, 0, n)), got = step (S, at - 2, at + fade + 2);
+            double after = 0.0;
+            for (int i = at + fade + 2; i < n; ++i) after = std::max (after, std::abs ((double) S[(size_t) i] - B[(size_t) i]));
+            expect (got <= steady + 0.6 / fade + 1.0e-6 && after < 1.0e-5,
+                    (juce::String ("TYPE switched under a signal: the largest step in the 10 ms after it (") + juce::String (got, 4) + ") is no larger than a type's own ("
+                     + juce::String (steady, 4) + "), and after the fade it is the Ensemble (" + juce::String (after, 8) + ")").toRawUTF8());
+        }
+        {
+            // A note starts: Ensemble on an empty line, Chorus on the buffer it had.
+            auto silentAfterStart = [&] (ChorusType type)
+            {
+                auto fx = make (type, 0, 2, 1.0);
+                for (int i = 0; i < 4800; ++i) fx.process (in[(size_t) i]);
+                fx.noteStart (0.25);
+                float peak = 0.0f;
+                for (int i = 0; i < 960; ++i) peak = std::max (peak, std::abs (fx.process (0.0f)));
+                return peak;
+            };
+            expect (silentAfterStart (ChorusType::Ensemble) == 0.0f && silentAfterStart (ChorusType::Chorus) > 0.01f,
+                    "a note start empties the Ensemble's line (a stolen voice does not replay the old note); the Chorus keeps its buffer, as before");
+        }
+        {
+            // One ensemble per layer: notes started seconds apart move together; layer B has its own type.
+            Rig r;
+            r.set (ID::outputMode, (float) (int) OutputMode::StereoPan);
+            r.set (ID::chorusOn, 1.0f); r.set (ID::chorusType, 1.0f); r.set (ID::chorusMix, 1.0f);
+            r.run (0.37);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 48, 0.8f) } });
+            r.run (1.31);
+            r.block ({ { 0, juce::MidiMessage::noteOn (1, 55, 0.8f) } });
+            r.run (0.73);
+            r.block ({ { 17, juce::MidiMessage::noteOn (1, 60, 0.8f) } });
+            r.run (0.2);
+            const auto ph = r.p->ensemblePhasesForTest (false);
+            double spread = 0.0;
+            for (double a : ph) for (double b : ph) { double d = std::abs (a - b); d = std::min (d, 1.0 - d); spread = std::max (spread, d); }
+            double side = 0.0, mid = 0.0;
+            for (int i = 0; i < r.buf.getNumSamples(); ++i)
+            {
+                side += std::abs (r.buf.getSample (0, i) - r.buf.getSample (1, i));
+                mid  += std::abs (r.buf.getSample (0, i) + r.buf.getSample (1, i));
+            }
+            expect (ph.size() == 3 && spread < 0.01 && side > 0.02 * mid,
+                    (juce::String ("three notes started 1.3 s and 0.7 s apart carry one ensemble phase (") + juce::String ((int) ph.size()) + " voices, spread " + juce::String (spread, 4)
+                     + " of a cycle), and in Stereo-Pan left differs from right").toRawUTF8());
+            const float typeB = r.p->getAPVTS().getRawParameterValue (juce::String (Modules::kLayerBPrefix) + ID::chorusType)->load();
+            r.set (ID::chorusType, 0.0f);
+            const float typeBAfter = r.p->getAPVTS().getRawParameterValue (juce::String (Modules::kLayerBPrefix) + ID::chorusType)->load();
+            r.set (ID::chorusType, 1.0f);
+            expect (typeB == 1.0f && typeBAfter == 1.0f, "CHORUS TYPE is the Ensemble by default, in A and in B, and A's switch leaves B's alone");
+
+            // The type travels in a preset as "Chorus": { "Type": "Ensemble" } and in the DAW state;
+            // a preset without the key is a Chorus.
+            auto rawOf = [] (SynthyProcessor& p, const juce::String& id) { return p.getAPVTS().getRawParameterValue (id)->load(); };
+            const auto tmp = juce::File::createTempFile (".jass");
+            r.set (ID::chorusMix, 0.37f);
+            PresetIO::saveToFile (r.p->getAPVTS(), tmp, "ensemble");
+            const auto json = juce::JSON::parse (tmp.loadFileAsString());
+            const auto typeText = json["LayerA"]["Chorus"]["Type"].toString();
+            juce::MemoryBlock state;
+            r.p->getStateInformation (state);
+            Rig back, daw;
+            PresetIO::loadPreset (back.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            daw.p->setStateInformation (state.getData(), (int) state.getSize());
+            expect (typeText == "Ensemble" && rawOf (*back.p, ID::chorusType) == 1.0f && std::abs (rawOf (*back.p, ID::chorusMix) - 0.37f) < 1.0e-6f
+                    && rawOf (*daw.p, ID::chorusType) == 1.0f,
+                    ("CHORUS TYPE round trip: the preset writes Chorus.Type = '" + typeText + "', loads it with MIX as stored, and the DAW state carries it").toRawUTF8());
+            if (auto* chorusObj = json["LayerA"]["Chorus"].getDynamicObject())
+                chorusObj->removeProperty ("Type");
+            tmp.replaceWithText (juce::JSON::toString (json));
+            PresetIO::loadPreset (back.p->getAPVTS(), tmp, PresetIO::LoadScope::Whole);
+            expect (rawOf (*back.p, ID::chorusType) == 0.0f, "a preset from before the key (a Chorus object without Type) loads as Chorus, though the default is the Ensemble");
+            {
+                // ... and writes it down: saved again, the file says Chorus.
+                PresetIO::saveToFile (back.p->getAPVTS(), tmp, "chorus");
+                const auto again = juce::JSON::parse (tmp.loadFileAsString());
+                // A DAW project from before the parameter: its state has no chorusType.
+                Rig old;
+                juce::MemoryBlock block;
+                old.p->getStateInformation (block);
+                auto xml = juce::AudioProcessor::getXmlFromBinary (block.getData(), (int) block.getSize());
+                int removed = 0;
+                if (xml != nullptr)
+                    for (const juce::String id : { juce::String (ID::chorusType), juce::String (Modules::kLayerBPrefix) + ID::chorusType })
+                        if (auto* el = xml->getChildByAttribute ("id", id)) { xml->removeChildElement (el, true); ++removed; }
+                juce::MemoryBlock stripped;
+                if (xml != nullptr) juce::AudioProcessor::copyXmlToBinary (*xml, stripped);
+                Rig host;
+                host.p->setStateInformation (stripped.getData(), (int) stripped.getSize());
+                expect (again["LayerA"]["Chorus"]["Type"].toString() == "Chorus" && removed == 2
+                        && rawOf (*host.p, ID::chorusType) == 0.0f && rawOf (*host.p, juce::String (Modules::kLayerBPrefix) + ID::chorusType) == 0.0f,
+                        "a Chorus is written as Type = 'Chorus'; a DAW project from before the parameter loads as Chorus in both layers");
+            }
+            tmp.deleteFile();
+        }
+    }
+
     void combChecks()
     {
         using namespace Parameters;
@@ -9942,6 +12320,7 @@ namespace
         r.run (0.3);
         r.set (ID::percLength, 16.0f); r.set (ID::percSync, (float) SyncDivision::kSixteenth);
         r.set (ID::percOn, 1.0f);
+        r.set (ID::percKit, 1.0f);   // a kit: with '(no kit)' the clock stands (12.8 - this check ran on the store's first set before)
         // Over `seconds`: the figure's downbeats, and how many of them the drums share.
         auto downbeats = [&r] (double seconds, int& count, int& together)
         {
@@ -10213,6 +12592,17 @@ namespace
             setParam (*viaPreset.p, ID::percLane, 5.0f);
             expect (! viaPreset.p->isPresetModified(), "selecting a lane does not mark the preset modified");
             expect (! viaPreset.p->getAPVTS().getParameter (ID::percLane)->isAutomatable(), "LANE is not automatable");
+            {
+                // 12.8: the set selectors are session-local indices - no DAW lane; their range is the store's.
+                auto& ap = viaPreset.p->getAPVTS();
+                auto* setA = ap.getParameter (ID::samplerSet); auto* setB = ap.getParameter (juce::String (Modules::kLayerBPrefix) + ID::samplerSet);
+                auto* kit  = ap.getParameter (ID::percKit);
+                expect (setA != nullptr && setB != nullptr && kit != nullptr
+                        && ! setA->isAutomatable() && ! setB->isAutomatable() && ! kit->isAutomatable()
+                        && juce::roundToInt (setA->convertFrom0to1 (1.0f)) == SampleBankStore::MaxSets - 1
+                        && juce::roundToInt (kit->convertFrom0to1 (1.0f)) == SampleBankStore::MaxSets && SampleBankStore::MaxSets == 128,
+                        "SAMPLER SET (A and B) and PERC KIT are not automatable; SET reaches entry 128, KIT kit 128 (the store's size)");
+            }
             juce::MemoryBlock mb;
             src.p->getStateInformation (mb);
             Rig viaState;
@@ -14441,6 +16831,7 @@ int main (int argc, char* argv[])
         moduleSpecChecks();
         syncChecks();
         combChecks();
+        ensembleChecks();
         filterChecks();
         waveViewChecks();
         controllerChecks();
@@ -14464,7 +16855,14 @@ int main (int argc, char* argv[])
         editorScrollChecks();
         editorFoldChecks();
         editorScaleChecks();
+        searchListChecks();
+        missingSetChecks();
+        sustainLoopChecks();
         moduleRuleChecks();   // last: it may add sets and a bank to the session's stores
+        libraryGroupChecks(); // after it: adds grouped sets
+        vocoderTakeChecks();  // adds takes
+        vocoderBankChecks();  // 21.19 step B (puts a word into the store)
+        samplerLevelChecks(); // 12.14 (puts two tones into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;
             expect (doorGuard.asked.isEmpty(), (juce::String ("no file dialog or box was asked for outside a check that answers it (") + doorGuard.asked.joinIntoString (", ") + ")").toRawUTF8());
@@ -14485,7 +16883,7 @@ int main (int argc, char* argv[])
     if (argc < 3)
     {
         std::cerr << "usage: JASS_Render <preset.jass> <out.wav> [seconds] [--b preset] [--split note] "
-                     "[--solo a|b] [--roundtrip] [--save file]" << std::endl;
+                     "[--solo a|b] [--roundtrip] [--save file] [--note n | --notes file]" << std::endl;
         return 2;
     }
     juce::ScopedJuceInitialiser_GUI juce;
@@ -14502,6 +16900,40 @@ int main (int argc, char* argv[])
         else if (a == "--roundtrip")        opt.roundtrip = true;
         else if (a == "--over-init")        opt.overInit  = true;
         else if (a == "--note"  && hasNext) opt.note   = juce::String (argv[++i]).getIntValue();
+        else if (a == "--notes" && hasNext) opt.notes  = cwd.getChildFile (juce::String::fromUTF8 (argv[++i]));
+        else if (a == "--check-set" && hasNext)   // does this folder / .sfz load as a SAMPLER set, and if not, why
+        {
+            juce::String err;
+            const auto src = cwd.getChildFile (juce::String::fromUTF8 (argv[++i]));
+            const int idx = src.isDirectory() ? PresetIO::loadSampleSetFolder (src, &err)
+                                              : SampleBankStore::instance().loadSfz (src, &err);
+            std::cout << src.getFileName() << (idx >= 0 ? ": loads" : ": REJECTED - " + err) << std::endl;
+            // 12.9: what the set brings and what of the file is NOT played - one line per effect.
+            if (const auto* s = SampleBankStore::instance().getSet (idx))
+            {
+                int looped = 0, faded = 0;
+                for (int k = 0; k < 128; ++k)
+                    if (const auto* z = s->zoneFor (k, 100))
+                        if (k >= z->loKey && k <= z->hiKey) { looped += z->hasLoop() ? 1 : 0; faded += z->attackSeconds > 0.0f ? 1 : 0; }
+                std::cout << "  " << s->getNumZones() << " zones, " << juce::String (s->totalBytes() / (1024.0 * 1024.0), 1) << " MiB; "
+                          << looped << " keys hold (sustain loop), " << faded << " keys fade in" << std::endl;
+            }
+            auto sfz = src;
+            if (src.isDirectory())
+            {
+                auto sfzs = src.findChildFiles (juce::File::findFiles, false, "*.sfz");
+                sfzs.sort();
+                sfz = sfzs.isEmpty() ? juce::File() : sfzs.getReference (0);
+            }
+            if (sfz.existsAsFile())
+            {
+                SampleMapping::SfzReport report;
+                SampleMapping::entriesFromSfz (sfz, &report);
+                for (const auto& l : report.lines())
+                    std::cout << "  not played: " << l << std::endl;
+            }
+            return idx >= 0 ? 0 : 1;
+        }
         else if (a == "--info")
         {
             juce::PluginHostType::jucePlugInClientCurrentWrapperType = juce::AudioProcessor::wrapperType_Undefined;

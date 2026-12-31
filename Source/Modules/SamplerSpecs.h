@@ -1,5 +1,6 @@
 #pragma once
 #include "ModuleSpec.h"
+#include "../DSP/SampleBank.h"   // SampleBankStore::MaxSets: the selector's range is the store's
 
 // SAMPLER (Story 12.1) — recordings as a sound source. Params only; the rack body is hand-built
 // in the editor (dynamic SET combo + LOAD file action, like WAVETABLE). The SET index references
@@ -21,12 +22,12 @@ namespace Modules
             // SET = index into the session store (dynamic combo in the editor; not shown from spec).
             // Default 2 = "CH_01" in the shipped alphabetical catalog (user pick, 2026-07-30) —
             // keep in step with Samples/ if the catalog changes below index 2.
-            { "samplerSet",   "Set",     "",      ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 31.0f, 1.0f), 2.0f, {}, {}, LFOTarget::Off, false, false },
+            { "samplerSet",   "Set",     "",      ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, (float) (SampleBankStore::MaxSets - 1), 1.0f), 2.0f, {}, {}, LFOTarget::Off, false, false },   // 12.8: the range is the store's
             { "samplerRoot",  "Root",    "ROOT",  ParamSpec::Kind::Int,   juce::NormalisableRange<float> (24.0f, 96.0f, 1.0f), 60.0f },
             { "samplerStart", "Start",   "START", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 0.0f },
             { "samplerEnd",   "End",     "END",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), 1.0f },
-            { "samplerMode",  "Mode",    "MODE",  ParamSpec::Kind::Choice, {}, 1.0f, { "One-Shot", "Loop", "Reverse", "Rev-Loop" } },   // default Loop (user pick)
-            { "samplerLevel", "Amp",     "AMP",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f, {}, {}, LFOTarget::SamplerLevel },   // renamed from Level/LEVEL (generator standard); APVTS id stays samplerLevel
+            { "samplerMode",  "Mode",    "MODE",  ParamSpec::Kind::Choice, {}, 1.0f, { "One-Shot", "Loop", "Reverse", "Rev-Loop", "Sustain" } },   // default Loop (user pick)
+            { "samplerLevel", "Amp",     "AMP",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 2.0f, 0.01f), 0.5f, {}, {}, LFOTarget::SamplerLevel },   // renamed from Level/LEVEL (generator standard); APVTS id stays samplerLevel
             { "samplerPan",   "Pan",     "PAN",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f, {}, {}, LFOTarget::SamplerPan },
             // Playback-speed multiplier on top of the key transposition (tape-style: pitch moves
             // with it). Log-skewed so 1.0 sits centred. Append-only (added after first build).
@@ -43,6 +44,11 @@ namespace Modules
             { "samplerRelease", "Release", "REL", ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 8.0f, 0.01f, 0.5f), 0.0f },
         };
         m.params[6].legacyPersistKey = "Level";   // pre-2026-08 presets store Sampler.Level; still read
+        // 12.8: SET is a session-local index into the store - which set sits at a number depends on
+        // the Samples folder that day, so a DAW lane on it never meant a set. No automation
+        // (maintainer 2026-12-29); the value still travels in the state, the NAME beside it.
+        for (auto& sp : m.params)
+            if (sp.id == "samplerSet") sp.automatable = false;
         m.bodyOrder = { "samplerMode", "samplerStretch", "samplerRoot", "samplerStart", "samplerEnd", "samplerSpeed",
                         "samplerRelease", "samplerLevel", "samplerPan" };   // SET, LOAD, FOLDER stand in front (the editor adds them)
         m.bind = &bindSampler;

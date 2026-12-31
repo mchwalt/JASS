@@ -44,6 +44,110 @@ void PatchEngine::prepare (double sampleRate, int samplesPerBlock)
     glideRebuiltScratch.ensureSize (2048);   // RT: no per-block MidiBuffer growth
 
     for (auto& l : uiLfos) l.setSampleRate (sampleRate);
+    vocoder.prepare (sampleRate, samplesPerBlock);   // 21.19
+    vocoderRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+}
+
+// VOCODER (21.19): one block of the layer's word. It speaks from its start when a key arrives
+// while no key of the layer is held (release tails do not count - the SAMPLER clock's rule), at
+// that key's sample; further keys join it mid-word. Off, MIX at 0, no set, or nothing that
+// sounds: no analysis, and the voices pass their sound on untouched.
+void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
+{
+    const bool on = *p.vocoderOn > 0.5f && *p.vocoderMix > 0.0f;
+    const SampleSet* word = ! on ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
+    const SampleZone* zone = word != nullptr ? word->zoneFor (60) : nullptr;
+
+    // Which keys are held: a list of the clock's own, kept from the notes as they pass (key down,
+    // or up and held by the pedal) - also while VOCODER is off, so it is right when it comes on.
+    // The voices correct it as each block starts: what they hold is on the list, and when none of
+    // them holds anything the list is empty (a panic, a preset, a note-off that never came). A
+    // key whose voice was stolen stays on it - the key is still down. The HOLD drone's key is
+    // down for good and holds nothing open; a lane's note keeps its lane 'running'.
+    auto channelOf = [] (const SynthVoice& v)
+    {
+        for (int ch = 1; ch <= 16; ++ch) if (v.isPlayingChannel (ch)) return ch;
+        return 0;
+    };
+    auto isLane = [this] (int ch) { return ch >= 1 && ch <= 16 && ((vocoderPatternMask >> ch) & 1u) != 0; };
+    int sounding = 0, voicesHeld = 0;
+    bool laneSounds = false;
+    for (auto* v : voiceRoster)
+        if (v->isVoiceActive())
+        {
+            ++sounding;
+            if (! (v->isKeyDown() || v->isSustainPedalDown())) continue;
+            const int ch = channelOf (*v), note = v->getCurrentlyPlayingNote();
+            if (ch == 0 || note < 0 || note > 127) continue;
+            if (ch != vocoderDroneChannel) ++voicesHeld;
+            if (isLane (ch)) laneSounds = true;
+        }
+    if (voicesHeld == 0)
+        for (auto& c : vocoderKeys) { c.down.reset(); c.pedalled.reset(); }
+    else
+        for (auto* v : voiceRoster)
+            if (v->isVoiceActive() && (v->isKeyDown() || v->isSustainPedalDown()))
+            {
+                const int ch = channelOf (*v), note = v->getCurrentlyPlayingNote();
+                if (ch == 0 || note < 0 || note > 127) continue;
+                auto& c = vocoderKeys[(size_t) ch];
+                if (v->isKeyDown()) c.down.set ((size_t) note);
+                else                c.pedalled.set ((size_t) note);
+                if (v->isSustainPedalDown()) c.pedal = true;
+            }
+    auto heldKeys = [this]
+    {
+        int n = 0;
+        for (int ch = 1; ch <= 16; ++ch)
+            if (ch != vocoderDroneChannel)
+                n += (int) (vocoderKeys[(size_t) ch].down | vocoderKeys[(size_t) ch].pedalled).count();
+        return n;
+    };
+    if (laneSounds) vocoderLaneQuiet = 0.0;
+    // ... and from there through the block's events, in order: a key that arrives while none is
+    // held starts the word at its sample. A lane (ARP, STEP SEQ) plays with gaps between its
+    // notes - only a note after kLaneGapSeconds of quiet is its first.
+    constexpr double kLaneGapSeconds = 1.0;
+    // A word that has ended starts with ANY key, held ones or not: a key that makes no sound is
+    // a key that hangs (maintainer at the instrument, 2026-12-30). 'Ended' includes the block it
+    // ends in: a key behind the end is a key after it.
+    const int endsAt = zone != nullptr ? vocoder.samplesToEnd (zone, *p.vocoderLoop > 0.5f, (double) *p.vocoderSpeed) : 0;
+    int restartAt = -1, noteOns = 0;
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        const int ch = m.getChannel();
+        if (ch < 1 || ch > 16) continue;
+        auto& c = vocoderKeys[(size_t) ch];
+        const bool lane = isLane (ch);
+        if (m.isNoteOn())
+        {
+            ++noteOns;
+            const double quiet = vocoderLaneQuiet + (double) meta.samplePosition / vocoderRate;
+            const bool over = restartAt < 0 && meta.samplePosition >= endsAt;
+            if (over || (heldKeys() == 0 && (! lane || quiet >= kLaneGapSeconds)))
+                restartAt = meta.samplePosition;
+            c.down.set ((size_t) m.getNoteNumber());
+            c.pedalled.reset ((size_t) m.getNoteNumber());
+            if (lane) { vocoderLaneQuiet = -(double) numSamples / vocoderRate; laneSounds = true; }   // 0 after this block
+        }
+        else if (m.isNoteOff())
+        {   // a note-off for a key that is not down takes nothing away
+            const auto n = (size_t) m.getNoteNumber();
+            if (c.down.test (n)) { c.down.reset (n); if (c.pedal) c.pedalled.set (n); }
+        }
+        else if (m.isSustainPedalOn())  c.pedal = true;
+        else if (m.isSustainPedalOff()) { c.pedal = false; c.pedalled.reset(); }
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) { c.down.reset(); c.pedalled.reset(); }
+    }
+    vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // runs on while VOCODER is off, too
+    if (zone == nullptr || (sounding == 0 && noteOns == 0))
+    {
+        vocoder.idle();
+        return;
+    }
+    vocoder.process (zone, (int) *p.vocoderBands, *p.vocoderSmooth, *p.vocoderLoop > 0.5f, numSamples,
+                     restartAt, juce::jlimit (1, (int) voiceRoster.size(), sounding + noteOns), (double) *p.vocoderSpeed);
 }
 
 void PatchEngine::beginBlock (const BlockContext& ctx)
@@ -68,8 +172,7 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
     // through the START..END region. Loop-mode notes START at this phase (SamplePlayer::trigger),
     // so simultaneous/late notes stay in step instead of each restarting the loop at START.
     {
-        const auto* set = SampleBankStore::instance().getSet(
-            static_cast<int>(*p.samplerSet));
+        const auto* set = p.samplerSource();
         const bool on = *p.samplerOn > 0.5f;
         // 12.2 (user request, tightened 2026-08-04): the clock runs only while at least one KEY
         // is held (sustain pedal counts) — release TAILS no longer hold the round open, so the
@@ -85,7 +188,12 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
         // (12.1 unchanged); for a mapped set it anchors the round on the centre zone (its own
         // root, since the ROOT knob is inert for mapped sets).
         const auto* zone = (set != nullptr) ? set->zoneFor(60) : nullptr;
-        if (zone != nullptr && on && anyVoiceSounding && zone->getLength() > 4)
+        // The round's length at SPEED 1, for STRETCH + Loop notes on OTHER recordings of the set
+        // (SamplePlayer::setLoopSyncPhase). Known whether or not a key is held.
+        samplerRoundSeconds = (zone != nullptr && zone->getLength() > 4 && zone->fileSampleRate > 0.0)
+                                  ? (double) (zone->getLength() - 1) / zone->fileSampleRate : 0.0;
+        samplerClockRuns = zone != nullptr && on && anyVoiceSounding && zone->getLength() > 4;
+        if (samplerClockRuns)
         {
             const double root  = set->isMapped() ? (double) zone->rootKey
                                                  : (double) *p.samplerRoot;
@@ -108,6 +216,11 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
         else
             samplerMasterFrac = 0.0;   // off/empty/silent: clock parks at START
     }
+
+    // 21.18: the ensemble's clock runs always, at the RATE knob (a voice's own RATE modulation
+    // lets that voice drift - the price of a per-voice chain).
+    ensemblePhase += (double) ctx.numSamples * (double) *p.chorusRate * ChorusEffect::kEnsembleRate / ctx.sampleRate;
+    ensemblePhase -= std::floor(ensemblePhase);
 
     blockChaosX = ctx.chaosX;
     blockChaosY = ctx.chaosY;
@@ -161,6 +274,7 @@ void PatchEngine::pushToVoice (SynthVoice& v)
                              voice->getLFOs(), voice->getNoise(),
                              voice->getKarplus(), voice->getWavetable(),
                              voice->getSampler(), samplerMasterFrac,   // Story 12.1 (+ loop clock)
+                             samplerRoundSeconds, samplerClockRuns,
                              voice->getGrain(),                         // Story 17.1
                              voice->getMixMode(),
                              voice->getSubOsc(), voice->getSubOctaveRef(),

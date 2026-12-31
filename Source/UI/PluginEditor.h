@@ -9,6 +9,8 @@
 #include "../Modules/KeyboardPort.h"
 #include "../Modules/StepSeqPort.h"
 #include "../Modules/PercPort.h"
+#include "../Modules/VocoderPort.h"
+#include "../Audio/TakeService.h"
 #include "../Audio/PresetIO.h"           // PresetIO::LoadScope (loadPresetFile)
 #include <optional>
 #include "Dialogs.h"                  // 9.6: the one door for file dialogs and boxes
@@ -394,12 +396,26 @@ public:
     // JASS_Render --selftest only: the editor's rack, to show a module or change the layer view as
     // the player's MODULES panel and LAYERS buttons do.
     rack::Rack* rackForTest() noexcept { return rackBody.get(); }
+    Takes::Service& takesForTest() noexcept { return takeService; }
+    // Story 7.10: the MODULES panel, built off screen and played - `text` typed into it, the
+    // checkbox of the module titled `title` clicked, its row dragged, Esc pressed.
+    struct ModulesFilterProbe
+    {
+        int allRows = 0, afterEsc = 0;
+        juce::StringArray narrowed;       // the rows shown with the text typed (zone headers as "[ZONE]")
+        bool toggled = false;             // the click on the checkbox changed the module's visibility
+        bool orderKeptWhileFiltered = false, dragMovesWhenEmpty = false;
+    };
+    ModulesFilterProbe modulesFilterForTest (const juce::String& text, const juce::String& title);
     // A double-click on MODULES hides every module that is switched off; the panel must not open
     // for it (maintainer 2026-12-28). So a click waits kModulesDoubleClickMs for a second one:
     // none comes - the panel opens; one comes - the rack is tidied and no panel is seen.
     static constexpr int kModulesDoubleClickMs = 300;
     void hideInactiveModules() { if (rackBody) rackBody->hideInactiveModules(); }
     bool modulesPanelOpenForTest() const noexcept { return modulesCallout != nullptr; }
+    // Opens MODULES as a click does and sends `text` as key presses to its WINDOW - the way a
+    // typed key travels, not straight into the panel. Returns the filter line; closes the panel.
+    juce::String modulesTypedThroughWindowForTest (const juce::String& text);
     // Story 7.7: the rack's clip, and the display the editor fits itself to - set BEFORE an editor is
     // built (an empty area gives the machine's displays back). The budget lines of the MODULES panel
     // as text ("first\nsecond"), from numbers.
@@ -614,6 +630,8 @@ private:
     Modules::KeyboardPort keyboardPort;
     Modules::StepSeqPort stepSeqPort;         // ...and STEP SEQ's and PERC's, each with the module's view state
     Modules::PercPort percPort;
+    Modules::VocoderPort vocoderPort;         // 21.19: VOCODER's recorder ...
+    Takes::Service takeService;               // ... which is this (the microphone is open only while a take runs)
     juce::OwnedArray<juce::Component> rackOwned;   // owns the rack's Display components (ADSR curve, scope, spectrum)
     std::unique_ptr<RackScroller> rackScroller;    // 7.7: the rack's clip; declared before the rack, so it outlives it
     std::unique_ptr<rack::Rack> rackBody;

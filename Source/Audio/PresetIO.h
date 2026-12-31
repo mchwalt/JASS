@@ -416,15 +416,28 @@ namespace PresetIO
     // into %AppData%\JASS\Samples. Same idempotent pattern as seedWavetables below.
     // "<Folder>__<File>" names (Story 12.2 example sets) seed into a SUBFOLDER — binary-data
     // resources are flat, so the multisample folder structure is encoded in the filename.
+    // Story 12.12: each shipped file is written ONCE per installation (Settings.json
+    // 'SamplesSeeded' remembers which) and then left alone - a player who moves the shipped Organ
+    // into a group, or deletes it, does not find it back in the root at the next start.
     inline void seedSamples()
     {
         auto dir = samplesFolder();
+        juce::StringArray seeded;
+        seeded.addTokens (getSetting ("SamplesSeeded"), "|", "");
+        const int before = seeded.size();
+        // An installation from before 12.12 has its shipped sets already - perhaps sorted into
+        // groups since, perhaps deleted. Nothing is written there: every file counts as seeded.
+        const bool olderInstallation = ! hasSetting ("SamplesSeeded")
+                                    && dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0;
         for (int i = 0; i < Samples::namedResourceListSize; ++i)
         {
             int size = 0;
             const char* data = Samples::getNamedResource(Samples::namedResourceList[i], size);
             if (data == nullptr || size <= 0) continue;
             juce::String name = Samples::getNamedResourceOriginalFilename(Samples::namedResourceList[i]);
+            if (seeded.contains (name)) continue;
+            seeded.add (name);
+            if (olderInstallation) continue;
             auto target = dir;
             if (name.contains("__"))
             {
@@ -436,6 +449,8 @@ namespace PresetIO
             if (! file.existsAsFile())
                 file.replaceWithData(data, (size_t) size);
         }
+        if (seeded.size() != before)
+            setSetting ("SamplesSeeded", seeded.joinIntoString ("|"));
     }
 
     // Load a subfolder of the Samples folder as ONE mapped set (Story 12.2): a contained .sfz
@@ -452,23 +467,237 @@ namespace PresetIO
         return SampleBankStore::instance().loadFolder(dir, error, shouldAbort);
     }
 
+    // ── Story 12.12: the library has groups ─────────────────────────────────────────────────
+    // What the Samples folder holds, read from the directory listing alone - nothing is decoded,
+    // so a set that fails to load is still a set. The rule, for a folder:
+    //   1. an .sfz directly inside            -> ONE set (the first .sfz A to Z; subfolders unread)
+    //   2. else its audio is a multisample by name (SampleMapping::isMultisampleListing) -> ONE set
+    //   3. else it is a GROUP: every audio file in it is a single sample of the group, every
+    //      subfolder that is a set by 1 or 2 a set of the group. One level - no group in a group.
+    // The root is the group without a name. A set is found by its NAME wherever it lies; a name
+    // that comes twice gets an appendix, 'Horns (2)' (maintainer 2026-12-29), in this fixed order:
+    // root files, root sets, then the groups A to Z, in each files before sets. The appendix is a
+    // POSITION, not an identity: moving or deleting the first 'Horns' renumbers the other.
+    struct LibraryEntry
+    {
+        enum class Kind { Single, Folder, Sfz };
+        Kind kind = Kind::Single;
+        juce::File source;       // the audio file, the folder, or the .sfz
+        juce::String ownName;    // as on disk: the file's stem, the folder's name, the .sfz's stem
+        juce::String name;       // as the library has it - ownName, or 'ownName (2)'
+        juce::String group;      // '' = the root
+    };
+
+    // Rule 1 / 2 for one folder. `entry` gets kind, source and ownName.
+    inline bool readSetFolder (const juce::File& dir, LibraryEntry& entry)
+    {
+        auto sfzs = dir.findChildFiles (juce::File::findFiles, false, "*.sfz");
+        if (! sfzs.isEmpty())
+        {
+            sfzs.sort();
+            entry.kind = LibraryEntry::Kind::Sfz;
+            entry.source = sfzs.getReference (0);
+            entry.ownName = entry.source.getFileNameWithoutExtension();
+            return true;
+        }
+        if (! SampleMapping::isMultisampleListing (dir.findChildFiles (juce::File::findFiles, false, SampleMapping::kAudioWildcard)))
+            return false;
+        entry.kind = LibraryEntry::Kind::Folder;
+        entry.source = dir;
+        entry.ownName = dir.getFileName();
+        return true;
+    }
+
+    // The whole library under `root`, in the naming order. `notes`: what a player should know
+    // (a name that comes twice, a folder that is read as nothing), one line each.
+    inline std::vector<LibraryEntry> listLibrary (const juce::File& root, juce::StringArray* notes = nullptr)
+    {
+        std::vector<LibraryEntry> all;
+        auto say = [notes] (const juce::String& line) { if (notes != nullptr) notes->add (line); };
+        auto singles = [&all] (const juce::File& dir, const juce::String& group)
+        {
+            auto files = dir.findChildFiles (juce::File::findFiles, false, SampleMapping::kAudioWildcard);
+            files.sort();
+            for (const auto& f : files)
+                all.push_back ({ LibraryEntry::Kind::Single, f, f.getFileNameWithoutExtension(), {}, group });
+            return files.size();
+        };
+        singles (root, {});
+        auto dirs = root.findChildFiles (juce::File::findDirectories, false);
+        dirs.sort();
+        juce::Array<juce::File> groups;
+        for (const auto& d : dirs)
+        {
+            LibraryEntry e;
+            if (readSetFolder (d, e)) all.push_back (e);
+            else                      groups.add (d);
+        }
+        for (const auto& g : groups)
+        {
+            const auto name = g.getFileName();
+            int found = singles (g, name);
+            auto subs = g.findChildFiles (juce::File::findDirectories, false);
+            subs.sort();
+            for (const auto& d : subs)
+            {
+                LibraryEntry e;
+                e.group = name;
+                if (readSetFolder (d, e)) { all.push_back (e); ++found; }
+                else say ("'" + name + "/" + d.getFileName() + "' is not read - a folder inside a group has to be one instrument (an .sfz, or note-named files)");
+            }
+            if (found == 0)
+                say ("'" + name + "' holds nothing to play");
+        }
+
+        // Names: a name on disk is taken as it is, first come first; a later one of the same name
+        // gets the lowest appendix that no name on disk and no earlier appendix carries.
+        juce::StringArray onDisk, used;
+        for (const auto& e : all) onDisk.add (e.ownName);
+        for (auto& e : all)
+        {
+            e.name = e.ownName;
+            for (int n = 2; used.contains (e.name, true); ++n)
+            {
+                const auto candidate = e.ownName + " (" + juce::String (n) + ")";
+                if (! onDisk.contains (candidate, true) && ! used.contains (candidate, true))
+                    e.name = candidate;
+            }
+            used.add (e.name);
+            if (e.name != e.ownName)
+                say ("'" + e.ownName + "' comes more than once - " + e.source.getRelativePathFrom (root).replaceCharacter ('\\', '/')
+                     + " is listed as '" + e.name + "'");
+        }
+        return all;
+    }
+
+    inline int loadLibraryEntry (const LibraryEntry& e, juce::String* error = nullptr,
+                                 const std::function<bool()>& shouldAbort = {})
+    {
+        auto& store = SampleBankStore::instance();
+        const SampleBankStore::Place place { e.name, e.group };
+        switch (e.kind)
+        {
+            case LibraryEntry::Kind::Single: return store.loadFile (e.source, error, place);
+            case LibraryEntry::Kind::Sfz:    return store.loadSfz (e.source, error, shouldAbort, place);
+            case LibraryEntry::Kind::Folder: break;
+        }
+        return store.loadFolder (e.source, error, shouldAbort, place);
+    }
+
+    // The ONE look-up of a set by name in the installed library (both restore paths use it): the
+    // same listing the scan reads, so a set in a group and a 'Horns (2)' are found before the
+    // scan has reached them.
+    inline bool locateSet (const juce::String& name, LibraryEntry& found, const juce::File& root = samplesFolder())
+    {
+        for (const auto& e : listLibrary (root))
+            if (e.name.equalsIgnoreCase (name)) { found = e; return true; }
+        return false;
+    }
+
     // Import a user-chosen SAMPLER source (Story 12.2): copies it into %AppData%\JASS\Samples
     // first (preset portability — presets reference sets by NAME), then loads it. Handles all
     // three source kinds; returns the set index or -1. Copy failures fall back to loading in
     // place (exotic paths still play, they just won't survive into other sessions' presets).
     //   · audio file       → Samples\<name>.<ext>            (12.1 behaviour, unchanged)
     //   · folder           → Samples\<folder>\ (audio + any .sfz, flat)
-    //   · .sfz             → Samples\<sfzname>\ (the .sfz + its referenced samples)
+    //   · .sfz             → Samples\<sfzname>\ (the .sfz + its referenced samples; a file that is
+    //                        not self-contained is written resolved - copySfzResolved, 12.9)
     // Copy an .sfz plus its referenced samples into `dest`, preserving the sfz's relative
     // paths. Paths escaping the sfz's tree (`..`, absolute, other drive) are skipped — that set
     // still plays from RAM this session, it just won't survive into future sessions.
+    // Story 12.9: an .sfz that is NOT self-contained - it includes other files, or its samples
+    // lie outside its own folder, which is how every big library is laid out - cannot be copied
+    // as it is: the copy would point at nothing. It is written RESOLVED instead: one region per
+    // mapped key with exactly the opcodes JASS reads, its samples beside it under samples/. The
+    // original's leading comment lines (the library's credit and licence) travel along.
+    inline bool sfzNeedsResolving(const juce::File& sfz, const std::vector<SampleMapping::Entry>& entries,
+                                  const SampleMapping::SfzReport& report)
+    {
+        if (report.usedInclude)
+            return true;
+        for (const auto& e : entries)
+        {
+            const auto rel = e.file.getRelativePathFrom(sfz.getParentDirectory());
+            if (rel.startsWith("..") || juce::File::isAbsolutePath(rel))
+                return true;
+        }
+        return false;
+    }
+
+    inline void copySfzResolved(const juce::File& sfz, const std::vector<SampleMapping::Entry>& entries,
+                                const juce::File& dest)
+    {
+        auto destSfz = dest.getChildFile(sfz.getFileName());
+        if (destSfz.existsAsFile())
+            return;   // installed before: the library keeps what it has
+        dest.createDirectory();
+        using E = SampleMapping::Entry;
+        juce::String text;
+        {
+            juce::StringArray head;
+            head.addLines(sfz.loadFileAsString());
+            for (const auto& l : head)
+            {
+                if (! l.trim().startsWith("//") && l.trim().isNotEmpty())
+                    break;
+                text << l << "\n";
+            }
+        }
+        text << "// Written by JASS from \"" << sfz.getFileName() << "\": includes and macros resolved, the opcodes JASS plays.\n\n";
+        std::map<juce::String, juce::String> placed;   // source path -> path below dest
+        juce::StringArray taken;
+        for (const auto& e : entries)
+        {
+            auto& rel = placed[e.file.getFullPathName()];
+            if (rel.isEmpty())
+            {
+                juce::String name = e.file.getFileName();
+                for (int n = 2; taken.contains(name, true); ++n)   // two folders, one file name
+                    name = e.file.getFileNameWithoutExtension() + " " + juce::String(n) + e.file.getFileExtension();
+                taken.add(name);
+                rel = "samples/" + name;
+                auto d = dest.getChildFile(rel);
+                d.getParentDirectory().createDirectory();
+                if (! d.existsAsFile())
+                    e.file.copyFileTo(d);
+            }
+            text << "<region> sample=" << rel
+                 << " lokey=" << e.loKey << " hikey=" << e.hiKey << " pitch_keycenter=" << e.rootKey
+                 << " lovel=" << e.loVel << " hivel=" << e.hiVel
+                 << " amp_veltrack=" << juce::String(e.veltrack, 1);
+            if (e.volumeDb != 0.0f)        text << " volume=" << juce::String(e.volumeDb, 2);
+            if (e.groupVolumeDb != 0.0f)   text << " group_volume=" << juce::String(e.groupVolumeDb, 2);
+            if (e.tuneCents != 0)          text << " tune=" << e.tuneCents;
+            if (e.transpose != 0)          text << " transpose=" << e.transpose;
+            if (e.offsetFrames > 0)        text << " offset=" << e.offsetFrames;
+            if (e.releaseSeconds > 0.0f)   text << " ampeg_release=" << juce::String(e.releaseSeconds, 3);
+            if (e.attackSeconds > 0.0f)    text << " ampeg_attack=" << juce::String(e.attackSeconds, 3);
+            if (e.velAttackSeconds != 0.0f) text << " ampeg_vel2attack=" << juce::String(e.velAttackSeconds, 3);
+            if (e.group != 0)              text << " group=" << e.group;
+            if (e.offBy != 0)              text << " off_by=" << e.offBy;
+            if (e.loopMode != E::LoopUnset)
+                text << " loop_mode=" << (e.loopMode == E::LoopOn ? "loop_continuous" : e.loopMode == E::LoopOneShot ? "one_shot" : "no_loop");
+            if (e.loopStart >= 0)          text << " loop_start=" << e.loopStart;
+            if (e.loopEnd >= 0)            text << " loop_end=" << e.loopEnd;
+            text << "\n";
+        }
+        destSfz.replaceWithText(text, false, false, "\n");
+    }
+
     inline void copySfzPortable(const juce::File& sfz, const juce::File& dest)
     {
+        SampleMapping::SfzReport report;
+        const auto entries = SampleMapping::entriesFromSfz(sfz, &report);
+        if (sfzNeedsResolving(sfz, entries, report))
+        {
+            copySfzResolved(sfz, entries, dest);
+            return;
+        }
         dest.createDirectory();
         auto destSfz = dest.getChildFile(sfz.getFileName());
         if (! destSfz.existsAsFile())
             sfz.copyFileTo(destSfz);
-        for (const auto& e : SampleMapping::entriesFromSfz(sfz))
+        for (const auto& e : entries)
         {
             auto rel = e.file.getRelativePathFrom(sfz.getParentDirectory());
             if (rel.startsWith("..") || juce::File::isAbsolutePath(rel)) continue;
@@ -487,6 +716,20 @@ namespace PresetIO
         // purely so future sessions can re-resolve the set by name, so a REJECTED source must
         // not leave a dead copy behind (it would silently fail at every preload from then on).
         // Copy failures are non-fatal: the set still plays this session.
+        // 12.12: a source INSIDE the library is loaded where it lies - copying it would put a
+        // second set of its name into the root. A group folder is not an instrument.
+        if (src.isAChildOf (samplesFolder()))
+        {
+            const auto listing = listLibrary (samplesFolder());
+            for (const auto& e : listing)
+                if (e.source == src || (e.kind == LibraryEntry::Kind::Sfz && e.source.getParentDirectory() == src))
+                    return loadLibraryEntry (e, error);
+            if (src.isDirectory() && src.getParentDirectory() == samplesFolder())
+            {
+                if (error) *error = "this is a group of the sample library - choose ONE instrument in it";
+                return -1;
+            }
+        }
         if (src.isDirectory())
         {
             if (src == samplesFolder())
@@ -589,13 +832,33 @@ namespace PresetIO
         juce::String pendingSamplerSetName;
         juce::String pendingPercKitName;      // the same guard for PERC's kit (Story 16.1)
         juce::String pendingBSamplerSetName;  // ...and for layer B's SAMPLER (AD-16, Story 21.5)
-        // The pending name that belongs to a set selector (samplerSet, bsamplerSet, percKit).
+        juce::String pendingVocoderSetName, pendingBVocoderSetName;   // ...and VOCODER's word, per layer (21.19)
+        // The pending name that belongs to a set selector (samplerSet, bsamplerSet, percKit,
+        // vocoderSet, bvocoderSet).
         juce::String& pendingFor (const juce::String& paramId)
         {
             if (paramId == Parameters::ID::percKit) return pendingPercKitName;
+            if (paramId == Parameters::ID::vocoderSet) return pendingVocoderSetName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::vocoderSet) return pendingBVocoderSetName;
             if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return pendingBSamplerSetName;
             return pendingSamplerSetName;
         }
+        // 12.8: the set a selector was ASKED for and that is not there (not installed, rejected, the
+        // list or the RAM budget full). While a name stands here the patch keeps it on disk
+        // (currentSetName), the module is silent and its box shows the name - instead of the
+        // neighbour the stale index points at being played, shown and saved. Cleared by a pick, a
+        // set that arrives, a preset load, RESET. Written through setMissingSet only.
+        juce::String missingSamplerSetName, missingPercKitName, missingBSamplerSetName;
+        juce::String missingVocoderSetName, missingBVocoderSetName;   // 21.19
+        juce::String& missingFor (const juce::String& paramId)
+        {
+            if (paramId == Parameters::ID::percKit) return missingPercKitName;
+            if (paramId == Parameters::ID::vocoderSet) return missingVocoderSetName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::vocoderSet) return missingBVocoderSetName;
+            if (paramId == juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet) return missingBSamplerSetName;
+            return missingSamplerSetName;
+        }
+        std::function<void(const juce::String& targetParamId, bool missing)> missingChanged;   // the audio side's flag
         // STEP SEQ latch per lane (Story 21.8: lane = layer, 0 = A, 1 = B).
         std::function<int(int lane)>            seqLatchRoot;
         std::function<void(int lane, int note)> applySeqLatchRoot;
@@ -617,23 +880,75 @@ namespace PresetIO
     inline InstanceHooks& hooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); return hooksMap()[&a]; }
     inline void unregisterHooks (const juce::AudioProcessorValueTreeState& a) { const juce::ScopedLock sl (hooksLock()); hooksMap().erase (&a); }
 
+    // The set selectors of the instrument, in one place: SAMPLER's SET per layer, PERC's KIT and
+    // (21.19) VOCODER's word per layer. KIT and the word count from 1, so that 0 can mean 'none'.
+    inline juce::String vocoderSetId (bool layerB)
+    {
+        return (layerB ? juce::String (Modules::kLayerBPrefix) : juce::String()) + Parameters::ID::vocoderSet;
+    }
+    inline bool isVocoderSetId (const juce::String& paramId) { return paramId == vocoderSetId (false) || paramId == vocoderSetId (true); }
+    inline int setValueOffset (const juce::String& paramId)
+    {
+        return paramId == Parameters::ID::percKit || isVocoderSetId (paramId) ? 1 : 0;
+    }
+    inline juce::StringArray setSelectorIds()
+    {
+        return { Parameters::ID::samplerSet, juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet,
+                 Parameters::ID::percKit, vocoderSetId (false), vocoderSetId (true) };
+    }
+
+    // 12.8: the selector's set is missing under this name; an empty name ends it. Message thread.
+    inline void setMissingSet (const juce::AudioProcessorValueTreeState& a, const juce::String& paramId, const juce::String& name)
+    {
+        auto& h = hooks (a);
+        if (h.missingFor (paramId) == name) return;
+        h.missingFor (paramId) = name;
+        if (h.missingChanged) h.missingChanged (paramId, name.isNotEmpty());
+    }
+    // `words`: VOCODER's word of the layers named (21.19) - RANDOM leaves VOCODER alone and says false.
+    inline void clearMissingSets (const juce::AudioProcessorValueTreeState& a, bool layerA = true, bool layerB = true, bool perc = true, bool words = true)
+    {
+        if (layerA) setMissingSet (a, Parameters::ID::samplerSet, {});
+        if (layerB) setMissingSet (a, juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet, {});
+        if (perc)   setMissingSet (a, Parameters::ID::percKit, {});
+        if (layerA && words) setMissingSet (a, vocoderSetId (false), {});   // 21.19: the word goes with its layer
+        if (layerB && words) setMissingSet (a, vocoderSetId (true), {});
+    }
+    // What the bulk preload could not take, one line each on stderr (JASS_Render shows it; the
+    // app has no console). Once per name and process: every instance preloads the same folder.
+    inline void logSkippedSet (const juce::String& name, const juce::String& why)
+    {
+        static juce::StringArray said; static juce::CriticalSection lock;
+        const juce::ScopedLock sl (lock);
+        if (said.contains (name)) return;
+        said.add (name);
+        std::cerr << "sample library: skipped '" << name << "'" << (why.isNotEmpty() ? " - " + why : juce::String()) << std::endl;
+    }
+
+    inline void logLibraryNote (const juce::String& line)
+    {
+        static juce::StringArray said; static juce::CriticalSection lock;
+        const juce::ScopedLock sl (lock);
+        if (said.contains (line)) return;
+        said.add (line);
+        std::cerr << "sample library: " << line << std::endl;
+    }
+
     // `shouldAbort` is polled between sets so the caller can cut a long preload short — the
     // background thread of 12.6 passes its threadShouldExit() here. Default: never abort.
     inline void preloadSamples(std::function<bool()> shouldAbort = {})
     {
-        auto files = samplesFolder().findChildFiles(juce::File::findFiles, false, SampleMapping::kAudioWildcard);
-        files.sort();
-        for (auto& f : files)
+        // 12.12: the listing says what is a set, in which group and under which name.
+        juce::StringArray notes;
+        const auto library = listLibrary (samplesFolder(), &notes);
+        for (const auto& line : notes)
+            logLibraryNote (line);
+        for (const auto& e : library)
         {
             if (shouldAbort && shouldAbort()) return;
-            SampleBankStore::instance().loadFile(f);
-        }
-        auto dirs = samplesFolder().findChildFiles(juce::File::findDirectories, false);
-        dirs.sort();
-        for (auto& d : dirs)
-        {
-            if (shouldAbort && shouldAbort()) return;
-            loadSampleSetFolder(d, nullptr, shouldAbort);   // also polled per zone inside
+            juce::String why;
+            if (loadLibraryEntry (e, &why, shouldAbort) < 0 && ! (shouldAbort && shouldAbort()))   // also polled per zone inside
+                logSkippedSet (e.name, why);
         }
     }
 
@@ -714,14 +1029,24 @@ namespace PresetIO
     // beside the session-local index (toVar), and since 2026-10-19 what a DAW project persists
     // too. An index into a store whose contents and ORDER depend on what is installed, and on
     // what has finished loading, is no identity for a drum kit.
+    // 21.18: what CHORUS put away for its other TYPE (ChorusBind.h) belonged to the old sound - every
+    // way a layer gets a new one (preset, layer load, RESET) forgets it, so the other type starts at
+    // the factory setting.
+    inline void forgetChorusMemory (APVTS& a, const juce::String& layerPrefix)
+    {
+        a.state.removeProperty (juce::Identifier ("chorusOtherType" + layerPrefix), nullptr);
+    }
+
     inline juce::String currentSetName (APVTS& a, const char* paramId)
     {
-        const bool perc = (juce::String (paramId) == Parameters::ID::percKit);
-        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - (perc ? 1 : 0);   // KIT counts from 1
+        const int idx = static_cast<int> (*a.getRawParameterValue (paramId)) - setValueOffset (paramId);   // KIT and VOCODER's word count from 1
         const auto& pending = hooks(a).pendingFor (paramId);
         if (pending.isNotEmpty())
             return pending;   // a set still being fetched for this patch wins over the index
-        const auto* set = SampleBankStore::instance().getSet (idx);
+        if (const auto& missing = hooks(a).missingFor (paramId); missing.isNotEmpty())
+            return missing;   // 12.8: ... and so does one that is not there - the patch keeps its instrument
+        // Below 0 is KIT's '(no kit)' / VOCODER's '(no set)': it has no name (getSet clamps, and would name the first entry).
+        const auto* set = idx >= 0 ? SampleBankStore::instance().getSet (idx) : nullptr;
         return set != nullptr ? set->getName() : juce::String();
     }
 
@@ -825,6 +1150,14 @@ namespace PresetIO
                 if (auto* mod = root.getProperty("Sampler").getDynamicObject())
                     mod->setProperty("File", setName);
         }
+        // VOCODER (Story 21.19): its word, by name, for the same reason. '(no set)' writes none.
+        {
+            const juce::String wordParam = prefix + ID::vocoderSet;
+            const juce::String wordName = currentSetName (a, wordParam.toRawUTF8());
+            if (wordName.isNotEmpty())
+                if (auto* mod = root.getProperty("Vocoder").getDynamicObject())
+                    mod->setProperty("File", wordName);
+        }
 
         // MOD MATRIX routings as an ARRAY of slot objects (FormatVersion 9), same reasoning. The
         // flat SlotNSource/… keys the spec pass wrote move into one object per slot: "Source" and
@@ -890,7 +1223,13 @@ namespace PresetIO
                 if (hooks (a).factoryValue01)
                     if (const float f = hooks (a).factoryValue01 (bid); f >= 0.0f) init = f;
                 if (std::abs (p->getValue() - init) > 1.0e-6f)
-                    return false;
+                {
+                    // What an older file or DAW project reads as (CHORUS TYPE = Chorus) is no edit
+                    // either: such a B has not been touched (review 2026-12-29).
+                    const float absent = Modules::absentInFileValue (id);
+                    if (absent < 0.0f || std::abs (p->getValue() - p->convertTo0to1 (absent)) > 1.0e-6f)
+                        return false;
+                }
             }
         }
         return true;
@@ -925,10 +1264,7 @@ namespace PresetIO
         // carried only the index would point at whatever set happens to sit there on another
         // machine, which for a drum pattern means a piano.
         {
-            const int idx = static_cast<int>(*a.getRawParameterValue(ID::percKit)) - 1;   // 0 = no kit
-            const auto* set = SampleBankStore::instance().getSet(idx);
-            const juce::String kitName = hooks(a).pendingPercKitName.isNotEmpty() ? hooks(a).pendingPercKitName
-                                       : (set != nullptr ? set->getName() : juce::String());
+            const juce::String kitName = currentSetName (a, ID::percKit);   // pending, missing, or the kit's; '(no kit)' has none
             // "File", not "Kit": the module's own writeState already puts the session-local INDEX
             // under "Kit". The name goes beside it, exactly as the SAMPLER stores "Set" + "File".
             if (kitName.isNotEmpty())
@@ -1016,6 +1352,7 @@ namespace PresetIO
     inline void resolveSetByName (APVTS& a, const juce::String& name, const char* paramId,
                                   juce::String& pending, int valueOffset)
     {
+        setMissingSet (a, paramId, {});   // 12.8: a new answer for this selector, whatever it is
         if (name.isEmpty())
             return;
         int idx = SampleBankStore::instance().indexOf (name);
@@ -1030,15 +1367,58 @@ namespace PresetIO
             hooks(a).cancelSamplerSet (paramId);   // an older request for this selector must not land on top
         if (idx < 0)
         {
-            auto matches = samplesFolder().findChildFiles (juce::File::findFiles, false, name + ".*");
-            if (! matches.isEmpty())
-                idx = SampleBankStore::instance().loadFile (matches.getReference (0));
-            else if (auto sub = samplesFolder().getChildFile (name); sub.isDirectory())
-                idx = loadSampleSetFolder (sub);   // 12.2: mapped set by folder name
+            if (LibraryEntry e; locateSet (name, e))   // 12.12: wherever the library has it
+                idx = loadLibraryEntry (e);
         }
-        if (idx >= 0)
-            if (auto* p = a.getParameter (paramId))
-                p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + valueOffset)));
+        if (idx < 0)
+        {
+            setMissingSet (a, paramId, name);   // 12.8: said, not swallowed
+            return;
+        }
+        if (auto* p = a.getParameter (paramId))
+            p->setValueNotifyingHost (p->convertTo0to1 ((float) (idx + valueOffset)));
+    }
+
+    // VOCODER's word of a layer (Story 21.19), by the name the patch object carries. An empty name
+    // - no VOCODER object, or '(no set)' - ends 'missing' and withdraws a fetch the previous sound
+    // may still be waiting for: it would land on this one.
+    inline void resolveWordByName (APVTS& a, const juce::String& name, const juce::String& layerPrefix)
+    {
+        const juce::String wordParam = layerPrefix + Parameters::ID::vocoderSet;
+        if (name.isNotEmpty())
+        {
+            resolveSetByName (a, name, wordParam.toRawUTF8(), hooks(a).pendingFor (wordParam), 1);
+            return;
+        }
+        setMissingSet (a, wordParam, {});
+        hooks(a).pendingFor (wordParam).clear();
+        if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet (wordParam);
+    }
+    // The player picked a set in a SET box: the pick is what counts from here - a name that was
+    // missing and a fetch that would land on top of it are withdrawn. In the A+B view the pick
+    // goes to layer B as well (the processor mirrors the value), so B's are withdrawn with it:
+    // without this B stayed silent and saved the old name (code review 2026-12-30).
+    inline void userPickedSet (APVTS& a, const juce::String& setId)
+    {
+        auto withdraw = [&a] (const juce::String& id)
+        {
+            auto& h = hooks (a);
+            h.pendingFor (id).clear();
+            setMissingSet (a, id, {});
+            if (h.cancelSamplerSet) h.cancelSamplerSet (id);
+        };
+        withdraw (setId);
+        const auto* focus = a.getRawParameterValue (Parameters::ID::layerFocus);
+        if (focus != nullptr && (int) focus->load() == 2
+            && (setId == Parameters::ID::samplerSet || setId == Parameters::ID::vocoderSet))
+            withdraw (juce::String (Modules::kLayerBPrefix) + setId);
+    }
+    inline void resolveWord (APVTS& a, const juce::var& patch, const juce::String& layerPrefix)
+    {
+        juce::String name;
+        if (auto* mod = patch["Vocoder"].getDynamicObject())
+            name = mod->getProperty ("File").toString();
+        resolveWordByName (a, name, layerPrefix);
     }
 
     inline void applyVarFlatLegacy(APVTS& a, const juce::var& v)
@@ -1066,6 +1446,11 @@ namespace PresetIO
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p); rp == nullptr || rp->paramID != ID::percLane)   // 16.4: view state
                 p->setValueNotifyingHost(p->getDefaultValue());
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);   // factory layout baseline
+        forgetChorusMemory(a, {});
+        forgetChorusMemory(a, Modules::kLayerBPrefix);
+        clearMissingSets(a);
+        resolveWordByName (a, {}, {});                       // 21.19: such a file knows no word - one
+        resolveWordByName (a, {}, Modules::kLayerBPrefix);   // still being fetched is not to land on it
 
         if (auto oscs = v["Oscillators"]; oscs.isArray())
         {
@@ -1205,6 +1590,7 @@ namespace PresetIO
         setRaw(a, ID::chorusRate,  (float) jnum(v, "ChorusRate",  rawF(a, ID::chorusRate)));
         setRaw(a, ID::chorusDepth, (float) jnum(v, "ChorusDepth", rawF(a, ID::chorusDepth)));
         setRaw(a, ID::chorusMix,   (float) jnum(v, "ChorusMix",   rawF(a, ID::chorusMix)));
+        setRaw(a, ID::chorusType,  0.0f);   // 21.18: a flat file is from before TYPE - it played the Chorus
 
         setRaw(a, ID::reverbOn,   jbool(v, "ReverbEnabled", rawB(a, ID::reverbOn)) ? 1.f : 0.f);
         setRaw(a, ID::reverbRoom, (float) jnum(v, "ReverbRoomSize", rawF(a, ID::reverbRoom)));
@@ -1353,6 +1739,10 @@ namespace PresetIO
             p->setValueNotifyingHost(p->getDefaultValue());
         }
         a.state.removeProperty(juce::Identifier("rackLayout"), nullptr);
+        forgetChorusMemory(a, {});
+        if (! keepLayerB)
+            forgetChorusMemory(a, Modules::kLayerBPrefix);
+        clearMissingSets(a, true, ! keepLayerB, true);
         if (hooks(a).patterns)   // AD-14: part of the snapshot too
         {
             hooks(a).patterns->perc.clear();
@@ -1499,6 +1889,9 @@ namespace PresetIO
         };
         resolveSet (layerASrc, "Sampler", "File", ID::samplerSet, hooks(a).pendingSamplerSetName);
         resolveSet (instSrc,   "Perc",    "File", ID::percKit,    hooks(a).pendingPercKitName, 1);
+        // 21.19: VOCODER's word. A file without one (every preset before this story) must also END
+        // what the previous sound was still waiting for - see resolveWord.
+        resolveWord (a, layerASrc, {});
 
         // Layer B (AD-16, Story 21.5): the patch modules under "LayerB", same names as on the root.
         // Missing ⇒ B is a fresh layer: its Init sound (RESET's bass, 2026-11-18), not the bare
@@ -1517,6 +1910,7 @@ namespace PresetIO
                 laneLatch[1] = readStepSeqContent(a, 1, seqB);   // 21.8
             resolveSet (lb, "Sampler", "File", (juce::String (Modules::kLayerBPrefix) + ID::samplerSet).toRawUTF8(),
                         hooks(a).pendingBSamplerSetName);
+            resolveWord (a, lb, Modules::kLayerBPrefix);   // 21.19
         }
         else if (hooks(a).factoryValue01)
         {
@@ -1527,6 +1921,7 @@ namespace PresetIO
                     if (auto* p = a.getParameter (bid))
                         p->setValueNotifyingHost (f);
             }
+            resolveWordByName (a, {}, Modules::kLayerBPrefix);   // 21.19: a fresh B waits for no word
         }
 
         // STEP SEQ latch (15.5): a patch saved with a figure running comes back running, on the note
@@ -1767,6 +2162,8 @@ namespace PresetIO
         for (const auto& id : Modules::layeredParamIds())   // a layer is a complete snapshot too: defaults first
             if (auto* p = a.getParameter(prefix + id))
                 p->setValueNotifyingHost(p->getDefaultValue());
+        forgetChorusMemory(a, prefix);
+        clearMissingSets(a, prefix.isEmpty(), prefix.isNotEmpty(), false);
         Modules::readLayerState(a, prefix, src);
         // 21.8: a v11 file keeps STEP SEQ and ARP in "Instrument" — they are part of the sound now.
         const juce::var inst = r.fileVersion == 11 ? v["Instrument"] : juce::var();   // v11 only (gated)
@@ -1796,6 +2193,7 @@ namespace PresetIO
             hooks(a).pendingFor(setParam).clear();
             if (hooks(a).cancelSamplerSet) hooks(a).cancelSamplerSet(setParam);
         }
+        resolveWord (a, src, prefix);   // 21.19: VOCODER's word of this layer
         if (hooks(a).setPresetLoading) hooks(a).setPresetLoading(false);
         r.ok = true;
         return r;

@@ -65,8 +65,8 @@ namespace Modules
         const juce::StringArray quant { "Off", "Chrom", "Major", "Minor", "Penta" };
         for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
         {
-            m.params.push_back ({ "modSlot" + juce::String (n) + "Quant", "Slot" + juce::String (n) + "Quant",
-                                  "QUANT", ParamSpec::Kind::Choice, {}, 0.0f, quant });
+            m.params.push_back (leads ({ "modSlot" + juce::String (n) + "Quant", "Slot" + juce::String (n) + "Quant",
+                                         "QUANT", ParamSpec::Kind::Choice, {}, 0.0f, quant }));   // 7.11: Off on top
             m.params.back().hostName = "Slot " + juce::String (n) + " QUANT";
         }
         // What the eye gets, per slot: SRC, MOD, PARAM, QUANT, AMT (the params vector keeps its append-only order).

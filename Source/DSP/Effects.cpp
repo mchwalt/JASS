@@ -257,15 +257,65 @@ void ChorusEffect::prepare(double sampleRate)
     buffer.assign(static_cast<int>(0.05 * sr), 0.0f);
     writePos = 0;
     lfoPhase = 0.0;
+    ensPhase = 0.0;
+    depthSmooth = -1.0;
+    snap = true;
 }
 
 float ChorusEffect::process(float input)
 {
-    if (!enabled || buffer.empty()) return input;
+    if (!enabled || buffer.empty())
+    {
+        // Off: the ensemble's clock still runs, so a CHORUS switched on under held notes finds every
+        // voice where the layer is - and its line empty, not with the sound from before it went off.
+        ensPhase += rate * kEnsembleRate / sr;
+        if (ensPhase >= 1.0) ensPhase -= 1.0;
+        wasOff = true;
+        return input;
+    }
+    if (wasOff)
+    {
+        std::fill(buffer.begin(), buffer.end(), 0.0f);
+        snap = true;
+        wasOff = false;
+    }
 
     int bufSize = static_cast<int>(buffer.size());
     buffer[writePos] = input;
 
+    const double target = type == ChorusType::Ensemble ? 1.0 : 0.0;
+    if (snap) typeFade = target;
+    else if (typeFade != target)                       // TYPE switched under a note: 10 ms, no click
+    {
+        const double step = 1.0 / (0.010 * sr);
+        typeFade = target > typeFade ? std::min(target, typeFade + step) : std::max(target, typeFade - step);
+    }
+
+    // The ensemble's clock runs under either type, so a voice switched to Ensemble mid-note is
+    // where the layer's other voices are.
+    ensPhaseNow = ensPhase;
+    ensPhase += rate * kEnsembleRate / sr;
+    if (ensPhase >= 1.0) ensPhase -= 1.0;
+
+    float out;
+    if (typeFade <= 0.0)      { out = chorusOut(input, bufSize); ensFresh = true; }
+    else if (typeFade >= 1.0) out = ensembleOut(input, bufSize);
+    else
+    {
+        const float a = chorusOut(input, bufSize), b = ensembleOut(input, bufSize);
+        out = a + (b - a) * static_cast<float>(typeFade);
+    }
+    snap = false;
+    writePos = (writePos + 1) % bufSize;
+    return out;
+}
+
+// The Chorus type. These lines are the effect as it was before Story 21.18, kept verbatim: the
+// two interpolation weights are the wrong way round (readPos1 is the OLDER sample and gets
+// 1 - frac), which makes the delay step by a sample at every integer crossing - mending it would
+// change every preset with CHORUS on (deferred-work).
+float ChorusEffect::chorusOut(float input, int bufSize)
+{
     double lfo = std::sin(2.0 * M_PI * lfoPhase);
     lfoPhase += rate / sr;
     if (lfoPhase >= 1.0) lfoPhase -= 1.0;
@@ -278,9 +328,67 @@ float ChorusEffect::process(float input)
     double frac = delaySamples - static_cast<int>(delaySamples);
 
     float delayed = static_cast<float>(buffer[readPos1] * (1.0 - frac) + buffer[readPos2] * frac);
-    writePos = (writePos + 1) % bufSize;
 
     return input * (1.0f - static_cast<float>(mix)) + delayed * static_cast<float>(mix);
+}
+
+float ChorusEffect::ensembleOut(float input, int bufSize)
+{
+    // DEPTH's detent is 1 ms - a jump of 0.2 ms per line; a few ms of smoothing take it out.
+    const bool fresh = snap || ensFresh;   // the first sample of the Ensemble: no glide from stale values
+    ensFresh = false;
+    if (fresh || depthSmooth < 0.0) depthSmooth = depth;
+    else depthSmooth += (depth - depthSmooth) * (1.0 - std::exp(-1.0 / (0.005 * sr)));
+
+    // Which lines this channel plays; a change of the channel count under a note glides.
+    const double want[3] = { channels >= 2 ? (channel == 0 ? 0.5 : 0.0) : 1.0 / 3.0,
+                             channels >= 2 ? 0.5                        : 1.0 / 3.0,
+                             channels >= 2 ? (channel == 0 ? 0.0 : 0.5) : 1.0 / 3.0 };
+    const double glide = 1.0 - std::exp(-1.0 / (0.010 * sr));
+    for (int k = 0; k < 3; ++k)
+        lineGain[k] = fresh ? want[k] : lineGain[k] + (want[k] - lineGain[k]) * glide;
+
+    // Two sines and two cosines; the three lines are rotations by a third of a cycle. The fast
+    // LFO's angle is the slow one's times ten, so modulating RATE cannot unlock the pair.
+    const double slowAngle = 2.0 * M_PI * ensPhaseNow, fastAngle = slowAngle * kEnsembleFast;
+    const double ss = std::sin(slowAngle), sc = std::cos(slowAngle);
+    const double fs = std::sin(fastAngle), fc = std::cos(fastAngle);
+
+    static const double rotCos[3] = { 1.0, -0.5, -0.5 };
+    static const double rotSin[3] = { 0.0, 0.86602540378443865, -0.86602540378443865 };
+    const double slowDepth = depthSmooth * kEnsembleDepth, fastDepth = slowDepth * kEnsembleFastDepth;
+
+    double wet = 0.0;
+    for (int k = 0; k < 3; ++k)
+    {
+        if (lineGain[k] < 1.0e-9) continue;
+        const double slow = ss * rotCos[k] + sc * rotSin[k];   // sin (slowAngle + k * 120 deg)
+        const double fast = fs * rotCos[k] + fc * rotSin[k];
+        const double d = (kEnsembleBase + slowDepth * slow + fastDepth * fast) * sr;   // 0.4 .. 9.6 ms at DEPTH's top
+        const int whole = static_cast<int>(d);
+        const double frac = d - whole;
+        const int newer = (writePos - whole + bufSize * 2) % bufSize;
+        const int older = (newer - 1 + bufSize) % bufSize;
+        wet += lineGain[k] * (buffer[newer] * (1.0 - frac) + buffer[older] * frac);
+    }
+    return input * (1.0f - static_cast<float>(mix)) + static_cast<float>(wet) * static_cast<float>(mix);
+}
+
+void ChorusEffect::noteStart(double layerPhase)
+{
+    ensPhase = layerPhase - std::floor(layerPhase);
+    snap = true;
+    if (type == ChorusType::Ensemble)
+        std::fill(buffer.begin(), buffer.end(), 0.0f);
+}
+
+void ChorusEffect::joinFrom(const ChorusEffect& running)
+{
+    ensPhase = running.ensPhase;
+    depthSmooth = running.depthSmooth;
+    typeFade = running.typeFade;
+    snap = true;
+    std::fill(buffer.begin(), buffer.end(), 0.0f);
 }
 
 void ChorusEffect::reset()
@@ -288,6 +396,9 @@ void ChorusEffect::reset()
     std::fill(buffer.begin(), buffer.end(), 0.0f);
     writePos = 0;
     lfoPhase = 0.0;
+    ensPhase = 0.0;
+    depthSmooth = -1.0;
+    snap = true;
 }
 
 // --- Reverb ---
