@@ -29,6 +29,19 @@ float header (~66 KB). Requires only the Python standard library (`wave`, `struc
 free with no restrictions on use provided the authors are cited. The citation is baked into the
 generated header and noted in the project README. <https://sound.media.mit.edu/resources/KEMAR.html>
 
+## build_orchestra_zip.py, orchestra-packs/
+
+`build_orchestra_zip.py` builds **JASS-VSCO-Orchestra.zip**, the release download with the four
+VSCO sets (VSCO Strings, VSCO Violas, VSCO Brass, VSCO Horn): it clones
+[VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) (CC0; `--src-vsco DIR` uses a
+checkout you already have), runs `orchestra-packs/vsco_sets.py` and zips the sets under their
+groups with a `NOTICE.txt` each. Needs numpy.
+
+`orchestra-packs/sso_sets.py` builds six sets from the
+[Sonatina Symphonic Orchestra](https://github.com/peastman/sso) on your own machine - JASS does
+not redistribute that library (Creative Commons Sampling Plus 1.0). Usage is in the script's head
+and in the README, "Optional orchestra sets".
+
 ## get_iowa_piano.py
 
 Builds the optional **Piano** multisample set for the SAMPLER (Story 12.2) from the University

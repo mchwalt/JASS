@@ -411,6 +411,42 @@ Both zips are reproducible from source: `python tools/build_piano_zips.py`
 fetches the upstream repos (shallow) and assembles them around the curated
 `.sfz` files in [`tools/piano-packs/`](tools/piano-packs/).
 
+### Optional orchestra sets
+
+Strings and brass for the SAMPLER, from two free orchestra libraries. Neither is
+part of the repository.
+
+**VSCO 2 Community Edition** (Versilian Studios; recorded by Sam Gossner and
+Simon Dalzell, **CC0** / public domain) - download **JASS-VSCO-Orchestra.zip**
+(≈225 MB) from the
+[**orchestra-pack-v1 release**](https://github.com/mchwalt/JASS/releases/tag/orchestra-pack-v1)
+and unzip into `%AppData%\JASS\Samples\`. It brings four sets, listed under
+their groups `String` and `Brass`:
+
+- **VSCO Strings** - cello section below G3, violin section from G3 up.
+- **VSCO Violas** - viola section.
+- **VSCO Brass** - tuba, tenor trombone and trumpet, each on its stretch of the keyboard.
+- **VSCO Horn** - french horn.
+
+The recordings are unchanged; the `.sfz` beside them is written for JASS (key
+ranges, velocity layers, a level per zone). They carry no loop points, so a note
+ends with its recording. Each set has a `NOTICE.txt` naming the source. The zip
+is reproducible: `python tools/build_orchestra_zip.py`.
+
+**Sonatina Symphonic Orchestra** (Mattias Westlund, continued by Peter Eastman,
+**Creative Commons Sampling Plus 1.0**) - nothing is redistributed here. Download
+version 4.0 from [peastman/sso](https://github.com/peastman/sso/releases), unzip
+it and let the script build six sets from it (looped brass sections, horns with
+two velocity layers, a mixed chorus):
+
+```
+python tools/orchestra-packs/sso_sets.py "<...>/Sonatina Symphonic Orchestra" <output folder>
+```
+
+Move the `SSO ...` folders from the output folder into `%AppData%\JASS\Samples\`,
+into a subfolder such as `Brass` or `Choir` if you want them grouped. The script
+needs Python with numpy.
+
 ### Optional drum kit
 
 The `DAF Beat` demo (F11) plays its drums through **PERC**, which needs a mapped
