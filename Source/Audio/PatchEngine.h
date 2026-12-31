@@ -232,6 +232,8 @@ private:
     std::vector<SynthVoice*> voiceRoster;
 
     double samplerMasterFrac = 0.0;   // Story 12.1: shared SAMPLER loop phase (see beginBlock)
+    double samplerRoundSeconds = 0.0; // that round's length at SPEED 1 (the recording C4 plays); 0 = no set
+    bool   samplerClockRuns = false;  // false: no key held, the clock is parked at START (not a wrap)
     // Story 21.18: the layer's ONE ensemble phase (cycles of CHORUS Ensemble's slow LFO). A string
     // machine has one ensemble for all notes; here the effect runs per voice, so every voice takes
     // this phase at note-on and runs on at the same rate - the chord moves together.

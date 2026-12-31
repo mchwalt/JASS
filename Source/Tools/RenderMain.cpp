@@ -6084,6 +6084,118 @@ namespace
             }
         }
         {
+            // 2026-12-31: MODE Loop. A recording that is silent but for one short burst - every burst
+            // heard is one start of the recording, so starts can be counted and timed.
+            //  - STRETCH: one start per round, also at the note's FIRST wrap (the resync pulled the
+            //    engine's feed back there and the start was heard twice, the note 60 ms late after it);
+            //  - STRETCH on a set of two recordings of different length: the other recording runs the
+            //    round's length too (it ran its own, wrapped by itself and was cut by the resync);
+            //  - the last key going up parks the clock, and a note ringing out does not jump to START.
+            auto burst = [pi] (int frames, int at)
+            {
+                juce::AudioBuffer<float> b (1, frames);
+                b.clear();
+                for (int i = 0; i < 480; ++i)   // 10 ms of 2 kHz under a Hann window
+                    b.setSample (0, at + i, 0.5f * (float) (std::sin (2.0 * pi * 2000.0 * (double) i / 48000.0)
+                                                             * (0.5 - 0.5 * std::cos (2.0 * pi * (double) i / 479.0))));
+                return b;
+            };
+            // the times (s) at which the level rises through a third of its peak, 5 ms apart at least
+            auto starts = [] (const std::vector<float>& x)
+            {
+                const int w = 240;
+                std::vector<float> env;
+                for (size_t i = 0; i + w <= x.size(); i += w)
+                {
+                    float p = 0.0f;
+                    for (int k = 0; k < w; ++k) p = std::max (p, std::abs (x[i + (size_t) k]));
+                    env.push_back (p);
+                }
+                float peak = 0.0f;
+                for (float v : env) peak = std::max (peak, v);
+                std::vector<double> t;
+                bool up = false;
+                int quiet = 100;
+                for (size_t i = 0; i < env.size(); ++i)
+                {
+                    const bool now = env[i] > peak * 0.33f;
+                    if (now && ! up && quiet >= 4) t.push_back ((double) i * w / kSampleRate);
+                    quiet = now ? 0 : quiet + 1;
+                    up = now;
+                }
+                return std::make_pair (t, peak);
+            };
+            auto list = [] (const std::vector<double>& t)
+            {
+                juce::String s;
+                for (double v : t) s << juce::String (v, 3) << " ";
+                return s.trimEnd();
+            };
+            auto loopRig = [] (Rig& r, int set, bool stretch)
+            {
+                setParam (*r.p, ID::oscOn (1), 0.0f); setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+                r.set (ID::filterOn, 0.0f); r.set (ID::adsrOn, 0.0f);
+                r.set (ID::samplerOn, 1.0f); r.set (ID::samplerSet, (float) set); r.set (ID::samplerMode, 1.0f);   // Loop
+                r.set (ID::samplerStretch, stretch ? 1.0f : 0.0f); r.set (ID::samplerLevel, 0.5f);
+            };
+            juce::String err;
+            const auto longFile  = Takes::writeTake (burst (48000, 1440), 48000.0, tmp, "Loop Long");    // 1.0 s, burst at 30 ms
+            const auto shortFile = Takes::writeTake (burst (33600, 1008), 48000.0, tmp, "Loop Short");   // 0.7 s, burst at 21 ms = the same place in it
+            const int one = store.loadFile (longFile, &err);
+            const auto mapFile = tmp.getChildFile ("Loop Pair.sfz");
+            auto rel = [&tmp] (const juce::File& f) { return f.getRelativePathFrom (tmp).replaceCharacter ('\\', '/'); };
+            mapFile.replaceWithText ("<region> sample=" + rel (longFile) + " lokey=0 hikey=65 pitch_keycenter=60\n"
+                                     "<region> sample=" + rel (shortFile) + " lokey=66 hikey=127 pitch_keycenter=72\n", false, false, "\n");
+            const int pair = store.loadSfz (mapFile, &err);
+            if (one < 0 || pair < 0) expect (false, ("the loop test recordings go into the store (" + err + ")").toRawUTF8());
+            else
+            {
+                auto held = [&] (int set, int note, bool stretch)
+                {
+                    Rig r;
+                    loopRig (r, set, stretch);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, note, (juce::uint8) 127) } });
+                    std::vector<float> x (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+                    const auto rest = renderLR (r, 3.6).l;
+                    x.insert (x.end(), rest.begin(), rest.end());
+                    return starts (x).first;
+                };
+                auto everySecond = [] (const std::vector<double>& t)
+                {
+                    if (t.size() != 4) return false;
+                    for (size_t i = 1; i < t.size(); ++i)
+                        if (std::abs (t[i] - t[i - 1] - 1.0) > 0.012) return false;
+                    return true;
+                };
+                const auto tape = held (one, 60, false), str = held (one, 60, true), other = held (pair, 72, true), root = held (pair, 60, true);
+                std::cout << "        Loop, starts heard in 3.6 s: tape " << list (tape) << " | STRETCH " << list (str)
+                          << " | STRETCH, the set's other recording (0.7 s in a round of 1 s) " << list (other) << " | its C4 recording " << list (root) << std::endl;
+                expect (everySecond (tape), "Loop: a recording of 1 s starts once a second");
+                expect (everySecond (str), "Loop with STRETCH: one start per round, at the note's first wrap too - no doubled attack, no note running late");
+                expect (everySecond (other) && everySecond (root) && std::abs (other.front() - root.front()) < 0.012,
+                        "Loop with STRETCH on a set of several recordings: a shorter recording runs the round's length - the keys end and start together");
+
+                for (int stretch = 0; stretch < 2; ++stretch)
+                {
+                    Rig r;
+                    loopRig (r, one, stretch != 0);
+                    r.set (ID::samplerRelease, 0.5f);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                    std::vector<float> x (r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+                    const auto head = renderLR (r, 0.7).l;          // the clock stands past its half
+                    x.insert (x.end(), head.begin(), head.end());
+                    const float first = starts (x).second;
+                    r.block ({ { 0, juce::MidiMessage::noteOff (1, 60) } });
+                    float tail = 0.0f;
+                    for (float v : renderLR (r, 0.2).l) tail = std::max (tail, std::abs (v));   // the 200 ms after the key went up
+                    std::cout << "        Loop" << (stretch != 0 ? " with STRETCH" : "") << ", key up at 0.7 s: the start's peak " << first
+                              << ", peak in the 200 ms after the key " << tail << std::endl;
+                    expect (first > 0.01f && tail < 0.1f * first,
+                            (juce::String ("Loop") + (stretch != 0 ? " with STRETCH" : "") + ": a note ringing out does not start again when the last key goes up").toRawUTF8());
+                }
+            }
+        }
+        {
             // Saved values keep their meaning.
             Rig built; built.set (ID::samplerLevel, 1.7f);
             const auto json = juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "amp"), false, 12);

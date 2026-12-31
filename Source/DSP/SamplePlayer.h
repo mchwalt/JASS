@@ -85,7 +85,7 @@ public:
             return;
         bend = factor;
         if (zone != nullptr)
-            stretch.setTransposeFactor((float) (pitchFactorBase * bend));
+            stretch.setTransposeFactor((float) (pitchFactorBase * bend / loopFit));
     }
 
     // 12.3: pitch/time decoupling toggle. Switching MID-NOTE re-parks the engine (reset stays
@@ -124,15 +124,49 @@ public:
     // mode it catches pitch-rate drift; in stretch mode same-zone voices never drift, so the
     // resync is an exact no-op for them — but a MULTISAMPLE set's zones can differ in length /
     // file rate, and without the resync those loop voices would drift apart forever.
-    void setLoopSyncPhase(double f)
+    //
+    // roundSeconds (2026-12-31) is how long that round lasts at SPEED 1: the length of the recording
+    // the clock runs on. With STRETCH a loop note walks ITS recording in exactly that time - a
+    // shorter one slower, a longer one faster, the pitch untouched - so every key of a set made of
+    // many recordings ends and repeats with the others. That is what STRETCH promises; before, each
+    // recording ran its own length, wrapped by itself and was then cut by the resync (maintainer on
+    // VSCO Strings: recordings of 9.5 to 15.2 s against a round of 13.45 s). Tape cannot do this -
+    // there length and pitch are one thing - and keeps the resync alone.
+    //
+    // clockRuns: false while no key is held and the clock is PARKED at START. That step back to 0
+    // is not a wrap: a note still ringing out keeps walking where it is - it used to jump to START
+    // and play its attack once more inside its own fade.
+    //
+    // In STRETCH mode `pos` is the engine's FEED, ahead of what is heard by the engine's depth
+    // (trigger pre-rolls exactly that much, so the note is heard in step with the clock). The
+    // resync therefore aims at the clock's place PLUS that lead. Aimed at the clock's place itself
+    // it pulled the feed back at the note's first wrap, and the start of the recording was fed and
+    // heard a second time - a doubled attack, and the note 60 ms late from then on (2026-12-31).
+    void setLoopSyncPhase(double f, double roundSeconds = 0.0, bool clockRuns = true)
     {
+        loopRoundSeconds = roundSeconds;
+        const double fit = fitNow();
+        if (fit != loopFit)
+        {
+            loopFit = fit;
+            if (zone != nullptr)
+                stretch.setTransposeFactor((float) (pitchFactorBase * bend / loopFit));
+        }
         f = std::clamp(f, 0.0, 1.0);
-        const bool wrapped = f < syncPhase - 0.5;
+        const bool wrapped = clockRuns && f < syncPhase - 0.5;
         syncPhase = f;
         if (wrapped && active && zone != nullptr
             && (mode == Mode::Loop || mode == Mode::RevLoop))
-            pos = (mode == Mode::Loop) ? startSample() + f * (endSample() - startSample())
-                                       : endSample()   - f * (endSample() - startSample());
+        {
+            const double len = endSample() - startSample();
+            double off = f * len;
+            if (stretchMode && len > 0.0)
+            {
+                off += (double) (stretch.inputLatency() + stretch.outputLatency()) * timeStepBase * speed * loopFit;
+                off -= len * std::floor(off / len);
+            }
+            pos = (mode == Mode::Loop) ? startSample() + off : endSample() - off;
+        }
     }
 
     bool   isEnabled() const   { return enabled; }
@@ -461,11 +495,25 @@ private:
         timeStepBase = zone->fileSampleRate / hostSampleRate;
         rate = pitchFactor * timeStepBase;
         pitchFactorBase = pitchFactor;
-        stretch.setTransposeFactor((float) (pitchFactor * bend));
+        loopFit = fitNow();
+        stretch.setTransposeFactor((float) (pitchFactor * bend / loopFit));
         const double x = lastVel / 127.0;
         noteGain = zone->gainLin * (float) (1.0 + zone->veltrack * (x * x - 1.0));
         if (levelled && set != nullptr)
             noteGain *= set->getLevelGain();
+    }
+
+    // STRETCH + Loop: the factor on this recording's walk that makes it last as long as the shared
+    // round (its own seconds / the round's seconds; START..END are fractions and cancel). 1 in
+    // every other case, and for a recording that IS the round - bit-identical to before there.
+    // Kept inside a factor of 4: beyond that the engine has nothing good left to give.
+    double fitNow() const
+    {
+        if (! stretchMode || zone == nullptr || loopRoundSeconds <= 0.0
+            || ! (mode == Mode::Loop || mode == Mode::RevLoop) || zone->fileSampleRate <= 0.0)
+            return 1.0;
+        const double own = (double) (zone->getLength() - 1) / zone->fileSampleRate;
+        return std::clamp(own / loopRoundSeconds, 0.25, 4.0);
     }
 
     // Region read with the loop-join crossfade (equal-gain blend against material one
@@ -497,7 +545,7 @@ private:
         const bool rev     = (mode == Mode::Reverse || mode == Mode::RevLoop);
         const bool looping = (mode == Mode::Loop    || mode == Mode::RevLoop);
         const bool stereo  = zone->isStereo();
-        const double step  = timeStepBase * speed;
+        const double step  = timeStepBase * speed * loopFit;   // loopFit: the shared round's length (1 outside STRETCH + Loop)
 
         for (int k = 0; k < n; ++k)
         {
@@ -591,6 +639,8 @@ private:
     double pitchFactorBase = 1.0;       // the note's pitch factor without the bend (computeRate)
     double pos   = 0.0;
     double syncPhase = 0.0;             // master loop phase (shared clock, set per block)
+    double loopRoundSeconds = 0.0;      // the shared round's length at SPEED 1 (0 = unknown), set per block
+    double loopFit = 1.0;               // STRETCH + Loop: this recording's walk factor onto that round (fitNow)
 
     // ---- 12.3 stretch engine (per voice) ----
     signalsmith::stretch::SignalsmithStretch<float> stretch;

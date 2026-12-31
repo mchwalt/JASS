@@ -188,7 +188,12 @@ void PatchEngine::beginBlock (const BlockContext& ctx)
         // (12.1 unchanged); for a mapped set it anchors the round on the centre zone (its own
         // root, since the ROOT knob is inert for mapped sets).
         const auto* zone = (set != nullptr) ? set->zoneFor(60) : nullptr;
-        if (zone != nullptr && on && anyVoiceSounding && zone->getLength() > 4)
+        // The round's length at SPEED 1, for STRETCH + Loop notes on OTHER recordings of the set
+        // (SamplePlayer::setLoopSyncPhase). Known whether or not a key is held.
+        samplerRoundSeconds = (zone != nullptr && zone->getLength() > 4 && zone->fileSampleRate > 0.0)
+                                  ? (double) (zone->getLength() - 1) / zone->fileSampleRate : 0.0;
+        samplerClockRuns = zone != nullptr && on && anyVoiceSounding && zone->getLength() > 4;
+        if (samplerClockRuns)
         {
             const double root  = set->isMapped() ? (double) zone->rootKey
                                                  : (double) *p.samplerRoot;
@@ -269,6 +274,7 @@ void PatchEngine::pushToVoice (SynthVoice& v)
                              voice->getLFOs(), voice->getNoise(),
                              voice->getKarplus(), voice->getWavetable(),
                              voice->getSampler(), samplerMasterFrac,   // Story 12.1 (+ loop clock)
+                             samplerRoundSeconds, samplerClockRuns,
                              voice->getGrain(),                         // Story 17.1
                              voice->getMixMode(),
                              voice->getSubOsc(), voice->getSubOctaveRef(),

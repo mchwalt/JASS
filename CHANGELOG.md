@@ -44,6 +44,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   loudest notes can distort. GRAIN plays a set at the same level; RANDOM rolls AMP inside 0..1.5.
 - **An .sfz set plays the `volume=` its file writes:** the limit of -60..+12 dB is gone. A set that
   asks for more than +12 dB in a zone ('VSCO Strings') gets louder there.
+- **SAMPLER Loop with STRETCH on a set of several recordings:** every key now loops in the same
+  length (that of the recording C4 plays), so the keys end and start together.
 - **CHORUS is one unit wider and TYPE is its first control:** on a controller RATE, DEPTH and MIX
   moved from knobs 1-3 to 2-4.
 - **Lists are by name, A to Z (Story 7.11):** SET, KIT, OSC / LFO WAVE, SAMPLER MODE, DISTORTION
@@ -58,6 +60,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
   end at zero now fades out over its last 6 ms.
 - **A click at the start of a SAMPLER note after a pause,** with ENVELOPE on and its REL shorter
   than the set's own fade: the note before it was blended into the new attack.
+- **SAMPLER Loop with STRETCH played a note's start twice** at its first repeat and ran 60 ms late
+  after it.
+- **SAMPLER Loop: a note ringing out started again** when the last key was released.
 - **PERC with KIT on '(no kit)' played the library's first entry.**
 - **RANDOM rolled SAMPLER's SET beyond the library.**
 - **A sample set that is not there is named, not replaced (Story 12.8):** SET / KIT show the name

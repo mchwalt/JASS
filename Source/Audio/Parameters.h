@@ -465,6 +465,8 @@ namespace Parameters
                               LFO* lfos, NoiseGenerator& noise,
                               KarplusStrong& karplus, WavetableOscillator& wavetable,
                               SamplePlayer& sampler, double samplerLoopFrac,   // Story 12.1 (+ shared loop clock)
+                              double samplerRoundSeconds,                      // that clock's round at SPEED 1
+                              bool samplerClockRuns,                           // false: parked at START, no key held
                               GrainEngine& grain,                              // Story 17.1
                               MixMode& mixMode, Oscillator& subOsc, int& subOctave,
                               bool& adsrOn, bool& mixModeOn, int& mixSrcA, int& mixSrcB, int& mixRatio,
@@ -668,7 +670,7 @@ namespace Parameters
         sampler.setSpeed(*p.samplerSpeed);
         sampler.setStretchMode(*p.samplerStretch > 0.5f);   // 12.3
         sampler.setReleaseFallback(*p.samplerRelease);      // 12.4
-        sampler.setLoopSyncPhase(samplerLoopFrac);
+        sampler.setLoopSyncPhase(samplerLoopFrac, samplerRoundSeconds, samplerClockRuns);
 
         // GRAIN (Story 17.1): the cloud's per-block parameters. Its material (zone + pitch factor)
         // is set at note-on by the voice from the sampler's zone pick — nothing to do here.
