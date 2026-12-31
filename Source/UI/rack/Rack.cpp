@@ -1155,6 +1155,14 @@ namespace rack
         return false;
     }
 
+    juce::StringArray Rack::hiddenModuleIds (bool layerB) const
+    {
+        juce::StringArray ids;
+        for (const auto& e : layoutModel)
+            if (! shownIn (e, layerB)) ids.add (e.id);
+        return ids;
+    }
+
     std::vector<Rack::ModuleInfo> Rack::modulesInZone (Zone zone) const
     {
         std::vector<const RackLayoutEntry*> es;

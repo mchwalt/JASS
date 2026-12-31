@@ -38,6 +38,9 @@ namespace Modules
     // "envelopeadsr"), layer A's spelling; "" = no such module, or one without a switch. `layered`
     // (optional) says whether the module exists per layer (layer B's switch is then "b" + the id).
     juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered = nullptr);
+    // Every parameter id of a module, by its module id, in layer A's spelling (RANDOM leaves the
+    // modules alone that the rack does not show). Empty for an id that names no module.
+    juce::StringArray moduleParamIds (const juce::String& moduleId);
     // Story 19.1: is `id` a module's on/off switch in layer A's spelling (filterOn, percOn, ...)?
     bool isModuleEnableParamId (const juce::String& id);
     // The patch modules only, ids prefixed with `prefix`, persisted under the SAME object and field

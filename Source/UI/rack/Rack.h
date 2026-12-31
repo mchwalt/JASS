@@ -109,6 +109,8 @@ namespace rack
         // ≥1 visible module), so an emptied zone auto-disappears (AD-10 single source of truth).
         void setZoneVisible (Zone zone, bool visible);
         bool isModuleVisible (const juce::String& id) const;
+        // The modules a layer does not show (an instrument module: not shown at all).
+        juce::StringArray hiddenModuleIds (bool layerB) const;
 
         // Set the full module order + zone assignment from the customization list (Story 4.2):
         // `ordered` is every module id paired with its target zone, in the desired list order;
