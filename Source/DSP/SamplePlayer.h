@@ -91,12 +91,42 @@ public:
     // 12.3: pitch/time decoupling toggle. Switching MID-NOTE re-parks the engine (reset stays
     // within configure()'s capacity — no allocation) so the voice continues cleanly in the new
     // regime instead of replaying stale FIFO content.
+    //
+    // 2026-12-31 (maintainer: 'switching STRETCH on or off while playing clicks'): the note goes on
+    // at the place that is HEARD, without a gap, and the step between the two regimes is smoothed.
+    //  - ON: the engine is pre-rolled from the tape's place like at note-on - it used to be reset
+    //    cold, the note broke off and came back after the engine's 60 ms of warm-up.
+    //  - OFF: `pos` is the engine's feed, ahead of what is heard by the engine's depth; the tape
+    //    takes over at the heard place - it used to jump those 60 ms ahead.
+    //  - Both: the two regimes never give the same sample, so the difference at the switch is
+    //    carried on as a remnant that dies within ~5 ms (the retrigger's step suppressor).
     void setStretchMode(bool m)
     {
         if (m == stretchMode)
             return;
+        const bool sounding = zone != nullptr && (active || (stretchMode && drainRemaining > 0));
+        if (sounding && ! m && active)
+        {
+            const bool sus = sustaining();
+            const double s0 = sus ? 0.0 : startSample();
+            const double s1 = sus ? (double) (zone->getLength() - 1) : endSample();
+            const double len = s1 - s0;
+            const bool rev     = (mode == Mode::Reverse || mode == Mode::RevLoop);
+            const bool looping = (mode == Mode::Loop    || mode == Mode::RevLoop);
+            const double lead = (double) (stretch.inputLatency() + stretch.outputLatency()) * timeStepBase * speed * loopFit;
+            pos += rev ? lead : -lead;
+            if (looping && len > 0.0) pos = s0 + (pos - s0) - len * std::floor ((pos - s0) / len);
+            else                      pos = std::clamp (pos, s0, s1);
+        }
         stretchMode = m;
-        if (active && m) { stretch.reset(); outRead = kChunk; drainRemaining = -1; }
+        drainRemaining = -1;
+        if (! sounding)
+            return;
+        declickArm = true;
+        if (! m) { if (! active) { clickL = lastL; clickR = lastR; declickArm = false; } return; }   // a tail that was draining: just let it die
+        loopFit = fitNow();
+        stretch.setTransposeFactor((float) (pitchFactorBase * bend / loopFit));
+        prerollStretch();
     }
 
     // Called every block from applyToVoice. A SET switched mid-note follows the combo (12.1
@@ -222,7 +252,17 @@ public:
             atkGain = atk > 0.0005 ? 0.0f : 1.0f;
             atkInc  = atk > 0.0005 ? (float) (1.0 / (atk * hostSampleRate)) : 0.0f;
         }
+        declickArm = false;
+        if (! stretchMode)
+            clickL = clickR = 0.0f;   // tape smooths a restart by its crossfade; no remnant on top
         if (stretchMode)
+            prerollStretch();
+    }
+
+    // Start the engine at `pos` so that it sounds at once: at note-on, and when STRETCH is switched
+    // on under a sounding note. Afterwards `pos` is the engine's feed, ahead of what is heard.
+    void prerollStretch()
+    {
         {
             // Pre-roll the engine at note-on (outputSeek): without this the first ~60 ms of
             // output are warm-up SILENCE, which made fast playing impossible (user report
@@ -383,6 +423,7 @@ public:
             // and counting inputs cut the FIFO's last partial chunk of tail.
             if (! active && drainRemaining > 0)
                 --drainRemaining;
+            if (declickArm) { clickL = lastL - l; clickR = lastR - r; declickArm = false; }   // STRETCH just switched on
             l += clickL; r += clickR;          // retrigger step suppressor (decaying remnant)
             clickL *= kClickDecay; clickR *= kClickDecay;
             advanceRelease();
@@ -433,6 +474,13 @@ public:
         else if (rev && pos <  s0)  { if (looping) pos += len; else active = false; }
 
         advanceRelease();
+        if (declickArm) { clickL = lastL - outL; clickR = lastR - outR; declickArm = false; }   // STRETCH just switched off
+        if (clickL != 0.0f || clickR != 0.0f)   // only then: the step between the regimes, dying within ~5 ms
+        {
+            outL += clickL; outR += clickR;
+            clickL *= kClickDecay; clickR *= kClickDecay;
+            if (std::abs (clickL) < 1.0e-7f && std::abs (clickR) < 1.0e-7f) clickL = clickR = 0.0f;
+        }
         lastL = outL; lastR = outR;
         return { lastL, lastR };
     }
@@ -667,4 +715,5 @@ private:
     float  dkGain = 1.0f;                 // the gain the old material had when it was cut
     float  clickL = 0.0f, clickR = 0.0f;  // decaying output remnant (stretch retrigger)
     float  lastL = 0.0f, lastR = 0.0f;    // last emitted pair (captured at retrigger)
+    bool   declickArm = false;            // STRETCH was switched under a sounding note: the next sample sets the remnant
 };

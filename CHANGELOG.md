@@ -63,6 +63,7 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **SAMPLER Loop with STRETCH played a note's start twice** at its first repeat and ran 60 ms late
   after it.
 - **SAMPLER Loop: a note ringing out started again** when the last key was released.
+- **Switching SAMPLER STRETCH on or off under a sounding note clicked** and left a short gap.
 - **PERC with KIT on '(no kit)' played the library's first entry.**
 - **RANDOM rolled SAMPLER's SET beyond the library.**
 - **A sample set that is not there is named, not replaced (Story 12.8):** SET / KIT show the name

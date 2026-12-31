@@ -6193,6 +6193,44 @@ namespace
                     expect (first > 0.01f && tail < 0.1f * first,
                             (juce::String ("Loop") + (stretch != 0 ? " with STRETCH" : "") + ": a note ringing out does not start again when the last key goes up").toRawUTF8());
                 }
+                {
+                    // STRETCH switched under a held note (maintainer: 'it clicks, on and off'): the tone
+                    // goes on without a gap and without a step. A 220 Hz tone, so a step is a step.
+                    Rig r;
+                    loopRig (r, full, false);
+                    r.block ({ { 0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 127) } });
+                    r.run (0.3);
+                    float prev = r.buf.getSample (0, kBlock - 1);
+                    struct Seen { float step, rms; };
+                    auto look = [&r, &prev] (double seconds, double rmsOver)
+                    {
+                        const auto x = renderLR (r, seconds).l;
+                        Seen s { 0.0f, 0.0f };
+                        double e = 0.0;
+                        const size_t n = std::min (x.size(), (size_t) (rmsOver * kSampleRate));
+                        for (size_t i = 0; i < x.size(); ++i)
+                        {
+                            s.step = std::max (s.step, std::abs (x[i] - prev));
+                            prev = x[i];
+                            if (i < n) e += (double) x[i] * x[i];
+                        }
+                        s.rms = (float) std::sqrt (e / (double) std::max<size_t> (n, 1));
+                        return s;
+                    };
+                    const Seen tapeSteady = look (0.3, 0.3);
+                    r.set (ID::samplerStretch, 1.0f);
+                    const Seen on = look (0.1, 0.05);
+                    const Seen strSteady = look (0.3, 0.3);
+                    r.set (ID::samplerStretch, 0.0f);
+                    const Seen off = look (0.1, 0.05);
+                    const float own = std::max (tapeSteady.step, strSteady.step);
+                    std::cout << "        STRETCH switched under a held tone: largest step held " << tapeSteady.step << " (tape) / " << strSteady.step
+                              << " (STRETCH), at switching on " << on.step << ", off " << off.step << "; level held " << tapeSteady.rms
+                              << ", in the 50 ms after switching on " << on.rms << ", off " << off.rms << std::endl;
+                    expect (tapeSteady.rms > 0.01f && on.step < 3.0f * own && off.step < 3.0f * own
+                                && on.rms > 0.7f * tapeSteady.rms && off.rms > 0.7f * tapeSteady.rms,
+                            "STRETCH switched on or off under a held note: the tone goes on - no gap, no step");
+                }
             }
         }
         {
