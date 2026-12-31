@@ -287,7 +287,7 @@ cmake -B build -G "Visual Studio 17 2022"
 ### Testing
 
 The selftest (`JASS_Render --selftest` and the Python selftests) checks the
-logic and runs on GitHub for every push to `develop` and every PR; sound and
+logic and runs on GitHub for every PR; sound and
 look are still accepted **by ear and eye**, against measured references (see
 the CHANGELOG for the reasoning per change).
 

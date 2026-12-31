@@ -1,18 +1,15 @@
 name: CI
 
-# Story 9.4: build JASS_Render and run the selftests on every push to develop and every PR, so a
-# broken build or a failed check shows up on the commit / PR before a release. Separate from
+# Story 9.4: build JASS_Render and run the selftests on every PR, so a broken build or a failed
+# check shows up on the PR before a release. Not on a push to develop (maintainer 2026-12-31: the
+# run takes too long for day-to-day work, and at a release it ran twice on the same commit) - a
+# day's work is checked by the local selftest, the release PR by this run. Separate from
 # release.yml on purpose: read-only token, no secrets, no build-directory cache (an incremental
 # build on older objects is the ODR/ABI trap CLAUDE.md warns about - a false red or false green).
 # What this does NOT catch: the Standalone / VST3 wrappers and the packaging (release.yml checks
 # its own zips), the null test (tools/rig/nulltest.py, sound of the shipped presets) and the VST3
 # host clock test (tools/rig/clocktest.py).
 on:
-  push:
-    branches: [develop]
-    paths-ignore:      # root *.md only - Resources/**/*.md is help compiled into the binary
-      - 'docs/**'
-      - '*.md'
   pull_request:          # no paths-ignore: selftest is a required check on main, and a PR whose
     branches: [main, develop]   # run is skipped by a path filter would wait for it forever
 

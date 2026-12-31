@@ -71,8 +71,9 @@ are easy to get wrong; the full picture is in [`docs/`](docs/) — start with
   help targets (`/t:Rebuild /nodeReuse:false`), otherwise the link fails with
   LNK1236.
 - **The selftest checks the logic, not the sound.** `JASS_Render --selftest`
-  and the Python selftests run on GitHub for every push to `develop` and every
-  PR (`.github/workflows/ci.yml`); beyond that, verification means: it builds,
+  and the Python selftests run on GitHub for every PR, not for a push to
+  `develop` (`.github/workflows/ci.yml`; maintainer, 2026-12-31) - run the
+  selftest locally before a push that changes code; beyond that, verification means: it builds,
   the app runs, and the maintainer confirms what they see and hear. Say so
   plainly when a change is only build- or selftest-verified.
 - **An acceptance point "at the instrument" names why the selftest cannot

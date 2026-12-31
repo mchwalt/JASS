@@ -41,7 +41,7 @@ English or German — both fine. / Deutsch ist ebenso willkommen.
 ## What "tested" means here
 
 The selftest (`JASS_Render --selftest` and the Python selftests) checks the
-logic and runs on GitHub for every push to `develop` and every PR; sound and
+logic and runs on GitHub for every PR; sound and
 look are still accepted by ear and eye, against measured references. Keep that
 in mind when proposing changes — a patch nobody can hear-verify is hard to
 accept. CI builds only the offline renderer (`JASS_Render`), so build and run

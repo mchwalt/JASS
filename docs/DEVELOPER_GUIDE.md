@@ -57,8 +57,8 @@ built locally on Linux — GCC gets JUCE's much stricter recommended warning set
 (`-Wconversion -Wsign-conversion -Wfloat-equal …`) that MSVC's `/W4` does not.
 
 **Verification model:** the selftest (`JASS_Render --selftest` and the Python
-selftests) checks the logic and runs on GitHub for every push to `develop` and
-every PR ([§5](#5-ci--releases)); sound and look are still accepted by ear and
+selftests) checks the logic and runs on GitHub for every PR
+([§5](#5-ci--releases)), locally before a push to `develop`; sound and look are still accepted by ear and
 eye — clean build + running the app. The `tools/` measurement scripts and
 one-off console harnesses (a test `.cpp` that includes a DSP header directly,
 compiled with `cl.exe` from a VS dev prompt) are the way to isolate "user
@@ -266,12 +266,13 @@ Two independent version numbers — don't conflate them:
 
 ## 5. CI & releases
 
-### Selftest on every push and PR (`ci.yml`, Story 9.4)
+### Selftest on every PR (`ci.yml`, Story 9.4)
 
-- **Trigger**: push to `develop`; pull request to `main` or `develop`.
-  Pushes skip on `docs/**` and root-level `*.md` only — `Resources/**/*.md`
-  is help compiled into the binary and does run CI. Pull requests always run:
-  a required check that a path filter skips would block the PR forever.
+- **Trigger**: pull request to `main` or `develop` - not a push to `develop`
+  (since 2026-12-31: the run took too long for day-to-day work and ran twice
+  at a release; a day's work is checked by the local selftest). Pull requests
+  always run, without a path filter: a required check that a filter skips
+  would block the PR forever.
 - **One job, check name `selftest`**, `windows-latest`, 30-minute timeout,
   read-only token, no secrets; a newer push on the same ref cancels the older
   run. It configures like the release build, builds only `JASS_Render`
