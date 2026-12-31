@@ -771,6 +771,18 @@ Per sample:
    the voice's sound and sums the bands at the word's levels. Off, at MIX 0, with no set and with
    a set that is missing or still being fetched the strip is not touched.
 
+   REC (standalone only) takes the word from the microphone outside the engine. The instrument
+   has no input bus, so the app's own audio device never delivers an input sample;
+   `Takes::MicInput` (`Audio/MicInput.h`) opens a device manager of its own with one input -
+   Windows' default recording device - for the length of a take and closes it again. That
+   device's callback thread does one thing: `Takes::Recorder::process` copies the block into
+   memory reserved before the take (no allocation, no file; two atomics carry the write position
+   and the block's peak to the readout). Everything else is the message thread
+   (`Takes::Service`, `Audio/TakeService.h`, reached through `VocoderPort`): opening, a 10 Hz
+   timer that ends the take at 60 s or when the device goes away, and - after `close()` has
+   returned, so no callback is running - trim, level to -3 dBFS, the 24-bit WAV into
+   `Samples\Vocoder` and the load into the sample store. One take at a time for the instrument.
+
    CHORUS (Story 21.18) has two types: Chorus (one modulated copy) and Ensemble (three delay
    lines, the string machine). The Ensemble's phase is one clock per layer
    (`PatchEngine::ensemblePhase`), running always at RATE; a voice takes it at note-on.
