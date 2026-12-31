@@ -275,13 +275,16 @@ namespace Modules
         return ids.contains (id);
     }
 
-    juce::StringArray moduleParamIds (const juce::String& moduleId)
+    std::vector<ModuleParams> moduleParams()
     {
-        juce::StringArray ids;
+        std::vector<ModuleParams> out;
         for (const auto& m : all())
-            if (m.id == moduleId)
-                for (const auto& p : m.params) ids.add (p.id);
-        return ids;
+        {
+            ModuleParams mp { m.id, m.enableParamId, {} };
+            for (const auto& p : m.params) mp.paramIds.add (p.id);
+            out.push_back (std::move (mp));
+        }
+        return out;
     }
 
     juce::String moduleEnableParamId (const juce::String& moduleId, bool* layered)

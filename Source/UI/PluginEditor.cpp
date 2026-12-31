@@ -846,19 +846,13 @@ SynthyEditor::SynthyEditor(SynthyProcessor& p)
 
     addAndMakeVisible(randomBtn);
     randomBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff6d28d9));
-    // RANDOM turns only what the rack shows (maintainer 2026-12-31): the parameters of the modules a
-    // layer hides are named to the roll and stay as they are.
+    // RANDOM rolls among all modules (maintainer 2026-12-31): the rack then shows the modules the
+    // roll has on and hides the ones it has off, as a preset load does.
     randomBtn.onClick = [this]
     {
-        SynthyProcessor::RandomScope scope;
-        if (rackBody)
-            for (const bool layerB : { false, true })
-                for (const auto& moduleId : rackBody->hiddenModuleIds (layerB))
-                    for (const auto& id : Modules::moduleParamIds (moduleId))
-                        (layerB ? scope.frozenB : scope.frozenA).insert (id);
-        processor.randomize (&scope);
+        processor.randomize();
         setPresetName("Random");
-        if (rackBody) rackBody->enforceHiddenDisabled();
+        if (rackBody) { rackBody->revealAfterLayerLoad(); rackBody->hideInactiveModules(); rackBody->enforceHiddenDisabled(); }
     };
 
     addAndMakeVisible(resetBtn);

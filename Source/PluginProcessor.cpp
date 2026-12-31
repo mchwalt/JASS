@@ -1192,11 +1192,8 @@ void SynthyProcessor::applyCrossModCoupling(const juce::String& paramId)
 // RANDOM rolls the layer being edited (21.6): A, B, or with A+B both, independently. Layer A's
 // roll is the long-standing one below (with all its guards); B's is that same roll, carried over
 // to B's parameters, with A and the instrument put back — one set of dice rules, not two.
-void SynthyProcessor::randomize (const RandomScope* scope)
+void SynthyProcessor::randomize()
 {
-    static const std::set<juce::String> none;
-    const auto& frozenA = scope != nullptr ? scope->frozenA : none;
-    const auto& frozenB = scope != nullptr ? scope->frozenB : none;
     const juce::ScopedValueSetter<bool> noLink (linkSuspended, true);   // the rolls are not edits to mirror
     const int focus = getLayerFocus();
     // 12.8: a set that is missing stays missing where the roll does not reach (a B roll keeps A and PERC).
@@ -1208,7 +1205,7 @@ void SynthyProcessor::randomize (const RandomScope* scope)
         for (auto* p : getParameters()) keep.push_back(p->getValue());
         const auto memMatrix = matrixAutoEnabled;    // layer A's auto-enable memories before the roll
         const auto memCross  = crossModAutoEnabled;
-        randomizeLayerA (frozenB);   // couplings run here, as for an A roll - the roll is post-coupling after
+        const auto left = randomizeLayerA();   // couplings run here, as for an A roll - the roll is post-coupling after
         const juce::String bp (Modules::kLayerBPrefix);
         {
             // The copy to B and the restore of A are snapshots, not gestures: no coupling may fire
@@ -1222,7 +1219,7 @@ void SynthyProcessor::randomize (const RandomScope* scope)
                 if (id.startsWith ("vocoder")) continue;   // 21.19: RANDOM leaves VOCODER alone, on B too
                 if (id == Parameters::ID::mixOversample) continue;   // 21.16: CROSS MOD HQ is a quality setting
                 if (id == Parameters::ID::bendRange) continue;   // 22.2: B's own BEND range is how B is played, too
-                if (frozenB.count (id) > 0) continue;            // a module B does not show keeps its values
+                if (left.count (id) > 0) continue;               // a module the roll has off: B keeps its knobs
                 if (auto* a = apvts.getParameter(id))
                     if (auto* b = apvts.getParameter(bp + id))
                         b->setValueNotifyingHost(a->getValue());
@@ -1233,7 +1230,7 @@ void SynthyProcessor::randomize (const RandomScope* scope)
                     if (! (rp->paramID.startsWith(bp) && Modules::isLayeredParamId(rp->paramID.substring(bp.length()))))
                         rp->setValueNotifyingHost(keep[(size_t) i]);
             presetLoading.store(false);
-            if (frozenB.count (Parameters::ID::samplerSet) == 0)
+            if (left.count (Parameters::ID::samplerSet) == 0)
                 PresetIO::clearMissingSets (apvts, false, true, false, false);         // B took the roll's set (VOCODER is not rolled)
             PresetIO::setMissingSet (apvts, Parameters::ID::samplerSet, missingA);     // A and PERC are as before
             PresetIO::setMissingSet (apvts, Parameters::ID::percKit, missingKit);
@@ -1252,15 +1249,24 @@ void SynthyProcessor::randomize (const RandomScope* scope)
         }
     }
     if (focus != 1)
-        randomizeLayerA (frozenA);
+        randomizeLayerA();
     currentPresetName = "Random";
     markPresetClean();   // a fresh random patch is its own "clean" state
 }
 
-void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
+std::set<juce::String> SynthyProcessor::randomizeLayerA()
 {
     using namespace Parameters;
     auto& rng = juce::Random::getSystemRandom();
+
+    // What every module's knobs read before the roll: a module the roll leaves off gets them back.
+    const auto modules = Modules::moduleParams();
+    std::map<juce::String, float> before;
+    for (const auto& m : modules)
+        for (const auto& id : m.paramIds)
+            if (auto* p = apvts.getParameter (id)) before[id] = p->getValue();
+    const juce::String missingSetBefore = PresetIO::hooks(apvts).missingFor (ID::samplerSet),
+                       missingKitBefore = PresetIO::hooks(apvts).missingFor (ID::percKit);
 
     // The whole MASTER BUS zone (MASTER + STEREO + COMPRESSOR) is mastering/output, not sound
     // design → RANDOM must leave it untouched. A random masterOn=off would MUTE the patch and a
@@ -1297,13 +1303,11 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
     // random sound, and its SET is a pick. What it is set to stays.
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
-            rp == nullptr || ! (isLayerBOrLayers (rp->paramID) || rp->paramID.startsWith ("vocoder") || frozen.count (rp->paramID) > 0))
+            rp == nullptr || ! (isLayerBOrLayers (rp->paramID) || rp->paramID.startsWith ("vocoder")))
             p->setValueNotifyingHost(rng.nextFloat());
 
-    // Every guard below goes through here, so none of them turns a parameter the roll left alone.
-    auto set = [this, &frozen](const juce::String& id, float raw)
+    auto set = [this](const juce::String& id, float raw)
     {
-        if (frozen.count (id) > 0) return;
         if (auto* p = apvts.getParameter(id))
             p->setValueNotifyingHost(p->convertTo0to1(raw));
     };
@@ -1318,21 +1322,16 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
         const int sets = SampleBankStore::instance().getNumSets();
         set (ID::samplerSet, (float) rng.nextInt (juce::jmax (1, sets)));
         set (ID::percKit,    (float) rng.nextInt (sets + 1));   // 0 = no kit
-        PresetIO::clearMissingSets (apvts, frozen.count (ID::samplerSet) == 0, false, frozen.count (ID::percKit) == 0, false);  // the roll is the new answer (VOCODER is not rolled)
+        PresetIO::clearMissingSets (apvts, true, false, true, false);  // the roll is the new answer (VOCODER is not rolled)
     }
 
     // ...then guards so the patch is actually audible & playable.
-    // With a scope a source the roll left alone does not count (the rack has it off), and the
-    // other generators do: a rack that shows only the SAMPLER must not roll silent.
-    juce::StringArray sources { ID::oscOn(1), ID::oscOn(2), ID::oscOn(3), ID::wavetableOn };
-    if (! frozen.empty())
-        sources.addArray ({ ID::samplerOn, ID::karplusOn, ID::noiseOn, ID::subOn });
-    bool anySource = false;
-    for (const auto& id : sources)
-        anySource = anySource || (frozen.count (id) == 0 && *apvts.getRawParameterValue(id) > 0.5f);
+    bool anySource = *apvts.getRawParameterValue(ID::oscOn(1)) > 0.5f
+                   || *apvts.getRawParameterValue(ID::oscOn(2)) > 0.5f
+                   || *apvts.getRawParameterValue(ID::oscOn(3)) > 0.5f
+                   || *apvts.getRawParameterValue(ID::wavetableOn) > 0.5f;
     if (! anySource)
-        for (const auto& id : sources)
-            if (frozen.count (id) == 0) { set(id, 1.0f); break; }
+        set(ID::oscOn(1), 1.0f);
 
     if (*apvts.getRawParameterValue(ID::oscAmp(1)) < 0.2f)
         set(ID::oscAmp(1), 0.3f + rng.nextFloat() * 0.5f);
@@ -1392,27 +1391,6 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
     // up. Matrix ON; a few slots get UNIQUE targets (no stacking on one target — the old blow-up
     // risk that made v1 exclude the matrix) and reined-in bipolar amounts. Any LFO/ENV chosen as a
     // source is enabled so the routing is actually audible.
-    // The guards that follow the matrix roll, also run when no routing is rolled.
-    auto crossModGuards = [&]
-    {
-        // 21.14: the WAVETABLE as CROSS MOD SRC is consumed - its LEVEL is the depth. A near-silent
-        // wavetable would leave a RingMod patch silent on DEST, so give it a real level (after the
-        // matrix roll, which can still switch the WAVETABLE and with it CROSS MOD off).
-        if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f
-            && (int) *apvts.getRawParameterValue(ID::mixSrcA) == 3
-            && *apvts.getRawParameterValue(ID::wavetableAmp) < 0.3f)
-            set(ID::wavetableAmp, 0.3f + rng.nextFloat() * 0.5f);
-
-        // 21.15: with CROSS MOD on, RATIO is one of the numbers, never FREE - a random SRC FREQ against a
-        // random DEST FREQ is a crooked ratio; a number starts in tune (a matrix slot on the SRC's FREQ still bends it).
-        if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f)
-            set(ID::mixRatio, (float) rng.nextInt(juce::Range<int>(1, 10)));   // 1/2, 1..8
-    };
-    if (frozen.count (ID::modMatrixOn) > 0)
-    {
-        crossModGuards();   // the rack does not show the MOD MATRIX: no routing is rolled
-        return;
-    }
     set(ID::modMatrixOn, 1.0f);
     // A diverse pool across modules (Epic 8.3 full coverage). fromLegacyTarget maps each to its
     // (module, param); OSC-scoped ones may then be re-pointed to a single oscillator below.
@@ -1423,26 +1401,14 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
                          (int) LFOTarget::ChorusDepth,      (int) LFOTarget::DelayMix,
                          (int) LFOTarget::ReverbMix,        (int) LFOTarget::BitcrushMix,
                          (int) LFOTarget::DistortionDrive,  (int) LFOTarget::SubLevel };
-    int numRndTargets = (int) (sizeof(rndTargets) / sizeof(rndTargets[0]));
-    // A target in a module the roll left alone is no target; neither is an OSC parameter with no OSC rolled.
-    const bool anyOsc = frozen.count (ID::oscOn(1)) == 0 || frozen.count (ID::oscOn(2)) == 0 || frozen.count (ID::oscOn(3)) == 0;
-    for (int i = 0; i < numRndTargets; )
-    {
-        const auto mp = ModDest::fromLegacyTarget(rndTargets[i]);
-        const juce::String en (ModDest::enableIdOf (mp.module));
-        const bool oscScoped = ModDest::oscParamSlot(ModDest::targetOf(mp.module, mp.param)) >= 0;
-        if ((en.isNotEmpty() && frozen.count (en) > 0) || (oscScoped && ! anyOsc))
-            rndTargets[i] = rndTargets[--numRndTargets];
-        else
-            ++i;
-    }
+    const int numRndTargets = (int) (sizeof(rndTargets) / sizeof(rndTargets[0]));
     for (int i = numRndTargets - 1; i > 0; --i)             // Fisher–Yates: pick distinct targets
     {
         const int j = rng.nextInt(i + 1);
         const int t = rndTargets[i]; rndTargets[i] = rndTargets[j]; rndTargets[j] = t;
     }
 
-    const int activeSlots = juce::jmin (numRndTargets, rng.nextInt(juce::Range<int>(2, 5)));   // 2..4 routings (rest = Off)
+    const int activeSlots = rng.nextInt(juce::Range<int>(2, 5));   // 2..4 routings (rest = Off)
     for (int n = 0; n < ModMatrixConfig::kNumSlots; ++n)
     {
         if (n >= activeSlots)
@@ -1454,22 +1420,13 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
         // happens to stand. Excluded by name, so a source appended later is rolled like the rest.
         int src = rng.nextInt(ModMatrixConfig::kNumSources - 1);
         if (src >= (int) ModSource::ModWheel) ++src;
-        // A source in a module the roll left alone: roll again, and after a few tries take the touch.
-        for (int tries = 0; tries < 16 && frozen.count (matrixSourceEnableParam (src)) > 0; ++tries)
-        {
-            src = rng.nextInt(ModMatrixConfig::kNumSources - 1);
-            if (src >= (int) ModSource::ModWheel) ++src;
-        }
-        if (frozen.count (matrixSourceEnableParam (src)) > 0)
-            src = (int) ModSource::Velocity;
         const float mag = 0.3f + rng.nextFloat() * 0.6f;              // 0.3..0.9 (audible, tame)
         auto        mp  = ModDest::fromLegacyTarget(rndTargets[n]);   // LFOTarget → (module, param)
         // Showcase per-OSC: FREQ/AMP/DETUNE sometimes target a SINGLE oscillator, not just "Alle OSC".
         if (ModDest::oscParamSlot(ModDest::targetOf(mp.module, mp.param)) >= 0)
         {
             static const char* const oscMods[4] = { "OSC 1", "OSC 2", "OSC 3", "Alle OSC" };
-            const int pick = rng.nextInt(4);
-            if (const int m = ModDest::moduleIndexForLabel(oscMods[pick]); m >= 0 && (pick == 3 || frozen.count (ID::oscOn(pick + 1)) == 0))
+            if (const int m = ModDest::moduleIndexForLabel(oscMods[rng.nextInt(4)]); m >= 0)
                 mp.module = m;
         }
         set(ID::modSlotSource(n + 1), (float) src);
@@ -1491,7 +1448,40 @@ void SynthyProcessor::randomizeLayerA (const std::set<juce::String>& frozen)
         }
     }
 
-    crossModGuards();
+    // 21.14: the WAVETABLE as CROSS MOD SRC is consumed - its LEVEL is the depth. A near-silent
+    // wavetable would leave a RingMod patch silent on DEST, so give it a real level (after the
+    // matrix roll, which can still switch the WAVETABLE and with it CROSS MOD off).
+    if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f
+        && (int) *apvts.getRawParameterValue(ID::mixSrcA) == 3
+        && *apvts.getRawParameterValue(ID::wavetableAmp) < 0.3f)
+        set(ID::wavetableAmp, 0.3f + rng.nextFloat() * 0.5f);
+
+    // 21.15: with CROSS MOD on, RATIO is one of the numbers, never FREE - a random SRC FREQ against a
+    // random DEST FREQ is a crooked ratio; a number starts in tune (a matrix slot on the SRC's FREQ still bends it).
+    if (*apvts.getRawParameterValue(ID::mixModeOn) > 0.5f)
+        set(ID::mixRatio, (float) rng.nextInt(juce::Range<int>(1, 10)));   // 1/2, 1..8
+
+    // The roll is done and every coupling has run: what is off now does not play. Its knobs go
+    // back to where they stood - a snapshot, not a gesture, so no coupling runs on it.
+    std::set<juce::String> left;
+    const bool wasLoading = presetLoading.exchange (true);
+    for (const auto& m : modules)
+    {
+        if (m.enableId.isEmpty() || *apvts.getRawParameterValue (m.enableId) > 0.5f) continue;
+        for (const auto& id : m.paramIds)
+        {
+            if (id == m.enableId) continue;
+            const auto was = before.find (id);
+            auto* p = apvts.getParameter (id);
+            if (was == before.end() || p == nullptr) continue;
+            p->setValueNotifyingHost (was->second);
+            left.insert (id);
+        }
+    }
+    presetLoading.store (wasLoading);
+    if (left.count (ID::samplerSet) > 0) PresetIO::setMissingSet (apvts, ID::samplerSet, missingSetBefore);
+    if (left.count (ID::percKit) > 0)    PresetIO::setMissingSet (apvts, ID::percKit, missingKitBefore);
+    return left;
 }
 
 const std::vector<std::pair<juce::String, float>>& SynthyProcessor::initPatchOverrides()

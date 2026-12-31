@@ -12,8 +12,8 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Changed
 
-- **RANDOM turns only the modules the rack shows.** A hidden module keeps its values; a hidden
-  MOD MATRIX gets no routings, a shown one only routings between modules on screen.
+- **RANDOM turns only the modules its roll switches on,** and the rack then shows those and hides
+  the rest. A module the roll leaves off keeps its values.
 
 ### Fixed
 

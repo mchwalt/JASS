@@ -7189,31 +7189,38 @@ namespace
             }
             return on;
         };
-        // What the rack hides is not rolled: every parameter of a hidden module reads after a roll
-        // as before it. First with the MOD MATRIX hidden (no routing is rolled), then with it shown
-        // (routings only between modules on screen).
-        auto hiddenValues = [&]
+        // The roll picks among all modules: what it has on is on screen, what it has off is hidden
+        // and keeps its knobs.
+        const auto modules = Modules::moduleParams();
+        auto value = [&] (const juce::String& id) { auto* prm = e.p().getAPVTS().getParameter (id); return prm != nullptr ? prm->getValue() : -1.0f; };
+        auto patchModule = [&] (const juce::String& moduleId)
         {
-            std::map<juce::String, float> v;
-            for (const auto& moduleId : e.rack().hiddenModuleIds (false))
-                for (const auto& id : Modules::moduleParamIds (moduleId))
-                    if (const auto* raw = e.p().getAPVTS().getRawParameterValue (id)) v[id] = raw->load();
-            return v;
+            for (auto z : e.rack().zones())
+                if (z != Zone::MasterBus && z != Zone::Input && z != Zone::Visualization)
+                    for (const auto& m : e.rack().modulesInZone (z))
+                        if (m.id == moduleId) return true;
+            return false;
         };
-        juce::StringArray seen, turned;
-        int routesHidden = 0, routesShown = 0;
+        const auto shownAtStart = [&] { juce::StringArray ids; for (const auto& m : modules) if (e.rack().isModuleVisible (m.id)) ids.add (m.id); return ids; }();
+        juce::StringArray seen, turned, offShown, onHidden, brought;
         std::set<int> osc1Freqs;
         for (int roll = 0; roll < 24; ++roll)
         {
-            if (roll == 12) { e.rack().setModuleVisible ("modmatrix", true); settle (e); }
-            const auto before = hiddenValues();
+            std::map<juce::String, float> before;
+            for (const auto& m : modules) for (const auto& id : m.paramIds) before[id] = value (id);
             e.click (e.ownButton ("RANDOM")); settle (e);
-            const bool routed = e.p().getAPVTS().getRawParameterValue (ID::modSlotModule (1))->load() > 0.5f;
-            if (routed) ++(roll < 12 ? routesHidden : routesShown);
             osc1Freqs.insert (juce::roundToInt (e.p().getAPVTS().getRawParameterValue (ID::oscFreq (1))->load()));
-            for (const auto& [id, was] : before)
-                if (std::abs (e.p().getAPVTS().getRawParameterValue (id)->load() - was) > 1.0e-6f) turned.addIfNotAlreadyThere (id);
-            for (const auto& id : hiddenOn()) seen.addIfNotAlreadyThere (id);
+            for (const auto& m : modules)
+            {
+                if (m.enableId.isEmpty() || ! patchModule (m.id) || m.id == "vocoder") continue;
+                const bool on = value (m.enableId) > 0.5f, shown = e.rack().isModuleVisible (m.id);
+                if (on && ! shown) onHidden.addIfNotAlreadyThere (m.id);
+                if (! on && shown) offShown.addIfNotAlreadyThere (m.id);
+                if (on && shown && ! shownAtStart.contains (m.id)) brought.addIfNotAlreadyThere (m.id);
+                if (! on)
+                    for (const auto& id : m.paramIds)
+                        if (id != m.enableId && std::abs (value (id) - before[id]) > 1.0e-6f) turned.addIfNotAlreadyThere (id);
+            }
             setParam (e.p(), ID::modSlotAmount (8), roll % 2 == 0 ? 0.25f : -0.25f);   // any later slot edit runs the matrix's coupling
             settle (e);
             for (const auto& id : hiddenOn()) seen.addIfNotAlreadyThere (id);
@@ -7235,10 +7242,11 @@ namespace
                 (juce::String ("a routing onto SUB in a MOD MATRIX that is off leaves SUB off, switching the matrix on switches SUB on, off again switches it off (")
                  + bits ({ offClaimsNothing, onClaims }) + ")").toRawUTF8());
 
-        expect (matrixHidden && routesHidden == 0 && routesShown > 0 && osc1Freqs.size() > 12 && turned.isEmpty() && seen.isEmpty(),
-                (juce::String ("24 RANDOM rolls in the editor, 12 with the MOD MATRIX hidden (routings rolled: ") + juce::String (routesHidden) + ") and 12 with it shown ("
-                 + juce::String (routesShown) + "): OSC 1 is rolled (" + juce::String ((int) osc1Freqs.size()) + " frequencies), no parameter of a hidden module is turned and no hidden module is on"
-                 + (turned.isEmpty() ? juce::String() : " (FAILED: turned: " + turned.joinIntoString (", ") + ")")
+        expect (matrixHidden && brought.size() >= 8 && osc1Freqs.size() > 6 && turned.isEmpty() && onHidden.isEmpty() && offShown.isEmpty() && seen.isEmpty(),
+                (juce::String ("24 RANDOM rolls in the editor: the roll uses all modules (") + juce::String (brought.size()) + " that the rack did not show came on screen), a module it has on is shown, one it has off is hidden and keeps its knobs, and a later slot edit switches nothing on behind the rack"
+                 + (turned.isEmpty() ? juce::String() : " (FAILED: turned in a module that is off: " + turned.joinIntoString (", ") + ")")
+                 + (onHidden.isEmpty() ? juce::String() : " (FAILED: on but hidden: " + onHidden.joinIntoString (", ") + ")")
+                 + (offShown.isEmpty() ? juce::String() : " (FAILED: off but shown: " + offShown.joinIntoString (", ") + ")")
                  + (seen.isEmpty() ? juce::String() : " (FAILED: on behind the rack: " + seen.joinIntoString (", ") + ")")).toRawUTF8());
     }
 
