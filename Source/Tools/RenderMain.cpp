@@ -2701,6 +2701,7 @@ namespace
             const int wtModule = ModDest::moduleIndexForLabel ("WAVETABLE");
             auto route = [&] (Rig& r, bool on)
             {
+                setParam (*r.p, ID::modMatrixOn, 1.0f);   // Init has the matrix off, and a matrix that is off claims nothing
                 setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::LFO1);
                 setParam (*r.p, ID::modSlotParam (1), 3.0f);   // POS
                 setParam (*r.p, ID::modSlotModule (1), on ? (float) wtModule : 0.0f);
@@ -7159,6 +7160,64 @@ namespace
                     ("without a RackLayout.json every zone lists its modules A to Z, in the list and in the rack; an order saved as default comes back at Reset layout"
                      + (off.isEmpty() ? juce::String() : " - " + off)).toRawUTF8());
         }
+    }
+
+    // RANDOM in the editor: what the rack hides stays off, whatever the roll wrote into a hidden
+    // MOD MATRIX (2026-12-31: its routings switched SUB, REVERB and CHAOS on behind the rack).
+    void randomHiddenChecks()
+    {
+        using namespace Parameters;
+        using Zone = rack::Rack::Zone;
+        std::cout << "RANDOM and the hidden modules" << std::endl;
+        auto settle = [] (EditorRig& e) { EditorDriver::pump (60); e.tick(); e.tick(); };
+        EditorRig e;
+        settle (e);
+        e.click (e.ownButton ("RESET")); settle (e);
+        const bool matrixHidden = ! e.rack().isModuleVisible ("modmatrix");
+        auto hiddenOn = [&]
+        {
+            juce::StringArray on;
+            for (auto z : e.rack().zones())
+            {
+                if (z == Zone::MasterBus || z == Zone::Input || z == Zone::Visualization) continue;
+                for (const auto& m : e.rack().modulesInZone (z))
+                {
+                    if (m.visible) continue;
+                    const auto pid = Modules::moduleEnableParamId (m.id);
+                    if (pid.isNotEmpty() && e.p().getAPVTS().getRawParameterValue (pid)->load() > 0.5f) on.addIfNotAlreadyThere (m.id);
+                }
+            }
+            return on;
+        };
+        juce::StringArray seen;
+        int rollsWithRoutes = 0;
+        for (int roll = 0; roll < 24; ++roll)
+        {
+            e.click (e.ownButton ("RANDOM")); settle (e);
+            if (e.p().getAPVTS().getRawParameterValue (ID::modSlotModule (1))->load() > 0.5f) ++rollsWithRoutes;
+            for (const auto& id : hiddenOn()) seen.addIfNotAlreadyThere (id);
+            setParam (e.p(), ID::modSlotAmount (8), roll % 2 == 0 ? 0.25f : -0.25f);   // any later slot edit runs the matrix's coupling
+            settle (e);
+            for (const auto& id : hiddenOn()) seen.addIfNotAlreadyThere (id);
+        }
+        // The rule itself, without RANDOM: a routing in a matrix that is off switches nothing on,
+        // switching the matrix on does, switching it off undoes it.
+        Rig r;
+        const auto raw = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+        setParam (*r.p, ID::modMatrixOn, 0.0f); setParam (*r.p, ID::subOn, 0.0f);
+        setParam (*r.p, ID::modSlotSource (1), (float) (int) ModSource::Velocity);
+        setParam (*r.p, ID::modSlotModule (1), (float) ModDest::moduleIndexForLabel ("SUB"));
+        const bool offClaimsNothing = raw (ID::subOn) < 0.5f;
+        setParam (*r.p, ID::modMatrixOn, 1.0f);
+        const bool onClaims = raw (ID::subOn) > 0.5f;
+        setParam (*r.p, ID::modMatrixOn, 0.0f);
+        expect (offClaimsNothing && onClaims && raw (ID::subOn) < 0.5f,
+                (juce::String ("a routing onto SUB in a MOD MATRIX that is off leaves SUB off, switching the matrix on switches SUB on, off again switches it off (")
+                 + bits ({ offClaimsNothing, onClaims }) + ")").toRawUTF8());
+
+        expect (matrixHidden && rollsWithRoutes > 0 && seen.isEmpty(),
+                (juce::String ("24 RANDOM rolls with the MOD MATRIX hidden (routings rolled in ") + juce::String (rollsWithRoutes)
+                 + "): no hidden module is on afterwards" + (seen.isEmpty() ? juce::String() : " (FAILED: on behind the rack: " + seen.joinIntoString (", ") + ")")).toRawUTF8());
     }
 
     void editorScaleChecks()
@@ -16855,6 +16914,7 @@ int main (int argc, char* argv[])
         editorScrollChecks();
         editorFoldChecks();
         editorScaleChecks();
+        randomHiddenChecks();
         searchListChecks();
         missingSetChecks();
         sustainLoopChecks();

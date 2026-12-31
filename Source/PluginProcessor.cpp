@@ -880,6 +880,11 @@ void SynthyProcessor::updateMatrixModuleEnables()
             else if (pre.isEmpty() || bOn)     claimed.insert(id);
         };
         auto L = [&pre] (const juce::String& id) { return Modules::isLayeredParamId(id) ? pre + id : id; };
+        // A MOD MATRIX that is switched off routes nothing, so it claims nothing (2026-12-31: RANDOM
+        // rolled routings into a hidden matrix, the rack switched it off, and its routings switched
+        // SUB, REVERB and CHAOS back on behind the rack).
+        if (*apvts.getRawParameterValue(L(ID::modMatrixOn)) < 0.5f)
+            continue;
         for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
         {
             const int mod = (int) *apvts.getRawParameterValue(L(ID::modSlotModule(n)));
@@ -1079,7 +1084,8 @@ void SynthyProcessor::parameterChanged(const juce::String& paramId, float newVal
 
     // Either layer's slots (21.6: "bmodSlot…"), and B switching on or off (its claims count only
     // while it plays).
-    if (paramId.startsWith("modSlot") || paramId.startsWith("bmodSlot") || paramId == Parameters::ID::layerMode || paramId == Parameters::ID::layerFocus)
+    if (paramId.startsWith("modSlot") || paramId.startsWith("bmodSlot") || paramId.endsWith(Parameters::ID::modMatrixOn)
+        || paramId == Parameters::ID::layerMode || paramId == Parameters::ID::layerFocus)
     {
         if (onMsgThread) updateMatrixModuleEnables();
         else             matrixEnablesDirty.store(true);
@@ -3226,6 +3232,7 @@ juce::StringArray SynthyProcessor::listenedParamIds() const
         ids.add(bp + ID::modSlotSource(n));
         ids.add(bp + ID::modSlotModule(n));
     }
+    ids.add(bp + ID::modMatrixOn);   // a matrix that is off claims nothing
     ids.add(ID::layerMode);    // which layers play (Split: both) …
     ids.add(ID::layerFocus);   // … and outside a Split the selection
     ids.add(bp + ID::seqOn);   // 21.8: B's own STEP SEQ / ARP — exclusion, and B sounds (matrix claims)

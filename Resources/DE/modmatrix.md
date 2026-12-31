@@ -25,7 +25,7 @@ Praktisch jeder kontinuierliche Knopf jedes Moduls ist ein Ziel. Highlights:
 
 **STEREO** (WIDTH · TIME), **MASTER** (VOL · TEMPO) und **COMPRESSOR** (THRESH · RATIO · ATK · REL · GAIN) laufen einmalig auf dem fertigen Stereo-Mix, nicht pro Stimme. Sie lassen sich nur von **LFO**-, **Chaos**- und **Mod-Wheel**-Quellen treiben — Velocity und Envelope sind pro Note und haben am Master-Bus keinen Einzelwert, hier bewirken sie also nichts. **MASTER · VOL** = Master-Tremolo, **STEREO · WIDTH** = wanderndes Stereobild, und **MASTER · TEMPO** lässt die Tempo-Sync-BPM schwanken (driftende Sync-Delays/LFOs — „schwankende Beats").
 
-Ein gewähltes MODUL (außer „Alle OSC") wird automatisch aktiviert — und ein per-OSC-Routing schaltet genau diesen Oszillator an — damit das Routing hörbar ist; die Zeile löschen (MOD = Off) nimmt ein von JASS selbst gesetztes Aktivieren wieder zurück.
+Ein gewähltes MODUL (außer „Alle OSC") wird automatisch aktiviert — und ein per-OSC-Routing schaltet genau diesen Oszillator an — damit das Routing hörbar ist; die Zeile löschen (MOD = Off) nimmt ein von JASS selbst gesetztes Aktivieren wieder zurück. Nur solange die MOD MATRIX an ist: ausgeschaltet routet sie nichts und schaltet nichts ein.
 
 - **AMT** — Stärke, bipolar: rechts addiert, links invertiert, Mitte (0) bewirkt nichts.
 - **QUANT** — rastet den Pitch-Anteil dieser Zeile auf eine Skala (Chrom / Major / Minor / Penta). Off = gleitende Oktaven (Vibrato, Drift). Mit S&H oder Chaos auf einem FREQ-Ziel werden aus Stufen Melodien. Wirkt nur, wenn die Zeile FREQ, GRAIN PITCH oder COMB TUNE trifft; pro Zeile — ein glattes Vibrato kann neben einer gerasterten Melodie laufen.

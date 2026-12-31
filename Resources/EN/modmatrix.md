@@ -25,7 +25,7 @@ Essentially every continuous knob on every module is a target. Highlights:
 
 **STEREO** (WIDTH · TIME), **MASTER** (VOL · TEMPO) and **COMPRESSOR** (THRESH · RATIO · ATK · REL · GAIN) run once on the finished stereo mix, not per voice. They can only be driven by **LFO**, **Chaos** and **Mod Wheel** sources — Velocity and Envelope are per-note and have no single value at the master bus, so they do nothing here. **MASTER · VOL** = master tremolo, **STEREO · WIDTH** = a moving stereo image, and **MASTER · TEMPO** wobbles the Tempo-Sync BPM (drifting synced delays/LFOs — "swinging beats").
 
-Choosing a MODULE (other than "Alle OSC") auto-enables it — and a per-OSC routing switches that oscillator on — so the routing is actually heard; clearing the row (MOD = Off) undoes an enable JASS made itself.
+Choosing a MODULE (other than "Alle OSC") auto-enables it — and a per-OSC routing switches that oscillator on — so the routing is actually heard; clearing the row (MOD = Off) undoes an enable JASS made itself. Only while the MOD MATRIX is on: switched off it routes nothing and switches nothing on.
 
 - **AMT** — amount, bipolar: right adds, left inverts, centre (0) does nothing.
 - **QUANT** — snaps this row's pitch push to a scale (Chrom / Major / Minor / Penta). Off = smooth octaves (vibrato, drift). With S&H or Chaos on a FREQ target it turns steps into melodies. Acts only when the row targets FREQ, GRAIN PITCH or COMB TUNE; per row, so a smooth vibrato can run next to a quantized melody.
