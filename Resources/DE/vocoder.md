@@ -5,7 +5,12 @@ Eine Aufnahme - das Wort - formt den Klang des Layers: der Layer spricht es auf 
 - **SPEED** — das Tempo des Worts: 2 ist doppelt so schnell, 0.5 halb so schnell. Die Tonhöhe bleibt der gespielte Ton.
 - **SMOOTH** — wie schnell ein Band abfällt, in ms. Kurz: jeder Laut des Worts steht für sich. Lang: sie laufen ineinander.
 - **LOOP** — das Wort wiederholt sich, solange eine Taste gehalten wird. Aus: es wird einmal gesprochen, dann schweigt der Layer bis zur nächsten Taste.
+- **FREEZE** — hält die Bänder fest, wie sie gerade sind: Vokal sprechen, FREEZE, weiterspielen. Die Farbe bleibt auf jeder Taste, auch ohne Stimme, und wird mit dem Preset gespeichert.
+- FREEZE, während nichts spricht, hält nichts: der Layer schweigt, die Balken sind leer.
 - **MIX** — der Vocoder-Klang gegen den eigenen Klang des Layers.
+- **Balken** — einer pro Band, links tief, rechts hoch. Die Füllung zeigt, was das Band gerade zum Klang beiträgt.
+- Einen Balken ziehen stellt die Verstärkung seines Bands ein (Strich im Balken, -24 bis +6 dB). Doppelklick: zurück auf 0 dB. RESET des Moduls: alle zurück.
+- Die Kurve gehört zur Tonhöhe: nach einem Wechsel von BANDS liegt sie an derselben Stelle.
 - Das Wort beginnt mit einer Taste, die gespielt wird, während keine andere gehalten ist; Tasten auf eine gehaltene laufen im Wort weiter. Ist es zu Ende, startet jede Taste es neu. ARP und STEP SEQ starten es mit ihrer ersten Note.
 - Das Wort läuft in seinem eigenen Tempo, egal welche Taste. Ein gehaltener Ton ist die Roboterstimme, ein Akkord ein Chor.
 - Gib ihm einen hellen Klang: Sägezahn, FILTER offen. Was der Layer nicht enthält, kann das Wort nicht formen.

@@ -808,7 +808,24 @@ Per sample:
      While the processor is suspended (an agent's offline render) the feed is not read and the
      voice is silence, whatever the microphone does.
 
-   Either way `Vocoder::LiveLevel` then brings the voice to the level a word has (the loudest it
+   The bars (Story 21.20, `UI/VocoderBars.h`) show and shape what the voices read. The analysis
+   multiplies each band's level by that bar's gain as it writes the block (the follower itself
+   stays the voice's) and publishes the block's last levels in 24 atomics for the display. The
+   gains are 24 hidden parameters per layer on the 24-band grid (`Vocoder::gainOwner` is the
+   table that gives each stored value to one bar at 8 and 16); `analyseVocoder` turns them into
+   factors only when one moved. The module's RESET reaches them through the bind's `onReset` /
+   `onPresetReset`, because the frame's own reset walks the body's knobs.
+
+   FREEZE (`vocoderFreeze`) makes `Analysis::processHeld` write the held levels into every
+   sample of the block, with no sibilance - before every path that would let the analysis rest,
+   so a frozen layer is never dry. The held colour is state of the layer, not a parameter: the
+   audio thread takes it on the parameter's rising edge (`Analysis::hold`; nothing, if the
+   analysis stood still) and publishes it in atomics of its own; a loaded one comes in through
+   other atomics and a serial (`PatchEngine::setVocoderHeld`), so neither thread writes what
+   the other writes. It is saved while FREEZE is lit (`Vocoder.Held` / `HeldBands`,
+   `VocoderHeld` in the plug-in state).
+
+   LIVE's voice, from a host and from the app alike, passes `Vocoder::LiveLevel` first, which brings it to the level a word has (the loudest it
    has been, held; frozen in silence; limited to +/- 8), once for both layers.
 
    CHORUS (Story 21.18) has two types: Chorus (one modulated copy) and Ensemble (three delay

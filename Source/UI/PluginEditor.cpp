@@ -3405,6 +3405,7 @@ void SynthyEditor::serveModulePorts()
     vocoderPort.liveClicked   = [this] { processor.liveClicked(); };
     vocoderPort.liveLevel     = [this] { return processor.liveInputPeak(); };
     vocoderPort.liveStatus    = [this] { return processor.liveInputStatus(); };
+    vocoderPort.bandLevel     = [this] (const juce::String& layer, int band) { return processor.vocoderBandLevel (layer.isNotEmpty(), band); };
     for (auto* h : { moduleHostA.get(), moduleHostB.get() })
     {
         h->serve (&vocoderPort);

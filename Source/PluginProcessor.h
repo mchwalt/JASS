@@ -267,6 +267,8 @@ public:
     // 21.19: a word for VOCODER that is not in the store, and the word's clock
     void setVocoderWordForTest (bool layerB, const SampleSet* word) noexcept { (layerB ? engineB : engineA).setVocoderWordForTest (word); }
     const Vocoder::Analysis& vocoderForTest (bool layerB) const noexcept { return (layerB ? engineB : engineA).vocoderForTest(); }
+    // 21.20: the bars - a band's level as the layer's voices read it. Any thread.
+    float vocoderBandLevel (bool layerB, int band) const noexcept { return (layerB ? engineB : engineA).vocoderShownLevel (band); }
     const Parameters::PatchParams& params (bool layerB) const noexcept   { return (layerB ? engineB : engineA).params(); }
     void setVocoderSetPendingForTest (const juce::String& id, bool pending) { setVocoderSetPending (id, pending); }
     std::vector<double> ensemblePhasesForTest (bool layerB) const { return (layerB ? engineB : engineA).ensemblePhasesForTest(); }   // 21.18

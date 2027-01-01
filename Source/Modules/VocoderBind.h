@@ -2,6 +2,7 @@
 #include "BindTools.h"
 #include "VocoderPort.h"
 #include "../UI/TakeMeter.h"
+#include "../UI/VocoderBars.h"
 #include "../DSP/SampleBank.h"
 #include "../Audio/PresetIO.h"     // the word's name: pending / missing per selector
 
@@ -75,6 +76,36 @@ void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
                                      if (on && port != nullptr && port->liveClicked) port->liveClicked();
                                  },
                                  liveOn });
+
+    // The bars (21.20): a bar per band, its level and its gain. The gains are the module's 24
+    // hidden parameters; RESET reaches them through the two hooks below (the frame's own reset
+    // walks the body's knobs, and these have none).
+    {
+        auto bars = std::make_unique<VocoderBars>();
+        bars->choice = [bands = host.raw (P::vocoderBands)] { return bands != nullptr ? (int) bands->load() : 1; };
+        bars->level  = [port, layer] (int band) { return port != nullptr && port->bandLevel ? port->bandLevel (layer, band) : 0.0f; };
+        std::array<juce::RangedAudioParameter*, Vocoder::kMaxBands> gains {};
+        for (int j = 0; j < Vocoder::kMaxBands; ++j)
+            gains[(size_t) j] = apvts->getParameter (host.id (P::vocoderGain (j + 1)));
+        bars->gains = gains;
+        auto back = [apvts, gains] (bool toPreset)
+        {
+            for (auto* g : gains)
+            {
+                if (g == nullptr) continue;
+                float to = g->getDefaultValue();
+                if (toPreset && PresetIO::hooks (*apvts).presetBaseline01)
+                    if (const float b = PresetIO::hooks (*apvts).presetBaseline01 (g->getParameterID()); b >= 0.0f) to = b;
+                if (std::abs (g->getValue() - to) < 1.0e-6f) continue;
+                g->beginChangeGesture();
+                g->setValueNotifyingHost (to);
+                g->endChangeGesture();
+            }
+        };
+        d.onReset       = [back] { back (false); };
+        d.onPresetReset = [back] { back (true); };
+        d.body.push_back (rack::Display { host.own (std::move (bars)), 9 });
+    }
 
     auto meter = std::make_unique<TakeMeter>();
     const auto liveLine = [port, listening]() -> juce::String

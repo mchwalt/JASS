@@ -102,6 +102,24 @@ public:
     // LIVE (21.20): this block's voice at the input - mono, at a word's level, as long as the block
     // (the processor's buffer) - or nullptr when there is no input. Audio thread, before render().
     void setVocoderLiveVoice (const float* voice) noexcept { vocoderLiveVoice = voice; }
+    // The bars (21.20): a band's level as the voices read it. Any thread.
+    float vocoderShownLevel (int band) const noexcept { return vocoder.shownLevel (band); }
+    // FREEZE's held colour (21.20) is state of the layer, not a parameter. A loaded one comes in
+    // here (message thread): the audio thread adopts it with its next block. `choice` < 0 = none.
+    void setVocoderHeld (const float* levels24, int choice) noexcept
+    {
+        for (int k = 0; k < Vocoder::kMaxBands; ++k) heldLoaded[(size_t) k].store (levels24 != nullptr ? levels24[k] : 0.0f);
+        heldLoadedChoice.store (choice);
+        heldSerial.fetch_add (1);
+    }
+    // ... and what is held now, for saving (message thread). Returns the band choice.
+    int vocoderHeld (float* levels24) const noexcept
+    {
+        const bool fresh = heldAdopted.load() != heldSerial.load();   // loaded, the audio thread has not run since
+        const auto& from = fresh ? heldLoaded : heldCaptured;
+        for (int k = 0; k < Vocoder::kMaxBands; ++k) levels24[k] = from[(size_t) k].load();
+        return std::clamp ((fresh ? heldLoadedChoice : heldCapturedChoice).load(), 0, Vocoder::kNumBandChoices - 1);
+    }
 
     // ── block, in call order ─────────────────────────────────────────────────────────────────
     void killAllVoices()                     { synth.allNotesOff (0, false); }
@@ -246,6 +264,13 @@ private:
     Vocoder::Analysis vocoder;
     const SampleSet* vocoderWordForTest = nullptr;
     const float* vocoderLiveVoice = nullptr;   // 21.20, see setVocoderLiveVoice
+    // FREEZE (21.20): two one-way hand-overs, so neither thread writes what the other writes.
+    std::array<std::atomic<float>, Vocoder::kMaxBands> heldLoaded {}, heldCaptured {};
+    std::atomic<int> heldLoadedChoice { 1 }, heldCapturedChoice { 1 };
+    std::atomic<std::uint32_t> heldSerial { 0 }, heldAdopted { 0 };
+    bool vocoderWasFrozen = false;             // audio thread
+    float vocoderGainSeen[Vocoder::kMaxBands] {};   // the gains (dB) and the choice the factors were made from
+    int vocoderGainChoice = -1;
     int vocoderDroneChannel = 0;
     std::uint32_t vocoderPatternMask = 0;
     double vocoderRate = 44100.0;

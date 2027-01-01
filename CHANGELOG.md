@@ -15,6 +15,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 - **VOCODER LIVE:** with LIVE lit in the module's title bar your voice shapes the layer's sound
   while you play - the microphone in the JASS app, the new **Sidechain** input of the plug-in in a
   DAW.
+- **VOCODER bars and FREEZE:** a bar per band shows what the voice does, and dragging a bar sets
+  that band's gain (- 24 to + 6 dB). FREEZE holds the bands as they are - speak a vowel, freeze,
+  play on. The module is a full row wide now; on a controller MIX moved from knob 6 to 7.
 - **Orchestra sets for the SAMPLER:** `JASS-VSCO-Orchestra.zip` (strings, violas, brass, horn; CC0)
   as a download, and a script that builds brass, horn and chorus sets from the Sonatina Symphonic
   Orchestra. See the README, "Optional orchestra sets".

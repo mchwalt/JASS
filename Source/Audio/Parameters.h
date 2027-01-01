@@ -85,6 +85,8 @@ namespace Parameters
         constexpr const char* vocoderLoop  = "vocoderLoop";    // the word repeats
         constexpr const char* vocoderMix   = "vocoderMix";
         constexpr const char* vocoderLive  = "vocoderLive";    // 21.20: the voice at the input in place of the word (append-only)
+        constexpr const char* vocoderFreeze = "vocoderFreeze"; // 21.20: the bands' levels stand (append-only)
+        JASS_INDEXED_ID (vocoderGain, 24, "vocoderGain", "")   // 21.20: the bars' gains in dB, on the 24-band grid (append-only)
         // Comb filter tuned to the played note (Story 21.17, append-only)
         constexpr const char* combOn   = "combOn";
         constexpr const char* combTune = "combTune";
@@ -354,6 +356,7 @@ namespace Parameters
             for (int i = 1; i <= 3; ++i)        { oscOn(i); oscWave(i); oscFreq(i); oscAmp(i); oscUniVoices(i); oscUniDetune(i); oscFeedback(i); oscPan(i); oscSsMix(i); oscRound(i); oscDual(i); oscWidth(i); }
             // (The STEP SEQ cells are no parameters since 18.5 — nothing to warm for them.)
             for (int i = 1; i <= PercSequencer::kLanes; ++i) { percNote(i); percLevel(i); percPan(i); }
+            for (int i = 1; i <= 24; ++i) vocoderGain(i);
             // (The PERC grid cells are no parameters since 18.5 — nothing to warm for them.)
             for (int n = 1; n <= ModMatrixConfig::kNumSlots; ++n)
                 { modSlotSource(n); modSlotModule(n); modSlotParam(n); modSlotAmount(n); modSlotTargetLegacy(n); modSlotQuant(n); }
@@ -380,7 +383,7 @@ namespace Parameters
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
-        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) X(vocoderLive) \
+        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) X(vocoderLive) X(vocoderFreeze) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \
@@ -403,6 +406,7 @@ namespace Parameters
         X(oscFeedback, 3) X(oscPan, 3) X(oscSsMix, 3) X(oscRound, 3) X(oscDual, 3) X(oscWidth, 3) X(lfoDepth, kNumLFOs) \
         X(lfoOn, kNumLFOs) X(lfoTarget, kNumLFOs) X(lfoWave, kNumLFOs) \
         X(lfoRate, kNumLFOs) X(lfoSyncDiv, kNumLFOs) X(lfoGlobal, kNumLFOs) \
+        X(vocoderGain, 24) \
         X(modSlotSource, ModMatrixConfig::kNumSlots) X(modSlotModule, ModMatrixConfig::kNumSlots) X(modSlotParam, ModMatrixConfig::kNumSlots) \
         X(modSlotAmount, ModMatrixConfig::kNumSlots) X(modSlotQuant, ModMatrixConfig::kNumSlots) \
 

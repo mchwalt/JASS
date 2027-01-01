@@ -1,6 +1,7 @@
 #pragma once
 #include "ModuleSpec.h"
 #include "../DSP/SampleBank.h"   // SampleBankStore::MaxSets: the selector's range is the store's
+#include "../DSP/VocoderBank.h"  // the bars' gains: how many, and their range
 
 // VOCODER (Story 21.19). A recording - 'the word' - shapes the layer's sound: the word is split
 // into bands, each band's level sets the level of the same band of what the layer plays, right
@@ -19,7 +20,7 @@ namespace Modules
         ModuleSpec m;
         m.layered = true;   // AD-16: part of the patch — exists for layer A and (prefix b) layer B
         m.id = "vocoder"; m.title = "VOCODER"; m.persistObject = "Vocoder"; m.enableParamId = "vocoderOn";
-        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W14H1;   // SET 3 + BANDS 2 + SPEED + SMOOTH + LOOP + MIX + the take's meter 5
+        m.type = rack::ModuleType::Processor; m.zone = rack::Zone::Processing; m.size = rack::SizeClass::W24H1;   // SET 3 + BANDS 2 + SPEED + SMOOTH + LOOP + FREEZE + MIX + the bars 9 + the take's meter 5
         m.defaultVisible = false;   // hidden until switched on: the stock rack is the Init set
         m.params.push_back ({ "vocoderOn", "Enabled", "", ParamSpec::Kind::Bool });
 
@@ -46,6 +47,9 @@ namespace Modules
         // the word stands apart, long = they run into each other. Heard: 40 ms.
         m.params.push_back ({ "vocoderSmooth", "Smooth", "SMOOTH", ParamSpec::Kind::Float, juce::NormalisableRange<float> (5.0f, 200.0f, 1.0f, 0.5f), 40.0f });
         m.params.push_back ({ "vocoderLoop",  "Loop",  "LOOP",  ParamSpec::Kind::Bool, {}, 0.0f });
+        // FREEZE (21.20): the bands' levels stand while it is lit. A toggle of the body, before MIX
+        // (MIX stays last), so a controller's pad reaches it as it reaches LOOP.
+        m.params.push_back ({ "vocoderFreeze", "Freeze", "FREEZE", ParamSpec::Kind::Bool, {}, 0.0f });
         m.params.push_back ({ "vocoderMix",   "Mix",   "MIX",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f });
         // LIVE (21.20): a latch in the title bar, not a knob of the body - no controller number moves.
         // Missing in a file = off: the word speaks, as before.
@@ -54,7 +58,18 @@ namespace Modules
             live.showInBody = false;
             m.params.push_back (live);
         }
-        m.bodyOrder = { "vocoderBands", "vocoderSpeed", "vocoderSmooth", "vocoderLoop", "vocoderMix" };   // SET stands in front, the meter behind (the bind adds both)
+        // The bars' gains (21.20): 24 values in dB on the 24-band grid, whatever BANDS shows
+        // (Vocoder::gainOwner). Parameters, so the preset, the plug-in state and layer B come
+        // from here like everything else; their one control is the bars (VocoderBars, the bind).
+        for (int i = 1; i <= Vocoder::kMaxBands; ++i)
+        {
+            ParamSpec gain { "vocoderGain" + juce::String (i), "Gain" + juce::String (i), "", ParamSpec::Kind::Float,
+                             juce::NormalisableRange<float> (Vocoder::kGainMinDb, Vocoder::kGainMaxDb, 0.1f), 0.0f };
+            gain.showInBody = false;
+            gain.hostName = "Vocoder Gain " + juce::String (i);
+            m.params.push_back (gain);
+        }
+        m.bodyOrder = { "vocoderBands", "vocoderSpeed", "vocoderSmooth", "vocoderLoop", "vocoderFreeze", "vocoderMix" };   // SET stands in front, the meter behind (the bind adds both)
         m.bind = &bindVocoder;
         return m;
     }

@@ -130,6 +130,18 @@ SynthyProcessor::SynthyProcessor()
 
     // Double-click-on-a-knob's baseline: the value the loaded preset gave that parameter.
     // cleanSnapshot is indexed like getParameters(), which is what getParameterIndex() names.
+    // 21.20: FREEZE's held colour travels with the preset as the layer's own state.
+    PresetIO::hooks(apvts).vocoderHeldForSave = [this] (bool layerB, float* levels24, int& bands)
+    {
+        bands = Vocoder::kBandChoices[(layerB ? engineB : engineA).vocoderHeld (levels24)];
+        return true;
+    };
+    PresetIO::hooks(apvts).vocoderHeldLoaded = [this] (bool layerB, const float* levels24, int bands)
+    {
+        int choice = -1;
+        for (int c = 0; c < Vocoder::kNumBandChoices; ++c) if (Vocoder::kBandChoices[c] == bands) choice = c;
+        (layerB ? engineB : engineA).setVocoderHeld (levels24, choice);
+    };
     PresetIO::hooks(apvts).presetBaseline01  = [this] (const juce::String& id) -> float
     {
         if (auto* p = apvts.getParameter (id))
@@ -3115,6 +3127,17 @@ void SynthyProcessor::getStateInformation(juce::MemoryBlock& destData)
         xml->setAttribute("VocoderSetFile", n);
     if (const auto n = PresetIO::currentSetName(apvts, PresetIO::vocoderSetId (true).toRawUTF8()); n.isNotEmpty())
         xml->setAttribute("BVocoderSetFile", n);
+    // 21.20: the colour FREEZE holds, per layer, written while FREEZE is lit: the band count, then the levels.
+    for (const bool layerB : { false, true })
+    {
+        const auto* lit = apvts.getRawParameterValue ((layerB ? juce::String (Modules::kLayerBPrefix) : juce::String()) + Parameters::ID::vocoderFreeze);
+        if (lit == nullptr || lit->load() <= 0.5f) continue;
+        float levels[Vocoder::kMaxBands] {};
+        const int bands = Vocoder::kBandChoices[(layerB ? engineB : engineA).vocoderHeld (levels)];
+        juce::StringArray text { juce::String (bands) };
+        for (int k = 0; k < bands; ++k) text.add (juce::String (levels[k], 9));
+        xml->setAttribute (layerB ? "BVocoderHeld" : "VocoderHeld", text.joinIntoString (" "));
+    }
     // The figure's latched root (15.5 for presets): a sequencer track comes back running on the
     // note it was running on, exactly as a preset does - without it a reopened project waited for
     // a note-on that Bitwig does not send for a note the playhead starts inside of.
@@ -3263,6 +3286,9 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
         const juce::String bSamplerName = xml->getStringAttribute("BSamplerSetFile");   // AD-16
         const juce::String wordName  = xml->getStringAttribute("VocoderSetFile");       // 21.19
         const juce::String bWordName = xml->getStringAttribute("BVocoderSetFile");
+        const juce::String heldText[2] = { xml->getStringAttribute("VocoderHeld"), xml->getStringAttribute("BVocoderHeld") };   // 21.20
+        xml->removeAttribute("VocoderHeld");
+        xml->removeAttribute("BVocoderHeld");
         int laneLatch[kNumLanes];   // absent (older project) = -1 = none; one per layer since 21.8
         for (int i = 0; i < kNumLanes; ++i)
         {
@@ -3296,6 +3322,19 @@ void SynthyProcessor::setStateInformation(const void* data, int sizeInBytes)
         {
             const juce::String bSet (juce::String (Modules::kLayerBPrefix) + Parameters::ID::samplerSet);
             PresetIO::resolveSetByName(apvts, bSamplerName, bSet.toRawUTF8(), PresetIO::hooks(apvts).pendingBSamplerSetName, 0);
+        }
+        for (int layer = 0; layer < 2; ++layer)
+        {   // 21.20: FREEZE's colour, after the parameters (the audio thread adopts it with its next block)
+            const auto parts = juce::StringArray::fromTokens (heldText[layer], " ", "");
+            float levels[Vocoder::kMaxBands] {};
+            int bands = -1;
+            if (parts.size() > 1)
+            {
+                bands = parts[0].getIntValue();
+                for (int k = 0; k < Vocoder::kMaxBands && k + 1 < parts.size(); ++k)
+                    levels[k] = juce::jlimit (0.0f, 64.0f, parts[k + 1].getFloatValue());
+            }
+            if (PresetIO::hooks(apvts).vocoderHeldLoaded) PresetIO::hooks(apvts).vocoderHeldLoaded (layer == 1, levels, bands);
         }
         PresetIO::resolveWordByName(apvts, wordName, {});                       // 21.19: none named = none waited for
         PresetIO::resolveWordByName(apvts, bWordName, Modules::kLayerBPrefix);

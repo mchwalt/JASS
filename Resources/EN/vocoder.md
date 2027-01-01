@@ -5,7 +5,12 @@ A recording - the word - shapes the layer's sound: the layer speaks it on the no
 - **SPEED** — the word's tempo: 2 is twice as fast, 0.5 half. The pitch stays the note you play.
 - **SMOOTH** — how fast a band falls, in ms. Short: every sound of the word stands apart. Long: they run into each other.
 - **LOOP** — the word repeats while a key is held. Off: it is spoken once, then the layer is silent until the next key.
+- **FREEZE** — holds the bands as they are right now: speak a vowel, FREEZE, play on. The colour stays on every key, with no voice, and is saved with the preset.
+- FREEZE while nothing speaks holds nothing: the layer is silent, the bars are empty.
 - **MIX** — the vocoded sound against the layer's own.
+- **Bars** — one per band, low on the left, high on the right. The filling shows what the band adds to the sound right now.
+- Dragging a bar sets its band's gain (the line in the bar, -24 to +6 dB). Double-click: back to 0 dB. The module's RESET: all back.
+- The curve belongs to the pitch: after a change of BANDS it lies where it lay.
 - The word starts with a key played while no other is held; keys played onto a held one go on in it. Once it has ended, any key starts it again. ARP and STEP SEQ start it with their first note.
 - The word runs at its own speed, whatever the key. One held note is the robot voice; a chord is a choir.
 - Give it a bright sound: a saw, FILTER open. What the layer does not hold, the word cannot shape.

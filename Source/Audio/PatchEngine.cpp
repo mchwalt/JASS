@@ -59,6 +59,52 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
     const SampleSet* word = ! on || live ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
     const SampleZone* zone = word != nullptr ? word->zoneFor (60) : nullptr;
 
+    // The bars' gains (21.20): a factor per band of the BANDS that run, made anew only when a gain
+    // or BANDS moved.
+    const int choice = std::clamp ((int) *p.vocoderBands, 0, Vocoder::kNumBandChoices - 1);
+    {
+        bool moved = choice != vocoderGainChoice;
+        float db[Vocoder::kMaxBands];
+        for (int j = 0; j < Vocoder::kMaxBands; ++j)
+        {
+            db[j] = p.vocoderGain[(size_t) j]->load();
+            moved = moved || db[j] != vocoderGainSeen[j];
+        }
+        if (moved)
+        {
+            float factor[Vocoder::kMaxBands];
+            for (int b = 0; b < Vocoder::kMaxBands; ++b)
+            {
+                const float bar = Vocoder::barGainDb (choice, b, db);
+                factor[b] = bar == 0.0f ? 1.0f : std::pow (10.0f, bar / 20.0f);
+            }
+            vocoder.setBandGains (factor);
+            std::copy (db, db + Vocoder::kMaxBands, vocoderGainSeen);
+            vocoderGainChoice = choice;
+        }
+    }
+    // FREEZE (21.20): a colour that was loaded is adopted; else the click takes what the bands
+    // hold now. Followed also while the module is off, so off and on again keeps the colour.
+    const bool freezeLit = *p.vocoderFreeze > 0.5f;
+    if (const auto serial = heldSerial.load(); serial != heldAdopted.load())
+    {
+        float loaded[Vocoder::kMaxBands];
+        for (int k = 0; k < Vocoder::kMaxBands; ++k) loaded[k] = heldLoaded[(size_t) k].load();
+        const int loadedChoice = heldLoadedChoice.load();
+        if (loadedChoice >= 0) vocoder.setHeld (loaded, loadedChoice);
+        else if (freezeLit)    vocoder.hold();   // a file that is lit and brings no colour: what stands now (nothing, after a load)
+        for (int k = 0; k < Vocoder::kMaxBands; ++k) heldCaptured[(size_t) k].store (vocoder.heldLevels()[k]);
+        heldCapturedChoice.store (vocoder.heldBands());
+        heldAdopted.store (serial);
+    }
+    else if (freezeLit && ! vocoderWasFrozen)
+    {
+        vocoder.hold();
+        for (int k = 0; k < Vocoder::kMaxBands; ++k) heldCaptured[(size_t) k].store (vocoder.heldLevels()[k]);
+        heldCapturedChoice.store (vocoder.heldBands());
+    }
+    vocoderWasFrozen = freezeLit;
+
     // Which keys are held: a list of the clock's own, kept from the notes as they pass (key down,
     // or up and held by the pedal) - also while VOCODER is off, so it is right when it comes on.
     // The voices correct it as each block starts: what they hold is on the list, and when none of
@@ -142,6 +188,17 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
         else if (m.isAllNotesOff() || m.isAllSoundOff()) { c.down.reset(); c.pedalled.reset(); }
     }
     vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // runs on while VOCODER is off, too
+    if (on && freezeLit)
+    {   // The held colour, whatever the word, the voice or the microphone do - before every path
+        // that would let the analysis rest (no set, no input, no key): frozen is never dry.
+        vocoder.processHeld (choice, numSamples);
+        if (vocoder.heldBands() != heldCapturedChoice.load())
+        {   // BANDS moved the colour to other bars: that is what a save must write
+            for (int k = 0; k < Vocoder::kMaxBands; ++k) heldCaptured[(size_t) k].store (vocoder.heldLevels()[k]);
+            heldCapturedChoice.store (vocoder.heldBands());
+        }
+        return;
+    }
     if (live)
     {   // LIVE has no clock: the voice speaks while it is there. It is analysed in every block,
         // keys or not, so a key from silence meets the voice as it is now. No input = dry.

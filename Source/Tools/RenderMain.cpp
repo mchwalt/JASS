@@ -34,6 +34,7 @@
 #include "../PluginProcessor.h"
 #include "../Audio/PresetIO.h"
 #include "../Audio/TakeService.h"   // Story 21.19: vocoderTakeChecks
+#include "../UI/VocoderBars.h"      // Story 21.20: vocoderBarsChecks
 #include "../Modules/VocoderPort.h"
 #include "../Audio/SeqMidiIO.h"   // review group 2: MIDI import / export per lane
 #include "../Audio/ControllerProfiles.h"   // Story 22.1: controllerChecks
@@ -5893,7 +5894,7 @@ namespace
                 return nullptr;
             };
             const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.size() == 1
-                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 7 && h.body.size() == 7;   // SET, BANDS, SPEED, SMOOTH, LOOP, MIX, the meter
+                            && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 9 && h.body.size() == 9;   // SET, BANDS, SPEED, SMOOTH, LOOP, FREEZE, MIX, the bars, the meter
             bool lit = false, dark = false, off = false;
             if (there)
             {
@@ -6741,6 +6742,309 @@ namespace
         tmp.deleteRecursively();
     }
 
+    // ---- Story 21.20: VOCODER's bars (a gain per band) and FREEZE ---------------------------------
+    void vocoderBarsChecks()
+    {
+        using namespace Parameters;
+        std::cout << "VOCODER: a bar and a gain per band, and FREEZE (Story 21.20)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        auto withInput = [] (Rig& r)
+        {
+            auto layout = r.p->getBusesLayout();
+            if (layout.inputBuses.isEmpty()) return false;
+            layout.inputBuses.getReference (0) = juce::AudioChannelSet::stereo();
+            const bool ok = r.p->setBusesLayout (layout);
+            r.p->setRateAndBufferSizeDetails (kSampleRate, kBlock);
+            r.p->prepareToPlay (kSampleRate, kBlock);
+            return ok;
+        };
+        auto play = [] (Rig& r, double seconds, const std::function<float (juce::int64)>& voice, int note = 45)
+        {
+            std::vector<float> out;
+            juce::int64 at = 0;
+            const int blocks = (int) (seconds * kSampleRate / kBlock);
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0 && note >= 0) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                for (int i = 0; i < kBlock; ++i)
+                {
+                    const float v = voice ? voice (at + i) : 0.0f;
+                    for (int ch = 0; ch < r.buf.getNumChannels(); ++ch) r.buf.setSample (ch, i, v);
+                }
+                at += kBlock;
+                r.p->processBlock (r.buf, m);
+                out.insert (out.end(), r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+            }
+            return out;
+        };
+        auto tone = [pi] (double hz, double amp = 0.3) { return [pi, hz, amp] (juce::int64 i) { return (float) (amp * std::sin (2.0 * pi * hz * (double) i / kSampleRate)); }; };
+        auto noise = [] { return [] (juce::int64 i) { std::uint32_t x = (std::uint32_t) i * 2654435761u; x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; return 0.4f * ((float) (x & 0xffff) / 32768.0f - 1.0f); }; };
+        auto peakOf = [] (const std::vector<float>& x) { float pk = 0.0f; for (float v : x) pk = std::max (pk, std::abs (v)); return pk; };
+        auto at = [] (const std::vector<float>& x, double hz)
+        {
+            const size_t from = x.size() / 2, len = (size_t) (0.5 * kSampleRate);
+            std::vector<double> d (x.begin() + (std::ptrdiff_t) from, x.begin() + (std::ptrdiff_t) std::min (x.size(), from + len));
+            return 20.0 * std::log10 (std::max (1.0e-12, hannGoertzel (d, hz)));
+        };
+        auto live = [&] (Rig& r, float bands = 2.0f)
+        {
+            withInput (r);
+            r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderLive, 1.0f); r.set (ID::vocoderBands, bands);
+        };
+        auto bGain = [] (int i) { return juce::String (Modules::kLayerBPrefix) + ID::vocoderGain (i); };
+        auto rawOf = [] (Rig& r, const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+
+        {   // the table: every stored value has one owner, every bar at least one
+            bool ok = true;
+            juce::String owned16;
+            for (int c = 0; c < Vocoder::kNumBandChoices; ++c)
+            {
+                int n[Vocoder::kMaxBands] {};
+                for (int j = 0; j < Vocoder::kMaxBands; ++j)
+                {
+                    const int b = Vocoder::gainOwner (c, j);
+                    ok = ok && b >= 0 && b < Vocoder::kBandChoices[c] && (j == 0 || b >= Vocoder::gainOwner (c, j - 1));
+                    if (b >= 0 && b < Vocoder::kMaxBands) ++n[b];
+                }
+                for (int b = 0; b < Vocoder::kBandChoices[c]; ++b)
+                {
+                    ok = ok && n[b] >= 1;
+                    if (c == 1) owned16 << n[b];
+                }
+            }
+            float db[Vocoder::kMaxBands] {};
+            db[6] = -10.0f; db[7] = -10.0f; db[8] = 4.0f;
+            expect (ok && owned16 == "2121212121212121" && Vocoder::barGainDb (1, 4, db) == -10.0f && Vocoder::barGainDb (1, 5, db) == 4.0f
+                    && std::abs (Vocoder::barGainDb (0, 2, db) - (-16.0f / 3.0f)) < 1.0e-5f && Vocoder::barGainDb (2, 8, db) == 4.0f,
+                    ("the gains lie on the 24-band grid: at 8 and 16 every stored value has one bar and every bar at least one (at 16: " + owned16 + "), and a bar is the mean of its values").toRawUTF8());
+        }
+
+        {   // a gain moves its band and leaves the band two further alone; back at 0 dB the sound is the old one, sample for sample
+            // The voice is a tone inside one band, so the sound stays far from the voice's clamp and
+            // what is measured is that band: 980 Hz for the 13th of 24, 1412 Hz for the 15th.
+            auto run = [&] (float db, double voiceHz)
+            {
+                Rig r; live (r);
+                if (db != 0.0f) r.set (ID::vocoderGain (13).toRawUTF8(), db);
+                return play (r, 2.0, tone (voiceHz));
+            };
+            const auto flat = run (0.0f, 980.0), up = run (6.0f, 980.0), down = run (-24.0f, 980.0);
+            const auto sideFlat = run (0.0f, 1412.0), sideUp = run (6.0f, 1412.0);
+            Rig back; live (back);
+            back.set (ID::vocoderGain (13).toRawUTF8(), 6.0f); back.set (ID::vocoderGain (13).toRawUTF8(), 0.0f);
+            const bool same = play (back, 2.0, tone (980.0)) == flat;
+            const double here = 990.0, there = 1430.0;   // the saw's partials nearest the two bands' centres
+            const double dUp = at (up, here) - at (flat, here), dDown = at (down, here) - at (flat, here), side = at (sideUp, there) - at (sideFlat, there);
+            std::cout << "        gain + 6 dB on band 13 of 24: " << juce::String (dUp, 1) << " dB at 990 Hz, " << juce::String (side, 1) << " dB for a voice two bands up at 1430 Hz; - 24 dB: " << juce::String (dDown, 1)
+                      << " dB; peak " << juce::String (peakOf (up), 2) << "; 0 dB the same " << (int) same << std::endl;
+            expect (same && std::abs (dUp - 6.0) < 2.0 && dDown < -10.0 && std::abs (side) < 1.0 && peakOf (up) < 1.0f,
+                    "a bar's gain raises and lowers its own band and leaves the band two further alone; all gains at 0 dB is the sound as it was, sample for sample");
+        }
+
+        {   // the bars in the module: they show the bands, a drag writes the layer's gains, both resets bring 0 dB back
+            Rig r;
+            HeadlessRack headless (*r.p);
+            headless.vocoder.bandLevel = [] (const juce::String& layer, int band) { return layer.isEmpty() && band == 2 ? 0.5f : layer.isNotEmpty() && band == 5 ? 0.25f : 0.0f; };
+            r.set (ID::vocoderBands, 1.0f);
+            const auto a = headless.build ("vocoder"), b = headless.build ("vocoder", true);
+            auto barsOf = [] (const rack::ModuleDescriptor& d) -> VocoderBars*
+            {
+                for (const auto& el : d.body)
+                    if (const auto* disp = std::get_if<rack::Display> (&el))
+                        if (auto* bars = dynamic_cast<VocoderBars*> (disp->component)) return bars;
+                return nullptr;
+            };
+            auto indexOf = [] (const rack::ModuleDescriptor& d, const juce::String& id)
+            {
+                for (size_t i = 0; i < d.body.size(); ++i)
+                {
+                    if (const auto* k = std::get_if<rack::Knob> (&d.body[i]); k != nullptr && k->paramId == id) return (int) i;
+                    if (const auto* t = std::get_if<rack::Toggle> (&d.body[i]); t != nullptr && t->paramId == id) return (int) i;
+                }
+                return -1;
+            };
+            auto* ba = barsOf (a); auto* bb = barsOf (b);
+            if (ba == nullptr || bb == nullptr) { expect (false, "21.20: VOCODER carries its bars on both layers"); return; }
+            const int freezeAt = indexOf (a, ID::vocoderFreeze), mixAt = indexOf (a, ID::vocoderMix), loopAt = indexOf (a, ID::vocoderLoop);
+            const bool body = a.body.size() == 9 && loopAt >= 0 && freezeAt == loopAt + 1 && mixAt == freezeAt + 1 && a.onReset != nullptr && a.onPresetReset != nullptr;
+            ba->refreshForTest(); bb->refreshForTest();
+            const bool shows = ba->bars() == 16 && ba->shownForTest (2) > 0.4f && ba->shownForTest (5) == 0.0f && bb->shownForTest (5) > 0.2f && bb->shownForTest (2) == 0.0f;
+            ba->setBarDb (5, 4.0f);     // owns the 9th value
+            ba->setBarDb (4, -10.0f);   // owns the 7th and 8th
+            const bool wrote = std::abs (rawOf (r, ID::vocoderGain (9)) - 4.0f) < 0.05f && std::abs (rawOf (r, ID::vocoderGain (7)) + 10.0f) < 0.05f
+                            && std::abs (rawOf (r, ID::vocoderGain (8)) + 10.0f) < 0.05f && rawOf (r, ID::vocoderGain (10)) == 0.0f
+                            && std::abs (ba->barDb (5) - 4.0f) < 0.05f && std::abs (ba->barDb (4) + 10.0f) < 0.05f && rawOf (r, bGain (9)) == 0.0f && bb->barDb (5) == 0.0f;
+            r.set (ID::vocoderBands, 0.0f);
+            const bool at8 = ba->bars() == 8 && std::abs (ba->barDb (2) - (-16.0f / 3.0f)) < 0.1f;
+            r.set (ID::vocoderBands, 2.0f);
+            const bool at24 = ba->bars() == 24 && std::abs (ba->barDb (8) - 4.0f) < 0.05f && std::abs (ba->barDb (6) + 10.0f) < 0.05f;
+            bb->setBarDb (3, -6.0f);   // layer B stands at 16 bars: its bar 3 owns the 6th value
+            const bool layerB = std::abs (rawOf (r, bGain (6)) + 6.0f) < 0.05f && rawOf (r, ID::vocoderGain (6)) == 0.0f;
+            bool kept = true;   // RANDOM leaves the gains
+            for (int i = 0; i < 4; ++i) { r.p->randomize(); kept = kept && std::abs (rawOf (r, ID::vocoderGain (9)) - 4.0f) < 0.05f && std::abs (rawOf (r, bGain (6)) + 6.0f) < 0.05f; }
+            ba->resetBar (8);
+            const bool one = rawOf (r, ID::vocoderGain (9)) == 0.0f && std::abs (rawOf (r, ID::vocoderGain (7)) + 10.0f) < 0.05f;
+            // the plain reset goes back to the sound as it last stood clean (RANDOM's roll here), the factory reset to 0 dB
+            ba->setBarDb (6, 2.0f);
+            a.onPresetReset();
+            const bool preset = std::abs (rawOf (r, ID::vocoderGain (7)) + 10.0f) < 0.05f && std::abs (rawOf (r, ID::vocoderGain (9)) - 4.0f) < 0.05f && std::abs (rawOf (r, bGain (6)) + 6.0f) < 0.05f;
+            b.onReset();
+            a.onReset();
+            const bool factory = rawOf (r, bGain (6)) == 0.0f && rawOf (r, ID::vocoderGain (7)) == 0.0f && rawOf (r, ID::vocoderGain (9)) == 0.0f;
+            // a smooth curve drawn at 16 keeps its place at 8 and 24
+            r.set (ID::vocoderBands, 1.0f);
+            auto curve = [] (double bar16) { return -12.0 + 18.0 * bar16 / 15.0; };
+            for (int bar = 0; bar < 16; ++bar) ba->setBarDb (bar, (float) curve ((double) bar));
+            double worst = 0.0;
+            r.set (ID::vocoderBands, 0.0f);
+            for (int bar = 0; bar < 8; ++bar)  worst = std::max (worst, std::abs ((double) ba->barDb (bar) - curve (2.0 * bar + 0.5)));
+            r.set (ID::vocoderBands, 2.0f);
+            for (int bar = 0; bar < 24; ++bar) worst = std::max (worst, std::abs ((double) ba->barDb (bar) - curve (((double) bar + 0.5) / 1.5 - 0.5)));
+            a.onReset();
+            if (! (body && shows && wrote && at8 && at24 && layerB && kept && one && preset && factory))
+                std::cout << "        body " << body << " (" << a.body.size() << ", " << loopAt << "/" << freezeAt << "/" << mixAt << ") shows " << shows << " wrote " << wrote << " at 8 " << at8 << " at 24 " << at24
+                          << " layer B " << layerB << " RANDOM " << kept << " one " << one << " preset " << preset << " factory " << factory << std::endl;
+            expect (body && shows && wrote && at8 && at24 && layerB && kept && one && preset && factory,
+                    "the module carries the bars and FREEZE (before MIX) on both layers; a bar shows its band's level and writes its layer's gains - every value it owns; the double-click's reset, the module's RESET and RANDOM do what they say");
+            std::cout << "        a ramp drawn at 16 bars, read at 8 and 24: off by " << juce::String (worst, 2) << " dB at most" << std::endl;
+            expect (worst < 1.5, "a smooth curve drawn at 16 bars keeps its place over the frequency at 8 and at 24");
+        }
+
+        {   // nothing speaks - nothing is held (the analysis on its own)
+            Vocoder::Analysis an;
+            an.prepare (kSampleRate, kBlock);
+            std::vector<float> voice ((size_t) kBlock);
+            for (int blockIndex = 0; blockIndex < 40; ++blockIndex)
+            {
+                for (int i = 0; i < kBlock; ++i) voice[(size_t) i] = (float) (0.5 * std::sin (2.0 * pi * 300.0 * (double) (blockIndex * kBlock + i) / kSampleRate));
+                an.processLive (voice.data(), 1, 40.0f, kBlock);
+            }
+            an.hold();
+            float speaking = 0.0f;
+            for (int k = 0; k < Vocoder::kMaxBands; ++k) speaking = std::max (speaking, an.heldLevels()[k]);
+            const bool bars = an.shownLevel (2) > 0.0f;
+            an.idle();
+            an.hold();
+            float rested = 0.0f;
+            for (int k = 0; k < Vocoder::kMaxBands; ++k) rested = std::max (rested, an.heldLevels()[k]);
+            expect (speaking > 0.01f && rested == 0.0f && bars && an.shownLevel (2) == 0.0f,
+                    "FREEZE holds what the bands carry while a voice speaks; after the analysis stood still nothing speaks and nothing is held - and the bars are empty");
+        }
+
+        {   // FREEZE: the colour stands while the voice changes and stops; the gains still act; off, the voice is followed again
+            Rig r; live (r, 1.0f);
+            play (r, 1.0, tone (300.0));
+            r.set (ID::vocoderFreeze, 1.0f);
+            const auto changed = play (r, 0.5, tone (3000.0));
+            const auto& an = r.p->vocoderForTest (false);
+            std::vector<float> held (an.heldLevels(), an.heldLevels() + Vocoder::kMaxBands);
+            auto stands = [&]
+            {
+                if (! an.current().running()) return false;
+                for (int i : { 0, kBlock / 2, kBlock - 1 })
+                    for (int k = 0; k < 16; ++k)
+                        if (an.current().levelsAt (i)[k] != held[(size_t) k]) return false;
+                return an.current().sibilanceAt (0) == 0.0f && an.current().sibilanceAt (kBlock - 1) == 0.0f;
+            };
+            float low = 0.0f, high = 0.0f;
+            for (int k = 0; k < 8; ++k) { low = std::max (low, held[(size_t) k]); high = std::max (high, held[(size_t) (k + 8)]); }
+            const bool first = stands() && low > 4.0f * high && peakOf (changed) > 0.01f;
+            const auto silent = play (r, 0.5, {});
+            const bool second = stands() && peakOf (silent) > 0.01f;
+            r.set (ID::vocoderGain (1).toRawUTF8(), -24.0f); r.set (ID::vocoderGain (2).toRawUTF8(), -24.0f); r.set (ID::vocoderGain (3).toRawUTF8(), -24.0f);   // the 16's bars 0 and 1
+            play (r, 0.1, {});
+            const float factor = std::pow (10.0f, -24.0f / 20.0f);
+            const bool gains = an.current().running() && std::abs (an.current().levelsAt (0)[0] - held[0] * factor) <= 1.0e-6f * std::max (1.0f, held[0])
+                            && an.current().levelsAt (0)[3] == held[3] && an.heldLevels()[0] == held[0];
+            r.set (ID::vocoderGain (1).toRawUTF8(), 0.0f); r.set (ID::vocoderGain (2).toRawUTF8(), 0.0f); r.set (ID::vocoderGain (3).toRawUTF8(), 0.0f);
+            // BANDS changed while frozen: the colour is carried to the new bars
+            r.set (ID::vocoderBands, 2.0f);
+            const auto moved = play (r, 0.2, {});
+            float low24 = 0.0f, high24 = 0.0f;
+            for (int k = 0; k < 12; ++k) { low24 = std::max (low24, an.heldLevels()[k]); high24 = std::max (high24, an.heldLevels()[k + 12]); }
+            bool finite = true;
+            for (float v : moved) finite = finite && std::isfinite (v);
+            const bool carried = an.heldBands() == 2 && an.current().running() && an.current().coeffs->bands == 24 && low24 > 4.0f * high24 && finite && peakOf (moved) > 0.01f;
+            r.set (ID::vocoderBands, 1.0f);
+            play (r, 0.1, {});
+            // off: the voice is followed again
+            r.set (ID::vocoderFreeze, 0.0f);
+            play (r, 0.5, tone (3000.0));
+            float lowNow = 0.0f, highNow = 0.0f;
+            for (int k = 0; k < 8; ++k) { lowNow = std::max (lowNow, an.current().levelsAt (kBlock - 1)[k]); highNow = std::max (highNow, an.current().levelsAt (kBlock - 1)[k + 8]); }
+            const bool follows = an.current().running() && highNow > 4.0f * lowNow;
+            if (! (first && second && gains && carried && follows))
+                std::cout << "        first " << first << " (low " << low << " high " << high << ") silent " << second << " gains " << gains << " carried " << carried << " (" << low24 << "/" << high24 << ") follows " << follows << std::endl;
+            expect (first && second, "FREEZE: every later sample's levels are the held ones, bit for bit, while the voice changes and while it stops - a key still sounds, and there is no sibilance");
+            expect (gains && carried && follows,
+                    "under FREEZE the bars' gains still act and BANDS carries the colour to the new bars; FREEZE off and the voice is followed again");
+        }
+
+        {   // frozen is never dry: nothing held = silent at MIX 1, also with no SET and with no input
+            auto frozen = [&] (bool liveOn, bool freeze)
+            {
+                Rig r;
+                r.set (ID::vocoderOn, 1.0f);
+                if (liveOn) r.set (ID::vocoderLive, 1.0f);   // the input bus is off: LIVE has no input
+                if (freeze) r.set (ID::vocoderFreeze, 1.0f);
+                return peakOf (play (r, 0.5, {}));
+            };
+            const float noSet = frozen (false, false), noSetFrozen = frozen (false, true), noInput = frozen (true, false), noInputFrozen = frozen (true, true);
+            expect (noSet > 0.01f && noInput > 0.01f && noSetFrozen < 1.0e-6f && noInputFrozen < 1.0e-6f,
+                    "FREEZE with nothing held is silent at MIX 1 - with no SET and with LIVE that has no input - where the module without FREEZE plays dry");
+        }
+
+        {   // the file: gains, FREEZE and the held colour - preset and plug-in state, no editor anywhere
+            Rig r; live (r, 1.0f);
+            play (r, 1.0, tone (300.0));
+            r.set (ID::vocoderFreeze, 1.0f);
+            r.set (ID::vocoderGain (5).toRawUTF8(), -7.5f);
+            setParam (*r.p, bGain (20), 3.0f);
+            play (r, 0.1, {});
+            const auto& an = r.p->vocoderForTest (false);
+            std::vector<float> held (an.heldLevels(), an.heldLevels() + 16);
+            const auto file = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (r.p->getAPVTS(), "frozen"), false, 12));
+            const auto voc = file["LayerA"]["Vocoder"];
+            const bool written = voc["Held"].isArray() && voc["Held"].size() == 16 && (int) voc["HeldBands"] == 16 && (bool) voc["Freeze"]
+                              && std::abs ((double) voc["Gain5"] + 7.5) < 0.05 && std::abs ((double) file["LayerB"]["Vocoder"]["Gain20"] - 3.0) < 0.05
+                              && ! file["LayerB"]["Vocoder"].hasProperty ("Held");
+            auto sameColour = [&] (Rig& x)
+            {
+                withInput (x);
+                play (x, 0.1, {});
+                const auto& xa = x.p->vocoderForTest (false);
+                if (! xa.current().running() || xa.heldBands() != 1) return false;
+                for (int k = 0; k < 16; ++k)
+                    if (std::abs (xa.heldLevels()[k] - held[(size_t) k]) > 1.0e-6f * std::max (1.0f, held[(size_t) k])) return false;
+                return std::abs (rawOf (x, ID::vocoderGain (5)) + 7.5f) < 0.05f && rawOf (x, ID::vocoderFreeze) > 0.5f;
+            };
+            Rig fromPreset;
+            PresetIO::applyVar (fromPreset.p->getAPVTS(), file);
+            const bool preset = sameColour (fromPreset) && std::abs (rawOf (fromPreset, bGain (20)) - 3.0f) < 0.05f;
+            juce::MemoryBlock state;
+            r.p->getStateInformation (state);
+            Rig fromState;
+            fromState.p->setStateInformation (state.getData(), (int) state.getSize());
+            const bool plugin = sameColour (fromState);
+            // not lit: no colour in the file; an older file: 0 dB, FREEZE off
+            r.set (ID::vocoderFreeze, 0.0f);
+            const auto unlit = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (r.p->getAPVTS(), "unlit"), false, 12));
+            auto older = file.clone();
+            if (auto* o = older["LayerA"]["Vocoder"].getDynamicObject())
+            {
+                for (int i = 1; i <= 24; ++i) o->removeProperty ("Gain" + juce::String (i));
+                o->removeProperty ("Freeze"); o->removeProperty ("Held"); o->removeProperty ("HeldBands");
+            }
+            Rig old; old.set (ID::vocoderGain (5).toRawUTF8(), 5.0f); old.set (ID::vocoderFreeze, 1.0f);
+            PresetIO::applyVar (old.p->getAPVTS(), older);
+            const bool absent = ! unlit["LayerA"]["Vocoder"].hasProperty ("Held") && rawOf (old, ID::vocoderGain (5)) == 0.0f && rawOf (old, ID::vocoderFreeze) < 0.5f;
+            if (! (written && preset && plugin && absent)) std::cout << "        written " << written << " preset " << preset << " plug-in state " << plugin << " absent " << absent << std::endl;
+            expect (written && preset && plugin && absent,
+                    "the gains, FREEZE and the colour it holds go into the preset and the plug-in state and come back with no editor open (Gain1..24, Freeze, Held, HeldBands); not lit writes no colour; a file without the keys loads at 0 dB with FREEZE off");
+        }
+    }
+
     // ---- Story 21.20: ONE microphone for REC and LIVE (Audio/SharedMic.h) -------------------------
     void sharedMicChecks()
     {
@@ -7279,7 +7583,7 @@ namespace
             auto rawOfId = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
             const juce::String bLive = juce::String (Modules::kLayerBPrefix) + ID::vocoderLive;
             const bool there = action (a, "LIVE") != nullptr && action (b, "LIVE") != nullptr && action (h, "LIVE") != nullptr
-                            && action (a, "REC") != nullptr && action (h, "REC") == nullptr && a.body.size() == 7 && h.body.size() == 7;
+                            && action (a, "REC") != nullptr && action (h, "REC") == nullptr && a.body.size() == 9 && h.body.size() == 9;
             bool latch = false, mirrored = false;
             if (there)
             {
@@ -17628,6 +17932,7 @@ int main (int argc, char* argv[])
         vocoderBankChecks();  // 21.19 step B (puts a word into the store)
         vocoderLiveChecks();  // 21.20: LIVE
         sharedMicChecks();    // 21.20: one microphone for REC and LIVE
+        vocoderBarsChecks();  // 21.20: the bars, their gains, FREEZE
         samplerLevelChecks(); // 12.14 (puts two tones into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

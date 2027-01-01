@@ -1,5 +1,7 @@
 #pragma once
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <vector>
 #include "SampleBank.h"
@@ -38,6 +40,42 @@ namespace Vocoder
         for (int i = 0; i < kNumBandChoices; ++i)
             if (kBandChoices[i] == bands) return i;
         return 1;
+    }
+
+    // The bars' gains (Story 21.20): 24 values in dB are stored, on the 24-band grid - the curve
+    // belongs to the frequency, not to the number of bars. At 8 and 16 bands each stored value
+    // belongs to the bar whose centre is nearest in pitch. In half-24-band steps the centres are
+    // 24: 1, 3, .. 47 - 16: 1.5, 4.5, .. 46.5 - 8: 3, 9, .. 45; at 16 every third value lies
+    // exactly between two bars and goes to the lower one (a table, not a float comparison).
+    inline constexpr float kGainMinDb = -24.0f, kGainMaxDb = 6.0f;
+    inline int gainOwner (int choice, int value) noexcept
+    {
+        value = std::clamp (value, 0, kMaxBands - 1);
+        switch (kBandChoices[std::clamp (choice, 0, kNumBandChoices - 1)])
+        {
+            case 8:  return value / 3;
+            case 16: return 2 * (value / 3) + (value % 3 == 2 ? 1 : 0);
+            default: return value;
+        }
+    }
+    // What a bar shows and does: the mean of its values, in dB.
+    inline float barGainDb (int choice, int bar, const float* db24) noexcept
+    {
+        float sum = 0.0f; int n = 0;
+        for (int j = 0; j < kMaxBands; ++j)
+            if (gainOwner (choice, j) == bar) { sum += db24[j]; ++n; }
+        return n > 0 ? sum / (float) n : 0.0f;
+    }
+    // Levels of one band count as another's: through the 24 grid, each value its owner's.
+    inline void mapLevels (int fromChoice, int toChoice, const float* from, float* to) noexcept
+    {
+        float sum[kMaxBands] {}; int n[kMaxBands] {};
+        for (int j = 0; j < kMaxBands; ++j)
+        {
+            const int b = gainOwner (toChoice, j);
+            sum[b] += from[gainOwner (fromChoice, j)]; ++n[b];
+        }
+        for (int b = 0; b < kMaxBands; ++b) to[b] = n[b] > 0 ? sum[b] / (float) n[b] : 0.0f;
     }
 
     // One band count at one sample rate: the band-passes and the gain each band's carrier gets.
@@ -157,10 +195,63 @@ namespace Vocoder
             speaking = false;
             live = false;
             block = {};
+            showNothing();
         }
 
         // The vocoder does not run this block (off, no set, nothing sounds).
-        void idle() noexcept { block = {}; rested = true; }
+        void idle() noexcept { block = {}; rested = true; showNothing(); }
+
+        // The bars' gains for the blocks that follow: one factor per band of the choice that runs.
+        void setBandGains (const float* perBand) noexcept { std::copy (perBand, perBand + kMaxBands, bandGain); }
+
+        // What the bars show: each band's level as the voices read it (after its gain), at the end
+        // of the last block. Any thread.
+        float shownLevel (int band) const noexcept { return shown[(size_t) std::clamp (band, 0, kMaxBands - 1)].load (std::memory_order_relaxed); }
+
+        // FREEZE (Story 21.20): the followers' levels as they stand are held. After the analysis
+        // stood still (no key, the module off, no input) nothing speaks - nothing is held.
+        void hold() noexcept
+        {
+            for (int k = 0; k < kMaxBands; ++k) held[k] = rested || lastChoice < 0 ? 0.0f : follow[k];
+            heldChoice = std::max (lastChoice, 0);
+        }
+        void setHeld (const float* levels24, int choice) noexcept
+        {
+            std::copy (levels24, levels24 + kMaxBands, held);
+            heldChoice = std::clamp (choice, 0, kNumBandChoices - 1);
+        }
+        const float* heldLevels() const noexcept { return held; }
+        int heldBands() const noexcept           { return heldChoice; }
+
+        // One block of the held colour: every sample the same levels (times the bars' gains), no
+        // sibilance (it is the voice's own sound and cannot be held). Neither the word nor the
+        // voice is read; the word's clock stands. BANDS changed meanwhile: the colour is carried
+        // over to the new bars (mapLevels) and stays there.
+        void processHeld (int choice, int numSamples) noexcept
+        {
+            block = {};
+            if (capacity <= 0 || numSamples <= 0) return;
+            choice = std::clamp (choice, 0, kNumBandChoices - 1);
+            if (choice != heldChoice)
+            {
+                float mapped[kMaxBands];
+                mapLevels (heldChoice, choice, held, mapped);
+                std::copy (mapped, mapped + kMaxBands, held);
+                heldChoice = choice;
+            }
+            const Coeffs& c = coeffs[choice];
+            const int n = std::min (numSamples, capacity);
+            float row[kMaxBands] {};
+            for (int k = 0; k < c.bands; ++k) row[k] = held[k] * bandGain[k];
+            for (int i = 0; i < n; ++i) std::copy (row, row + kMaxBands, levels.data() + (size_t) i * kMaxBands);
+            std::fill (sibilance.begin(), sibilance.begin() + n, 0.0f);
+            block.coeffs = &c;
+            block.levels = levels.data();
+            block.sibilance = sibilance.data();
+            block.count = n;
+            block.choice = choice;
+            show (c, n);
+        }
 
         // One block of the word. `restartAt`: the sample at which the word starts again, or -1.
         // `voices`: how many voices will add the sibilance - it is the same signal in each, so it
@@ -179,6 +270,7 @@ namespace Vocoder
                 std::fill (std::begin (follow), std::end (follow), 0.0f);
                 lastChoice = choice;
             }
+            rested = false;
             if (live)
             {   // the live voice spoke until now (21.20): its memory is not the word's. lastZone is
                 // nullptr since then, so the word speaks from its start just below.
@@ -244,6 +336,7 @@ namespace Vocoder
             block.sibilance = sibilance.data();
             block.count = n;
             block.choice = choice;
+            show (c, n);
         }
 
         // LIVE (Story 21.20): one block of a voice that arrives now, already at a word's level
@@ -279,6 +372,7 @@ namespace Vocoder
             block.sibilance = sibilance.data();
             block.count = n;
             block.choice = choice;
+            show (c, n);
         }
         bool isLive() const noexcept { return live; }
 
@@ -315,7 +409,7 @@ namespace Vocoder
                 float v = cf * follow[k] + (1.0f - cf) * s;
                 if (v < kLevelFloor) v = 0.0f;
                 follow[k] = v;
-                out[k] = v;
+                out[k] = v * bandGain[k];   // the bar's gain; the follower itself stays the voice's
             }
             const float h1 = hpCoef * (hpY1 + x - hpX1);   hpX1 = x;  hpY1 = h1;
             float h2 = hpCoef * (hpY2 + h1 - hpX2);        hpX2 = h1;
@@ -324,6 +418,24 @@ namespace Vocoder
             sibilance[(size_t) i] = h2 * hissShare;
         }
 
+        void show (const Coeffs& c, int n) noexcept
+        {
+            const float* last = levels.data() + (size_t) (n - 1) * kMaxBands;
+            for (int k = 0; k < kMaxBands; ++k) shown[(size_t) k].store (k < c.bands ? last[k] : 0.0f, std::memory_order_relaxed);
+            showing = true;
+        }
+        void showNothing() noexcept
+        {
+            if (! showing) return;
+            for (auto& s : shown) s.store (0.0f, std::memory_order_relaxed);
+            showing = false;
+        }
+
+        float bandGain[kMaxBands] { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+        float held[kMaxBands] {};          // FREEZE: the levels that stand
+        int heldChoice = 1;
+        std::array<std::atomic<float>, kMaxBands> shown {};
+        bool showing = false;
         bool live = false;                 // the last block was a live voice's
         bool rested = false;               // the analysis has stood still since (idle): a live voice starts from nothing
         double sampleRate = 44100.0;

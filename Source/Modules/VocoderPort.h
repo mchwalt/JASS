@@ -17,5 +17,7 @@ namespace Modules
         std::function<void()>                                    liveClicked; // the player lit LIVE (the app opens the microphone now)
         std::function<float()>                                   liveLevel;   // the live input's peak, 0..1
         std::function<juce::String()>                            liveStatus;  // why LIVE hears nothing, or empty
+        // The bars (Story 21.20): a band's level as the layer's voices read it, 0..about 1.
+        std::function<float (const juce::String& layer, int band)> bandLevel;
     };
 }

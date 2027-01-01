@@ -101,6 +101,8 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 | Field | Since | Meaning |
 |---|---|---|
 | `Vocoder` (object) | 2026-12-30 (Story 21.19) | `Enabled`, `Set`, `Bands` (`"8"` / `"16"` / `"24"`), `Speed`, `Smooth`, `Loop`, `Mix`, and `File` (below). Absent ⇒ off. Per layer. |
+| `Vocoder.Gain1` .. `Gain24` | 2027-01-01 (Story 21.20) | The bars' gains in dB (- 24 .. + 6), on the 24-band grid whatever `Bands` is: at 8 and 16 bands each value belongs to the bar nearest in pitch, a bar is the mean of its values. Absent ⇒ 0 dB. Per layer. |
+| `Vocoder.Freeze`, `Held`, `HeldBands` | 2027-01-01 (Story 21.20) | FREEZE, and the colour it holds: `Held` = one level per band, `HeldBands` = 8 / 16 / 24, the bars they belong to. `Held` is written only while `Freeze` is true; a file that is lit without it holds nothing (silent at MIX 1). Absent ⇒ off. Per layer. |
 | `Vocoder.Live` | 2027-01-01 (Story 21.20) | LIVE: the voice at the input shapes the sound in place of the word. Absent ⇒ off. Per layer. |
 | `Sampler.Amp` above 1 | 2026-12-30 (Story 12.14) | The range is 0..2 (was 0..1). What a value sounds like moved without a version bump: a set is levelled to -1 dBFS when it is loaded, so a file with a set below full level plays louder than before. |
 | `Sampler.Mode` = `"Sustain"` | 2026-12-29 (Story 12.9) | A fifth label beside `"One-Shot"`, `"Loop"`, `"Reverse"`, `"Rev-Loop"`: the set's own loop holds the note. An older JASS does not know it and plays its default. |

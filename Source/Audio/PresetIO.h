@@ -830,6 +830,11 @@ namespace PresetIO
         // request outlives the load that issued it, and must not land on a layer reset since.
         std::function<void(const juce::String& targetParamId)> cancelSamplerSet;
         juce::String pendingSamplerSetName;
+        // 21.20: FREEZE's held colour is state of the layer, not a parameter. For a save: the 24
+        // levels and the band count they belong to (false = nothing to write). After a load: the
+        // same back (count < 0 = the file brought none).
+        std::function<bool (bool layerB, float* levels24, int& bands)> vocoderHeldForSave;
+        std::function<void (bool layerB, const float* levels24, int bands)> vocoderHeldLoaded;
         juce::String pendingPercKitName;      // the same guard for PERC's kit (Story 16.1)
         juce::String pendingBSamplerSetName;  // ...and for layer B's SAMPLER (AD-16, Story 21.5)
         juce::String pendingVocoderSetName, pendingBVocoderSetName;   // ...and VOCODER's word, per layer (21.19)
@@ -1158,6 +1163,21 @@ namespace PresetIO
                 if (auto* mod = root.getProperty("Vocoder").getDynamicObject())
                     mod->setProperty("File", wordName);
         }
+        // ... and the colour FREEZE holds (21.20), written only while FREEZE is lit: 'Held' (the
+        // levels) and 'HeldBands' (8 / 16 / 24 - the bars they belong to).
+        if (auto* mod = root.getProperty("Vocoder").getDynamicObject())
+        {
+            const auto* lit = a.getRawParameterValue (prefix + ID::vocoderFreeze);
+            float levels[24] {}; int bands = 16;
+            if (lit != nullptr && lit->load() > 0.5f && hooks(a).vocoderHeldForSave
+                && hooks(a).vocoderHeldForSave (prefix.isNotEmpty(), levels, bands))
+            {
+                juce::Array<juce::var> held;
+                for (int k = 0; k < bands && k < 24; ++k) held.add ((double) levels[k]);
+                mod->setProperty ("Held", held);
+                mod->setProperty ("HeldBands", bands);
+            }
+        }
 
         // MOD MATRIX routings as an ARRAY of slot objects (FormatVersion 9), same reasoning. The
         // flat SlotNSource/… keys the spec pass wrote move into one object per slot: "Source" and
@@ -1416,8 +1436,21 @@ namespace PresetIO
     inline void resolveWord (APVTS& a, const juce::var& patch, const juce::String& layerPrefix)
     {
         juce::String name;
+        float held[24] {}; int heldBands = -1;   // 21.20: FREEZE's colour; none = the layer holds what stands
         if (auto* mod = patch["Vocoder"].getDynamicObject())
+        {
             name = mod->getProperty ("File").toString();
+            if (const auto* levels = mod->getProperty ("Held").getArray())
+            {
+                heldBands = juce::jlimit (8, 24, (int) mod->getProperty ("HeldBands"));
+                for (int k = 0; k < 24 && k < levels->size(); ++k)
+                {
+                    const double v = (double) levels->getReference (k);
+                    held[k] = std::isfinite (v) ? (float) juce::jlimit (0.0, 64.0, v) : 0.0f;
+                }
+            }
+        }
+        if (hooks(a).vocoderHeldLoaded) hooks(a).vocoderHeldLoaded (layerPrefix.isNotEmpty(), held, heldBands);
         resolveWordByName (a, name, layerPrefix);
     }
 
