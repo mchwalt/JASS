@@ -3395,6 +3395,14 @@ void SynthyEditor::serveModulePorts()
     vocoderPort.isRecording   = [this] (const juce::String& layer) { return takeService.isRecording (layer); };
     vocoderPort.readout       = [this] { return takeService.readout(); };
     vocoderPort.level         = [this] { return takeService.level(); };
+    // ... and LIVE (21.20): the input is the processor's; the editor only shows its box.
+    processor.setLiveMicSay ([] (const char* reason, const juce::String& text)
+    {
+        Dialogs::messageInApp (reason, juce::MessageBoxIconType::WarningIcon, "VOCODER", text);
+    });
+    vocoderPort.liveClicked   = [this] { processor.liveClicked(); };
+    vocoderPort.liveLevel     = [this] { return processor.liveInputPeak(); };
+    vocoderPort.liveStatus    = [this] { return processor.liveInputStatus(); };
     for (auto* h : { moduleHostA.get(), moduleHostB.get() })
     {
         h->serve (&vocoderPort);

@@ -5,12 +5,13 @@
 // Story 21.19: the microphone, opened only while it is needed.
 //
 // JUCE's standalone opens as many inputs as the instrument's main bus has
-// (juce_StandaloneFilterWindow.h), and JASS has none - so the app's own audio device never
-// delivers an input sample, whatever is plugged in. Declaring an input bus would hold the
-// microphone open for as long as JASS runs and show every host an instrument with an input.
+// (juce_StandaloneFilterWindow.h), and in the app JASS has none - so the app's own audio device
+// never delivers an input sample, whatever is plugged in. (The plug-in has an input since Story
+// 21.20, 'Sidechain', for VOCODER LIVE in a host; the app deliberately has not - its Audio / MIDI
+// dialog would offer it and keep a ticked input open for as long as JASS runs.)
 // This opens a device manager OF ITS OWN with one input - the recording device Windows has as
-// its default - for the length of a take, and closes it again. Standalone only; never built in a
-// host (VocoderBind.h offers REC only outside one).
+// its default - for the length of a take (REC, TakeService.h) or while LIVE is lit (LiveMic.h),
+// and closes it again. Standalone only; never built in a host.
 namespace Takes
 {
     class MicInput : public Source, private juce::AudioIODeviceCallback

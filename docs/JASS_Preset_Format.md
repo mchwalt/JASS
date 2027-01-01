@@ -62,7 +62,7 @@ nested format on load.
     "Filter":  { "Enabled": true, "Type": "Lowpass", "Cutoff": 500.0, "Resonance": 2.5, "Track": 0.0, "Slope": "12", "Drive": 0.0 },
     "Osc1":    { … },
     "Sampler": { …, "File": "Splendid" },
-    "Vocoder": { "Enabled": true, "Bands": "16", "Speed": 1.0, "Smooth": 40.0, "Loop": false, "Mix": 1.0, "File": "Take 001" },   // File = the word, by name; absent = no set
+    "Vocoder": { "Enabled": true, "Bands": "16", "Speed": 1.0, "Smooth": 40.0, "Loop": false, "Mix": 1.0, "Live": false, "File": "Take 001" },   // File = the word, by name; absent = no set
     "ModMatrix": { "Enabled": true, "Slots": [ … ] },
     "StepSeq": { …, "LatchRoot": 46, "Steps": [ … ] }   // v12: the layer's own STEP SEQ (figure + latch)
     // … Osc2/3, Sub, Noise, Karplus, Wavetable, Grain, CrossMod, Adsr, PitchEnv, Glide,
@@ -101,6 +101,7 @@ Fields appended without a version bump (missing ⇒ default, so older files load
 | Field | Since | Meaning |
 |---|---|---|
 | `Vocoder` (object) | 2026-12-30 (Story 21.19) | `Enabled`, `Set`, `Bands` (`"8"` / `"16"` / `"24"`), `Speed`, `Smooth`, `Loop`, `Mix`, and `File` (below). Absent ⇒ off. Per layer. |
+| `Vocoder.Live` | 2027-01-01 (Story 21.20) | LIVE: the voice at the input shapes the sound in place of the word. Absent ⇒ off. Per layer. |
 | `Sampler.Amp` above 1 | 2026-12-30 (Story 12.14) | The range is 0..2 (was 0..1). What a value sounds like moved without a version bump: a set is levelled to -1 dBFS when it is loaded, so a file with a set below full level plays louder than before. |
 | `Sampler.Mode` = `"Sustain"` | 2026-12-29 (Story 12.9) | A fifth label beside `"One-Shot"`, `"Loop"`, `"Reverse"`, `"Rev-Loop"`: the set's own loop holds the note. An older JASS does not know it and plays its default. |
 | `Chorus.Type` | 2026-12-28 (Story 21.18) | `"Chorus"` or `"Ensemble"` (three delay lines, the string machine). **Absent ⇒ `"Chorus"`**, the sound of every older file - although the parameter's default is `"Ensemble"` (the one key where absent is not the default: `ParamSpec::absentInFile`). An older JASS ignores the key and plays the chorus. Per layer. |

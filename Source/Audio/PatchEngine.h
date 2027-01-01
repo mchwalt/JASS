@@ -99,6 +99,9 @@ public:
     const Vocoder::Analysis& vocoderForTest() const noexcept { return vocoder; }
     // JASS_Render --selftest: a word without the store (as PERC's kit). Not while rendering.
     void setVocoderWordForTest (const SampleSet* word) noexcept { vocoderWordForTest = word; }
+    // LIVE (21.20): this block's voice at the input - mono, at a word's level, as long as the block
+    // (the processor's buffer) - or nullptr when there is no input. Audio thread, before render().
+    void setVocoderLiveVoice (const float* voice) noexcept { vocoderLiveVoice = voice; }
 
     // ── block, in call order ─────────────────────────────────────────────────────────────────
     void killAllVoices()                     { synth.allNotesOff (0, false); }
@@ -242,6 +245,7 @@ private:
     // analysed here once per block - every voice of the layer reads the same levels.
     Vocoder::Analysis vocoder;
     const SampleSet* vocoderWordForTest = nullptr;
+    const float* vocoderLiveVoice = nullptr;   // 21.20, see setVocoderLiveVoice
     int vocoderDroneChannel = 0;
     std::uint32_t vocoderPatternMask = 0;
     double vocoderRate = 44100.0;

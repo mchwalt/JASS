@@ -13,9 +13,20 @@
 
 namespace { const std::array<juce::String, 14>& crossModIdTable(); }   // defined below
 
+// Story 21.20: the voice for VOCODER LIVE comes in through an input of the plug-in, 'Sidechain',
+// off until a host switches it on. The JASS app has no such input: JUCE's standalone would offer
+// it in the Audio / MIDI dialog and keep a ticked input open for good - there the microphone is
+// LiveMic's, open only while LIVE is lit.
+auto SynthyProcessor::jassBuses() -> BusesProperties
+{
+    auto buses = BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true);
+    if (juce::PluginHostType::jucePlugInClientCurrentWrapperType != juce::AudioProcessor::wrapperType_Standalone)
+        buses = buses.withInput ("Sidechain", juce::AudioChannelSet::stereo(), false);
+    return buses;
+}
+
 SynthyProcessor::SynthyProcessor()
-    : AudioProcessor(BusesProperties()
-                     .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+    : AudioProcessor(jassBuses()),
       apvts(*this, nullptr, "Parameters", Parameters::createLayout())
 {
     // Voices, choke-group roster and GRAIN seeds: PatchEngine's constructor (Story 21.4).
@@ -187,6 +198,10 @@ SynthyProcessor::SynthyProcessor()
         loadLiveState();
         apvts.state.addListener(this);
         startTimer(1500);
+        // 21.20: the microphone of VOCODER LIVE, opened and closed as LIVE is lit.
+        liveMic = std::make_unique<Takes::LiveMic> (liveFeed);
+        liveMic->wanted = [this] { return liveWanted(); };
+        liveMic->begin();
 
         // Story 22.1: controller profiles act here only (a DAW maps controllers itself). Own 30 Hz
         // timer: a knob must follow the hand, the LiveState period (1.5 s) is far too slow.
@@ -406,6 +421,7 @@ SynthyProcessor::~SynthyProcessor()
         controlChannel->stop();
         controlChannel.reset();
     }
+    liveMic.reset();   // 21.20: the microphone closes before anything it feeds goes
 
     // The closing save comes BEFORE the hooks go: the writer reads the PERC grid, the STEP SEQ
     // figures and their latch roots through them, and without them it writes empty patterns - the
@@ -1652,6 +1668,9 @@ void SynthyProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     overflowMidi.ensureSize (2048);
     collectorsReady.store (true);
 
+    liveBlock.assign ((size_t) juce::jmax (samplesPerBlock, 8192), 0.0f);   // 21.20: as long as the analysis' buffers
+    liveLevel.prepare (sampleRate);
+    liveWasWanted = false;
     stereoWidth.prepare(sampleRate);
     binauralRoom.prepare(sampleRate);
     wasKunstkopf = false;
@@ -1665,9 +1684,86 @@ void SynthyProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     waveformCapture.setSampleRate(sampleRate);
 }
 
+// ── Story 21.20: VOCODER LIVE ──────────────────────────────────────────────────────────────────
+bool SynthyProcessor::liveWanted() const noexcept
+{
+    for (const auto* e : { &engineA, &engineB })
+    {
+        const auto& p = e->params();
+        if (*p.vocoderOn > 0.5f && *p.vocoderLive > 0.5f) return true;
+    }
+    return false;
+}
+
+// This block's voice: mono, at a word's level, in liveBlock - or nullptr when there is none to
+// listen to (LIVE off; in a host the input is not switched on; in the app the microphone is not
+// open). In a host it is the mean of the input's channels, sample-exact with the notes. In the
+// app it comes from the microphone's feed; an offline render (the processor is suspended while an
+// agent renders) hears silence and leaves the feed alone.
+const float* SynthyProcessor::takeLiveVoice (const juce::AudioBuffer<float>& buffer)
+{
+    const bool wanted = liveWanted();
+    if (! wanted || liveBlock.empty())
+    {
+        if (liveWasWanted) { liveLevel.reset(); liveWasWanted = false; }   // LIVE on again takes the level anew
+        liveInput.store (0, std::memory_order_relaxed);
+        return nullptr;
+    }
+    liveWasWanted = true;
+    const int n = juce::jmin (buffer.getNumSamples(), (int) liveBlock.size());
+    float* voice = liveBlock.data();
+    bool there = false;
+    if (isHostedByDaw())
+    {
+        const int channels = juce::jmin (getTotalNumInputChannels(), buffer.getNumChannels());
+        if (channels > 0)
+        {
+            juce::FloatVectorOperations::copy (voice, buffer.getReadPointer (0), n);
+            for (int ch = 1; ch < channels; ++ch)
+                juce::FloatVectorOperations::add (voice, buffer.getReadPointer (ch), n);
+            if (channels > 1)
+                juce::FloatVectorOperations::multiply (voice, 1.0f / (float) channels, n);
+            there = true;
+        }
+    }
+    else if (isSuspended())
+    {
+        there = liveFeed.isOpen();
+        if (there) juce::FloatVectorOperations::clear (voice, n);
+    }
+    else
+        there = liveFeed.read (voice, n, getSampleRate());
+    liveInput.store (there ? 2 : 1, std::memory_order_relaxed);
+    if (! there)
+    {
+        liveLevel.clearPeak();
+        return nullptr;
+    }
+    liveLevel.process (voice, n);
+    return voice;
+}
+
+juce::String SynthyProcessor::liveInputStatus() const
+{
+    const int state = liveInput.load (std::memory_order_relaxed);
+    if (state == 0) return {};
+    if (isHostedByDaw())
+        return state == 1 ? juce::String ("LIVE: no input - route a track to JASS's Sidechain")
+             : liveLevel.peak() < 1.0e-4f ? juce::String ("LIVE: the input is silent") : juce::String();
+    if (liveMic != nullptr && liveMic->failure().isNotEmpty())
+        return "LIVE: no microphone (" + liveMic->failure() + ") - the layer plays without VOCODER";
+    if (state == 1) return "LIVE: opening the microphone";
+    return liveLevel.peak() < 1.0e-4f ? juce::String ("LIVE: the microphone is silent") : juce::String();
+}
+
 void SynthyProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     juce::ScopedNoDenormals noDenormals;
+    // 21.20: the voice for VOCODER LIVE is taken out of the buffer first - a host delivers it in
+    // the channels the output is written to.
+    const float* liveVoice = takeLiveVoice (buffer);
+    engineA.setVocoderLiveVoice (liveVoice);
+    engineB.setVocoderLiveVoice (liveVoice);
     buffer.clear();
 
     // A preset load kills every sounding voice (flag set by setPresetLoading). Nothing else does:

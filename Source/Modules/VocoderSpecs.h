@@ -7,7 +7,9 @@
 // after FORMANT in every voice (DSP/VocoderBank.h). The word runs once per layer, started by a key
 // that arrives while none is held; LOOP repeats it.
 // REC in the title bar (standalone only) records a take from the microphone into Samples/Vocoder -
-// a word for SET, and a sample SAMPLER plays. LIVE (the microphone while one plays) follows.
+// a word for SET, and a sample SAMPLER plays.
+// LIVE in the title bar (Story 21.20): the voice at the input shapes the sound in place of the word -
+// the microphone in the JASS app, the plug-in's 'Sidechain' input in a host.
 namespace Modules
 {
     void bindVocoder (rack::ModuleDescriptor&, ModuleHost&);   // VocoderBind.h
@@ -45,6 +47,13 @@ namespace Modules
         m.params.push_back ({ "vocoderSmooth", "Smooth", "SMOOTH", ParamSpec::Kind::Float, juce::NormalisableRange<float> (5.0f, 200.0f, 1.0f, 0.5f), 40.0f });
         m.params.push_back ({ "vocoderLoop",  "Loop",  "LOOP",  ParamSpec::Kind::Bool, {}, 0.0f });
         m.params.push_back ({ "vocoderMix",   "Mix",   "MIX",   ParamSpec::Kind::Float, juce::NormalisableRange<float> (0.0f, 1.0f, 0.01f), 1.0f });
+        // LIVE (21.20): a latch in the title bar, not a knob of the body - no controller number moves.
+        // Missing in a file = off: the word speaks, as before.
+        {
+            ParamSpec live { "vocoderLive", "Live", "", ParamSpec::Kind::Bool, {}, 0.0f };
+            live.showInBody = false;
+            m.params.push_back (live);
+        }
         m.bodyOrder = { "vocoderBands", "vocoderSpeed", "vocoderSmooth", "vocoderLoop", "vocoderMix" };   // SET stands in front, the meter behind (the bind adds both)
         m.bind = &bindVocoder;
         return m;

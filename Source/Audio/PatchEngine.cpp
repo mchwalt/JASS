@@ -55,7 +55,8 @@ void PatchEngine::prepare (double sampleRate, int samplesPerBlock)
 void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
 {
     const bool on = *p.vocoderOn > 0.5f && *p.vocoderMix > 0.0f;
-    const SampleSet* word = ! on ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
+    const bool live = on && *p.vocoderLive > 0.5f;   // 21.20: the voice at the input in place of the word
+    const SampleSet* word = ! on || live ? nullptr : vocoderWordForTest != nullptr ? vocoderWordForTest : p.vocoderSource();
     const SampleZone* zone = word != nullptr ? word->zoneFor (60) : nullptr;
 
     // Which keys are held: a list of the clock's own, kept from the notes as they pass (key down,
@@ -141,6 +142,14 @@ void PatchEngine::analyseVocoder (const juce::MidiBuffer& midi, int numSamples)
         else if (m.isAllNotesOff() || m.isAllSoundOff()) { c.down.reset(); c.pedalled.reset(); }
     }
     vocoderLaneQuiet = juce::jmin (10.0, vocoderLaneQuiet + (double) numSamples / vocoderRate);   // runs on while VOCODER is off, too
+    if (live)
+    {   // LIVE has no clock: the voice speaks while it is there. It is analysed in every block,
+        // keys or not, so a key from silence meets the voice as it is now. No input = dry.
+        if (vocoderLiveVoice == nullptr) vocoder.idle();
+        else vocoder.processLive (vocoderLiveVoice, (int) *p.vocoderBands, *p.vocoderSmooth, numSamples,
+                                  juce::jlimit (1, (int) voiceRoster.size(), sounding + noteOns));
+        return;
+    }
     if (zone == nullptr || (sounding == 0 && noteOns == 0))
     {
         vocoder.idle();

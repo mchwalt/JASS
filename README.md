@@ -131,7 +131,9 @@ info** so nothing is hidden and every control explains itself.
   bites
 - **VOCODER** (on trial) — a recording, "the word", shapes the layer's sound: the
   layer speaks it on the notes you play. **REC** takes the word from the microphone
-  (JASS app only); 8 / 16 / 24 bands, SPEED, SMOOTH, LOOP, MIX
+  (JASS app only); with **LIVE** your voice speaks while you play (the microphone in
+  the app, the plug-in's Sidechain input in a DAW); 8 / 16 / 24 bands, SPEED, SMOOTH,
+  LOOP, MIX
 - **Distortion** (soft / hard clip, foldback), **wavefolding**, **bitcrusher**
 - **Compressor**, **phaser / flanger**, **chorus / ensemble** (the string machine), **delay** (tempo sync), **reverb**
 - **STEREO output stage** with a **PAN** per generator and five modes: Mono,

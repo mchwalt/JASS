@@ -1,4 +1,4 @@
-Eine Aufnahme - das Wort - formt den Klang des Layers: der Layer spricht es auf dem Ton, den du spielst. Das Mikrofon beim Spielen (LIVE) folgt.
+Eine Aufnahme - das Wort - formt den Klang des Layers: der Layer spricht es auf dem Ton, den du spielst. Mit **LIVE** spricht stattdessen deine Stimme am Mikrofon.
 
 - **SET** — das Wort: jedes Set der Bibliothek, deine Aufnahmen unter **Vocoder**. **(no set)** lässt den Klang, wie er ist.
 - **BANDS** — 8, 16 oder 24 Bänder. Mehr Bänder: deutlichere Worte. Weniger: rauer, mehr Maschine.
@@ -9,10 +9,16 @@ Eine Aufnahme - das Wort - formt den Klang des Layers: der Layer spricht es auf 
 - Das Wort beginnt mit einer Taste, die gespielt wird, während keine andere gehalten ist; Tasten auf eine gehaltene laufen im Wort weiter. Ist es zu Ende, startet jede Taste es neu. ARP und STEP SEQ starten es mit ihrer ersten Note.
 - Das Wort läuft in seinem eigenen Tempo, egal welche Taste. Ein gehaltener Ton ist die Roboterstimme, ein Akkord ein Chor.
 - Gib ihm einen hellen Klang: Sägezahn, FILTER offen. Was der Layer nicht enthält, kann das Wort nicht formen.
+- **LIVE** (Titelzeile) — die Stimme am Eingang formt den Klang statt des Worts, solange du spielst. SET, SPEED und LOOP ruhen; BANDS, SMOOTH und MIX gelten weiter.
+- In der JASS-App ist der Eingang das Mikrofon. Es ist offen, solange LIVE leuchtet und VOCODER an ist — auch wenn ein Preset LIVE mitbringt.
+- In einer DAW ist der Eingang **Sidechain** des Plug-ins: dort eine Spur mit der Stimme hinleiten.
+- Die Stimme selbst hörst du nicht, nur ihre Zischlaute. Ihren Pegel stellt JASS selbst ein; die Anzeige im Modul zeigt, was ankommt.
+- **LIVE hört nichts:** die Zeile im Modul sagt, warum. Ohne Mikrofon oder ohne Sidechain spielt der Layer ohne VOCODER.
+- Mit Lautsprechern hört das Mikrofon das Instrument mit: Kopfhörer nehmen oder das Mikrofon nah an den Mund.
 - **REC** (Titelzeile, nur in der JASS-App) — startet eine Aufnahme vom Mikrofon; noch einmal **REC** beendet sie, höchstens 60 s. Zeit und Pegel stehen im Modul.
 - Die Aufnahme wird als `Take 001`, `Take 002`, ... in `%AppData%\JASS\Samples\Vocoder` gespeichert und ist sofort in der Bibliothek: in **SET** wählen, oder in **SAMPLER › SET** unter **Vocoder**, um sie auf den Tasten zu spielen.
 - Stille vor dem ersten Laut wird abgeschnitten, die Aufnahme auf vollen Pegel gebracht. Den Rest kürzt du mit START / END des SAMPLER.
-- Das Mikrofon ist das Gerät, das Windows als Standard-Aufnahmegerät führt. Es ist nur offen, solange REC leuchtet.
+- Das Mikrofon ist das Gerät, das Windows als Standard-Aufnahmegerät führt. Es ist nur offen, solange REC oder LIVE leuchtet.
 - **Kein Ton vom Mikrofon:** in Windows unter Einstellungen › System › Sound als Standardeingabe setzen und unter Einstellungen › Datenschutz und Sicherheit › Mikrofon Desktop-Apps zulassen.
 - Aufnahmen im Samples-Ordner umbenennen oder löschen; JASS sieht es nach einem Neustart.
 - In einer DAW hat das Modul kein REC: in der JASS-App aufnehmen, die Aufnahmen liegen in derselben Bibliothek.

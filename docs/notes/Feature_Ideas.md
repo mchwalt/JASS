@@ -74,7 +74,6 @@ All from the [Tyrell N6 comparison](Tyrell_N6_Comparison.md), 2026-12-24 - colle
 | **Unison spread around the head** | In Kunstkopf / Binaural, place an oscillator's UNISON voices at different angles instead of one point (Gemini, 2026-12-23). DUAL + WIDTH already does this with two: each twin has its own HRTF position. Beyond that, every extra position costs one more HRIR convolution per oscillator and voice, so measure the CPU first; a cheaper variant gives each played *note* its own angle. | ★★★ | ★★★ |
 | **Doppler on fast PAN moves** | A small speed-dependent pitch shift when an LFO or CHAOS swings PAN, so the sound seems to pass by (Gemini, 2026-12-23). PAN is an angle at constant distance, and pure circling has no Doppler of its own; a real pass-by needs a distance value, with level and delay following it. An effect to test by ear, low priority. | ★★★ | ★★ |
 | **Chorus type Dramatic** | Tyrell's third type, the classic algorithm with stronger detune ([Tyrell N6 comparison](Tyrell_N6_Comparison.md), 2026-12-24). Chorus and Ensemble exist (Story 21.18). | ★ | ★★ |
-| **Vocoder LIVE** | The microphone while you play, as the word of the VOCODER (Story 21.19 step C). REC and the band bank are built, on trial; LIVE waits for a microphone at the desk. Needs a standalone device input and, in the plugin, a side-chain bus. | ★★★ | ★★★★ |
 | **Doubler** | A second 'take' instead of a wobble: one copy about 20-40 ms late, with no LFO or only a slow, irregular drift of time and pitch, usually one copy per side. Where a chorus is heard as an effect - a lead, a bass, a voice-like sample - the doubler only makes the part wider and thicker, and at that delay the comb is too fine to be heard as moving notches (maintainer, 2026-12-29, from the [chorus / flanger / phaser note](Chorus_Flanger_Phaser_Reference.md)). Would be a third CHORUS TYPE. Close already: DELAY at its shortest TIME (10 ms) with FB 0 gives the fixed copy, but with no drift and on both sides alike; OSC DUAL doubles one oscillator, not the whole sound. Listen first with those two. | ★★ | ★★★ |
 
 ## Workflow & UX
@@ -127,6 +126,8 @@ All from the [Tyrell N6 comparison](Tyrell_N6_Comparison.md), 2026-12-24 - colle
 
 ## Shipped since the last groom (removed above)
 
+- **VOCODER LIVE** (Story 21.20, 2027-01-01): the microphone in the app, a Sidechain input in the
+  plug-in.
 - **CHORUS TYPE Ensemble** (Story 21.18, 2026-12-28) and **VOCODER** steps A and B, on trial
   (Story 21.19, 2026-12-30) — released in 2026.12.8.
 - **SFZ `#include`**, with the three header levels and the loop opcodes (Story 12.9, MODE Sustain)

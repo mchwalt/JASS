@@ -84,6 +84,7 @@ namespace Parameters
         constexpr const char* vocoderSmooth = "vocoderSmooth";   // the followers' release, ms
         constexpr const char* vocoderLoop  = "vocoderLoop";    // the word repeats
         constexpr const char* vocoderMix   = "vocoderMix";
+        constexpr const char* vocoderLive  = "vocoderLive";    // 21.20: the voice at the input in place of the word (append-only)
         // Comb filter tuned to the played note (Story 21.17, append-only)
         constexpr const char* combOn   = "combOn";
         constexpr const char* combTune = "combTune";
@@ -379,7 +380,7 @@ namespace Parameters
         X(pitchEnvOn) X(pitchEnvAmount) X(pitchEnvTime) X(attack) X(decay) X(sustain) \
         X(release) X(filterOn) X(filterType) X(filterCutoff) X(filterReso) X(filterTrack) X(filterSlope) X(filterDrive) \
         X(combOn) X(combTune) X(combFb) X(combDamp) X(combMix) \
-        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) \
+        X(vocoderOn) X(vocoderSet) X(vocoderBands) X(vocoderSpeed) X(vocoderSmooth) X(vocoderLoop) X(vocoderMix) X(vocoderLive) \
         X(distortionOn) X(distortionType) X(distortionDrive) X(distortionMix) X(wavefoldOn) X(wavefoldDrive) \
         X(wavefoldSymmetry) X(wavefoldMix) X(bitcrushOn) X(bitcrushBits) X(bitcrushRate) X(bitcrushMix) \
         X(phaserOn) X(phaserType) X(phaserRate) X(phaserDepth) X(phaserFeedback) X(phaserMix) \

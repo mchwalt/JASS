@@ -24,6 +24,8 @@
 #ifndef JASS_HOSTSYNC_DIAG
  #define JASS_HOSTSYNC_DIAG 0
 #endif
+#include "DSP/VocoderLive.h"     // Story 21.20: VOCODER LIVE - the feed from the microphone, the voice's level
+#include "Audio/LiveMic.h"       // ... and the microphone itself (standalone only)
 #include "DSP/ChaosLorenz.h"     // LFO expansion — global Lorenz mod source (Chaos X/Y)
 #include <vector>
 #include <map>
@@ -49,6 +51,24 @@ public:
     // the player's own lock only, and the control channel's render may be inside processBlock.
     void releaseResources() override { const juce::ScopedLock sl (getCallbackLock()); }
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    // Story 21.20: the plug-in has an input now (the voice for VOCODER LIVE), and JUCE's default
+    // bypass would pass it on to the output. The input is never heard: a bypassed JASS is silent.
+    void processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override { buffer.clear(); }
+    // The voice input is off, mono or stereo; the output is as free as it always was.
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override { return layouts.getMainInputChannels() <= 2; }
+    // VST3: the input is a side-chain (kAux), not an effect's main input.
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return &vst3Extensions; }
+
+    // ── Story 21.20: VOCODER LIVE ────────────────────────────────────────────────────────────
+    // What the module's meter shows: the input's peak (0..1), and a line when LIVE hears nothing
+    // (empty: it hears a voice, or LIVE is off). Any thread / message thread.
+    float liveInputPeak() const noexcept { return liveLevel.peak(); }
+    juce::String liveInputStatus() const;
+    // The player clicked LIVE on (standalone): the microphone opens now, with a box if it cannot.
+    void liveClicked() { if (liveMic != nullptr) liveMic->clicked(); }
+    void setLiveMicSay (std::function<void (const char*, const juce::String&)> say) { if (liveMic != nullptr) liveMic->say = std::move (say); }
+    Takes::LiveMic* liveMicForTest() noexcept { return liveMic.get(); }
+    Vocoder::LiveFeed& liveFeedForTest() noexcept { return liveFeed; }
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -1355,6 +1375,18 @@ private:
     std::atomic<int> transportStops { 0 };                                             // 22.6, see getTransportStops
     std::array<std::atomic<int>, 2> transportLaneStops {}, transportLanePlays {}, transportRecordPinned {};   // 22.25: a pinned keyboard's, per lane
     void captureControllers (const juce::MidiBuffer& midi, int slot) noexcept;         // audio thread, one device's messages
+    // Story 21.20 (see processBlock's first lines and takeLiveVoice).
+    static BusesProperties jassBuses();          // stereo out; outside the app also the voice input
+    struct SidechainIsAux : juce::VST3ClientExtensions { bool getPluginHasMainInput() const override { return false; } };
+    SidechainIsAux vst3Extensions;
+    Vocoder::LiveFeed  liveFeed;                 // the microphone's samples on their way here (standalone)
+    Vocoder::LiveLevel liveLevel;                // the voice at a word's level
+    std::vector<float> liveBlock;                // this block's voice, mono (prepareToPlay sizes it)
+    bool liveWasWanted = false;                  // audio thread
+    std::atomic<int> liveInput { 0 };            // what the last block had: 0 LIVE off, 1 no input, 2 an input
+    std::unique_ptr<Takes::LiveMic> liveMic;     // standalone only
+    bool liveWanted() const noexcept;            // a layer's VOCODER is on with LIVE lit
+    const float* takeLiveVoice (const juce::AudioBuffer<float>& buffer);
     struct ControllerPoll : juce::Timer
     {
         std::function<void()> tick;

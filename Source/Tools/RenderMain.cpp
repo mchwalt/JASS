@@ -5892,7 +5892,7 @@ namespace
                 for (const auto& act : d.headerActions) if (act.title == "REC") return &act;
                 return nullptr;
             };
-            const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.empty()
+            const bool there = rec (a) != nullptr && rec (b) != nullptr && rec (h) == nullptr && h.headerActions.size() == 1
                             && rec (a)->onToggle != nullptr && rec (a)->isOn != nullptr && a.body.size() == 7 && h.body.size() == 7;   // SET, BANDS, SPEED, SMOOTH, LOOP, MIX, the meter
             bool lit = false, dark = false, off = false;
             if (there)
@@ -6739,6 +6739,459 @@ namespace
             expect (share < 25.0, "VOCODER on an 8-key chord takes less than a quarter of one core");
         }
         tmp.deleteRecursively();
+    }
+
+    // ---- Story 21.20: VOCODER LIVE - the voice at the input in place of the word -----------------
+    void vocoderLiveChecks()
+    {
+        using namespace Parameters;
+        std::cout << "VOCODER LIVE: the voice at the input shapes the sound (Story 21.20)" << std::endl;
+        const double pi = juce::MathConstants<double>::pi;
+        auto peakOf = [] (const std::vector<float>& x) { float p = 0.0f; for (float v : x) p = std::max (p, std::abs (v)); return p; };
+        auto finite = [] (const std::vector<float>& x) { for (float v : x) if (! std::isfinite (v)) return false; return true; };
+        auto rmsOf = [] (const std::vector<float>& x, size_t from, size_t to)
+        {
+            double e = 0.0;
+            for (size_t i = from; i < to && i < x.size(); ++i) e += (double) x[i] * x[i];
+            return std::sqrt (e / (double) std::max<size_t> (1, to - from));
+        };
+
+        {   // (1) the feed: two clocks, two rates. The microphone pushes its blocks, the instrument reads its own.
+            struct Run { double hz = 0.0, lagLow = 1.0e9, lagHigh = 0.0; int underruns = 0; bool zerosFirst = false, finiteAll = true; };
+            auto run = [pi] (double micRate, int micBlock, double rate, int block, double drift, double seconds)
+            {
+                Run out;
+                Vocoder::LiveFeed f;
+                f.open (micRate);
+                std::vector<float> in ((size_t) micBlock), got ((size_t) block), all;
+                out.zerosFirst = f.read (got.data(), block, rate) && std::all_of (got.begin(), got.end(), [] (float v) { return v == 0.0f; });
+                const double micPeriod = (double) micBlock / (micRate * (1.0 + drift)), period = (double) block / rate;
+                double tMic = 0.0, tRead = 0.013;
+                std::uint64_t n = 0;
+                while (tRead < seconds)
+                {
+                    if (tMic <= tRead)
+                    {
+                        for (int i = 0; i < micBlock; ++i, ++n) in[(size_t) i] = (float) (0.5 * std::sin (2.0 * pi * 1000.0 * (double) n / micRate));
+                        f.push (in.data(), micBlock);
+                        tMic += micPeriod;
+                        continue;
+                    }
+                    f.read (got.data(), block, rate);
+                    if (tRead > 1.0)
+                    {
+                        all.insert (all.end(), got.begin(), got.end());
+                        out.lagLow = std::min (out.lagLow, f.lagSeconds()); out.lagHigh = std::max (out.lagHigh, f.lagSeconds());
+                    }
+                    else if (tRead > 0.9) out.underruns = -f.underruns();   // what the start cost does not count
+                    tRead += period;
+                }
+                out.underruns += f.underruns();
+                int crossings = 0;
+                for (size_t i = 1; i < all.size(); ++i)
+                {
+                    out.finiteAll = out.finiteAll && std::isfinite (all[i]);
+                    if (all[i - 1] < 0.0f && all[i] >= 0.0f) ++crossings;
+                }
+                out.hz = (double) crossings * rate / (double) std::max<size_t> (1, all.size());
+                return out;
+            };
+            bool ok = true;
+            struct Case { double micRate; int micBlock; double rate; int block; double drift; };
+            for (const auto& c : { Case { 48000.0, 480, 44100.0, 512, 0.001 }, Case { 48000.0, 480, 44100.0, 512, -0.001 }, Case { 48000.0, 480, 44100.0, 64, 0.001 },
+                                   Case { 44100.0, 441, 96000.0, 512, -0.001 }, Case { 192000.0, 1920, 48000.0, 256, 0.0005 }, Case { 48000.0, 480, 48000.0, 512, 0.0 } })
+            {
+                const auto r = run (c.micRate, c.micBlock, c.rate, c.block, c.drift, 60.0);
+                const double target = (2.0 * c.micBlock + (double) c.block * c.micRate / c.rate + 2.0) / c.micRate;
+                const bool good = r.zerosFirst && r.finiteAll && r.underruns == 0 && std::abs (r.hz / 1000.0 - 1.0) < 0.01 && r.lagLow > 0.0 && r.lagHigh < 3.0 * target;
+                std::cout << "        microphone " << c.micRate << " Hz in blocks of " << c.micBlock << " (clock " << 100.0 * c.drift << " % off), read at " << c.rate << " Hz in blocks of " << c.block
+                          << ": 1 kHz arrives as " << r.hz << " Hz, behind by " << 1000.0 * r.lagLow << " .. " << 1000.0 * r.lagHigh << " ms, ran empty " << r.underruns << " times" << std::endl;
+                ok = ok && good;
+            }
+            expect (ok, "the feed: a microphone on its own clock and rate is read at the instrument's - over 60 s the ring never runs empty, never falls 3 targets behind, and 1 kHz stays 1 kHz (48 -> 44.1 kHz in blocks of 512 and 64, 44.1 -> 96, 192 -> 48, clocks 0.1 % apart)");
+
+            // not open; a microphone that stops; open again under the same reader
+            Vocoder::LiveFeed f;
+            std::vector<float> got (512, 1.0f), in (480, 0.25f);
+            const bool shut = ! f.read (got.data(), 512, 48000.0) && got[0] == 1.0f;
+            f.open (48000.0);
+            for (int i = 0; i < 8; ++i) f.push (in.data(), 480);
+            bool heard = false, dried = false;
+            for (int i = 0; i < 12; ++i)
+            {
+                f.read (got.data(), 512, 48000.0);
+                heard = heard || got[100] == 0.25f;
+                dried = got[511] == 0.0f;
+            }
+            f.close();
+            const bool closed = ! f.read (got.data(), 512, 48000.0);
+            f.open (44100.0);
+            const bool fresh = f.read (got.data(), 512, 48000.0) && got[0] == 0.0f && got[511] == 0.0f;   // behind what the ring still holds
+            in.assign (441, -0.5f);
+            for (int i = 0; i < 8; ++i) f.push (in.data(), 441);
+            f.read (got.data(), 512, 48000.0);
+            expect (shut && heard && dried && closed && fresh && got[300] == -0.5f,
+                    "the feed: not open reads nothing; a microphone that stops leaves silence; closed and opened again at another rate the reader starts behind the old samples and hears the new ones");
+        }
+
+        {   // (2) the level: a voice at any steady level stands where a word stands
+            auto level = [&] (double dbfs, double& after, float& top)
+            {
+                Vocoder::LiveLevel l; l.prepare (48000.0);
+                std::vector<float> x (96000);
+                const double amp = std::sqrt (2.0) * std::pow (10.0, dbfs / 20.0);
+                for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (amp * std::sin (2.0 * pi * 220.0 * (double) i / 48000.0));
+                for (size_t i = 0; i < x.size(); i += 480) l.process (x.data() + i, 480);
+                after = 20.0 * std::log10 (rmsOf (x, 48000, 96000));
+                top = peakOf (x);
+            };
+            double a = 0.0, b = 0.0, c = 0.0, quiet = 0.0; float ta = 0.0f, tb = 0.0f, tc = 0.0f, tq = 0.0f;
+            level (-6.0, a, ta); level (-18.0, b, tb); level (-30.0, c, tc); level (-46.0, quiet, tq);
+            const double want = 20.0 * std::log10 (2.2);
+            std::cout << "        a voice at -6 / -18 / -30 dBFS comes out at " << a << " / " << b << " / " << c << " dB (a word's loudest stand at " << want << "), at -46 dBFS at " << quiet
+                      << " dB; highest sample " << std::max ({ ta, tb, tc }) << std::endl;
+            expect (std::abs (a - want) < 1.5 && std::abs (b - want) < 1.5 && std::abs (c - want) < 1.5 && quiet < want - 3.0 && std::max ({ ta, tb, tc, tq }) <= 8.0f,
+                    "the level: steady voices at -6, -18 and -30 dBFS come out within 1.5 dB of a word's level after a second; one under the + 40 dB the gain allows stays quieter; no sample exceeds 8");
+
+            // silence changes nothing, a louder voice takes over at once, nothing in = nothing out
+            Vocoder::LiveLevel l; l.prepare (48000.0);
+            auto burst = [&] (double amp, double seconds)
+            {
+                std::vector<float> x ((size_t) (seconds * 48000.0));
+                for (size_t i = 0; i < x.size(); ++i) x[i] = (float) (amp * std::sin (2.0 * pi * 220.0 * (double) i / 48000.0));
+                for (size_t i = 0; i + 480 <= x.size(); i += 480) l.process (x.data() + i, 480);
+                return x;
+            };
+            const auto first = burst (0.05, 1.0);
+            auto hush = burst (0.0, 5.0);
+            const auto second = burst (0.05, 1.0);
+            const auto loud = burst (0.5, 1.0);
+            const double d = 20.0 * std::log10 (rmsOf (second, 24000, 48000) / rmsOf (first, 24000, 48000));
+            const double up = 20.0 * std::log10 (rmsOf (loud, 24000, 48000) / rmsOf (first, 24000, 48000));
+            Vocoder::LiveLevel none; none.prepare (48000.0);
+            std::vector<float> zero (4800, 0.0f), tiny (4800, 1.0e-4f);
+            none.process (zero.data(), 4800);
+            none.process (tiny.data(), 4800);   // - 80 dBFS: no voice, nothing is brought up
+            expect (std::abs (d) < 1.0 && std::abs (up) < 1.5 && peakOf (hush) == 0.0f && peakOf (loud) <= 8.0f && peakOf (zero) == 0.0f && peakOf (tiny) == 0.0f && none.peak() > 0.0f,
+                    "the level: 5 s of silence between two phrases change nothing, a voice ten times louder stands at the same level and never above 8, silence stays exact silence and a hum at -80 dBFS is not brought up");
+        }
+
+        // ---- through the instrument, as a host hands the voice over: the input bus switched on ----
+        auto oneSaw = [] (Rig& r)
+        {
+            setParam (*r.p, ID::oscOn (2), 0.0f); setParam (*r.p, ID::oscOn (3), 0.0f);
+            r.set (ID::filterOn, 0.0f);
+        };
+        auto withInput = [] (Rig& r, int channels)
+        {
+            auto layout = r.p->getBusesLayout();
+            if (layout.inputBuses.isEmpty()) return false;
+            layout.inputBuses.getReference (0) = channels == 0 ? juce::AudioChannelSet::disabled() : channels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo();
+            const bool ok = r.p->setBusesLayout (layout);
+            r.p->setRateAndBufferSizeDetails (kSampleRate, kBlock);
+            r.p->prepareToPlay (kSampleRate, kBlock);
+            return ok;
+        };
+        // `seconds` of the instrument with `voice (sampleIndex)` on every input channel; the left output.
+        auto play = [] (Rig& r, double seconds, const std::function<float (juce::int64)>& voice, int note = 45, bool bypassed = false)
+        {
+            std::vector<float> out;
+            juce::int64 at = 0;
+            const int blocks = (int) (seconds * kSampleRate / kBlock);
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::MidiBuffer m;
+                if (b == 0 && note >= 0) m.addEvent (juce::MidiMessage::noteOn (1, note, 0.8f), 0);
+                for (int i = 0; i < kBlock; ++i)
+                {
+                    const float v = voice ? voice (at + i) : 0.0f;
+                    for (int ch = 0; ch < r.buf.getNumChannels(); ++ch) r.buf.setSample (ch, i, v);
+                }
+                at += kBlock;
+                if (bypassed) r.p->processBlockBypassed (r.buf, m); else r.p->processBlock (r.buf, m);
+                out.insert (out.end(), r.buf.getReadPointer (0), r.buf.getReadPointer (0) + kBlock);
+            }
+            return out;
+        };
+        auto tone = [pi] (double hz, double amp = 0.3) { return [pi, hz, amp] (juce::int64 i) { return (float) (amp * std::sin (2.0 * pi * hz * (double) i / kSampleRate)); }; };
+        auto split = [&] (const std::vector<float>& x, double& lowDb, double& highDb)
+        {
+            const size_t from = x.size() / 4, len = (size_t) (0.5 * kSampleRate);
+            std::vector<double> d (x.begin() + (std::ptrdiff_t) from, x.begin() + (std::ptrdiff_t) (from + len));
+            double lo = 1.0e-30, hi = 1.0e-30;
+            for (double hz = 40.0; hz < 10000.0; hz += 4.0)
+            {
+                const double m = hannGoertzel (d, hz);
+                (hz < 1000.0 ? lo : hi) += m * m;
+            }
+            lowDb = 10.0 * std::log10 (lo); highDb = 10.0 * std::log10 (hi);
+        };
+        auto live = [&] (Rig& r, int channels = 2) { oneSaw (r); r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderLive, 1.0f); return withInput (r, channels); };
+
+        {   // (3) the buses: the plug-in has one input, off until asked for; the app has none
+            Rig r;
+            StandaloneRig alone;
+            auto supports = [&r] (const juce::AudioChannelSet& in)
+            {
+                auto layout = r.p->getBusesLayout();
+                layout.inputBuses.getReference (0) = in;
+                return r.p->checkBusesLayoutSupported (layout);
+            };
+            const bool shape = r.p->getBusCount (true) == 1 && r.p->getTotalNumInputChannels() == 0 && r.p->getBus (true, 0)->getName() == "Sidechain"
+                            && ! r.p->getBus (true, 0)->isEnabledByDefault() && r.p->getVST3ClientExtensions() != nullptr && ! r.p->getVST3ClientExtensions()->getPluginHasMainInput();
+            const bool layouts = supports (juce::AudioChannelSet::disabled()) && supports (juce::AudioChannelSet::mono()) && supports (juce::AudioChannelSet::stereo())
+                              && ! supports (juce::AudioChannelSet::createLCR());
+            expect (shape && layouts && alone.p->getBusCount (true) == 0 && alone.p->liveMicForTest() != nullptr && r.p->liveMicForTest() == nullptr,
+                    "the plug-in has ONE input, 'Sidechain', off by default and an aux input for VST3 hosts (off, mono or stereo; three channels are refused); the JASS app has no input at all - its microphone is LIVE's own");
+        }
+        {   // (4) nothing unasked: with LIVE off the input is neither heard nor analysed; a bypassed JASS passes nothing on
+            std::vector<float> hushed, loud, wordless, bypass;
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); withInput (r, 2); hushed = play (r, 0.5, nullptr); }
+            { Rig r; oneSaw (r); r.set (ID::vocoderOn, 1.0f); withInput (r, 2); loud = play (r, 0.5, tone (700.0, 0.9)); }
+            { Rig r; oneSaw (r); withInput (r, 2); wordless = play (r, 0.5, tone (700.0, 0.9)); }
+            { Rig r; live (r); bypass = play (r, 0.25, tone (700.0, 0.9), 45, true); }
+            expect (peakOf (hushed) > 0.01f && loud == hushed && wordless == hushed && peakOf (bypass) == 0.0f,
+                    "LIVE off: a loud input changes no sample (VOCODER on or off); a bypassed JASS is silent - the voice track is never passed on");
+        }
+        {   // (5) the voice's colour is the sound's - and the voice itself is not in it
+            double lo1, hi1, lo2, hi2;
+            std::vector<float> low, high, still, probe;
+            { Rig r; live (r); low  = play (r, 1.0, tone (300.0));  split (low, lo1, hi1); }
+            { Rig r; live (r); high = play (r, 1.0, tone (3000.0)); split (high, lo2, hi2); }
+            { Rig r; live (r); still = play (r, 0.5, nullptr); }
+            { Rig r; live (r); probe = play (r, 1.0, tone (275.0)); }    // between the saw's partials at 220 and 330 Hz
+            const size_t from = probe.size() / 4, len = (size_t) (0.5 * kSampleRate);
+            std::vector<double> d (probe.begin() + (std::ptrdiff_t) from, probe.begin() + (std::ptrdiff_t) (from + len)), in (len);
+            for (size_t i = 0; i < len; ++i) in[i] = tone (275.0) ((juce::int64) (from + i));
+            const double through = 20.0 * std::log10 (hannGoertzel (d, 275.0) / hannGoertzel (in, 275.0) + 1.0e-30);
+            std::cout << "        a 300 Hz voice: " << lo1 - hi1 << " dB more below 1 kHz; a 3 kHz voice: " << hi2 - lo2 << " dB more above; a 275 Hz voice stands " << through
+                      << " dB under itself in the output; a silent input peaks at " << peakOf (still) << std::endl;
+            expect (lo1 - hi1 > 15.0 && hi2 - lo2 > 15.0 && peakOf (low) > 0.01f && peakOf (high) > 0.001f,
+                    "LIVE: the voice's bands are the sound's - a 300 Hz voice leaves the saw's partials below 1 kHz, a 3 kHz voice those above");
+            expect (peakOf (still) == 0.0f && through < -50.0,
+                    "LIVE: a silent input is silence (exact zeros), and the voice's own tone is not in the output");
+        }
+        {   // (6) no input: the bus off is the dry layer; mono and stereo inputs are one voice
+            std::vector<float> dry, off, mono, stereo;
+            { Rig r; oneSaw (r); dry = play (r, 0.5, nullptr); }
+            { Rig r; live (r, 0); off = play (r, 0.5, tone (500.0)); }
+            { Rig r; live (r, 1); mono = play (r, 0.5, tone (500.0)); }
+            { Rig r; live (r, 2); stereo = play (r, 0.5, tone (500.0)); }
+            Rig s; live (s, 0); s.block();
+            const auto line = s.p->liveInputStatus();
+            expect (peakOf (dry) > 0.01f && off == dry && peakOf (mono) > 0.001f && mono == stereo && mono != dry && line.contains ("Sidechain"),
+                    ("LIVE with the input switched off plays the layer dry and says so ('" + line + "'); a mono input and a stereo input with one voice on both channels give the same sound").toRawUTF8());
+        }
+        {   // (7) a key from silence meets the voice as it is: the analysis runs without keys
+            Rig r; live (r);
+            play (r, 0.5, tone (300.0), -1);                                   // no key yet, the voice is there
+            const bool running = r.p->vocoderForTest (false).isLive() && r.p->vocoderForTest (false).current().running();
+            const auto x = play (r, 0.05, tone (300.0));
+            expect (running && rmsOf (x, 480, 2400) > 0.002, "LIVE analyses the voice in every block, keys or not: a key from silence speaks at once");
+        }
+        {   // (8) LIVE and BANDS switched under a held chord; layer B takes the voice too; the word comes back
+            Rig r; live (r);
+            const auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-21-20");
+            tmp.deleteRecursively();
+            juce::AudioBuffer<float> wb (1, 48000);
+            for (int i = 0; i < 48000; ++i) wb.setSample (0, i, (float) (0.5 * std::sin (2.0 * pi * 800.0 * (double) i / 48000.0)));
+            const auto word = SampleSet::loadFromFile (Takes::writeTake (wb, 48000.0, tmp, "LiveWord"));
+            if (word == nullptr) { expect (false, "21.20: the test word loads"); return; }
+            r.p->setVocoderWordForTest (false, word.get());
+            r.set (ID::vocoderLoop, 1.0f);
+            juce::MidiBuffer chord;
+            for (int n : { 45, 52, 57 }) chord.addEvent (juce::MidiMessage::noteOn (1, n, 0.9f), 0);
+            r.buf.clear(); r.p->processBlock (r.buf, chord);
+            std::vector<float> all;
+            for (int i = 0; i < 60; ++i)
+            {
+                r.set (ID::vocoderBands, (float) (i % 3));
+                r.set (ID::vocoderLive, (i / 5) % 2 == 0 ? 1.0f : 0.0f);
+                const auto x = play (r, 0.02, tone (600.0, 0.8), -1);
+                all.insert (all.end(), x.begin(), x.end());
+            }
+            r.set (ID::vocoderLive, 1.0f);
+            play (r, 0.1, tone (600.0), -1);
+            const bool wasLive = r.p->vocoderForTest (false).isLive();
+            r.set (ID::vocoderLive, 0.0f);
+            play (r, 0.1, nullptr, -1);
+            const auto& an = r.p->vocoderForTest (false);
+            const double place = an.wordPosition() / 48000.0;
+            const bool back = wasLive && ! an.isLive() && an.isSpeaking() && place > 0.05 && place < 0.15;
+            if (! back) std::cout << "        live before " << wasLive << ", after " << an.isLive() << ", speaking " << an.isSpeaking() << ", the word at " << place << " s" << std::endl;
+            expect (finite (all) && peakOf (all) > 0.001f && peakOf (all) < 8.0f && back,
+                    "LIVE and BANDS switched under a held chord: every sample is a number, none runs away; LIVE off under held keys and the word speaks from its start at once");
+
+            Rig b; withInput (b, 2);
+            const juce::String pre (Modules::kLayerBPrefix);
+            setParam (*b.p, ID::layerMode, 2.0f);
+            setParam (*b.p, pre + ID::vocoderOn, 1.0f); setParam (*b.p, pre + ID::vocoderLive, 1.0f);
+            juce::MidiBuffer keys;
+            keys.addEvent (juce::MidiMessage::noteOn (1, 30, 0.8f), 0); keys.addEvent (juce::MidiMessage::noteOn (1, 90, 0.8f), 0);
+            b.buf.clear(); b.p->processBlock (b.buf, keys);
+            play (b, 0.1, tone (600.0), -1);
+            expect (b.p->vocoderForTest (true).isLive() && b.p->vocoderForTest (true).current().running() && ! b.p->vocoderForTest (false).isLive(),
+                    "layer B's VOCODER takes the voice when B's LIVE is lit, layer A's does not");
+            tmp.deleteRecursively();
+        }
+        {   // (9) the file: LIVE goes into the preset and comes back per layer; a file without it loads as off; RANDOM leaves it
+            const juce::String bLive = juce::String (Modules::kLayerBPrefix) + ID::vocoderLive;
+            auto raw = [] (Rig& r, const juce::String& id) { return (int) r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            Rig built;
+            const auto plain = PresetIO::toVar (built.p->getAPVTS(), "plain");
+            built.set (ID::vocoderLive, 1.0f);
+            const auto onlyA = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "a"), false, 12));
+            setParam (*built.p, bLive, 1.0f); built.set (ID::vocoderLive, 0.0f);
+            const auto onlyB = juce::JSON::parse (juce::JSON::toString (PresetIO::toVar (built.p->getAPVTS(), "b"), false, 12));
+            Rig fa, fb;
+            PresetIO::applyVar (fa.p->getAPVTS(), onlyA);
+            PresetIO::applyVar (fb.p->getAPVTS(), onlyB);
+            const bool there = raw (fa, ID::vocoderLive) == 1 && raw (fa, bLive) == 0 && raw (fb, ID::vocoderLive) == 0 && raw (fb, bLive) == 1
+                            && (bool) onlyA["LayerA"]["Vocoder"]["Live"];
+            PresetIO::applyVar (fa.p->getAPVTS(), plain);
+            auto noKey = onlyA.clone();
+            if (auto* voc = noKey["LayerA"]["Vocoder"].getDynamicObject()) voc->removeProperty ("Live");
+            Rig old; old.set (ID::vocoderLive, 1.0f);
+            PresetIO::applyVar (old.p->getAPVTS(), noKey);
+            bool kept = true;
+            Rig rnd; rnd.set (ID::vocoderLive, 1.0f);
+            for (int i = 0; i < 6; ++i) { rnd.p->randomize(); kept = kept && raw (rnd, ID::vocoderLive) == 1 && raw (rnd, bLive) == 0; }
+            if (! (there && kept)) std::cout << "        A " << raw (fa, ID::vocoderLive) << " B " << raw (fb, bLive) << " old " << raw (old, ID::vocoderLive) << " kept " << kept << std::endl;
+            expect (there && raw (fa, ID::vocoderLive) == 0 && raw (old, ID::vocoderLive) == 0 && kept,
+                    "LIVE is saved as 'Live' in the layer's Vocoder object and comes back for layer A and B alone; a file without the key loads as off; RANDOM leaves LIVE as it is");
+        }
+        {   // (10) the module: LIVE in the title bar in the app and in a host, REC in the app alone; the latch is the parameter
+            StandaloneRig r;
+            HeadlessRack alone (*r.p, false), hosted (*r.p);
+            int clicks = 0;
+            alone.vocoder.liveClicked = [&clicks] { ++clicks; };
+            alone.vocoder.liveStatus  = [] { return juce::String ("LIVE: no microphone"); };
+            alone.vocoder.liveLevel   = [] { return 0.5f; };
+            const auto a = alone.build ("vocoder"), b = alone.build ("vocoder", true), h = hosted.build ("vocoder");
+            auto action = [] (const rack::ModuleDescriptor& d, const char* title) -> const rack::ModuleDescriptor::HeaderAction*
+            {
+                for (const auto& act : d.headerActions) if (act.title == title) return &act;
+                return nullptr;
+            };
+            auto rawOfId = [&r] (const juce::String& id) { return r.p->getAPVTS().getRawParameterValue (id)->load(); };
+            const juce::String bLive = juce::String (Modules::kLayerBPrefix) + ID::vocoderLive;
+            const bool there = action (a, "LIVE") != nullptr && action (b, "LIVE") != nullptr && action (h, "LIVE") != nullptr
+                            && action (a, "REC") != nullptr && action (h, "REC") == nullptr && a.body.size() == 7 && h.body.size() == 7;
+            bool latch = false, mirrored = false;
+            if (there)
+            {
+                action (a, "LIVE")->onToggle (true);
+                latch = rawOfId (ID::vocoderLive) > 0.5f && rawOfId (bLive) < 0.5f && action (a, "LIVE")->isOn() && ! action (b, "LIVE")->isOn() && clicks == 1;
+                action (a, "LIVE")->onToggle (false);
+                latch = latch && rawOfId (ID::vocoderLive) < 0.5f && ! action (a, "LIVE")->isOn() && clicks == 1;
+                action (b, "LIVE")->onToggle (true);
+                mirrored = rawOfId (bLive) > 0.5f && rawOfId (ID::vocoderLive) < 0.5f;
+                action (b, "LIVE")->onToggle (false);
+            }
+            expect (there && latch && mirrored,
+                    "VOCODER carries LIVE in its title bar on both layers, in the app and in a host (REC in the app alone; the body is unchanged); the latch is the layer's parameter and a click on it tells the instrument");
+        }
+        {   // (11) the app's microphone: open exactly while a layer's VOCODER is on with LIVE lit
+            struct FakeMic : Takes::Source
+            {
+                struct Seen { int opened = 0, closed = 0; std::function<void (const float*, int)> sink; bool gone = false; juce::String error; };
+                Seen& seen;
+                explicit FakeMic (Seen& s) : seen (s) {}
+                juce::String open (double& r) override { r = 48000.0; if (seen.error.isEmpty()) ++seen.opened; return seen.error; }
+                void start (std::function<void (const float*, int)> s) override { seen.sink = std::move (s); }
+                void close() override { ++seen.closed; seen.sink = {}; }
+                bool stopped() const override { return seen.gone; }
+            };
+            StandaloneRig r;
+            auto* mic = r.p->liveMicForTest();
+            if (mic == nullptr) { expect (false, "21.20: the standalone has LIVE's microphone"); return; }
+            FakeMic::Seen seen;
+            juce::StringArray said;
+            mic->makeSource = [&seen] { return std::unique_ptr<Takes::Source> (new FakeMic (seen)); };
+            r.p->setLiveMicSay ([&said] (const char* reason, const juce::String&) { said.add (reason); });
+            auto set = [&r] (const char* id, float v) { setParam (*r.p, id, v); };
+            setParam (*r.p, ID::oscOn (1), 1.0f);
+
+            mic->pollForTest();
+            const bool idle = ! mic->isOpen() && seen.opened == 0;
+            set (ID::vocoderLive, 1.0f); mic->pollForTest();
+            const bool needsModule = ! mic->isOpen();                       // LIVE lit on a VOCODER that is off opens nothing
+            set (ID::vocoderOn, 1.0f); mic->pollForTest(); mic->pollForTest();
+            const bool opened = mic->isOpen() && seen.opened == 1 && seen.sink != nullptr;
+            // the voice arrives: the meter moves, the layer's bands follow
+            std::vector<float> voice (480);
+            juce::int64 n = 0;
+            float peak = 0.0f, meter = 0.0f;
+            juce::MidiBuffer key; key.addEvent (juce::MidiMessage::noteOn (1, 45, 0.8f), 0);
+            r.buf.clear(); r.p->processBlock (r.buf, key);
+            for (int b = 0; b < 60 && seen.sink; ++b)
+            {
+                for (auto& v : voice) v = (float) (0.3 * std::sin (2.0 * pi * 400.0 * (double) n++ / 48000.0));
+                seen.sink (voice.data(), 480);
+                r.block();
+                // the layer's analysis has the voice: its bands carry a level (the standalone rig plays no
+                // key from a block's buffer - its keys come in by device)
+                const auto& an = r.p->vocoderForTest (false);
+                if (an.isLive() && an.current().running())
+                    for (int k = 0; k < an.current().coeffs->bands; ++k) peak = std::max (peak, an.current().levelsAt (kBlock - 1)[k]);
+                meter = std::max (meter, r.p->liveInputPeak());
+            }
+            const auto fine = r.p->liveInputStatus();
+            // an agent's offline render hears silence and leaves the ring alone
+            r.p->suspendProcessing (true);
+            r.block();
+            const bool offline = r.p->liveInputPeak() == 0.0f;
+            r.p->suspendProcessing (false);
+            set (ID::vocoderOn, 0.0f); mic->pollForTest();
+            const bool shut = ! mic->isOpen() && seen.closed == 1;
+            if (! (idle && needsModule && opened && shut && peak > 0.001f && fine.isEmpty() && offline && said.isEmpty()))
+                std::cout << "        output peak " << peak << ", line '" << fine << "', offline " << offline << ", boxes " << said.joinIntoString (",") << std::endl;
+            if (! (idle && needsModule && opened && shut)) std::cout << "        idle " << idle << " needs the module " << needsModule << " opened " << opened << " shut " << shut << std::endl;
+            expect (idle && needsModule && opened && peak > 0.001f && meter > 0.2f && fine.isEmpty() && offline && shut && said.isEmpty(),
+                    ("the app opens the microphone when a layer's VOCODER is on with LIVE lit and closes it when either goes off; the voice reaches the layer's bands and the meter (peak " + juce::String (meter, 2)
+                     + "); an offline render hears silence").toRawUTF8());
+
+            // a microphone that does not open: dry, the reason in the line, no parameter written, no box - unless the player clicked
+            seen.error = "no recording device";
+            set (ID::vocoderOn, 1.0f); mic->pollForTest(); mic->pollForTest();
+            r.block();
+            const bool refused = ! mic->isOpen() && said.isEmpty() && r.p->getAPVTS().getRawParameterValue (ID::vocoderLive)->load() > 0.5f && r.p->liveInputStatus().contains ("no recording device") && seen.opened == 1;
+            r.p->liveClicked();
+            const bool told = said == juce::StringArray { "vocoder.live.no-input" };
+            seen.error.clear();
+            mic->pollForTest();
+            const bool noRetry = ! mic->isOpen();                           // not asked again until LIVE goes off and on
+            set (ID::vocoderLive, 0.0f); mic->pollForTest();
+            set (ID::vocoderLive, 1.0f); mic->pollForTest();
+            const bool again = mic->isOpen() && seen.opened == 2;
+            seen.gone = true; mic->pollForTest();
+            const bool went = ! mic->isOpen() && mic->failure().isNotEmpty() && said.size() == 1;
+            // REC beside LIVE: a recorder of its own, LIVE goes on
+            seen.gone = false;
+            set (ID::vocoderLive, 0.0f); mic->pollForTest();
+            set (ID::vocoderLive, 1.0f); mic->pollForTest();
+            if (! (refused && told && noRetry && again && went)) std::cout << "        refused " << refused << " told " << told << " no retry " << noRetry << " again " << again << " went " << went << std::endl;
+            expect (refused && told && noRetry && again && went && mic->isOpen(),
+                    "a microphone that does not open, or goes away: the layer plays without VOCODER and the line says why, LIVE stays lit, nothing is asked again until LIVE is switched off and on - and a box appears only when the player clicked LIVE");
+            set (ID::vocoderLive, 0.0f); mic->pollForTest();
+        }
+        {   // (12) what it costs: LIVE on both layers against the word on one
+            auto seconds = [&] (bool on)
+            {
+                Rig r; withInput (r, 2);
+                if (on) { r.set (ID::vocoderOn, 1.0f); r.set (ID::vocoderLive, 1.0f); }
+                juce::MidiBuffer chord;
+                for (int n : { 40, 45, 48, 52, 55, 57, 60, 64 }) chord.addEvent (juce::MidiMessage::noteOn (1, n, 0.8f), 0);
+                r.buf.clear(); r.p->processBlock (r.buf, chord);
+                const auto t0 = juce::Time::getHighResolutionTicks();
+                play (r, 4.0, tone (500.0), -1);
+                return juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0);
+            };
+            const double base = seconds (false), voc = seconds (true);
+            const double share = 100.0 * (voc - base) / 4.0;
+            std::cout << "        4 s of an 8-key chord: " << base << " s without, " << voc << " s with VOCODER LIVE - " << share << " % of one core" << std::endl;
+            expect (share < 25.0, "VOCODER LIVE on an 8-key chord takes less than a quarter of one core");
+        }
     }
 
     // Story 12.12: the sample library has groups. Runs last: it adds sets to the session's store.
@@ -16794,6 +17247,7 @@ namespace
 int main (int argc, char* argv[])
 {
     SynthyProcessor::midiOutForbiddenForTest() = true;   // 9.6: no selftest, render or dump opens a MIDI output
+    Takes::realMicrophoneForbidden = true;               // 21.20: ... nor a microphone (VOCODER LIVE in a standalone rig)
     // Story 2.5, Stage 0: every descriptor the editor hands the rack, as text, in call order. The
     // editor is built off screen on a processor no device plays (the HOSTED set: no REC, no HOLD -
     // those exist standalone only). Nothing is written to the player's JASS folder in AppData.
@@ -16952,6 +17406,7 @@ int main (int argc, char* argv[])
         libraryGroupChecks(); // after it: adds grouped sets
         vocoderTakeChecks();  // adds takes
         vocoderBankChecks();  // 21.19 step B (puts a word into the store)
+        vocoderLiveChecks();  // 21.20: LIVE
         samplerLevelChecks(); // 12.14 (puts two tones into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

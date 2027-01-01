@@ -771,8 +771,8 @@ Per sample:
    the voice's sound and sums the bands at the word's levels. Off, at MIX 0, with no set and with
    a set that is missing or still being fetched the strip is not touched.
 
-   REC (standalone only) takes the word from the microphone outside the engine. The instrument
-   has no input bus, so the app's own audio device never delivers an input sample;
+   REC (standalone only) takes the word from the microphone outside the engine. In the app the
+   instrument has no input bus, so the app's own audio device never delivers an input sample;
    `Takes::MicInput` (`Audio/MicInput.h`) opens a device manager of its own with one input -
    Windows' default recording device - for the length of a take and closes it again. That
    device's callback thread does one thing: `Takes::Recorder::process` copies the block into
@@ -782,6 +782,28 @@ Per sample:
    timer that ends the take at 60 s or when the device goes away, and - after `close()` has
    returned, so no callback is running - trim, level to -3 dBFS, the 24-bit WAV into
    `Samples\Vocoder` and the load into the sample store. One take at a time for the instrument.
+
+   LIVE (Story 21.20, `vocoderLive` per layer) puts a voice that arrives now in the word's
+   place: `Vocoder::Analysis::processLive` runs the same bank and followers over one mono block
+   of it, in every block while LIVE and the module are on (keys or not), with no clock. Where
+   the voice comes from depends on the wrapper:
+   - **Plug-in:** the processor has an input bus, 'Sidechain' (stereo, off by default, `kAux`
+     for VST3 through `getVST3ClientExtensions`). `processBlock` takes the input's channels as a
+     mono mean BEFORE `buffer.clear()` - they are the channels the output is written to - and
+     never passes them on (`processBlockBypassed` clears too). Bus off = no voice = the layer
+     plays dry.
+   - **JASS app:** no input bus (`jassBuses()`): JUCE's standalone would offer it in the Audio /
+     MIDI dialog and keep a ticked input open. `Takes::LiveMic` (`Audio/LiveMic.h`, owned by the
+     processor, message thread, 5 Hz) opens a `MicInput` of its own exactly while a layer has
+     VOCODER on with LIVE lit. Its callback thread only pushes into `Vocoder::LiveFeed`
+     (`DSP/VocoderLive.h`): a ring allocated once, one writer, one reader (the audio thread),
+     linear resampling from the microphone's rate to the instrument's, the read speed trimmed by
+     up to 0.5 % to hold two microphone blocks plus one instrument block between the two clocks.
+     A microphone that does not open leaves the layer dry; nothing is written to a parameter.
+     While the processor is suspended (an agent's offline render) the feed is not read.
+
+   Either way `Vocoder::LiveLevel` then brings the voice to the level a word has (the loudest it
+   has been, held; frozen in silence; limited to +/- 8), once for both layers.
 
    CHORUS (Story 21.18) has two types: Chorus (one modulated copy) and Ensemble (three delay
    lines, the string machine). The Ensemble's phase is one clock per layer

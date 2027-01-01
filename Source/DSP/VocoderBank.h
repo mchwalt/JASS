@@ -155,6 +155,7 @@ namespace Vocoder
             hpX1 = hpY1 = hpX2 = hpY2 = 0.0f;
             position = 0.0;
             speaking = false;
+            live = false;
             block = {};
         }
 
@@ -178,6 +179,12 @@ namespace Vocoder
                 std::fill (std::begin (follow), std::end (follow), 0.0f);
                 lastChoice = choice;
             }
+            if (live)
+            {   // the live voice spoke until now (21.20): its memory is not the word's. lastZone is
+                // nullptr since then, so the word speaks from its start just below.
+                live = false;
+                hpX1 = hpY1 = hpX2 = hpY2 = 0.0f;
+            }
             if (zone != lastZone)
             {   // another word was picked: it speaks from its start
                 lastZone = zone;
@@ -195,7 +202,6 @@ namespace Vocoder
             const float* r = zone->isStereo() ? zone->getData (1) : nullptr;
             const float releaseCoef = (float) std::exp (-1.0 / (std::clamp ((double) releaseMs, 1.0, 1000.0) * 0.001 * sampleRate));
             const float hissShare = 1.0f / std::sqrt ((float) std::max (1, voices));
-            float bands[kMaxBands];
 
             for (int i = 0; i < n; ++i)
             {
@@ -216,23 +222,7 @@ namespace Vocoder
                         else      { speaking = false; position = 0.0; }
                     }
                 }
-                runBank (c, state, x, bands);
-                float* out = levels.data() + (size_t) i * kMaxBands;
-                for (int k = 0; k < c.bands; ++k)
-                {
-                    const float s  = std::abs (bands[k]);
-                    const float cf = s > follow[k] ? attackCoef : releaseCoef;
-                    float v = cf * follow[k] + (1.0f - cf) * s;
-                    if (v < kLevelFloor) v = 0.0f;
-                    follow[k] = v;
-                    out[k] = v;
-                }
-                // the word above 5 kHz: two one-pole high-passes
-                const float h1 = hpCoef * (hpY1 + x - hpX1);   hpX1 = x;  hpY1 = h1;
-                float h2 = hpCoef * (hpY2 + h1 - hpX2);        hpX2 = h1;
-                if (std::abs (h2) < 1.0e-12f) h2 = 0.0f;
-                hpY2 = h2;
-                sibilance[(size_t) i] = h2 * hissShare;
+                analyse (c, x, i, releaseCoef, hissShare);
             }
             if (numSamples > n)
             {   // a block longer than the buffers: the voices repeat the last levels, the word keeps
@@ -256,6 +246,40 @@ namespace Vocoder
             block.choice = choice;
         }
 
+        // LIVE (Story 21.20): one block of a voice that arrives now, already at a word's level
+        // (Vocoder::LiveLevel) and at the instrument's rate. No clock: it speaks while it is there.
+        // The word is forgotten - when LIVE goes off it starts from its beginning.
+        void processLive (const float* voice, int choice, float releaseMs, int numSamples, int voices = 1) noexcept
+        {
+            block = {};
+            if (voice == nullptr || capacity <= 0 || numSamples <= 0)
+                return;
+            choice = std::clamp (choice, 0, kNumBandChoices - 1);
+            if (choice != lastChoice || ! live)
+            {   // other bands, or the word spoke until now: the old memory is not this voice's
+                state.reset();
+                std::fill (std::begin (follow), std::end (follow), 0.0f);
+                hpX1 = hpY1 = hpX2 = hpY2 = 0.0f;
+                lastChoice = choice;
+            }
+            live = true;
+            lastZone = nullptr;
+            position = 0.0;
+            speaking = false;
+            const Coeffs& c = coeffs[choice];
+            const int n = std::min (numSamples, capacity);
+            const float releaseCoef = (float) std::exp (-1.0 / (std::clamp ((double) releaseMs, 1.0, 1000.0) * 0.001 * sampleRate));
+            const float hissShare = 1.0f / std::sqrt ((float) std::max (1, voices));
+            for (int i = 0; i < n; ++i)
+                analyse (c, std::isfinite (voice[i]) ? voice[i] : 0.0f, i, releaseCoef, hissShare);
+            block.coeffs = &c;
+            block.levels = levels.data();
+            block.sibilance = sibilance.data();
+            block.count = n;
+            block.choice = choice;
+        }
+        bool isLive() const noexcept { return live; }
+
         const Block&  current() const noexcept          { return block; }
         const Coeffs& coeffsFor (int choice) const noexcept { return coeffs[std::clamp (choice, 0, kNumBandChoices - 1)]; }
         bool   isSpeaking() const noexcept               { return speaking; }
@@ -275,6 +299,30 @@ namespace Vocoder
         double wordPosition() const noexcept             { return position; }   // frames of the recording
 
     private:
+        // One sample of the modulator (the word or the live voice): the bank, a follower per band,
+        // and what stands above 5 kHz (two one-pole high-passes), written at sample `i` of the block.
+        void analyse (const Coeffs& c, float x, int i, float releaseCoef, float hissShare) noexcept
+        {
+            float bands[kMaxBands];
+            runBank (c, state, x, bands);
+            float* out = levels.data() + (size_t) i * kMaxBands;
+            for (int k = 0; k < c.bands; ++k)
+            {
+                const float s  = std::abs (bands[k]);
+                const float cf = s > follow[k] ? attackCoef : releaseCoef;
+                float v = cf * follow[k] + (1.0f - cf) * s;
+                if (v < kLevelFloor) v = 0.0f;
+                follow[k] = v;
+                out[k] = v;
+            }
+            const float h1 = hpCoef * (hpY1 + x - hpX1);   hpX1 = x;  hpY1 = h1;
+            float h2 = hpCoef * (hpY2 + h1 - hpX2);        hpX2 = h1;
+            if (std::abs (h2) < 1.0e-12f) h2 = 0.0f;
+            hpY2 = h2;
+            sibilance[(size_t) i] = h2 * hissShare;
+        }
+
+        bool live = false;                 // the last block was a live voice's
         double sampleRate = 44100.0;
         Coeffs coeffs[kNumBandChoices];
         BankState state;

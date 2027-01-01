@@ -12,6 +12,9 @@ contract — currently `12`; see [`docs/JASS_Preset_Format.md`](docs/JASS_Preset
 
 ### Added
 
+- **VOCODER LIVE:** with LIVE lit in the module's title bar your voice shapes the layer's sound
+  while you play - the microphone in the JASS app, the new **Sidechain** input of the plug-in in a
+  DAW.
 - **Orchestra sets for the SAMPLER:** `JASS-VSCO-Orchestra.zip` (strings, violas, brass, horn; CC0)
   as a download, and a script that builds brass, horn and chorus sets from the Sonatina Symphonic
   Orchestra. See the README, "Optional orchestra sets".

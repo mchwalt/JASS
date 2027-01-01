@@ -6,8 +6,10 @@
 #include "../Audio/PresetIO.h"     // the word's name: pending / missing per selector
 
 // VOCODER: SET picks the word, REC in the title bar (outside a host - the microphone is the
-// standalone's) records one, and a meter in the body shows the take's time and level. Recording is
-// the instrument's (VocoderPort).
+// standalone's) records one, LIVE beside it lets the voice at the input speak in place of the word
+// (21.20: the microphone in the app, the plug-in's Sidechain input in a host), and a meter in the
+// body shows the take's or the input's level. Recording and the input are the instrument's
+// (VocoderPort).
 void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
 {
     namespace P = Parameters::ID;
@@ -55,12 +57,40 @@ void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
     };
     d.body.insert (d.body.begin(), rack::BodyElement { set });
 
+    // LIVE: a latch on the parameter (saved with the sound). Lit, SET / SPEED / LOOP rest.
+    const juce::String liveId = host.id (P::vocoderLive), onId = host.id (P::vocoderOn);
+    auto liveOn = [apvts, liveId] { const auto* v = apvts->getRawParameterValue (liveId); return v != nullptr && v->load() > 0.5f; };
+    auto listening = [apvts, onId, liveOn] { const auto* v = apvts->getRawParameterValue (onId); return liveOn() && v != nullptr && v->load() > 0.5f; };
+    d.headerActions.push_back ({ "LIVE",
+                                 host.hostedByDaw() ? "The voice at the plug-in's Sidechain input shapes the sound in place of the word - route a track to it in the host"
+                                                    : "The voice at the microphone (Windows' default recording device) shapes the sound in place of the word; the microphone is open while LIVE is lit",
+                                 {}, [apvts, liveId, port] (bool on)
+                                 {
+                                     if (auto* p = apvts->getParameter (liveId))
+                                     {
+                                         p->beginChangeGesture();
+                                         p->setValueNotifyingHost (on ? 1.0f : 0.0f);
+                                         p->endChangeGesture();
+                                     }
+                                     if (on && port != nullptr && port->liveClicked) port->liveClicked();
+                                 },
+                                 liveOn });
+
     auto meter = std::make_unique<TakeMeter>();
+    const auto liveLine = [port, listening]() -> juce::String
+    {
+        if (! listening()) return {};
+        const auto why = port != nullptr && port->liveStatus ? port->liveStatus() : juce::String();
+        return why.isNotEmpty() ? why : juce::String ("LIVE - the voice at the input shapes the sound");
+    };
+    const auto liveLevel = [port, listening] { return listening() && port != nullptr && port->liveLevel ? port->liveLevel() : -1.0f; };
     if (canRecord)
     {
-        meter->level  = [port] { return port->level ? port->level() : 0.0f; };
-        meter->status = [port, layer]
+        meter->level  = [port, liveLevel] { const float live = liveLevel(); return live >= 0.0f ? live : port->level ? port->level() : 0.0f; };
+        meter->status = [port, layer, liveLine]
         {
+            if (const auto live = liveLine(); live.isNotEmpty() && ! (port->isRecording && port->isRecording (layer)))
+                return live;
             if (port->isRecording && port->isRecording (layer))
                 return (port->readout ? port->readout() : juce::String()) + "  -  REC again ends the take";
             const auto last = port->readout ? port->readout() : juce::String();
@@ -73,6 +103,13 @@ void Modules::bindVocoder (rack::ModuleDescriptor& d, ModuleHost& host)
                                      [port, layer] { return port->isRecording && port->isRecording (layer); } });
     }
     else
-        meter->status = [] { return juce::String ("recording is in the JASS app - SET lists the takes"); };
+    {
+        meter->level  = [liveLevel] { return juce::jmax (0.0f, liveLevel()); };
+        meter->status = [liveLine]
+        {
+            const auto live = liveLine();
+            return live.isNotEmpty() ? live : juce::String ("recording is in the JASS app - SET lists the takes");
+        };
+    }
     d.body.push_back (rack::Display { host.own (std::move (meter)), 5 });
 }
