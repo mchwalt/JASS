@@ -3386,7 +3386,9 @@ void SynthyEditor::serveModulePorts()
     percPort.saveMidi           = [this] { choosePercMidiExport(); };
     // ... and a ring or an accepted recording ends STEP SEQ's cursor.
     percPort.writingStarted     = [this] { if (stepSeqPort.view.cursor() >= 0) stepSeqPort.view.stopCursor(); };
-    // VOCODER's recorder (21.19): a take from the microphone into Samples/Vocoder.
+    // VOCODER's recorder (21.19): a take from the microphone into Samples/Vocoder. The microphone is
+    // the processor's, shared with LIVE (21.20) - REC while LIVE runs opens nothing a second time.
+    takeService.makeSource = [this] { return processor.microphoneTap(); };
     takeService.say = [] (const char* reason, const juce::String& text)
     {
         Dialogs::messageInApp (reason, juce::MessageBoxIconType::WarningIcon, "VOCODER", text);

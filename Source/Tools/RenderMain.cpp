@@ -6741,6 +6741,209 @@ namespace
         tmp.deleteRecursively();
     }
 
+    // ---- Story 21.20: ONE microphone for REC and LIVE (Audio/SharedMic.h) -------------------------
+    void sharedMicChecks()
+    {
+        using namespace Parameters;
+        std::cout << "one microphone for REC and LIVE (Story 21.20)" << std::endl;
+        struct Device : Takes::Source
+        {
+            struct Seen { int asked = 0, opened = 0, closed = 0; std::function<void (const float*, int)> sink; bool gone = false; juce::String error; };
+            Seen& seen;
+            explicit Device (Seen& s) : seen (s) {}
+            juce::String open (double& r) override { ++seen.asked; r = 48000.0; if (seen.error.isEmpty()) ++seen.opened; return seen.error; }
+            void start (std::function<void (const float*, int)> s) override { seen.sink = std::move (s); }
+            void close() override { ++seen.closed; seen.sink = {}; }
+            bool stopped() const override { return seen.gone; }
+        };
+        std::vector<float> blk (480);
+        for (size_t i = 0; i < blk.size(); ++i) blk[i] = 0.3f * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 400.0 * (double) i / 48000.0);
+
+        {   // M1, M2: two taps, one device - either order
+            Device::Seen seen;
+            Takes::SharedMic mic;
+            mic.makeDevice = [&seen] { return std::unique_ptr<Takes::Source> (new Device (seen)); };
+            auto live = mic.tap(), rec = mic.tap();
+            std::vector<float> gotLive, gotRec;
+            auto intoLive = [&gotLive] (const float* in, int n) { gotLive.insert (gotLive.end(), in, in + n); };
+            auto intoRec  = [&gotRec]  (const float* in, int n) { gotRec.insert (gotRec.end(), in, in + n); };
+            double r1 = 0.0, r2 = 0.0;
+            const bool first = live->open (r1).isEmpty() && seen.opened == 1;
+            live->start (intoLive);
+            seen.sink (blk.data(), 480);
+            const bool second = rec->open (r2).isEmpty() && seen.asked == 1 && seen.opened == 1 && r1 == 48000.0 && r2 == 48000.0 && mic.holdersForTest() == 2;
+            rec->start (intoRec);
+            seen.sink (blk.data(), 480);
+            rec->close(); rec->close();   // twice: nothing more happens
+            const bool stays = mic.isOpen() && seen.closed == 0 && mic.holdersForTest() == 1;
+            seen.sink (blk.data(), 480);
+            live->close();
+            const bool shut = ! mic.isOpen() && seen.closed == 1 && mic.holdersForTest() == 0;
+            const bool samples = gotLive.size() == 1440 && gotRec.size() == 480 && std::equal (gotRec.begin(), gotRec.end(), blk.begin()) && std::equal (blk.begin(), blk.end(), gotLive.begin() + 480);
+            // the other order: REC first, LIVE during the take
+            const bool recFirst = rec->open (r2).isEmpty() && seen.opened == 2;
+            rec->start (intoRec);
+            const bool liveSecond = live->open (r1).isEmpty() && seen.opened == 2;
+            live->start (intoLive);
+            rec->close();
+            const bool liveGoesOn = mic.isOpen() && ! live->stopped();
+            live->close();
+            if (! (first && second && stays && shut && samples)) std::cout << "        first " << first << " second " << second << " stays " << stays << " shut " << shut << " samples " << samples << std::endl;
+            expect (first && second && stays && shut && samples,
+                    "LIVE open, then REC: the device is opened once and both get every block, the same samples; REC ends and the device stays open for LIVE; LIVE off closes it");
+            expect (recFirst && liveSecond && liveGoesOn && seen.opened == 2 && seen.closed == 2 && ! mic.isOpen(),
+                    "the other order - REC first, LIVE switched on during the take, the take ended, LIVE off: one open, one close");
+
+            // M8: an open that fails holds nothing; an abandoned tap changes nothing; the next open asks again
+            seen.error = "no recording device";
+            const int asked = seen.asked;
+            auto failing = mic.tap();
+            const bool failed = failing->open (r1).isNotEmpty() && mic.holdersForTest() == 0 && ! mic.isOpen() && seen.asked == asked + 1;
+            failing.reset();
+            { auto abandoned = mic.tap(); }
+            seen.error.clear();
+            const bool again = rec->open (r2).isEmpty() && seen.asked == asked + 2 && mic.holdersForTest() == 1;
+            rec->close();
+            expect (failed && again && mic.holdersForTest() == 0 && seen.closed == 3,
+                    "a microphone that does not open is held by nobody, an abandoned tap changes nothing, and the next open asks the device again");
+
+            // M9: the device went away and one tap still holds it - the other gets an error, not a dead device
+            live->open (r1); live->start (intoLive);
+            rec->open (r2);  rec->start (intoRec);
+            seen.gone = true;
+            rec->close();                                    // the take ended
+            const bool refused = rec->open (r2).isNotEmpty() && mic.holdersForTest() == 1 && live->stopped();
+            live->close();                                   // LIVE let go: the dead device is closed
+            seen.gone = false;
+            const int before = seen.asked;
+            const bool fresh = rec->open (r2).isEmpty() && seen.asked == before + 1;
+            rec->close();
+            expect (refused && fresh && ! mic.isOpen(), "the device went away: REC again while LIVE still holds it gets an error, not a take of nothing; once LIVE has let go REC asks the device again");
+        }
+
+        {   // M5, M7: a device that calls from a thread of its own and whose close waits for its callback
+            struct Threaded : Takes::Source, juce::Thread
+            {
+                std::function<void (const float*, int)> sink;
+                bool killed = false;
+                Threaded() : juce::Thread ("selftest microphone") {}
+                ~Threaded() override { stopThread (3000); }
+                juce::String open (double& r) override { r = 48000.0; return {}; }
+                void start (std::function<void (const float*, int)> s) override { sink = std::move (s); startThread(); }
+                void close() override { killed = ! stopThread (3000) || killed; sink = {}; }
+                bool stopped() const override { return false; }
+                void run() override { float b[64] = {}; while (! threadShouldExit()) if (sink) sink (b, 64); }
+            };
+            Takes::SharedMic mic;
+            Threaded* device = nullptr;
+            bool killed = false;
+            mic.makeDevice = [&device] { auto d = std::make_unique<Threaded>(); device = d.get(); return std::unique_ptr<Takes::Source> (std::move (d)); };
+            auto live = mic.tap(), rec = mic.tap();
+            std::atomic<int> liveCalls { 0 }, recCalls { 0 }, late { 0 };
+            std::atomic<bool> recClosed { true };
+            double rate = 0.0;
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            live->open (rate);
+            live->start ([&liveCalls] (const float*, int) { ++liveCalls; });
+            for (int i = 0; i < 2000; ++i)
+            {
+                rec->open (rate);
+                recClosed = false;
+                rec->start ([&] (const float*, int) { if (recClosed.load()) ++late; ++recCalls; });
+                if ((i & 7) == 0) juce::Thread::yield();
+                rec->close();
+                recClosed = true;
+            }
+            while (liveCalls.load() < 10000 && juce::Time::getMillisecondCounterHiRes() - t0 < 5000.0) juce::Thread::yield();
+            // the last close in the middle of the device's blocks: it returns (the device is not closed under the lock)
+            if (device != nullptr) { live->close(); }
+            const double ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            expect (late.load() == 0 && liveCalls.load() >= 10000 && ! mic.isOpen() && ms < 8000.0,
+                    ("a tap closed while the device calls from its own thread is never called again (2000 takes beside a running LIVE, " + juce::String (liveCalls.load()) + " blocks), and the last close returns while the device is mid-block").toRawUTF8());
+            juce::ignoreUnused (killed);
+        }
+
+        const auto lib = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("jass-selftest-sharedmic");
+        lib.deleteRecursively();
+        lib.createDirectory();
+        {   // M10, M4, M11: through the real editor and the processor's services
+            StandaloneRig r;
+            auto* mic = r.p->sharedMicForTest();
+            auto* liveMic = r.p->liveMicForTest();
+            if (mic == nullptr || liveMic == nullptr) { expect (false, "21.20: the standalone has the shared microphone"); return; }
+            Device::Seen seen;
+            mic->makeDevice = [&seen] { return std::unique_ptr<Takes::Source> (new Device (seen)); };
+            auto editor = std::make_unique<SynthyEditor> (*r.p);
+            juce::StringArray said;
+            auto wire = [&] (SynthyEditor& e)
+            {
+                e.takesForTest().libraryRoot = [lib] { return lib; };
+                e.takesForTest().say = [&said] (const char* reason, const juce::String&) { said.add (reason); };
+            };
+            wire (*editor);
+            auto sing = [&] { for (int i = 0; i < 100 && seen.sink; ++i) seen.sink (blk.data(), 480); };
+            setParam (*r.p, ID::vocoderOn, 1.0f);
+            setParam (*r.p, ID::vocoderLive, 1.0f);
+            liveMic->pollForTest();
+            const bool liveOpen = liveMic->isOpen() && seen.opened == 1;
+            const bool recOn = editor->takesForTest().start ("") && seen.asked == 1 && seen.opened == 1 && mic->holdersForTest() == 2;
+            sing();
+            const int index = editor->takesForTest().stop();
+            const bool kept = index >= 0 && mic->isOpen() && seen.closed == 0 && liveMic->isOpen() && mic->holdersForTest() == 1;
+            if (! (liveOpen && recOn && kept)) std::cout << "        live open " << liveOpen << " rec on " << recOn << " kept " << kept << " index " << index << " said " << said.joinIntoString (",") << std::endl;
+            expect (liveOpen && recOn && kept && said.isEmpty(),
+                    "in the app, REC while LIVE is lit opens nothing a second time: the editor's REC and the processor's LIVE share one device, the take is kept and LIVE goes on");
+
+            // M4: the device goes away with both running
+            const auto lastTake = editor->takesForTest().lastTake();
+            editor->takesForTest().start ("");
+            sing();
+            seen.gone = true;
+            editor->takesForTest().pollForTest();
+            liveMic->pollForTest();
+            const bool went = ! editor->takesForTest().isRecording() && editor->takesForTest().lastTake() != lastTake
+                           && liveMic->failure().isNotEmpty() && ! mic->isOpen() && seen.closed == 1;
+            seen.gone = false;
+            const bool recAgain = editor->takesForTest().start ("") && seen.opened == 2;
+            editor->takesForTest().cancel();
+            if (! (went && recAgain)) std::cout << "        went " << went << " rec again " << recAgain << " closed " << seen.closed << " said " << said.joinIntoString (",") << std::endl;
+            expect (went && recAgain && ! mic->isOpen(),
+                    "the device goes away with REC and LIVE running: the take ends and is kept, LIVE says why, the device is closed once - and REC again asks the device again");
+
+            // M11: the editor goes during a take with LIVE on
+            setParam (*r.p, ID::vocoderLive, 0.0f); liveMic->pollForTest();
+            setParam (*r.p, ID::vocoderLive, 1.0f); liveMic->pollForTest();
+            const int opens = seen.opened;
+            const bool both = liveMic->isOpen() && editor->takesForTest().start ("") && mic->holdersForTest() == 2 && seen.opened == opens;
+            editor.reset();
+            const bool liveStays = mic->isOpen() && mic->holdersForTest() == 1 && liveMic->isOpen();
+            editor = std::make_unique<SynthyEditor> (*r.p);
+            wire (*editor);
+            const bool secondEditor = editor->takesForTest().start ("") && seen.opened == opens && mic->holdersForTest() == 2;
+            editor->takesForTest().cancel();
+            setParam (*r.p, ID::vocoderOn, 0.0f); liveMic->pollForTest();
+            if (! (both && liveStays && secondEditor)) std::cout << "        both " << both << " live stays " << liveStays << " second editor " << secondEditor << std::endl;
+            expect (both && liveStays && secondEditor && ! mic->isOpen(),
+                    "the editor closes during a take with LIVE on: the take is dropped, the device stays open for LIVE, and a second editor's REC works on it");
+            editor.reset();
+        }
+        {   // M10, second half: the selftest's own rule - no real device, through the editor's REC as well
+            StandaloneRig r;
+            auto editor = std::make_unique<SynthyEditor> (*r.p);
+            juce::StringArray said;
+            editor->takesForTest().libraryRoot = [lib] { return lib; };
+            editor->takesForTest().say = [&said] (const char* reason, const juce::String&) { said.add (reason); };
+            const bool nothing = ! editor->takesForTest().start ("") && said == juce::StringArray { "vocoder.rec.no-input" } && ! r.p->sharedMicForTest()->isOpen();
+            Takes::Service unwired;
+            juce::StringArray said2;
+            unwired.libraryRoot = [lib] { return lib; };
+            unwired.say = [&said2] (const char* reason, const juce::String&) { said2.add (reason); };
+            expect (nothing && ! unwired.start ("") && said2.size() == 1,
+                    "a selftest's REC opens no real microphone, and a take service nobody wired to the shared microphone records nothing (no device of its own)");
+        }
+        lib.deleteRecursively();
+    }
+
     // ---- Story 21.20: VOCODER LIVE - the voice at the input in place of the word -----------------
     void vocoderLiveChecks()
     {
@@ -7094,10 +7297,10 @@ namespace
         {   // (11) the app's microphone: open exactly while a layer's VOCODER is on with LIVE lit
             struct FakeMic : Takes::Source
             {
-                struct Seen { int opened = 0, closed = 0; std::function<void (const float*, int)> sink; bool gone = false; juce::String error; };
+                struct Seen { int opened = 0, closed = 0; std::function<void (const float*, int)> sink; bool gone = false; juce::String error; std::function<void()> onOpen; };
                 Seen& seen;
                 explicit FakeMic (Seen& s) : seen (s) {}
-                juce::String open (double& r) override { r = 48000.0; if (seen.error.isEmpty()) ++seen.opened; return seen.error; }
+                juce::String open (double& r) override { r = 48000.0; if (seen.onOpen) seen.onOpen(); if (seen.error.isEmpty()) ++seen.opened; return seen.error; }
                 void start (std::function<void (const float*, int)> s) override { seen.sink = std::move (s); }
                 void close() override { ++seen.closed; seen.sink = {}; }
                 bool stopped() const override { return seen.gone; }
@@ -7153,8 +7356,19 @@ namespace
 
             // a microphone that does not open: dry, the reason in the line, no parameter written, no box - unless the player clicked
             seen.error = "no recording device";
-            set (ID::vocoderOn, 1.0f); mic->pollForTest(); mic->pollForTest();
+            r.block();   // a block with the module off, as the running app has: the analysis stands still
+            set (ID::vocoderOn, 1.0f);
+            // before the service has asked the microphone: the voice is silence (no raw sound first)
             r.block();
+            bool waits = r.p->vocoderForTest (false).current().running() && r.p->liveInputStatus().contains ("opening");
+            if (waits)
+                for (int k = 0; k < r.p->vocoderForTest (false).current().coeffs->bands; ++k)
+                    waits = waits && r.p->vocoderForTest (false).current().levelsAt (kBlock - 1)[k] == 0.0f;
+            mic->pollForTest(); mic->pollForTest();
+            r.block();
+            const bool dryAfter = ! r.p->vocoderForTest (false).current().running();
+            if (! (waits && dryAfter)) std::cout << "        waits " << waits << " dry after " << dryAfter << " line '" << r.p->liveInputStatus() << "'" << std::endl;
+            expect (waits && dryAfter, "while the app's microphone is still opening the layer hears silence, not its raw sound; once the microphone has failed it plays dry");
             const bool refused = ! mic->isOpen() && said.isEmpty() && r.p->getAPVTS().getRawParameterValue (ID::vocoderLive)->load() > 0.5f && r.p->liveInputStatus().contains ("no recording device") && seen.opened == 1;
             r.p->liveClicked();
             const bool told = said == juce::StringArray { "vocoder.live.no-input" };
@@ -7165,11 +7379,17 @@ namespace
             set (ID::vocoderLive, 1.0f); mic->pollForTest();
             const bool again = mic->isOpen() && seen.opened == 2;
             seen.gone = true; mic->pollForTest();
-            const bool went = ! mic->isOpen() && mic->failure().isNotEmpty() && said.size() == 1;
-            // REC beside LIVE: a recorder of its own, LIVE goes on
+            r.block();
+            const bool went = ! mic->isOpen() && mic->failure().isNotEmpty() && said.size() == 1 && ! r.p->vocoderForTest (false).current().running();
+            // LIVE off and on faster than the service looks: the click asks the microphone again, and while
+            // the device opens the layer is not told 'failed' (a held key would sound raw)
             seen.gone = false;
-            set (ID::vocoderLive, 0.0f); mic->pollForTest();
-            set (ID::vocoderLive, 1.0f); mic->pollForTest();
+            bool failedWhileOpening = true;
+            seen.onOpen = [&] { failedWhileOpening = mic->hasFailed(); };
+            set (ID::vocoderLive, 0.0f);
+            set (ID::vocoderLive, 1.0f); r.p->liveClicked();
+            seen.onOpen = {};
+            expect (! failedWhileOpening && mic->isOpen(), "a click on LIVE after a failure asks the microphone again, and the layer waits in silence while it opens");
             if (! (refused && told && noRetry && again && went)) std::cout << "        refused " << refused << " told " << told << " no retry " << noRetry << " again " << again << " went " << went << std::endl;
             expect (refused && told && noRetry && again && went && mic->isOpen(),
                     "a microphone that does not open, or goes away: the layer plays without VOCODER and the line says why, LIVE stays lit, nothing is asked again until LIVE is switched off and on - and a box appears only when the player clicked LIVE");
@@ -17407,6 +17627,7 @@ int main (int argc, char* argv[])
         vocoderTakeChecks();  // adds takes
         vocoderBankChecks();  // 21.19 step B (puts a word into the store)
         vocoderLiveChecks();  // 21.20: LIVE
+        sharedMicChecks();    // 21.20: one microphone for REC and LIVE
         samplerLevelChecks(); // 12.14 (puts two tones into the store)
         {
             std::cout << "The player's AppData (9.6)" << std::endl;

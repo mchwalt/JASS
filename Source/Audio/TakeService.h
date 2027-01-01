@@ -16,7 +16,9 @@ namespace Takes
     public:
         // What may be replaced (the selftest does): where the samples come from, how a box is
         // shown (reason id, text), and the library's root.
-        std::function<std::unique_ptr<Source>()> makeSource = [] { return std::unique_ptr<Source> (new MicInput()); };
+        // No default: the editor hands over a tap of the app's one microphone (SharedMic.h, Story 21.20).
+        // A service nobody wired records nothing - it must not open a device of its own beside LIVE's.
+        std::function<std::unique_ptr<Source>()> makeSource;
         std::function<void (const char* reason, const juce::String& text)> say;
         std::function<juce::File()> libraryRoot = [] { return PresetIO::samplesFolder(); };
 

@@ -794,13 +794,19 @@ Per sample:
      plays dry.
    - **JASS app:** no input bus (`jassBuses()`): JUCE's standalone would offer it in the Audio /
      MIDI dialog and keep a ticked input open. `Takes::LiveMic` (`Audio/LiveMic.h`, owned by the
-     processor, message thread, 5 Hz) opens a `MicInput` of its own exactly while a layer has
-     VOCODER on with LIVE lit. Its callback thread only pushes into `Vocoder::LiveFeed`
+     processor, message thread, 5 Hz) holds a tap of the app's one microphone exactly while a
+     layer has VOCODER on with LIVE lit. That microphone is `Takes::SharedMic`
+     (`Audio/SharedMic.h`, owned by the processor): REC's service in the editor takes a tap of
+     it too, the device opens with the first tap and closes with the last, and its callback
+     hands each block to both sinks under one lock - which is never held while the device is
+     opened or closed (`MicInput::close` waits for the callback). Its callback thread only pushes into `Vocoder::LiveFeed`
      (`DSP/VocoderLive.h`): a ring allocated once, one writer, one reader (the audio thread),
      linear resampling from the microphone's rate to the instrument's, the read speed trimmed by
      up to 0.5 % to hold two microphone blocks plus one instrument block between the two clocks.
-     A microphone that does not open leaves the layer dry; nothing is written to a parameter.
-     While the processor is suspended (an agent's offline render) the feed is not read.
+     Until the microphone is open the voice is silence (a key waits, it does not sound raw); a
+     microphone that does not open leaves the layer dry; nothing is written to a parameter.
+     While the processor is suspended (an agent's offline render) the feed is not read and the
+     voice is silence, whatever the microphone does.
 
    Either way `Vocoder::LiveLevel` then brings the voice to the level a word has (the loudest it
    has been, held; frozen in silence; limited to +/- 8), once for both layers.

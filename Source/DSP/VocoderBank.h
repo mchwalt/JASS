@@ -160,7 +160,7 @@ namespace Vocoder
         }
 
         // The vocoder does not run this block (off, no set, nothing sounds).
-        void idle() noexcept { block = {}; }
+        void idle() noexcept { block = {}; rested = true; }
 
         // One block of the word. `restartAt`: the sample at which the word starts again, or -1.
         // `voices`: how many voices will add the sibilance - it is the same signal in each, so it
@@ -255,14 +255,16 @@ namespace Vocoder
             if (voice == nullptr || capacity <= 0 || numSamples <= 0)
                 return;
             choice = std::clamp (choice, 0, kNumBandChoices - 1);
-            if (choice != lastChoice || ! live)
-            {   // other bands, or the word spoke until now: the old memory is not this voice's
+            if (choice != lastChoice || ! live || rested)
+            {   // other bands, the word spoke until now, or the analysis stood still (the module was
+                // off, there was no input): the old memory is not this voice's
                 state.reset();
                 std::fill (std::begin (follow), std::end (follow), 0.0f);
                 hpX1 = hpY1 = hpX2 = hpY2 = 0.0f;
                 lastChoice = choice;
             }
             live = true;
+            rested = false;
             lastZone = nullptr;
             position = 0.0;
             speaking = false;
@@ -323,6 +325,7 @@ namespace Vocoder
         }
 
         bool live = false;                 // the last block was a live voice's
+        bool rested = false;               // the analysis has stood still since (idle): a live voice starts from nothing
         double sampleRate = 44100.0;
         Coeffs coeffs[kNumBandChoices];
         BankState state;

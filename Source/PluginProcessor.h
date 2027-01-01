@@ -68,6 +68,9 @@ public:
     void liveClicked() { if (liveMic != nullptr) liveMic->clicked(); }
     void setLiveMicSay (std::function<void (const char*, const juce::String&)> say) { if (liveMic != nullptr) liveMic->say = std::move (say); }
     Takes::LiveMic* liveMicForTest() noexcept { return liveMic.get(); }
+    // The app's one microphone, for REC (the editor's take service): a tap of it, or nothing in a host.
+    std::unique_ptr<Takes::Source> microphoneTap() { return sharedMic != nullptr ? sharedMic->tap() : nullptr; }
+    Takes::SharedMic* sharedMicForTest() noexcept { return sharedMic.get(); }
     Vocoder::LiveFeed& liveFeedForTest() noexcept { return liveFeed; }
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -1384,6 +1387,7 @@ private:
     std::vector<float> liveBlock;                // this block's voice, mono (prepareToPlay sizes it)
     bool liveWasWanted = false;                  // audio thread
     std::atomic<int> liveInput { 0 };            // what the last block had: 0 LIVE off, 1 no input, 2 an input
+    std::unique_ptr<Takes::SharedMic> sharedMic; // standalone only: the one microphone of LIVE and REC. Declared BEFORE liveMic - it goes after it
     std::unique_ptr<Takes::LiveMic> liveMic;     // standalone only
     bool liveWanted() const noexcept;            // a layer's VOCODER is on with LIVE lit
     const float* takeLiveVoice (const juce::AudioBuffer<float>& buffer);

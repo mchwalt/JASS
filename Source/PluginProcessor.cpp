@@ -199,7 +199,10 @@ SynthyProcessor::SynthyProcessor()
         apvts.state.addListener(this);
         startTimer(1500);
         // 21.20: the microphone of VOCODER LIVE, opened and closed as LIVE is lit.
+        // It is a tap of the app's one microphone, which REC shares (microphoneTap).
+        sharedMic = std::make_unique<Takes::SharedMic>();
         liveMic = std::make_unique<Takes::LiveMic> (liveFeed);
+        liveMic->makeSource = [this] { return sharedMic->tap(); };
         liveMic->wanted = [this] { return liveWanted(); };
         liveMic->begin();
 
@@ -1696,10 +1699,11 @@ bool SynthyProcessor::liveWanted() const noexcept
 }
 
 // This block's voice: mono, at a word's level, in liveBlock - or nullptr when there is none to
-// listen to (LIVE off; in a host the input is not switched on; in the app the microphone is not
-// open). In a host it is the mean of the input's channels, sample-exact with the notes. In the
-// app it comes from the microphone's feed; an offline render (the processor is suspended while an
-// agent renders) hears silence and leaves the feed alone.
+// listen to (LIVE off; in a host the input is not switched on; in the app the microphone has
+// failed - while it is still opening the voice is silence). In a host it is the mean of the
+// input's channels, sample-exact with the notes. In the app it comes from the microphone's feed;
+// an offline render (the processor is suspended while an agent renders) hears silence whatever
+// the microphone does - the same on every machine - and leaves the feed alone.
 const float* SynthyProcessor::takeLiveVoice (const juce::AudioBuffer<float>& buffer)
 {
     const bool wanted = liveWanted();
@@ -1728,8 +1732,9 @@ const float* SynthyProcessor::takeLiveVoice (const juce::AudioBuffer<float>& buf
     }
     else if (isSuspended())
     {
-        there = liveFeed.isOpen();
-        if (there) juce::FloatVectorOperations::clear (voice, n);
+        liveLevel.clearPeak();
+        juce::FloatVectorOperations::clear (voice, n);
+        return voice;
     }
     else
         there = liveFeed.read (voice, n, getSampleRate());
@@ -1737,6 +1742,13 @@ const float* SynthyProcessor::takeLiveVoice (const juce::AudioBuffer<float>& buf
     if (! there)
     {
         liveLevel.clearPeak();
+        // The app's microphone is still opening: the voice is silence, not 'no input' - a key
+        // played now waits for the voice and does not sound raw first. Dry only once it failed.
+        if (liveMic != nullptr && ! liveMic->hasFailed())
+        {
+            juce::FloatVectorOperations::clear (voice, n);
+            return voice;
+        }
         return nullptr;
     }
     liveLevel.process (voice, n);
